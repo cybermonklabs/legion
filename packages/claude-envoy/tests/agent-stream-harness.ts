@@ -28,9 +28,6 @@ export const MODEL_ROW = {
   value: "Default (recommended)",
 } as const
 
-/** Let the pump's iterator, the link's reader and the mod's answers run. Nothing under test
- *  waits on a timer here — every hand-off is a promise — so draining the microtask queue is the
- *  whole wait, and the suite never pays the clock for it. */
 export async function settle(): Promise<void> {
   for (let pass = 0; pass < 50; pass += 1) await Promise.resolve()
 }
@@ -128,11 +125,8 @@ export interface Running {
   readonly mod: LinkHarness
   readonly runner: AgentStreamRunner
   readonly warnings: string[]
-  /** Every event the stream handed on, which is what the session behind it reads. */
   readonly observed: ModEvent[]
-  /** Publish one control message and answer it on `reply`, then let the pump run. */
   readonly control: (session: string, body: unknown, reply?: string) => Promise<void>
-  /** The answer on `reply`, or undefined when nothing was sent. */
   readonly answered: (reply: string) => AgentStreamReplay | AgentStreamHistoryPage | undefined
   readonly frames: (session: string) => AgentStreamFrame[]
 }
@@ -143,7 +137,15 @@ export function running(
   options?: Partial<
     Pick<
       AgentStreamOptions,
-      "followsSessionId" | "isPane" | "liveView" | "now" | "tagFor" | "transcript" | "turnStop"
+      | "followsSessionId"
+      | "isPane"
+      | "liveView"
+      | "now"
+      | "observe"
+      | "paneCards"
+      | "tagFor"
+      | "transcript"
+      | "turnStop"
     >
   >,
 ): Running {
@@ -155,11 +157,14 @@ export function running(
     connection: nats,
     followsSessionId: true,
     link: mod.link,
-    observe: (event) => void observed.push(event),
     sessionId,
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
     ...options,
+    observe: (event, paneCard) => {
+      observed.push(event)
+      options?.observe?.(event, paneCard)
+    },
   })
   return {
     answered: (reply) => {
@@ -199,7 +204,7 @@ export function conversationFrames(frames: readonly AgentStreamFrame[]) {
   )
 }
 
-export function prompt(uuid: string, text: string): ModEvent {
+export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "prompt",
     kind: "append",

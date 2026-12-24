@@ -22,11 +22,11 @@ go_binary(
 
 go_test(
     name = "browsertype_test",
+    size = "small",
     srcs = [
         "keystroke_test.go",
         "main_test.go",
     ],
     embed = [":browsertype_lib"],
-    tags = ["native-envoy-go"],
     deps = ["@com_github_reearth_ygo//crdt"],
 )

@@ -35,6 +35,7 @@ env
 false
 file
 find
+fish
 flock
 gcc
 getconf
@@ -65,7 +66,6 @@ locale
 ls
 lsb_release
 lscpu
-mise
 mkdir
 mkfifo
 mkfs.ext4

@@ -11,6 +11,13 @@ const identifierPart = new RegExp(`[${identifierPartChars}$]`);
 const unquotedIdentifier = new RegExp(`^[${identifierStartChars}][${identifierPartChars}$]*$`);
 const dollarTag = new RegExp(`^\\$(?:[${identifierStartChars}][${identifierPartChars}]*)?\\$`);
 const sqlTokens = new RegExp(`"(?:[^"]|"")*"|[${identifierPartChars}$]+|[^\\s]`, "g");
+const baselineMarker = "-- pgmigrate:baseline";
+
+function isBaseline(sql: string): boolean {
+  const newline = sql.indexOf("\n");
+  const firstLine = newline === -1 ? sql : sql.slice(0, newline);
+  return firstLine.replace(/\r$/, "") === baselineMarker;
+}
 
 function quotedEnd(sql: string, start: number, quote: string, escapes: boolean): number {
   let position = start + 1;
@@ -90,7 +97,7 @@ function identifier(token: string | undefined): string | undefined {
   return token !== undefined && unquotedIdentifier.test(token) ? token.toLowerCase() : undefined;
 }
 
-export function createdTablesInSql(sql: string): Set<string> {
+function createdTablesInSql(sql: string): Set<string> {
   const source = stripSqlCommentsAndLiterals(sql);
   const tokens = source.match(sqlTokens) ?? [];
   const tables = new Set<string>();
@@ -129,7 +136,9 @@ export function scanMigrationTableCreators(
     const match = /^(\d+)_.*\.up\.sql$/.exec(entry.name);
     if (!entry.isFile() || match === null) continue;
     const version = BigInt(match[1]);
-    const tables = createdTablesInSql(readFileSync(join(directory, entry.name), "utf8"));
+    const sql = readFileSync(join(directory, entry.name), "utf8");
+    if (isBaseline(sql)) continue;
+    const tables = createdTablesInSql(sql);
     for (const table of tables) {
       let versions = versionsByTable.get(table);
       if (versions === undefined) {
@@ -164,8 +173,6 @@ export function recordedMigrationRegclassSql(
   }
   const required = `ARRAY[${alwaysRequired.join(", ")}]::regclass[]`;
   if (byMigration.length === 0) return required;
-  // PostgreSQL may evaluate a regclass cast before a WHERE filter. CASE prevents evaluating it
-  // for an absent, unrecorded table. Removing NULLs keeps <> ALL from hiding uncovered tables.
   return `(${required} || array_remove(ARRAY(
     SELECT CASE
       WHEN to_regclass(entry.table_name) IS NOT NULL

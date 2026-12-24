@@ -1,27 +1,15 @@
 kind: Fixed
 body: |-
-  A bus request made under its caller's own lock (`WithLockHeld`, and every request of the session
-  consumers' client) no longer waits out a reconnect's handshake in a read of nats.go's state on its
-  way to its send. Each such read now waits `ConnLockWait` (100 ms) at most, and one that has not
-  answered by then answers `ErrRequestLostWithConnection`, unsent: the read of the connection a
-  request watches, the status read of a request without admission (`RequestOnConnectionWithoutWait`),
-  the marker gate's read of a gated consumer call, now made before the reply inbox is subscribed, the
-  read of the connection's state right before the publish, the read that names a request's error,
-  the closed read of a request whose connection dropped before its send, `UpdateExistingConsumer`'s
-  read of the server's version, and the watch of a request on a connection no client owns. The
-  max-payload read before a stored publish is bounded the same way, and one that does not answer
-  refuses nothing, as before. A request without admission that reads its connection down is not made.
-  A stored forward (`StartRequestStoredWithin`), `HandoverSuccessors`, `UpdateExistingConsumer`,
-  `Bounded` and a request on a connection no client owns (`RequestConfirmedOnConn`) no longer wait
-  for a connection that is down under the mark: each answers the loss at once, unsent, as a request
-  already did; a closed connection no client owns still starts its call. The send itself (subscribe,
-  publish, flush), the read after the flush and a reply inbox's unsubscribe still take nats.go's lock
-  on the caller's goroutine. A core publish (`PublishCoreContext`), and a `Bounded` or `BoundedOn`
-  call under a context that can never end, are left as they were. The listener's kept-role sweep now
-  reads a role's lane heads, and the claim route's handover reads the role's takeover records and
-  runs their passes, holding no guard of the role's: the guard is taken after them, for the walk of
-  the role's lanes, which reads each lane's head again and claims each copy through the lane's drain
-  cursor.
+  Envoy limits each pre-send connection read to `ConnLockWait` (100 ms) for requests
+  made under `WithLockHeld` or through the session consumers' client. An unanswered
+  read while the request context is live reports an unsent connection loss. The marker
+  check runs before the reply subscription. The read that classifies a request error
+  after the send has the same limit. On timeout, `ErrReconnecting` wraps the original
+  error instead of reporting an unsent request.
+
+  The listener reads kept lane heads and processes claim takeover records without
+  holding the role guard. It takes the guard for the handover and checks the cursor
+  again, so another handover can proceed while those reads wait.
 time: 2026-12-15T17:24:20Z
 custom:
     Issue: marked-request-lock-bounds

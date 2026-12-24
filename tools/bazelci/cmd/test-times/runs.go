@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -23,7 +22,10 @@ const workflowPath = ".github/workflows/ci.yaml"
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// runInfo is the part of a run's API object the table reads.
+var gateDecisions = []string{"check", "draft", "stale", "held", "test", "tested-before", "testing-now", "unapproved"}
+
+var gateTested = []string{"check", "test"}
+
 type runInfo struct {
 	ID      int64  `json:"id"`
 	Event   string `json:"event"`
@@ -31,8 +33,6 @@ type runInfo struct {
 	Path    string `json:"path"`
 }
 
-// readRunInfo reads <dir>/run.json and holds it to the run id, to CI's workflow and to the event
-// the run's list says it is.
 func readRunInfo(artifacts, id, event string) (runInfo, error) {
 	var info runInfo
 	data, err := os.ReadFile(filepath.Join(artifacts, id, "run.json"))
@@ -49,58 +49,102 @@ func readRunInfo(artifacts, id, event string) (runInfo, error) {
 		return info, fmt.Errorf("run %s: a run of %q, not of %s", id, info.Path, workflowPath)
 	case !fullSHA.MatchString(info.HeadSHA):
 		return info, fmt.Errorf("run %s: head_sha %q is not a full commit", id, info.HeadSHA)
-	case info.Event != event:
+	case event != "" && info.Event != event:
 		return info, fmt.Errorf("run %s: a %s run, where this list takes %s runs", id, info.Event, event)
 	}
 	return info, nil
 }
 
-// sample is the largest sum of executed attempts over the target's shards in one run.
 type sample struct {
 	pack float64
 }
 
-// runRead is what one run's streams hold.
 type runRead struct {
-	info runInfo
-	// samples holds each target the run executed; reached holds every target a stream of the run
-	// has a result of, executed or served.
+	info    runInfo
 	samples map[string]*sample
 	reached map[string]bool
 }
 
-// executed says Bazel ran the attempt in this invocation: it has a status, did not abort, and no
-// cache served it.
 func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads every build-event stream under a run and rejects incomplete streams.
-func readRun(artifacts, id, event string) (*runRead, error) {
+func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(artifacts, id)
-	var streams []string
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() && entry.Name() == "bep.json" {
-			streams = append(streams, path)
-		}
+	return readLegs(artifacts, info, warn, func(_ string, _ int, what string) error {
+		return fmt.Errorf("run %s: UNKNOWN: %s, so its samples would be partial", id, what)
+	})
+}
+
+func readPartialRun(artifacts, id string, warn io.Writer) (*runRead, error) {
+	info, err := readRunInfo(artifacts, id, "")
+	if err != nil {
+		return nil, err
+	}
+	r, err := readLegs(artifacts, info, warn, func(artifact string, missing int, what string) error {
+		fmt.Fprintf(warn, "test-times: run %s: %s, so %d label(s) of %s have no sample\n", id, what, missing, artifact)
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("run %s: %w", id, err)
+		return nil, err
+	}
+	if len(r.samples) == 0 {
+		return nil, fmt.Errorf("run %s executed no test, so it measures nothing", id)
+	}
+	return r, nil
+}
+
+type shortLeg func(artifact string, missing int, what string) error
+
+func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*runRead, error) {
+	id := strconv.FormatInt(info.ID, 10)
+	dir := filepath.Join(artifacts, id)
+	legs, older, err := startedLegs(dir, id)
+	if err != nil {
+		return nil, err
+	}
+	if older != "" {
+		fmt.Fprintf(warn, "test-times: %s\n", older)
+	}
+	type stream struct {
+		path string
+		leg  *leg
+	}
+	var streams []stream
+	for i := range legs {
+		leg := &legs[i]
+		if stat, err := os.Stat(filepath.Join(dir, leg.artifact)); err != nil || !stat.IsDir() {
+			if err := short(leg.artifact, len(leg.labels), fmt.Sprintf("its selection says its route started %s, and the run holds no such artifact", leg.artifact)); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if len(leg.labels) == 0 {
+			if _, err := os.Stat(filepath.Join(dir, leg.artifact, "empty-part")); err != nil {
+				if err := short(leg.artifact, 0, fmt.Sprintf("%s ran no test and holds no empty-part record", leg.artifact)); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		ordinary := filepath.Join(dir, leg.artifact, "ordinary", "bep.json")
+		if _, err := os.Stat(ordinary); err != nil {
+			if err := short(leg.artifact, len(leg.labels), fmt.Sprintf("%s ran %d target(s) and holds no ordinary/bep.json, so what it ran is unknown", leg.artifact, len(leg.labels))); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		streams = append(streams, stream{path: ordinary, leg: leg})
 	}
 	if len(streams) == 0 {
 		return nil, fmt.Errorf("run %s: no bep.json under %s", id, dir)
 	}
-	slices.Sort(streams)
 	r := &runRead{info: info, samples: map[string]*sample{}, reached: map[string]bool{}}
-	for _, path := range streams {
+	for _, entry := range streams {
+		path := entry.path
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return nil, err
@@ -114,9 +158,24 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 		if err != nil {
 			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
 		}
+		results := map[string]bool{}
+		unrun := map[string]bool{}
+		served := map[string]bool{}
 		shards := map[string]map[int32]float64{}
+		type attempt struct {
+			number int32
+			status string
+		}
+		last := map[string]map[int32]attempt{}
 		for _, t := range stream.TestResults {
 			r.reached[t.ID.Label] = true
+			results[strings.TrimPrefix(t.ID.Label, "@@")] = true
+			if !t.HasPayload || t.Aborted != nil {
+				unrun[t.ID.Label] = true
+			}
+			if t.HasPayload && t.Aborted == nil && (t.CachedLocally || t.ExecutionInfo.CachedRemotely) {
+				served[t.ID.Label] = true
+			}
 			if !executed(t) {
 				continue
 			}
@@ -124,6 +183,67 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 				shards[t.ID.Label] = map[int32]float64{}
 			}
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
+			if last[t.ID.Label] == nil {
+				last[t.ID.Label] = map[int32]attempt{}
+			}
+			if a, ok := last[t.ID.Label][t.ID.Shard]; !ok || t.ID.Attempt >= a.number {
+				last[t.ID.Label][t.ID.Shard] = attempt{t.ID.Attempt, t.Status}
+			}
+		}
+		if missing := entry.leg.unreported(results); len(missing) > 0 {
+			what := fmt.Sprintf("%s's ordinary/bep.json holds no test result for %d label(s) of its part: %s",
+				entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
+			if err := short(entry.leg.artifact, len(missing), what); err != nil {
+				return nil, err
+			}
+		}
+		var partial []string
+		for label := range unrun {
+			if shards[label] != nil {
+				partial = append(partial, label)
+				delete(shards, label)
+			}
+		}
+		if len(partial) > 0 {
+			slices.Sort(partial)
+			what := fmt.Sprintf("%s's ordinary/bep.json holds an attempt Bazel announced and did not run for %d label(s) it ran in part: %s",
+				entry.leg.artifact, len(partial), strings.Join(partial[:min(len(partial), 5)], ", "))
+			if err := short(entry.leg.artifact, len(partial), what); err != nil {
+				return nil, err
+			}
+		}
+		var mixed []string
+		for label := range served {
+			if shards[label] != nil {
+				mixed = append(mixed, label)
+				delete(shards, label)
+			}
+		}
+		if len(mixed) > 0 {
+			slices.Sort(mixed)
+			what := fmt.Sprintf("%s's ordinary/bep.json holds a cache hit beside executed shards for %d label(s), which it ran in part: %s",
+				entry.leg.artifact, len(mixed), strings.Join(mixed[:min(len(mixed), 5)], ", "))
+			if err := short(entry.leg.artifact, len(mixed), what); err != nil {
+				return nil, err
+			}
+		}
+		var failed []string
+		for label, byShard := range last {
+			if shards[label] == nil {
+				continue
+			}
+			for _, a := range byShard {
+				if a.status != "PASSED" {
+					failed = append(failed, label)
+					delete(shards, label)
+					break
+				}
+			}
+		}
+		if len(failed) > 0 {
+			slices.Sort(failed)
+			fmt.Fprintf(warn, "test-times: run %s: %s: %d label(s) whose last attempt did not pass give no sample: %s\n",
+				id, entry.leg.artifact, len(failed), strings.Join(failed[:min(len(failed), 5)], ", "))
 		}
 		for label, byShard := range shards {
 			var total float64
@@ -141,7 +261,149 @@ func readRun(artifacts, id, event string) (*runRead, error) {
 	return r, nil
 }
 
-// job is the part of the jobs API used to calculate leg limits.
+type leg struct {
+	artifact string
+	labels   []string
+}
+
+func (l leg) unreported(results map[string]bool) []string {
+	var missing []string
+	for _, label := range l.labels {
+		if !results[strings.TrimPrefix(label, "@@")] {
+			missing = append(missing, label)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
+func gateDecision(dir, id string) (string, error) {
+	dirs, err := filepath.Glob(filepath.Join(dir, "ci-gate-*"))
+	if err != nil {
+		return "", err
+	}
+	newest, name := 0, ""
+	for _, d := range dirs {
+		attempt, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "ci-gate-"))
+		if err == nil && attempt > newest {
+			newest, name = attempt, filepath.Base(d)
+		}
+	}
+	if name == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name, "gate.json"))
+	if err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
+	}
+	var gate struct {
+		RunID      json.Number `json:"run_id"`
+		RunAttempt json.Number `json:"run_attempt"`
+		Decision   *string     `json:"decision"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&gate); err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
+	}
+	if gate.RunID.String() != id || gate.Decision == nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json is no gate record of run %s", id, name, id)
+	}
+	if gate.RunAttempt.String() != strconv.Itoa(newest) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json names attempt %s, not the %d its artifact does",
+			id, name, gate.RunAttempt.String(), newest)
+	}
+	if !slices.Contains(gateDecisions, *gate.Decision) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json holds the decision %q, which no gate writes",
+			id, name, *gate.Decision)
+	}
+	return *gate.Decision, nil
+}
+
+func startedLegs(dir, id string) ([]leg, string, error) {
+	type legEntry struct {
+		Labels *[]string `json:"labels"`
+	}
+	var selection struct {
+		RunID    json.Number                    `json:"run_id"`
+		Complete *bool                          `json:"complete"`
+		Started  []string                       `json:"started"`
+		Legs     map[string]map[string]legEntry `json:"legs"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "ci-targets", "selection.json"))
+	if err != nil {
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: %w, so which legs the run has is unknown; download it beside them: gh run download %s -p ci-targets -D %s", id, err, id, dir)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	switch err := decoder.Decode(&selection); {
+	case err != nil:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: %w", id, err)
+	case selection.RunID.String() != id:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json names run %s", id, selection.RunID)
+	case selection.Complete == nil || !*selection.Complete:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json does not say its selection is complete", id)
+	case len(selection.Legs) == 0:
+		return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json holds no legs.<job>.<leg>", id)
+	}
+	for _, byLeg := range selection.Legs {
+		if len(byLeg) == 0 {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json holds no legs.<job>.<leg>", id)
+		}
+	}
+	started, older := selection.Started, ""
+	decision, err := gateDecision(dir, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if decision != "" && !slices.Contains(gateTested, decision) {
+		started = []string{}
+		older = fmt.Sprintf("run %s's pull-request gate decided %s, so it started no test job", id, decision)
+	}
+	if started == nil {
+		for job, byLeg := range selection.Legs {
+			for number := range byLeg {
+				if stat, err := os.Stat(filepath.Join(dir, "bazel-bep-"+job+"-"+number)); err == nil && stat.IsDir() {
+					started = append(started, job)
+					break
+				}
+			}
+		}
+		slices.Sort(started)
+		older = fmt.Sprintf("run %s's selection predates the `started` key, so the jobs that kept no artifact are read as jobs its route did not start: %s started",
+			id, strings.Join(started, ", "))
+	}
+	var legs []leg
+	for _, job := range started {
+		byLeg, named := selection.Legs[job]
+		if !named || len(byLeg) == 0 {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json says its route started %s, for which it holds no leg", id, job)
+		}
+		for number, entry := range byLeg {
+			if entry.Labels == nil {
+				return nil, "", fmt.Errorf("run %s: UNKNOWN: ci-targets/selection.json: leg %s of %s holds no labels, so whether it ran a test is unknown", id, number, job)
+			}
+			legs = append(legs, leg{artifact: "bazel-bep-" + job + "-" + number, labels: *entry.Labels})
+		}
+	}
+	slices.SortFunc(legs, func(a, b leg) int { return strings.Compare(a.artifact, b.artifact) })
+	owed := map[string]bool{}
+	for _, l := range legs {
+		owed[l.artifact] = true
+	}
+	held, err := filepath.Glob(filepath.Join(dir, "bazel-bep-*"))
+	if err != nil {
+		return nil, "", err
+	}
+	slices.Sort(held)
+	for _, path := range held {
+		if stat, err := os.Stat(path); err == nil && stat.IsDir() && !owed[filepath.Base(path)] {
+			return nil, "", fmt.Errorf("run %s: UNKNOWN: %s is no leg the run's selection says its route started: the manifest and the evidence disagree", id, filepath.Base(path))
+		}
+	}
+	return legs, older, nil
+}
+
 type job struct {
 	Name        string    `json:"name"`
 	Conclusion  string    `json:"conclusion"`
@@ -154,8 +416,6 @@ type job struct {
 	} `json:"steps"`
 }
 
-// readJobs reads <dir>/jobs.json: the pages of the jobs API one after another, each {"jobs":
-// [...]}, or the jobs themselves one after another.
 func readJobs(artifacts, id string) ([]job, error) {
 	data, err := os.ReadFile(filepath.Join(artifacts, id, "jobs.json"))
 	if err != nil {
@@ -192,13 +452,10 @@ func readJobs(artifacts, id string) ([]job, error) {
 	return jobs, nil
 }
 
-// families are the test jobs whose legs the table sizes.
 var families = []string{"test-arm64", "test-x86_64", "test-browser"}
 
-// ordinaryStep is the name of the leg step that runs the ordinary `bazel test` of a leg's part.
 const ordinaryStep = "Run this leg's ordinary bazel test"
 
-// familyOf names the family of a leg job: GitHub shows a matrix leg as `<job> (<leg>)`.
 func familyOf(name string) string {
 	for _, family := range families {
 		if name == family || strings.HasPrefix(name, family+" (") {
@@ -208,10 +465,6 @@ func familyOf(name string) string {
 	return ""
 }
 
-// legTimes reads each run's jobs and returns, per family, the longest successful leg in seconds
-// (its start to its end) and the longest time a leg spent outside its ordinary test step. A limit
-// is a maximum, not a p90, so the p90's rule of success or failure does not apply: a leg that
-// failed may have ended early, so it reads only the legs that concluded success.
 func legTimes(artifacts string, ids []string) (longest, setup map[string]float64, err error) {
 	longest, setup = map[string]float64{}, map[string]float64{}
 	for _, id := range ids {
@@ -243,7 +496,6 @@ func legTimes(artifacts string, ids []string) (longest, setup map[string]float64
 	return longest, setup, nil
 }
 
-// limitMinutes is 1.5 times the seconds, in minutes, rounded up to 5 minutes.
 func limitMinutes(seconds float64) int {
 	return int(math.Ceil(1.5*seconds/60/5)) * 5
 }

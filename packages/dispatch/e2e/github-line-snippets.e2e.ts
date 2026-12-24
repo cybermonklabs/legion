@@ -34,11 +34,13 @@ import {
   linesOf,
   previewCounter,
   projectNaming,
+  queryKey,
   readerBrowser,
   readThroughBoth,
   resetProxyRequests,
   type Source,
   seedSources,
+  snippetAnswers,
   snippetAnswersHandled,
   snippetUpstreams,
   tenToTwelve,
@@ -60,11 +62,8 @@ import { dispatchOrigin, verifiedPeople } from "./verified-identity";
 
 const REPO = "acme/widgets";
 const PATH = "src/main.go";
-/** The commit the fake GitHub's branches name: it derives it from the repository's architecture
- *  files, and this repository holds none (`commitFor` in `fake-github.ts`). */
 const BRANCH_HEAD = createHash("sha1").update("{}").digest("hex");
 
-/** A Go file of `count` numbered lines, so the lines a snippet draws say which they are. */
 function goFile(count: number): string {
   return Array.from({ length: count }, (_, at) => goLine(at + 1)).join("\n");
 }
@@ -73,11 +72,6 @@ function goLine(line: number): string {
   return `var line${line} = "line ${line}"`;
 }
 
-/** Seeds the two projects every row reads through: SNIP, public, where the records are written,
- *  which bob and alice both see and which names no repository; and VAULT, alice's and private,
- *  whose default repository is REPO, which bob does not see. The fake GitHub holds REPO with the
- *  branches main and feature/snippets at BRANCH_HEAD, the commit `pinned`, and `files`. Each row
- *  names a commit of its own, since the server keeps each file it read by commit for its life. */
 async function seedSnippets(pinned: string, files: Record<string, string>): Promise<void> {
   await seedFakeGithub({
     [REPO]: {
@@ -86,8 +80,6 @@ async function seedSnippets(pinned: string, files: Record<string, string>): Prom
       contents: "read",
       installation_id: 4764,
       source_files: files,
-      // GitHub confirms the repository public: a repository with no confirmed visibility draws
-      // nothing (`missing visibility grants nothing`).
       visibility: "PUBLIC",
     },
   });
@@ -97,7 +89,6 @@ async function seedSnippets(pinned: string, files: Record<string, string>): Prom
   await sql("update projects set visibility = 'private' where key = 'VAULT'");
 }
 
-/** The links each surface's text holds, each alone in its paragraph but `sentence`. */
 function linksAt(pinned: string) {
   const base = `https://github.com/${REPO}/blob`;
   return {
@@ -123,16 +114,12 @@ function textAt(pinned: string): string {
   ].join("\n\n");
 }
 
-/** The snippet figure whose header links to `href`. */
 function snippet(scope: Locator, href: string): Locator {
   return scope.locator("figure[data-github-snippet]").filter({
     has: scope.page().locator(`figcaption a[href="${href}"]`),
   });
 }
 
-/** Holds each snippet of `scope` to what alice reads: the four standalone links drawn as their
- *  lines, highlighted, under a header naming the repository, the path, the lines and the commit
- *  that links to GitHub; the range past the end and the link inside a sentence drawn as links. */
 async function checkDrawn(scope: Locator, pinned: string): Promise<void> {
   const links = linksAt(pinned);
   const drawn = [
@@ -168,7 +155,6 @@ async function checkDrawn(scope: Locator, pinned: string): Promise<void> {
   }
   await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(drawn.length);
   await snippetAnswersHandled(scope.page());
-  // The range past the end and the link inside a sentence stay links, with no error beside them.
   await expect(scope.locator(`a[href="${links.past}"]`)).toHaveCount(1);
   await expect(snippet(scope, links.past)).toHaveCount(0);
   await expect(scope.locator("p", { hasText: "inside a sentence" }).locator("a")).toHaveAttribute(
@@ -179,79 +165,14 @@ async function checkDrawn(scope: Locator, pinned: string): Promise<void> {
   await expect(scope.getByRole("alert")).toHaveCount(0);
 }
 
-/** One answer of the snippet route: the whole query it answered (`queryKey`) and its body. */
-interface SnippetAnswer {
-  readonly key: string;
-  readonly body: unknown;
-}
-
-/** A snippet query as the route reads it: the blob, the first line, and the last, "" for a link
- *  to one line, which sends none. A link at a commit, one to one line and one past the file's end
- *  send one blob, so only the whole query tells their answers apart. */
-function queryKey(blob: string, from: string, to: string): string {
-  return `${blob}#${from}-${to}`;
-}
-
-/** The query a standalone link `href` sends the snippet route (`queryKey`). */
 function linkKey(href: string): string {
   const url = new URL(href);
   const [, from = "", to = ""] = /^#L(\d+)(?:-L(\d+))?$/.exec(url.hash) ?? [];
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
 
-/** Every answer the snippet route gives `page` from now on, of `repo` when one is named, in the
- *  order the page is given each. Each read goes through the test, which keeps its answer:
- *  Chromium keeps no body of a read the page ends early, so a response listener can lose one. The
- *  read carries the page read's headers and the context's cookies. A read whose page has closed
- *  is not an answer. */
-async function snippetAnswers(page: Page, repo?: string): Promise<SnippetAnswer[]> {
-  const answers: SnippetAnswer[] = [];
-  await page.route(
-    (url) =>
-      /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname) &&
-      (repo === undefined || url.pathname.endsWith(`/repositories/${repo}/snippet`)),
-    async (route) => {
-      const request = route.request();
-      if (
-        request.resourceType() !== "fetch" ||
-        new URL(request.url()).origin !== new URL(page.url()).origin
-      ) {
-        throw new Error(`not a same-origin fetch: ${request.resourceType()} ${request.url()}`);
-      }
-      // Chromium adds the fetch metadata after the route pauses the read, so a routed read
-      // sends the values Chromium gives a same-origin fetch().
-      const headers = {
-        ...Object.fromEntries(
-          Object.entries(await request.allHeaders()).filter(([name]) => name !== "cookie")
-        ),
-        "sec-fetch-dest": "empty",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-site": "same-origin",
-      };
-      const response = await route.fetch({ headers }).catch((error: unknown) => {
-        if (page.isClosed()) return null;
-        throw error;
-      });
-      if (response === null) return;
-      const query = new URL(request.url()).searchParams;
-      const key = queryKey(query.get("blob") ?? "", query.get("from") ?? "", query.get("to") ?? "");
-      const body: unknown = await response.json();
-      const given = await route.fulfill({ response }).then(
-        () => true,
-        (error: unknown) => {
-          if (page.isClosed()) return false;
-          throw error;
-        }
-      );
-      if (given) answers.push({ body, key });
-    }
-  );
-  return answers;
-}
-
 type Surface = "comment" | "ask" | "message" | "document" | "agent";
 
-/** The issue whose records hold the text, and the ids of its comment, ask and message. */
 interface Written {
   readonly issue: string;
   readonly comment: string;
@@ -259,9 +180,6 @@ interface Written {
   readonly message: string;
 }
 
-/** Writes `text` on each surface: the spec of an issue of `project` (SNIP unless a row names
- *  another), a comment, an ask and a message on it, and a turn of the reference session's live
- *  view. */
 async function writeEverywhere(text: string, project = "SNIP"): Promise<Written> {
   await setLiveSessions([referenceSession]);
   const issue = await createIssue({ project, spec: text, title: "Snippets" });
@@ -296,7 +214,6 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
   return written;
 }
 
-/** Opens `surface` of `written` in `page`, answering the scope its text draws in. */
 async function openSurface(page: Page, surface: Surface, written: Written): Promise<Locator> {
   if (surface === "document") {
     await openSpec(page, written.issue, "inside a sentence");
@@ -316,10 +233,6 @@ async function openSurface(page: Page, surface: Surface, written: Written): Prom
     : conversationTurn(page, "message", written.message);
 }
 
-/** Opens `surface` as bob and holds it to his reading: each standalone link's own query is
- *  answered, every answer holds no snippet and no line, the page asks nothing else, and each link
- *  stays a link, with no figure. The answers are read again last, so an answer that came late,
- *  to a query asked again, holds no line either. */
 async function checkPlainForBob(
   browser: Browser,
   surface: Surface,
@@ -376,15 +289,11 @@ for (const surface of ["comment", "ask", "message", "document", "agent"] as cons
     const pinned = randomBytes(20).toString("hex");
     await seedSnippets(pinned, { [PATH]: goFile(30) });
     const written = await writeEverywhere(textAt(pinned));
-    // alice sees VAULT, which names the repository.
     await checkDrawn(await openSurface(page, surface, written), pinned);
-    // bob sees SNIP and not VAULT.
     await checkPlainForBob(browser, surface, written, pinned);
   });
 }
 
-/** Seeds the projects and the fake GitHub (`seedSnippets`) with two Go files of their own, so no
- *  file another row read, which the server keeps, answers these; answers their paths. */
 async function seedTwoFiles(pinned: string): Promise<readonly [string, string]> {
   const suffix = randomBytes(4).toString("hex");
   const paths = [`src/twenty-${suffix}.go`, `src/other-${suffix}.go`] as const;
@@ -392,9 +301,6 @@ async function seedTwoFiles(pinned: string): Promise<readonly [string, string]> 
   return paths;
 }
 
-/** A comment, on an issue of SNIP of its own, of twenty line links to `paths`, ten each, link
- *  `index` at `refOf(index)`; answers the issue's key and the comment's id. The create is forced
- *  because every issue this makes has the same title, which the related-item check refuses. */
 async function twentyLinks(
   paths: readonly [string, string],
   refOf: (index: number) => string
@@ -408,7 +314,6 @@ async function twentyLinks(
   return { comment: comment.id, issue: issue.key };
 }
 
-/** Opens the comment `written` names and waits until its twenty snippets are drawn. */
 async function drawTwenty(page: Page, written: { issue: string; comment: string }): Promise<void> {
   await page.goto(`/issues/${written.issue}/conversation`);
   const scope = await expandedComment(page, written.comment);
@@ -442,7 +347,6 @@ test("a page of twenty line links at a branch reads each of its two files from G
 
   await drawTwenty(page, await twentyLinks(paths, () => "main"));
   expect(await fakeGithubSnippetReads()).toEqual(once);
-  // main resolved to BRANCH_HEAD, and its reads kept both files under that commit.
   await drawTwenty(page, await twentyLinks(paths, () => BRANCH_HEAD));
   expect(await fakeGithubSnippetReads()).toEqual(once);
 });
@@ -453,7 +357,6 @@ test("a cold page of twenty line links to two files, half at a branch and half a
 }) => {
   const pinned = randomBytes(20).toString("hex");
   const paths = await seedTwoFiles(pinned);
-  // Links 0, 1, 4, 5, … at main and 2, 3, 6, 7, … at its commit: each file at both refs.
   await drawTwenty(
     page,
     await twentyLinks(paths, (index) => (Math.floor(index / 2) % 2 === 0 ? "main" : BRANCH_HEAD))
@@ -465,8 +368,6 @@ test("a cold page of twenty line links to two files, half at a branch and half a
   expect(Object.values(reads).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(4);
 });
 
-/** A link to `range` of `path` (the source's first file unless named) at `ref` (its pinned commit
- *  unless named). */
 function linkTo(
   source: Source,
   ref: string = source.commit,
@@ -476,15 +377,11 @@ function linkTo(
   return `https://github.com/${source.repo}/blob/${ref}/${path}#${range}`;
 }
 
-/** A project every signed-in person sees that names no repository: where a row writes the links
- *  both its readers open. Answers its key. */
 async function talkProject(): Promise<string> {
   await createProject({ key: "TALK", name: "Talk" });
   return "TALK";
 }
 
-/** Holds both processes' answers to `context` for lines 10 to 12 of `source` through `version`
- *  to its lines, or to none. */
 async function expectReads(
   context: BrowserContext,
   source: Source,
@@ -508,7 +405,6 @@ test("header and source link at a branch and commit", async ({ page }) => {
   if (first === undefined || second === undefined) throw new Error("two sources");
   const project = await projectNaming(first.repo, "alice");
   await projectNaming(second.repo, "alice");
-  // github.com answers a page of its own, so a header's link can be followed to its destination.
   await page
     .context()
     .route("https://github.com/**", (route) =>
@@ -616,7 +512,6 @@ test("public project filter", async ({ page }) => {
     { label: "filter-v2", visibility: "PUBLIC" },
   ]);
   if (first === undefined || second === undefined) throw new Error("two sources");
-  // Projects alice sees and bob does not.
   await projectNaming(first.repo, "alice");
   await projectNaming(second.repo, "alice");
   const talk = await talkProject();
@@ -675,8 +570,6 @@ test("private and internal reader authority", async ({ page }) => {
   ) {
     throw new Error("four sources");
   }
-  // Both readers see a project naming each repository; GitHub permits alice and denies bob, and
-  // the App can read every file.
   for (const source of sources) await projectNaming(source.repo, "everyone");
   const talk = await talkProject();
   await seedGithubLinking([
@@ -859,7 +752,6 @@ test("warm and in-flight source never grants another reader", async ({ page }) =
       [flightV1, 1],
       [flightV2, 2],
     ] as const) {
-      // Alice's proof read, whichever transport carries it (GraphQL or REST), is held at GitHub.
       const proof = await holdFakeGithub({
         kind: "repository",
         login: githubUsers.alice.login,
@@ -873,9 +765,6 @@ test("warm and in-flight source never grants another reader", async ({ page }) =
           { process: "a", version }
         );
         await expect.poll(() => proof.arrived(), "alice's proof in flight at GitHub").toBe(1);
-        // Her proof rides in her cold read of the file, and every process's read of a cold file
-        // waits on the one durable read claim of it, so Bob's reads, sent while her proof is held,
-        // are answered once it returns: each reaches its process before the proof is released.
         await resetProxyRequests();
         const counter = await previewCounter(source.repo);
         let bobAnswered = false;
@@ -963,7 +852,6 @@ test("missing visibility grants nothing", async ({ page }) => {
   ]);
   const projects: string[] = [];
   for (const source of sources) projects.push(await projectNaming(source.repo, "alice"));
-  // Alice's GitHub user may read both, so only the missing visibility withholds them.
   await seedGithubLinking([
     withReads(
       githubUsers.alice,
@@ -1077,8 +965,6 @@ test("public outside installation uses only available public authority", async (
     throw new Error("five sources");
   }
   for (const source of sources) await projectNaming(source.repo, "everyone");
-  // Alice's GitHub user may read the private repository too: still no grant, since her token is
-  // the App's, which GitHub lets read a private repository only where the App is installed.
   await seedGithubLinking([withReads(githubUsers.alice, [privateOutside.repo])]);
   await linkThroughSettings(page, githubUsers.alice);
   const unlinked = await readerBrowser(page, verifiedPeople.bob);
@@ -1104,8 +990,6 @@ test("public outside installation uses only available public authority", async (
         reads.every((read) => read.token === `user:${githubUsers.alice.id}`),
         `the authority those reads used: ${JSON.stringify(reads)}`
       ).toBe(true);
-      // The bytes and the PUBLIC visibility GitHub confirmed are shared with every reader the
-      // project filter admits, Bob included, with no further GitHub request.
       const shared = await previewCounter(source.repo);
       await expectReads(
         unlinked,
@@ -1116,8 +1000,6 @@ test("public outside installation uses only available public authority", async (
       );
       expect(await shared.reads(), "GitHub reads for the shared PUBLIC answer").toEqual([]);
     }
-    // A PUBLIC repository nobody has read yet, outside the installation: Bob has no token and the
-    // App none there, so no credential can read it and the link stays a link.
     for (const [source, version] of [
       [coldV1, 1],
       [coldV2, 2],
@@ -1162,11 +1044,7 @@ test("a linked reader whose stored token cannot be opened still reads public sou
   await linkThroughSettings(page, githubUsers.alice);
   const [first] = sources;
   if (first === undefined) throw new Error("two sources");
-  // The row's own control: linked, with a token the server opens, alice reads public source.
   await expectReads(page.context(), first, 1, "lines", "alice, linked, her token readable");
-  // What a damaged row or a key the server no longer holds leaves: a sealed token, as the table's
-  // own check admits one, that opens to nothing. Public source needs no token of hers, so it still
-  // draws for her.
   expect(
     await sql(
       "with replaced as (update github_connections set access_token = 'gh1:' || md5(access_token) where state = 'connected' returning 1) select count(*) from replaced"

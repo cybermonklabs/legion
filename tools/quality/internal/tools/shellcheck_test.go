@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// shellcheckTestdata reads a captured output of testdata/shellcheck.
 func shellcheckTestdata(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "shellcheck", name))
@@ -29,9 +28,6 @@ func shellcheckTestdata(t *testing.T, name string) []byte {
 const shellcheckSC2086 = "Double quote to prevent globbing and word splitting."
 
 func TestShellCheckParsesJSON1(t *testing.T) {
-	// testdata/shellcheck/sc2086.stdout is what
-	//   docker run --rm -v <dir>:/repo -w /repo --entrypoint shellcheck <ShellCheckImage> --norc --severity=style --format=json1 -- scripts/greet.sh 'scripts/a[1] b.sh'
-	// printed, where each of the two files is `#!/bin/sh` and `echo $1`. It exited 1.
 	findings, err := shellcheckParse(output{Stdout: shellcheckTestdata(t, "sc2086.stdout"), Exit: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -46,8 +42,6 @@ func TestShellCheckParsesJSON1(t *testing.T) {
 }
 
 func TestShellCheckExit3IsUnreadable(t *testing.T) {
-	// testdata/shellcheck/unknown-option.stderr is what the command of TestShellCheckParsesJSON1
-	// printed on standard error with --no-such-option added before the files. It exited 3.
 	_, err := shellcheckParse(output{Stderr: shellcheckTestdata(t, "unknown-option.stderr"), Exit: 3})
 	var unreadable *run.Unreadable
 	if !errors.As(err, &unreadable) {
@@ -71,9 +65,6 @@ func TestShellCheckOutputThatDoesNotParseIsUnreadable(t *testing.T) {
 }
 
 func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
-	// testdata/shellcheck/version.stdout is what
-	//   docker run --rm --entrypoint shellcheck <ShellCheckImage> --version
-	// printed.
 	version, err := shellcheckVersionOf(shellcheckTestdata(t, "version.stdout"))
 	if err != nil {
 		t.Fatal(err)
@@ -86,11 +77,6 @@ func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
 	}
 }
 
-// TestShellCheckLoopRunsOneProcessPerFile runs ShellCheck without docker against a stub shellcheck
-// on PATH (with /bin kept for sh), so the loop and the parser that reads its output run together.
-// The stub finds one finding on its last argument and carries all its arguments in the message:
-// a path with glob characters and a space comes back whole, each file has its own process with
-// the severity, and a file whose process exits 137 is named alone.
 func TestShellCheckLoopRunsOneProcessPerFile(t *testing.T) {
 	bin := t.TempDir()
 	stub := `#!/bin/sh
@@ -122,9 +108,6 @@ exit 1
 	}
 }
 
-// TestShellCheckEachParseReadsEachFilesStatus: the container prints each file's json1 output and
-// then its exit status, so a file killed at the memory limit, or an answer for fewer files than
-// were asked, is unreadable and named; the other files' findings are read as they are.
 func TestShellCheckEachParseReadsEachFilesStatus(t *testing.T) {
 	comment := `{"comments":[{"file":"a.sh","line":2,"code":1087,"message":"braces"}]}`
 	findings, err := shellcheckEachParse(output{Stdout: []byte(comment + "\n{\"status\":1}\n{\"comments\":[]}\n{\"status\":0}\n")}, []string{"a.sh", "b.sh"})
@@ -152,24 +135,6 @@ func TestShellCheckEachParseReadsEachFilesStatus(t *testing.T) {
 	}
 }
 
-// TestShellCheckRunsTheImageWhenDockerIsOnPath: with docker, the program runs as the entrypoint of
-// one container of the image, with its limits and the tree mounted as its working directory;
-// without docker, the program on PATH runs with the same arguments.
-func TestShellCheckRunsTheImageWhenDockerIsOnPath(t *testing.T) {
-	loop := []string{"-c", shellcheckLoop, "sh", "error", "a.sh", "b.sh"}
-	args := shellcheckCommand("/work/repo", true, "sh", loop)
-	want := append([]string{
-		"--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
-		"--entrypoint", "sh", ShellCheckImage,
-	}, loop...)
-	if !reflect.DeepEqual(args, want) {
-		t.Errorf("docker arguments = %q, want %q", args, want)
-	}
-	if args := shellcheckCommand("/work/repo", false, "shellcheck", []string{"--version"}); !reflect.DeepEqual(args, []string{"--version"}) {
-		t.Errorf("arguments without docker = %q, want [--version]", args)
-	}
-}
-
 func TestShellCheckKilledIsUnreadableAndNamesTheMemoryLimit(t *testing.T) {
 	_, err := shellcheckParse(output{Exit: 137})
 	var unreadable *run.Unreadable
@@ -183,8 +148,6 @@ func TestShellCheckKilledIsUnreadableAndNamesTheMemoryLimit(t *testing.T) {
 	}
 }
 
-// TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin: with no docker, ShellCheck runs the
-// shellcheck on PATH, so it holds that one to the pin before it reads any file.
 func TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin(t *testing.T) {
 	bin := t.TempDir()
 	stub := "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'ShellCheck - shell script analysis tool\\nversion: 0.10.0\\n'; exit 0; fi\necho '{\"comments\":[]}'\n"
@@ -199,20 +162,8 @@ func TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin(t *testing.T) {
 	}
 }
 
-// shellcheckRequire skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and there fails it
-// when neither docker, which runs ShellCheckImage, nor shellcheck is on PATH.
-func shellcheckRequire(t *testing.T) {
-	t.Helper()
-	requireTools(t)
-	if !onPath("docker") && !onPath("shellcheck") {
-		t.Fatal("QUALITY_REQUIRE_TOOLS=1 and neither docker nor shellcheck is on PATH")
-	}
-}
-
 func TestIntegrationShellCheck(t *testing.T) {
-	shellcheckRequire(t)
-	// The planted file's name holds glob characters and a space, and the file its glob would
-	// match is clean: a path that a shell expanded would lint that file and miss the finding.
+	requireNativeLint(t, "shellcheck")
 	const planted = "scripts/a[1] b.sh"
 	repo := testgit.Init(t, map[string]string{
 		".gitattributes":  "*.sh quality-class=shell\n",
@@ -257,10 +208,8 @@ func TestIntegrationShellCheck(t *testing.T) {
 	}
 }
 
-// TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the lint job's error
-// gate runs ShellCheck at error severity, which leaves a warning out.
 func TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone(t *testing.T) {
-	shellcheckRequire(t)
+	requireNativeLint(t, "shellcheck")
 	dir := t.TempDir()
 	testgit.Write(t, dir, map[string]string{
 		"0/new/e.sh": "#!/bin/sh\nesc=$(printf '\\033')\nprintf '%s\\n' \"$esc[0m\"\n",

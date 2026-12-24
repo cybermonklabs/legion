@@ -1,6 +1,8 @@
 package mergewindowtest_test
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// TestMain builds the one origin each test's origins copy (mergewindowtest.Main).
 func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 
-// Each origin is a test's own copy of the binary's one origin: what one origin's test pushes,
-// serves or moves aside reaches no other origin, made before the change or after it, and the copy
-// keeps the configuration origin.sh gives the repository.
 func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 	t.Parallel()
 	a, b := mergewindowtest.NewOrigin(t), mergewindowtest.NewOrigin(t)
@@ -44,12 +42,21 @@ func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 		t.Errorf("b's server answers o/s, which only a serves:\n%s", out)
 	}
 
-	repository := filepath.Join(strings.TrimPrefix(a.URL(), "file://"), "o", "r.git")
+	repository := a.Repository()
 	for key, want := range map[string]string{
 		"uploadpack.allowFilter": "true", "uploadpack.allowAnySHA1InWant": "true", "gc.auto": "0", "maintenance.auto": "false",
 	} {
 		if got, err := git(a, scratch, "config", "--file", filepath.Join(repository, "config"), "--get", key); err != nil || got != want {
 			t.Errorf("a's repository's %s = %q (%v), want %q as origin.sh sets it", key, got, err, want)
+		}
+	}
+
+	for made, path := range map[string]string{
+		"testdata/origin.sh's git init":               filepath.Join(repository, "description"),
+		"the binary's git clone (which Clone copies)": filepath.Join(work, ".git", "description"),
+	} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s copied a template directory: it wrote %s (stat error %v)", made, path, err)
 		}
 	}
 
@@ -60,8 +67,6 @@ func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 	b.Clone(t)
 }
 
-// git runs git in dir, a directory of the test's, under o's whole environment, and answers its
-// trimmed output and its error: a refusal is an answer here, where Origin.Git fails the test.
 func git(o *mergewindowtest.Origin, dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir

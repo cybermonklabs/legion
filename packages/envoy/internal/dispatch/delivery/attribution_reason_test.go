@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// TestAttributionRuleNamesTheDecidingInput holds each rank to its actual input, including the
-// selected candidate's citation ordinal and the first matching trailer below a commit's subject.
 func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -44,8 +42,9 @@ func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 			attributionFacts{Title: issues.own + "0", Body: issues.own}, "acme/gadgets"},
 		{"commit mention", issues.own + " mentioned in commit 2 of 3",
 			attributionFacts{CommitMessages: []string{"No key", "dispatch: " + issues.own, issues.own}}, "acme/gadgets"},
-		{"unheld first candidate", issues.other + " mentioned in the title, but " + issues.other + " is not an issue of acme/gadgets",
-			attributionFacts{Title: issues.other}, "acme/gadgets"},
+		{"unheld first candidate", `the body's trailer "Dispatch: ` + issues.other + `", but ` + issues.other + " is not an issue of acme/gadgets",
+			attributionFacts{Body: "Dispatch: " + issues.other}, "acme/gadgets"},
+		{"mention of another repository's issue", noAttributionReason, attributionFacts{Title: issues.other}, "acme/gadgets"},
 		{"no candidate", noAttributionReason, attributionFacts{}, "acme/gadgets"},
 		{"fork", "the head branch is in acme/fork, not acme/gadgets",
 			attributionFacts{Title: issues.own}, "acme/fork"},
@@ -64,5 +63,76 @@ func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 				t.Errorf("reason = %q, want %q", got.reason, tc.reason)
 			}
 		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T) {
+	t.Parallel()
+	const (
+		url   = "https://github.com/acme/gadgets/pull/7"
+		ref   = "legion/gdgt-48"
+		cited = "https://github.com/acme/gadgets/issues/77"
+	)
+	texts := &attributionFacts{
+		Repo: "acme/gadgets", URL: url, HeadRef: ref,
+		Title: "feat: the work for GDGT-48", Body: "Works on it.\n\nDispatch: GDGT-48",
+		CommitMessages: []string{"First step", "Second step for GDGT-48\n\nDispatch: GDGT-48"},
+	}
+	for _, tc := range []struct {
+		rank        int
+		n           int
+		read, keyed string
+	}{
+		{rankExternalLink, 1, "the external link " + url + " on GDGT-48", "the external link " + url + " on GDGT-48"},
+		{rankCitedIssue, 1, "the body cites " + cited + ", which GDGT-48 links", "the body cites " + cited + ", which GDGT-48 links"},
+		{rankBranch, 1, "the head branch " + ref, "the head branch " + ref},
+		{rankSingleTitle, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title"},
+		{rankBodyTrailer, 1, `the body's trailer "Dispatch: GDGT-48"`, "a Dispatch: trailer of the body names GDGT-48"},
+		{rankCommitTrailer, 1, `the trailer "Dispatch: GDGT-48" of commit 2 of 2`, "a Dispatch: trailer of a commit names GDGT-48"},
+		{rankTitleBodyMention, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title or the body"},
+		{rankCommitMention, 1, "GDGT-48 mentioned in commit 2 of 2", "GDGT-48 mentioned in a commit message"},
+	} {
+		candidate := attributionCandidate{key: "GDGT-48", rank: tc.rank, n: tc.n}
+		if got := candidate.decidingInput(url, ref, []string{cited}, texts); got != tc.read {
+			t.Errorf("rank %d from the texts = %q, want %q", tc.rank, got, tc.read)
+		}
+		if got := candidate.decidingInput(url, ref, []string{cited}, nil); got != tc.keyed {
+			t.Errorf("rank %d from the keys = %q, want %q", tc.rank, got, tc.keyed)
+		}
+	}
+	if got := (attributionCandidate{key: "GDGT-48", rank: rankBranch}).decidingInput(url, "", nil, nil); got != "the head branch names GDGT-48" {
+		t.Errorf("a branch with no head row = %q", got)
+	}
+}
+
+func TestTheVerdictHoldsAForksHeadToNobodyAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	picked := &attributionCandidate{key: "GDGT-48", source: sourceBranch, rank: rankBranch, n: 1, held: true}
+	describe := func(candidate attributionCandidate) string { return candidate.key + " named" }
+	const own = "Acme/Gadgets"
+	for _, tc := range []struct {
+		name     string
+		headRepo string
+		issue    string
+		source   attributionSource
+		reason   string
+	}{
+		{"the pull request's own repository, in another case", own, "GDGT-48", sourceBranch, "GDGT-48 named"},
+		{"a fork", "someone/gadgets", "", sourceNone, "the head branch is in someone/gadgets, not acme/gadgets"},
+		{"a deleted fork", "", "", sourceNone, "the head branch names no repository"},
+	} {
+		issue, source := attributedTo("acme/gadgets", tc.headRepo, picked)
+		reason := attributionReasonOf("acme/gadgets", tc.headRepo, picked, picked, describe)
+		if creditedTo(issue) != tc.issue || source != tc.source || reason != tc.reason {
+			t.Errorf("%s: %q from %q because %q, want %q from %q because %q", tc.name, creditedTo(issue), source, reason, tc.issue, tc.source, tc.reason)
+		}
+	}
+	passed := &attributionCandidate{key: "HEAD-9", rank: rankTitleBodyMention, n: 1}
+	if got := attributionReasonOf("acme/gadgets", own, nil, passed, describe); got != "HEAD-9 named, but HEAD-9 is not an issue of acme/gadgets" {
+		t.Errorf("no held candidate = %q", got)
+	}
+	if got := attributionReasonOf("acme/gadgets", own, nil, nil, describe); got != noAttributionReason {
+		t.Errorf("no candidate = %q", got)
 	}
 }

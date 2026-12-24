@@ -1,6 +1,3 @@
-// The kept-role sweep and the claim route's handover make their reads of the bus holding no guard of
-// the role's, and what such a read found authorizes nothing once the guard is taken.
-
 package main
 
 import (
@@ -18,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// handedCount is how many forwards of the copy whose dedupe key is key the holder was handed.
 func (r *sweptGuardRig) handedCount(key string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -31,9 +27,6 @@ func (r *sweptGuardRig) handedCount(key string) int {
 	return n
 }
 
-// takenFrom stores a message to the role on previous's own subject, which previous did not read,
-// and a takeover record of the role from previous that a pass copies it from, and returns the
-// message with the sequence the stream stored it at.
 func (r *sweptGuardRig) takenFrom(t *testing.T, previous string) (contracts.Envelope, uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -49,15 +42,6 @@ func (r *sweptGuardRig) takenFrom(t *testing.T, previous string) (contracts.Enve
 	return taken, ack.Sequence
 }
 
-// The sweep reads a role's lane heads holding no guard of the role's (sweepKeptRoleLanes): while
-// its read of the default lane's head waits for its answer, another handover of the role takes the
-// guard at once; once the read answers, the sweep takes the guard and hands both lanes over to the
-// role's holder. The proxy holds back that read (testnats.Proxy.Withhold) on a connection that stays
-// up, so the read waits for as long as the row chooses; the row takes the guard without waiting for
-// it (roleKeepGuards.tryHold), gives it back, and lets the read go.
-//
-// On main the sweep takes the role's guard before it reads the lane heads, and the row fails at its
-// take of the guard.
 func TestTheSweepReadsARolesLaneHeadsHoldingNoGuard(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -86,27 +70,10 @@ func TestTheSweepReadsARolesLaneHeadsHoldingNoGuard(t *testing.T) {
 	rig.requireHanded(t, first.DedupeKey, second.DedupeKey)
 }
 
-// A handover the sweep starts from a lane-head read another handover has since made stale - the
-// copy the read found left, handed over before the sweep took the role's guard - hands that copy
-// over no second time (handOverSweptRole): what the sweep's read found authorizes nothing under
-// the guard, since the handover reads the lane's head again and claims each copy through the lane's
-// drain cursor (keptLaneHandover.pass). The row makes the sweep's read of the lane
-// (laneHasCopiesLeft), which finds the kept copy left; lets another handover of the role hand the
-// copy over (drainKeptRole); and then starts the sweep's handover from what the read found, under
-// the guard taken as the sweep takes it (roleKeepGuards.tryHold). The other handover keeps its
-// record of what it forwarded in caches of its own (dedupeCache, attemptCache), as a listener's
-// handover that is not this one does, so only the lane's cursor can tell the sweep's handover the
-// copy is handed over. The holder must have been handed the copy once.
-//
-// The control is the same stale start after the lane's drain cursor is written back to before the
-// copy, as a cursor that kept no record of the other handover's forward would read: the sweep's
-// handover then hands the copy over again, and the row's count of forwards reads two.
 func TestASweepHandoverStartedFromAStaleLaneHeadHandsNoCopyOverAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// writtenBack writes the lane's drain cursor back to before the copy once the other
-		// handover has handed it over: the control.
 		writtenBack bool
 		want        int
 	}{
@@ -127,7 +94,7 @@ func TestASweepHandoverStartedFromAStaleLaneHeadHandsNoCopyOverAgain(t *testing.
 				t.Fatalf("control: the sweep's read of the lane found no copy left past its cursor; the listener log says why:\n%s", rig.harness.logs.String())
 			}
 			other := rig.cfg
-			other.dedupeCache, other.attemptCache = dedupe.New(10*time.Minute), dedupe.New(5*time.Minute)
+			other.dedupeCache, other.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
 			t.Cleanup(other.dedupeCache.Stop)
 			t.Cleanup(other.attemptCache.Stop)
 			if err := drainKeptRole(ctx, other, rig.role, other.now); err != nil {
@@ -161,23 +128,11 @@ func TestASweepHandoverStartedFromAStaleLaneHeadHandsNoCopyOverAgain(t *testing.
 	}
 }
 
-// The claim route's handover of a role it granted (runTakenRoleDrain) reads the role's takeover
-// records holding no guard of the role's: while that read waits for its answer, another handover of
-// the role takes the guard at once. Once the read answers, the handover runs the record's pass,
-// which copies the message the previous holder did not read to the role's kept lane, then takes the
-// guard and hands the lane to the role's holder. The proxy holds back the read's STREAM.INFO, the
-// one naming the role's takeover records (testnats.Proxy.Withhold), on a connection that stays up;
-// the row takes the guard without waiting for it (roleKeepGuards.tryHold), gives it back, and lets
-// the read go.
-//
-// On main the handover takes the role's guard before it reads the records, and the row fails at its
-// take of the guard.
 func TestTheClaimHandoverReadsTheTakeoverRecordsHoldingNoGuard(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	rig := newSweptGuardRig(t, proxy.URL(), "guard-free-records", "ses_guard_free_records")
 	taken, seq := rig.takenFrom(t, "ses_guard_free_records_previous")
-	// encoding/json writes the filter's ">" as \u003e, so the match stops before it.
 	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+bus.TakeoverSubjectPrefix+rig.role+`.`)
 	t.Cleanup(read.Release)
 	ended := make(chan struct{})
@@ -198,18 +153,6 @@ func TestTheClaimHandoverReadsTheTakeoverRecordsHoldingNoGuard(t *testing.T) {
 	rig.requireHanded(t, takenFrameDedupeKey(taken.DedupeKey, seq))
 }
 
-// A pass the claim route's handover runs (runTakenRoleDrain) holds no guard of the role's, and one
-// made from a takeover record another pass wrote after this one read it writes nothing over that
-// write (writeTakeoverRecord): the guard is free as the pass is about to write, the other pass's
-// write stays the record's, and the role's holder is handed the previous holder's unread message
-// once, by the walk the handover makes under the guard afterwards. The row writes the record as
-// another listener's pass would, from the fault seam that runs as the handover's pass is about to
-// write it (takeoverFaultSet.beforeRecordWrite), and takes the guard there without waiting for it
-// (roleKeepGuards.tryHold).
-//
-// On main the pass runs under the role's guard, and the row fails at its check of the guard. The
-// refusal of the late write holds on main too: it is the record's compare-and-swap, which this row
-// keeps as the control of a pass that holds no guard.
 func TestAClaimHandoverPassMadeFromAMovedRecordWritesNothingOverIt(t *testing.T) {
 	t.Parallel()
 	rig := newSweptGuardRig(t, testnats.URL(t), "moved-record", "ses_moved_record")

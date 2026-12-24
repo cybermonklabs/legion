@@ -72,7 +72,8 @@ go_build() {
 build() {
   local list target dir flags
   local -a each
-  # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
+  # The stamp, here and not at the top: the modes, which the Bazel checks the header names run,
+  # have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
   flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")

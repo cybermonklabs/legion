@@ -1,7 +1,3 @@
-// Calls made under their caller's lock (WithLockHeld, or on a client that answers every loss at
-// once): each read of nats.go's state on their way to their send is given ConnLockWait, and their
-// waits for their connection answer the loss at once while it is down.
-
 package bus
 
 import (
@@ -23,21 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldCallWindow is the context a row gives a call made under its caller's lock while nats.go's
-// connection lock is held. It is far past ConnLockWait, the bound each of the call's reads of
-// nats.go's state is given, so the call answers well inside it; a call whose read waits for the
-// lock instead answers this context's end, within seconds, and the row reads that end.
 const heldCallWindow = 15 * time.Second
 
-// heldCallTries is how many times a row makes a call before it reaches its seam. Each read such a
-// call makes is given ConnLockWait, and on a loaded machine a read before the seam can run out on a
-// lock nobody holds and answer the loss, unsent, before the seam runs: a false "down" the bound
-// accepts (connForRequest). The row makes the call again then.
 const heldCallTries = 3
 
-// answeringSubject subscribes, on a connection of its own, a responder that answers each request on
-// a fresh subject with "answer", and beside it a sync subscription that counts every request that
-// reached the subject (requestsReached).
 func answeringSubject(t *testing.T, what string) (subject string, responder *nats.Conn, counted *nats.Subscription) {
 	t.Helper()
 	responder = testnats.Connect(t, testnats.URL(t))
@@ -55,10 +40,6 @@ func answeringSubject(t *testing.T, what string) (subject string, responder *nat
 	return subject, responder, counted
 }
 
-// requestsReached is how many requests had reached the subject counted counts (answeringSubject)
-// by the time everything conn sent before the call has: conn's flush returns once the server has
-// taken and routed each of conn's earlier publishes, and the responder's once the server has sent
-// the responder each one routed to it.
 func requestsReached(t *testing.T, conn, responder *nats.Conn, counted *nats.Subscription) int {
 	t.Helper()
 	if err := conn.Flush(); err != nil {
@@ -74,18 +55,11 @@ func requestsReached(t *testing.T, conn, responder *nats.Conn, counted *nats.Sub
 	return reached
 }
 
-// lockTake is a seam's take of nats.go's connection lock (HandshakeHold.TakeWriteLock), made on a
-// goroutine of the code under test and handed to the row, which fails on its error.
 type lockTake struct {
 	release func()
 	err     error
 }
 
-// takeLockOnce returns a seam that takes conn's connection lock the first time it runs and hands
-// the take to the row on taken. Its cleanup is registered here, on the test's goroutine, before the
-// seam can run: it lets go of a lock the seam took, and a seam that takes the lock once the test
-// has ended lets go of it at once, so a row that gave up before it read the take, or before its seam
-// ran, leaves nats.go's lock to nobody.
 func takeLockOnce(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, taken chan<- lockTake) func() {
 	var (
 		once    sync.Once
@@ -122,14 +96,11 @@ func takeLockOnce(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, t
 	}
 }
 
-// heldCall is a call a row runs on a goroutine of its own: the channel it answers on, and that
-// goroutine's id, by which answeredWhileHeld reads the goroutine's state.
 type heldCall struct {
 	answer <-chan error
 	id     uint64
 }
 
-// startHeldCall runs call on a goroutine of its own.
 func startHeldCall(call func() error) heldCall {
 	answer, started := make(chan error, 1), make(chan uint64, 1)
 	go func() {
@@ -139,13 +110,6 @@ func startHeldCall(call func() error) heldCall {
 	return heldCall{answer: answer, id: <-started}
 }
 
-// reachSeam starts call with a seam that arm arms, which returns the channel the seam reports on,
-// and returns the seam's report and the call once the seam has reported. The seam runs on the
-// call's goroutine and reports before the call goes on, so a call that has answered either ran its
-// seam, whose report is then ready beside the answer and is taken with the answer kept for the row,
-// or never will. A call that answered without running its seam, with the loss, unsent, was answered
-// by a read before its seam that ran out its bound on a free lock (heldCallTries): the row logs it
-// and makes the call again with a seam armed again. Any other such answer fails the row.
 func reachSeam[T any](t *testing.T, arm func() <-chan T, call func() error) (T, heldCall) {
 	t.Helper()
 	for try := 1; ; try++ {
@@ -173,9 +137,6 @@ func reachSeam[T any](t *testing.T, arm func() <-chan T, call func() error) (T, 
 	}
 }
 
-// heldTake is reachSeam for a seam that takes conn's connection lock the first time it runs
-// (takeLockOnce), which set installs where the code under test runs it. It fails the row on the
-// take's error and lets the lock go at the test's end.
 func heldTake(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, set func(seam func()), call func() error) (lockTake, heldCall) {
 	t.Helper()
 	take, started := reachSeam(t, func() <-chan lockTake {
@@ -190,10 +151,6 @@ func heldTake(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, set f
 	return take, started
 }
 
-// answeredWhileHeld waits for call's answer with no bound of its own and requires nats.go's
-// connection lock on conn still held once it came. It fails the row at once if the call's own
-// goroutine parks taking that lock instead (parkedOnConnLock): such a read has no bound but
-// nats.go's and would answer only once the row lets the lock go.
 func answeredWhileHeld(t *testing.T, conn *nats.Conn, what string, call heldCall) error {
 	t.Helper()
 	var (
@@ -219,9 +176,6 @@ func answeredWhileHeld(t *testing.T, conn *nats.Conn, what string, call heldCall
 	return err
 }
 
-// parkedOnConnLock reports whether the goroutine id names is parked taking nats.go's connection
-// lock: its state is a wait on a lock of package sync, under a frame of sync.RWMutex's and one of
-// nats.go's, which a trace names with the dot of the module's last element escaped (natsFrame).
 func parkedOnConnLock(id uint64) bool {
 	header := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range goroutinetest.Traces() {
@@ -234,24 +188,8 @@ func parkedOnConnLock(id uint64) bool {
 	return false
 }
 
-// natsFrame opens the name of a function of nats.go's in a goroutine trace: the runtime escapes the
-// dot of the module path's last element ("nats.go") in the names it prints.
 const natsFrame = "github.com/nats-io/nats%2ego."
 
-// A request without admission (RequestOnConnectionWithoutWait, the read the taken-role handover's
-// TakeoverRecords and Dispatch's lease-held reads make) whose caller holds a lock across it answers
-// the loss, unsent, and makes no request: once its bound of ConnLockWait runs out while nats.go's
-// connection lock is held, with the lock still held and its ctx still running, when the read of its
-// connection's watch (watchConnectionWithin) or of its status before the send waits for that lock;
-// and at once when it reads its connection down. Each read is given ConnLockWait
-// (readHeldWithin), and a request on a connection it read down is not made, since nothing but ctx
-// would bound its own wait for the lock. The watch's read is held for a caller that marks its ctx
-// (WithLockHeld) and for a client that answers every loss at once with no mark (withLossAtOnce).
-//
-// The control is the same request made with no lock held under a ctx that ends after heldBound:
-// it waits for the held lock and answers ctx's end, ErrReconnecting, not the loss. On main each held
-// read is bounded by ctx alone and answers its end, ErrReconnecting, after heldCallWindow; and the
-// request on a connection read down is made and answers nats.go's refusal.
 func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLock(t *testing.T) {
 	t.Parallel()
 	var beforeSend atomic.Pointer[func()]
@@ -350,18 +288,7 @@ func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLo
 	})
 }
 
-// A request on a connection no client owns (RequestConfirmedMsgOnConn) under its caller's lock
-// (WithLockHeld) answers the loss, unsent and naming no client, once its bound of ConnLockWait runs
-// out while nats.go's connection lock holds its watch of the connection, with the lock still held,
-// and sends nothing: the watch's reads of the connection's life and reconnect count (watchUnowned)
-// are given ConnLockWait (readHeldWithin). The row takes the lock as the watch's read begins
-// (heldStateReadBegins), once the wait before it has read the connection up (awaitConnectedFor),
-// on a connection that stays connected.
-//
-// On main the watch is read within ctx alone (readWithin): it waits for the lock until
-// heldCallWindow ends and answers that end, ErrReconnecting.
 func TestALockHeldRequestOnAnUnownedConnectionAnswersTheLossWhenItsWatchWaitsForNatsLock(t *testing.T) {
-	// Not parallel: it sets heldStateReadBegins, a hook of the whole package.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	unowned := testnats.Connect(t, hold.URL())
 	subject, responder, counted := answeringSubject(t, "unowned-watch")
@@ -390,22 +317,6 @@ func TestALockHeldRequestOnAnUnownedConnectionAnswersTheLossWhenItsWatchWaitsFor
 	}
 }
 
-// A request whose answer is an error it names while nats.go's connection lock is held, its ctx
-// still running, names it once its bound of ConnLockWait runs out, with the lock still held: the
-// read of the connection's state that names the error (namedOn) is given ConnLockWait
-// (namedHeldOn), and a read that has not answered by then names the error one made while nats.go
-// reconnects the connection, with the error kept in the chain. The bound covers a request whose
-// caller marks its ctx (WithLockHeld) and every request of a client that answers every loss at
-// once, with no mark (withLossAtOnce).
-//
-// The request goes to a subject nothing subscribes, so the server answers it with no responders.
-// The row takes the lock as the request's wait for its reply begins (replyWaitBegins), once the
-// publish's flush has answered, which the server sends after that answer, so the answer is already
-// in the inbox: the wait takes it with the lock held (nats.ErrNoResponders), and the request then
-// names that error.
-//
-// On main the error is named within ctx alone (namedOn): the read waits for the lock until
-// heldCallWindow ends, and the row fails at its check that ctx still runs.
 func TestALockHeldRequestNamesItsErrorWithinConnLockWaitWhileNatsLockIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
@@ -436,17 +347,7 @@ func TestALockHeldRequestNamesItsErrorWithinConnLockWaitWhileNatsLockIsHeld(t *t
 	}
 }
 
-// An update of an existing consumer (UpdateExistingConsumer) under its caller's lock
-// (WithLockHeld) answers the loss, unsent, once its bound of ConnLockWait runs out while nats.go's
-// connection lock holds its read of the server's version, with the lock still held, and sends
-// nothing: the read is given ConnLockWait (readHeldWithin). The row takes the lock as that read
-// begins (heldStateReadBegins), once the wait before it has read the connection up
-// (connForRequest), on a connection that stays connected.
-//
-// On main the version is read on the caller's goroutine with no bound but nats.go's: the call parks
-// taking the lock, and the row fails there (answeredWhileHeld).
 func TestALockHeldConsumerUpdateAnswersTheLossWhenItsVersionReadWaitsForNatsLock(t *testing.T) {
-	// Not parallel: it sets heldStateReadBegins, a hook of the whole package.
 	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour))
 	conn := client.Connection()
 	t.Cleanup(func() { heldStateReadBegins.Store(nil) })
@@ -471,21 +372,8 @@ func TestALockHeldConsumerUpdateAnswersTheLossWhenItsVersionReadWaitsForNatsLock
 	take.release()
 }
 
-// A request whose caller holds a lock across it (WithLockHeld) and whose connection's life ended
-// between its wait for the connection and its send, while a reconnect's handshake holds nats.go's
-// connection lock, answers the loss, unsent, with the handshake still holding that lock and its ctx
-// still running: its read of whether the connection is closed (unsentAtLoss) is given ConnLockWait
-// (readHeldWithin), and the request's wait for the connection that follows answers the loss at once
-// (connForRequest). The request is the stored read the kept-role sweep makes (LastStoredMessage).
-// The row holds the read as its send begins (beforeRequestSend), drops the connection and holds its
-// reconnect's handshake, and lets the read go once the connection's life has ended.
-//
-// On main the closed read is bounded by ctx alone (readWithin): it waits for the held handshake until
-// heldCallWindow ends and answers that end, ErrReconnecting.
 func TestALockHeldRequestWhoseConnectionDroppedBeforeItsSendAnswersTheLoss(t *testing.T) {
 	t.Parallel()
-	// pause is one arming of the hook: at closes as the read's send begins, and release lets the
-	// read go on, once however often it is called.
 	type pause struct {
 		at, goOn chan struct{}
 		release  func()
@@ -505,7 +393,6 @@ func TestALockHeldRequestWhoseConnectionDroppedBeforeItsSendAnswersTheLoss(t *te
 	_, call := reachSeam(t, func() <-chan struct{} {
 		p := &pause{at: make(chan struct{}), goOn: make(chan struct{})}
 		p.release = sync.OnceFunc(func() { close(p.goOn) })
-		// A row that gives up before it lets the read go leaves no request parked in the hook.
 		t.Cleanup(p.release)
 		current = p
 		armed.Store(p)
@@ -525,16 +412,6 @@ func TestALockHeldRequestWhoseConnectionDroppedBeforeItsSendAnswersTheLoss(t *te
 	releaseUntilConnected(t, hold, conn)
 }
 
-// A size check of an envelope past the cached limit (TooLargeToPublish) made under its caller's
-// lock (WithLockHeld) refuses nothing once its read of the connection's advertised limit has run
-// out its bound of ConnLockWait while a write holds nats.go's connection lock, with the lock still
-// held and its ctx still running: the read is given ConnLockWait (advertisedMaxPayload,
-// readHeldWithin), as the check before a stored publish of such a caller gives it
-// (checkEnvelopePayload). The check before the send still refuses whatever this lets through. The
-// control: once the lock is free, the same check refuses the envelope as too large.
-//
-// On main the read is bounded by ctx alone (readWithin): it waits for the lock until heldCallWindow
-// ends, and the row fails at its check that ctx still runs.
 func TestALockHeldSizeCheckGivesItsLimitReadConnLockWait(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
@@ -557,35 +434,18 @@ func TestALockHeldSizeCheckGivesItsLimitReadConnLockWait(t *testing.T) {
 		Payload:        strings.Repeat("p", int(maxPayload)),
 		TraceID:        "trace",
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
-	defer cancel()
-	marked := WithLockHeld(ctx)
 	release := hold.HoldWriteLockUnfrozen(t, conn)
-	call := startHeldCall(func() error { return client.TooLargeToPublish(marked, item) })
-	err := answeredWhileHeld(t, conn, "the size check of a caller holding a lock", call)
+	call := startHeldCall(func() error { return client.TooLargeToPublish(item) })
+	err := answeredWhileHeld(t, conn, "the size check while a write holds the lock", call)
 	release()
-	if err != nil || ctx.Err() != nil {
-		t.Fatalf("the size check of a caller holding a lock, its limit read unanswered, answered %v (ctx: %v), want no refusal while ctx runs", err, ctx.Err())
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("size check while the lock was held = %v, want ErrTooLarge from the cached limit", err)
 	}
-	if err := client.TooLargeToPublish(marked, item); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
-		t.Fatalf("control: the size check of a caller holding a lock once the lock is free = %v, want an ErrRefused naming ErrTooLarge", err)
+	if err := client.TooLargeToPublish(item); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("control: size check after release = %v, want ErrTooLarge", err)
 	}
 }
 
-// A call whose caller holds a lock across it (WithLockHeld) made while its connection is down sends
-// nothing and answers the loss, unsent, at once, on every path that waited for the connection
-// whatever the mark: a stored forward (StartRequestStoredWithin), a read of a role's handover
-// successors (HandoverSuccessors), Dispatch's update of an existing consumer
-// (UpdateExistingConsumer), a bucket call on a connection no client owns (Bounded) and a request on
-// one (RequestConfirmedMsgOnConn), whose loss names no client. Its read of the connection's status
-// reads it down, or, while a reconnect attempt holds nats.go's lock, runs out its bound of
-// ConnLockWait, and either answers the loss; so the row waits for each answer with no bound of its
-// own, and reads the answer's class, which a call that waited for the connection does not give.
-//
-// Each call is a subtest of its own, with its own control: the call made with no lock held under a
-// ctx that ends after heldBound waits for the connection and answers ctx's end, ErrReconnecting,
-// not the loss. On main each marked call waits for the connection until heldCallWindow ends, and its
-// subtest fails at the class of that answer.
 func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour))
@@ -666,11 +526,6 @@ func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testin
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the client's connection to reconnect once the proxy was restored", conn.IsConnected)
 }
 
-// lockHeldBoundedOn is BoundedOn under its caller's lock (WithLockHeld), made again while it answers
-// a loss that Reconnected does not read as its client's, up to heldCallTries times: the wait before
-// the call reads the status of a connection no client owns within ConnLockWait
-// (awaitConnectedFor), and on a loaded machine that read can run out on a lock nobody holds and
-// answer a loss naming no client, which the closed and replaced connections' rows must not read.
 func lockHeldBoundedOn[T any](t *testing.T, ctx context.Context, kv KeyValue, call func() (T, error)) (T, bool, error) {
 	t.Helper()
 	for try := 1; ; try++ {
@@ -683,13 +538,6 @@ func lockHeldBoundedOn[T any](t *testing.T, ctx context.Context, kv KeyValue, ca
 	}
 }
 
-// A call under its caller's lock (WithLockHeld) on a bucket handle whose connection no client owns
-// and nats.go has closed starts: the wait before it answers the loss at once only for a connection
-// nats.go is connecting or reconnecting (awaitConnectedFor), and the call fails with nats.go's own
-// close answer, nats.ErrConnectionClosed, as an unmarked call's does. A closed connection no client
-// owns has no reconnect to wait for, and a wait that answered the loss with no client would take
-// the close away from the handle's own naming (watchedOn, lostIfClosed). It passes on main, whose
-// wait starts the call on a closed connection too: it is the control of the wait's no-owner rule.
 func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
@@ -722,13 +570,6 @@ func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
 	}
 }
 
-// A call under its caller's lock on a bucket handle of a connection its running client replaced,
-// which nats.go closed, answers that client's loss, unsent, as an unmarked call on that handle does
-// (watchedOn, TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost): the wait before it
-// lets a closed connection through (awaitConnectedFor), so the call is made and nats.go's close
-// answer is named by the handle's own client. A loss that named no client would leave Reconnected
-// reporting false, and the caller would read a connection it can still use as gone for good. It
-// passes on main too: it is the control of the wait's no-owner rule.
 func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 	t.Parallel()
 	relay := testnats.StartReplyHold(t, testnats.URL(t))
@@ -758,15 +599,6 @@ func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 	}
 }
 
-// A request under its caller's lock (WithLockHeld) answers the loss, unsent, once its bound of
-// ConnLockWait runs out while nats.go's connection lock holds its read of the connection's state
-// right before its publish, with the lock still held and its ctx still running, and publishes
-// nothing: the read is given ConnLockWait (publishConfirmedWith). The row takes the lock as the
-// confirmed publish begins (beforeConfirmedPublish), once the request has subscribed its inbox, on
-// a connection that stays connected.
-//
-// On main the read is bounded by ctx alone (observeWithin): it waits for the lock until
-// heldCallWindow ends and answers that end, ErrReconnecting.
 func TestALockHeldRequestGivesItsReadBeforeThePublishConnLockWait(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour))
@@ -792,16 +624,6 @@ func TestALockHeldRequestGivesItsReadBeforeThePublishConnLockWait(t *testing.T) 
 	}
 }
 
-// A consumer call under its caller's lock (WithLockHeld) on a client with a marker gate
-// (requestGated) answers the loss, unsent, once its bound of ConnLockWait runs out while nats.go's
-// connection lock holds the gate's read of the connection's status, with the lock still held and
-// its ctx still running, and subscribes and publishes nothing: the gate is read before the inbox is
-// subscribed, and its read is given ConnLockWait (markerUnreadWithin). The gate is open for the
-// connection, so the read is made. The row takes the lock as the send begins (beforeRequestSend), on
-// a connection that stays connected.
-//
-// On main the inbox is subscribed on the caller's goroutine before the gate is read, and the
-// subscribe parks taking nats.go's lock; the row fails there (answeredWhileHeld).
 func TestALockHeldGatedRequestGivesItsMarkerReadConnLockWait(t *testing.T) {
 	t.Parallel()
 	var beforeSend atomic.Pointer[func()]

@@ -13,19 +13,15 @@ go_library(
     ],
 )
 
+# keep
+exports_files(
+    ["testpg.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 go_test(
     name = "testpg_test",
-    srcs = ["textsearch_test.go"],
+    size = "small",  # keep
+    srcs = ["image_test.go"],
     embed = [":testpg"],
-    # Its tests start Postgres containers through testcontainers (testpg.go).
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
-    deps = [
-        "//packages/envoy/internal/testpg/testdb",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-    ],
 )

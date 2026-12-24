@@ -1,21 +1,12 @@
 [
   "targets",
-  "pr-title (staging)",
   "test-arm64 (1)",
   "test-x86_64 (1)",
   "test-x86_64 (2)",
   "test-browser (1)",
-  "private-names (staging)",
-  "ci-ok (staging)",
+  "private-names",
+  "ci-ok",
   "test-arm64 (2)",
   "test-arm64 (3)",
-  "test-browser (2)",
-  "envoy-go-legs / envoy-go (leg 1)",
-  "envoy-go-legs / envoy-go (leg 2)",
-  "envoy-go-legs / envoy-go (leg 3)",
-  "envoy-go-legs / envoy-go (leg 4)",
-  "envoy-go-legs / envoy-go (leg 5)",
-  "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
-  "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
-  "envoy-go-race-docs / envoy-go-race-docs (leg 3)"
+  "test-browser (2)"
 ]

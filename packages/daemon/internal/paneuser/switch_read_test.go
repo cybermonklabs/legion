@@ -4,13 +4,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// pipeHolding is a helper's output pipe that holds what the helper wrote, written, with its read
-// deadline passed: the state a daemon stalled as a whole for at least a read deadline's delay,
-// right after the helper wrote, wakes to. The helper's end stays open unless the row closes it.
 func pipeHolding(t *testing.T, written string) (answers, helper *os.File) {
 	t.Helper()
 	answers, helper, err := os.Pipe()
@@ -30,10 +31,37 @@ func pipeHolding(t *testing.T, written string) (answers, helper *os.File) {
 	return answers, helper
 }
 
-// Go's poller answers a read past its deadline without reading the pipe, also where the pipe
-// holds a line. Host's reader still takes that line, and nothing a process the helper started
-// writes after the read found its deadline passed: that could be written for ever.
+func endedPipe(t *testing.T, written string) *os.File {
+	t.Helper()
+	if err := firstStart(); err != nil {
+		t.Fatalf("start a process before the pipe: %v", err)
+	}
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	var ends [2]int
+	if err := syscall.Pipe(ends[:]); err != nil {
+		t.Fatal(err)
+	}
+	syscall.CloseOnExec(ends[0])
+	syscall.CloseOnExec(ends[1])
+	nonblock := syscall.SetNonblock(ends[0], true)
+	answers, helper := os.NewFile(uintptr(ends[0]), "|0"), os.NewFile(uintptr(ends[1]), "|1")
+	_, wrote := helper.WriteString(written)
+	err := errors.Join(nonblock, wrote, helper.Close())
+	if err == nil {
+		err = answers.SetReadDeadline(time.Now().Add(-time.Second))
+	}
+	if err != nil {
+		_ = answers.Close()
+		t.Fatal(err)
+	}
+	return answers
+}
+
+var firstStart = sync.OnceValue(func() error { return exec.Command("true").Run() })
+
 func TestAReadPastItsDeadlineStillTakesWhatThePipeHolds(t *testing.T) {
+	t.Parallel()
 	answers, helper := pipeHolding(t, `{"kind":"done"}`+"\n")
 	read := outputOf(answers)
 
@@ -49,23 +77,53 @@ func TestAReadPastItsDeadlineStillTakesWhatThePipeHolds(t *testing.T) {
 	}
 }
 
-// Past its deadline, the end of the helper's output is still its end: a last line with no newline,
-// from a helper that has exited, reaches the answer function as it does where no deadline passed
-// (Host).
 func TestAReadPastItsDeadlineAnswersTheEndOfTheOutput(t *testing.T) {
-	answers, helper := pipeHolding(t, `{"kind":"done"}`)
-	if err := helper.Close(); err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	answers := endedPipe(t, `{"kind":"done"}`)
+	defer answers.Close()
 	line, err := readLine(outputOf(answers))
 	if string(line) != `{"kind":"done"}` || !errors.Is(err, io.EOF) {
 		t.Fatalf("the read past its deadline answered %q, %v; want the last line and the end of the output", line, err)
 	}
 }
 
-// A deadline the daemon sets after a read found its deadline passed — the stop's, or the one set
-// as the helper exits — cuts none of the reads of what the pipe held then.
+func TestAReadPastItsDeadlineAnswersTheEndOfTheOutputWhileThisProcessForks(t *testing.T) {
+	t.Parallel()
+	var forks atomic.Int64
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := exec.Command("true").Run(); err != nil {
+				t.Errorf("start a process beside the reads: %v", err)
+				return
+			}
+			forks.Add(1)
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
+	for read := 0; forks.Load() < forksBeside && !t.Failed(); read++ {
+		answers := endedPipe(t, `{"kind":"done"}`)
+		line, err := readLine(outputOf(answers))
+		_ = answers.Close()
+		if string(line) != `{"kind":"done"}` || !errors.Is(err, io.EOF) {
+			t.Fatalf("read %d, beside %d processes started, answered %q, %v past its deadline; want the last line and the end of the output", read, forks.Load(), line, err)
+		}
+	}
+}
+
+const forksBeside = 100
+
 func TestADeadlineSetAfterTheCutLeavesWhatThePipeHeldReadable(t *testing.T) {
+	t.Parallel()
 	answers, _ := pipeHolding(t, `{"kind":"done"}`+"\n")
 	output := &heldOutput{pipe: answers}
 	part := make([]byte, 4)

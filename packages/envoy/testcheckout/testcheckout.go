@@ -1,15 +1,3 @@
-// Package testcheckout names the checkout's directory of the package whose test is running, for a
-// test that runs the go command (go build, go list, go run, go test -c) there.
-//
-// Under go test that is the test's working directory: go test starts a test binary in its
-// package's directory. Under Bazel a test runs in its package's directory of its runfiles tree,
-// which holds links to the files its target declares and nothing else, so a go command run there
-// finds no module and none of the sources the package imports, and go:embed refuses a link. Dir is
-// then the checkout's own directory of the package: the directory of the checkout's .bazelversion,
-// which the runfiles of every test target link to (//:bazel_pins), joined with the package of
-// the test target Bazel runs ($TEST_TARGET), as bazel/sh/checkout.sh finds the checkout. A copy
-// of the test binary the test starts inherits both, wherever it runs. Such a target runs outside
-// the sandbox (its BUILD.bazel tags it no-sandbox), and its data names what the go command reads.
 package testcheckout
 
 import (
@@ -20,7 +8,6 @@ import (
 	"testing"
 )
 
-// Dir is the checkout's directory of the running test's package (the package doc says which).
 func Dir(t testing.TB) string {
 	t.Helper()
 	dir, err := Find()
@@ -30,9 +17,6 @@ func Dir(t testing.TB) string {
 	return dir
 }
 
-// In is dir as a go command run from the checkout reads it: dir itself when it is absolute, else
-// dir from Dir, so a directory a test names relative to its own package ("..", "../listener") is
-// the checkout's.
 func In(t testing.TB, dir string) string {
 	t.Helper()
 	if filepath.IsAbs(dir) {
@@ -41,9 +25,6 @@ func In(t testing.TB, dir string) string {
 	return filepath.Join(Dir(t), dir)
 }
 
-// Path is dir, a directory relative to the test's own package, as a reader of the package's
-// sources (go/build, go/packages, the source importer) must name it: dir unchanged under go test,
-// and the checkout's copy of it under Bazel, where the runfiles hold only the target's files.
 func Path(dir string) (string, error) {
 	if filepath.IsAbs(dir) || os.Getenv("TEST_SRCDIR") == "" || os.Getenv("TEST_WORKSPACE") == "" {
 		return dir, nil
@@ -55,10 +36,10 @@ func Path(dir string) (string, error) {
 	return filepath.Join(base, dir), nil
 }
 
-// Find is Dir for a caller that has no testing.TB: the directory, or why it cannot be read.
 func Find() (string, error) {
 	srcdir, workspace := os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE")
-	pkg, _, found := strings.Cut(strings.TrimLeft(os.Getenv("TEST_TARGET"), "@"), ":")
+	target := os.Getenv("TEST_TARGET")
+	pkg, _, found := strings.Cut(strings.TrimLeft(target, "@"), ":")
 	if srcdir == "" || workspace == "" || !found || !strings.HasPrefix(pkg, "//") {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -66,18 +47,17 @@ func Find() (string, error) {
 		}
 		return wd, nil
 	}
-	root := filepath.Join(srcdir, workspace)
-	pins, err := filepath.EvalSymlinks(filepath.Join(root, ".bazelversion"))
-	if err != nil {
-		return "", fmt.Errorf("find the checkout the runfiles %s link to: %w", root, err)
+	if tree := os.Getenv("LEGION_TEST_CHECKOUT"); tree != "" {
+		return filepath.Join(tree, strings.TrimPrefix(pkg, "//")), nil
 	}
-	return filepath.Join(filepath.Dir(pins), strings.TrimPrefix(pkg, "//")), nil
+	root := filepath.Join(srcdir, workspace)
+	anchor, err := filepath.EvalSymlinks(filepath.Join(root, "packages/envoy/testcheckout/testcheckout.go"))
+	if err != nil {
+		return "", fmt.Errorf("%s names no source_tree tool and its runfiles %s link to no checkout: %w", target, root, err)
+	}
+	return filepath.Join(filepath.Dir(anchor), "../../..", strings.TrimPrefix(pkg, "//")), nil
 }
 
-// Runfile is path as a file in a test's runfiles tree: path unchanged when it is absolute (under
-// go test, where runtime.Caller names the source on disk) or when Bazel's runfiles environment is
-// absent, else path under $TEST_SRCDIR/$TEST_WORKSPACE (under Bazel, where runtime.Caller names
-// the file from the workspace root).
 func Runfile(path string) string {
 	if filepath.IsAbs(path) {
 		return path

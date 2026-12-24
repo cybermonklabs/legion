@@ -11,16 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The pod and the volume a start's refusal names where the store could not record that pod with
-// the issue's kept volume: the pod's uid, and when the API server made the pod's Sandbox, which
-// names the volume.
 const keptPodUID = "5f0c2a7e-8d41-4b9a-a3e6-1c7d9b2f4e60"
 
 var keptVolumeMade = time.Date(2026, 11, 24, 9, 30, 0, 0, time.UTC)
 
-// keptPodRefused is a start the sandbox runtime refused because the store could not record the
-// role's pod with the issue's kept volume (runtime.KeptPodUnrecorded), wrapped as the runtime's
-// relaunch wraps that step's error.
 func keptPodRefused(h *harness) error {
 	return fmt.Errorf("launch %s: record its pod with its kept volume: %w", h.token, runtime.KeptPodUnrecorded{
 		PodUID: keptPodUID, KeptSince: keptVolumeMade,
@@ -28,16 +22,8 @@ func keptPodRefused(h *harness) error {
 	})
 }
 
-// A start the runtime refuses because the store could not record the role's pod with the issue's
-// kept volume is a launch failure like any other: no process started, the store that refused is
-// the daemon's and not the session store a start waits for (runtime.ErrSessionStore), and the pod
-// is not one whose update round the launch waits for (runtime.ErrAwaitingPodRound), so each
-// refused try is charged one launch failure, and at the limit the claim fails as a launch refused.
-// The refusal's sentence names the pod and the volume that are unrecorded. It is the claim's last
-// start failure from the first refused try on, and the sentence of its failure once the launches
-// run out, both of which the workflow's held and worker-died notices carry to the architect
-// (internal/daemon's workflow_supervision.go, workflow's claimFailed). It is no leak-check cause.
 func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 	h := newHarness(t)
 	refused := keptPodRefused(h)
@@ -50,7 +36,6 @@ func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume
 	if !errors.As(err, &unrecorded) || unrecorded.PodUID != keptPodUID {
 		t.Fatalf("the spawn returned %v, want the runtime's refusal of pod %s", err, keptPodUID)
 	}
-	// The sentence the claim carries below names the pod and the volume that are unrecorded.
 	for _, says := range []string{keptPodUID, keptVolumeMade.Format(time.RFC3339), "could not be recorded for the issue's update round"} {
 		if !strings.Contains(refused.Error(), says) {
 			t.Errorf("the refusal reads %q, which does not say %q", refused, says)

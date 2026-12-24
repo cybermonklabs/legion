@@ -1,3 +1,4 @@
+-- replaces: 20261119050001_writing_check_events.up.sql sha256:1eb2e859cf123bb58950d762120973f955280fe7bc1d7735478cb7fbc0e5939c
 -- 20261119050001_writing_check_events.up.sql — one row for each writing-check or Rewrite event.
 --
 -- This table holds the outcomes of the writing check and reviewer work, and of each
@@ -17,9 +18,10 @@
 -- links rows that record the same write, null on a row that is its write's only one.
 --
 -- A new table no earlier release names: nothing existing is read or rewritten, and the release
--- before this one neither reads nor writes it, so it rolls (cmd/dispatch/README.md, "Database
--- migrations") and the census answers 0. Its identifier is a UTC timestamp; `migrationid`
--- requires such a timestamp, not an order:
+-- before this one neither reads nor writes it, so it rolls (internal/dispatch/store/README.md,
+-- "A migration must leave the release before it able to read and write the schema").
+-- replaces: 20261119050001_writing_check_events.up.sql sha256:a267fb2452d5be9c8339b1f5a870b24fdb3624b4b660afa90c7dba810bef13f4
+-- Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
 -- next boot (internal/dispatch/store/migrate_out_of_order_test.go).

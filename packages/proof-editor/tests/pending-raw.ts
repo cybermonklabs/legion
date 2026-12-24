@@ -1,0 +1,76 @@
+import { newFormKey } from "../src/pending-edits";
+
+const DATABASE = "dispatch-pending-edits";
+const STORE = "edits";
+
+export interface OldFormRow {
+  artifactId: string;
+  clientId: number;
+  seq: number;
+  update: Uint8Array;
+  at: number;
+}
+
+function open(): Promise<IDBDatabase> {
+  const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
+  const request = indexedDB.open(DATABASE, 1);
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore(STORE, { keyPath: ["artifactId", "clientId", "seq"] });
+  };
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+  return promise;
+}
+
+async function inTransaction<T>(
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore) => IDBRequest<T> | undefined
+): Promise<T | undefined> {
+  const database = await open();
+  try {
+    const transaction = database.transaction(STORE, mode);
+    const request = run(transaction.objectStore(STORE));
+    const { promise, resolve, reject } = Promise.withResolvers<T | undefined>();
+    transaction.oncomplete = () => resolve(request?.result);
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB aborted"));
+    return await promise;
+  } finally {
+    database.close();
+  }
+}
+
+function v36DocumentRange(artifactId: string): IDBKeyRange {
+  return IDBKeyRange.bound([artifactId], [artifactId, []]);
+}
+
+export async function putOldFormRow(row: OldFormRow): Promise<void> {
+  await inTransaction("readwrite", (store) => store.add(row));
+}
+
+export async function deleteAsV36(artifactId: string): Promise<void> {
+  await inTransaction("readwrite", (store) => store.delete(v36DocumentRange(artifactId)));
+}
+
+export async function v36Reach(artifactId: string): Promise<number> {
+  return (
+    (await inTransaction("readonly", (store) => store.count(v36DocumentRange(artifactId)))) ?? 0
+  );
+}
+
+export async function storedRowsOf(artifactId: string): Promise<Record<string, unknown>[]> {
+  const newForm = newFormKey(artifactId, 0, 0)[0];
+  const rows = (await inTransaction("readonly", (store) => store.getAll())) ?? [];
+  return (rows as Record<string, unknown>[]).filter(
+    (row) => row.artifactId === artifactId || row.artifactId === newForm
+  );
+}
+
+export async function deleteStoredRowsOf(artifactId: string): Promise<void> {
+  const newForm = newFormKey(artifactId, 0, 0)[0];
+  await inTransaction("readwrite", (store) => {
+    store.delete(v36DocumentRange(artifactId));
+    store.delete(v36DocumentRange(newForm));
+    return undefined;
+  });
+}

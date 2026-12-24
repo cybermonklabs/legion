@@ -2,7 +2,7 @@
 
 The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel targets, which the test
 legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
-class, since they run the pinned Oh My Pi, whose release ships linux-x64 alone
+class, since they run the pinned Oh My Pi, whose only Linux build is linux-x64
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
 The last two sections are the record of the legs the job ran, which the pinned copies of
 go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the groups of
@@ -13,13 +13,12 @@ internal/daemon's tests, which are its targets still.
 Every `test-x86_64` leg installs the leak guard's pinned strace recorder through [the install-strace action](../actions/install-strace/action.yml), for internal/leakguard's recording push tests, which run in that class.
 The installer builds the verified original strace 6.8 archive with only the upstream `next_event` C correction.
 The action exports its absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
-It must precede `setup-bazel`: the runtime-input census includes `strace` and hashes that binary and its resolved shared libraries into `LEGION_RUNNER_TOOLS`.
-The explicit path and the census must identify the same recorder.
+Bazel recording tests declare `prepush_strace` and do not read the copy this action puts on `PATH`.
 The `test-arm64` and `test-browser` legs run no recording test and install no recorder.
 
 The action restores an exact source/recipe/platform key and checks `install-identity.json` against the actual binary on a hit.
 A miss builds before the tests, so a pull request works before main has filled a new key.
-The platform is in the key ([its fields](ci-caches.md#the-prepush-strace-recorder)), and the build is reproducible within one platform, so every cold leg of one image puts the same binary hash into `LEGION_RUNNER_TOOLS`.
+The platform is in the installer's key ([its fields](ci-caches.md#the-prepush-strace-recorder)).
 Each image rollout therefore builds from source until main's fill saves that platform's key.
 There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
 See [the cache fill](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
@@ -74,10 +73,9 @@ So each step ran in legs, one runner per leg, all at the same time: the plain st
 its long packages competed for the runner's cores and its one Postgres service, and the race step
 in four, internal/daemon taking three, a group of its tests each
 ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one.
-.github/go-legs.yaml listed each leg's packages for the native runs, and its rules (every package
-of the module in exactly one place, every top-level test of a split package in exactly one group,
-and a leg that runs a group runs that package alone) are the ones .github/scripts/go_legs.py
-holds the envoy module's native legs to today.
+A legs file listed each leg's packages for those runs, under three rules: every package of the
+module in exactly one place, every top-level test of a split package in exactly one group, and a
+leg that runs a group runs that package alone.
 
 Standard runners on this public repository bill no money; the cost of a leg is runner concurrency.
 
@@ -103,8 +101,8 @@ the job's Postgres service, its images and its command, and the merge group's pr
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
   69 s.
   At `-parallel 8` that whole package took 628.3 s (job 138480582657), so more slots did not help it then.
-  Split as it is now, the slots help the target whose tests mostly wait on processes and clocks: `daemon_test` took 913.1 s at 8 against 1183.9 s at 4 (runs 49454919820 and 49450357891), while the two group targets, heavier on the database, slowed (602.5 to 799.5 s, 294.9 to 420.7 s).
-  So `daemon_test` runs at 8 and the groups at 4, and the lever for the rest is more runners.
+  Every target of the package runs at 4, `TestMain`'s `daemonTestParallelism`, the runner's core count; a fixed count bounds the databases and connections its tests open at once on any machine.
+  A long target is cut at its tests' causes or dealt into more groups rather than given more slots.
 
 Three groups, not two: splitting internal/daemon's 1,530 tests by name, as the same scratch run
 measured them, two halves took 392.4 and 450.6 s (jobs 139190707040, 139190707062) and three
@@ -113,20 +111,37 @@ round-robin over the names rather than a balance. Three, balanced, model 278 s e
 crash-safety-on times they were measured with, and took 293.3, 259.6 and 218.3 s in run
 45678673783, where the whole package had taken 641 s in one leg.
 
-The groups are `packages/daemon/internal/daemon/test_groups.bzl`, each group but the last a
-`go_test_part` target (`bazel/go/defs.bzl`) with an anchored `-test.run` of its names, while the
-package's own `daemon_test` skips the earlier groups so it runs the last group and any test added
-later without a hand edit. Each is a test target of its own, so the partition can place each
-group in a leg of its own:
+Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon_test` alone took
+1,181.6 s, its leg's Bazel run 1,305 s (job 152914535869, 27.6 min), against 323.1 and 321.1 s for
+the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
+four dealt targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
+run 49686203223's logs. The two fixed groups keep their tests. The
+heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
+link to it.
 
-- **Each test runs once, in one group, and a new test lands in the last group.** Every
-  `test_groups.bzl` name is held to a real test of the package by
-  `.github/scripts/go_name_lists.py` (rule 1, which the `targets` job runs), and rule 4 holds every
-  `-test.skip` name to another target's `-test.run` in the same package. Each group's regex stays
-  below Linux's 131,072-byte argument cap.
-- **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
-  another's runs in its own target only, and each test's subtests run with it.
+Shards, not groups: `daemon_test` sets `shards` (`bazel/go/defs.bzl`), so each shard is a test
+target of its own over the one race binary, compiled and linked once, and CI places each in a leg
+as it places any test. A shard runs the tests whose place in the binary's list falls to it, so a
+test added, renamed or deleted needs no edit of any list, and `daemon_test_shards_test` holds every
+listed test to exactly one shard. `daemon_kept_property_test`, `daemon_nats_grant_servers_test`
+and `daemon_plugin_pack_test` run their tests apart, by an anchored `-test.run`, and `daemon_test`
+skips them.
 
-To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
-based on each target's test times in the `bazel-bep-<job>-<leg>` artifacts' `test.xml` and
-`test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+## Why the question pipeline's packages run under the race detector
+
+internal/answer, internal/answerloop and internal/ghtool share state across goroutines, so each
+one's `go_test` sets `race = "on"`, as internal/intake's does:
+
+- **internal/answer:** End and Close reach the engine's map of the answer running on each session
+  and its closed flag (Engine.mu) from the daemon's other goroutines; its configuration writes take
+  Engine.configMu one at a time; and an answer's tool calls run on goroutines of their own and hand
+  their outputs back on the run's done channel.
+- **internal/answerloop:** the loop's workers, one goroutine per conversation being answered, up to
+  answers.bounds.concurrent, share its running, waiting and kept state under Loop.mu.
+- **internal/ghtool:** the calls of one model turn run at once and share the gh help they have read
+  (Answer.helpsMu), and the daemon installs the leak check while those calls read it
+  (LeakCheck.mu).
+
+None of the three has a test that only a plain build runs (a `//go:build !race` file, or a test
+whose body reads raceEnabled), so none needs a plain part beside its race target, as one of
+internal/launcher's does.

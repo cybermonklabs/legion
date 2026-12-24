@@ -171,9 +171,48 @@ func TestDuplicateExtrasFailBeforeInspect(t *testing.T) {
 			t.Errorf("got %v, want the duplicate name", err)
 		}
 	}
-	// The Python encoder allows the same extra name to provide both its image and settings.
 	if _, _, err := Services(nil, nil, object(t, extraImages), object(t, extraSettings)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReferenceIsKeyedWithoutAnExplicitHTTPSPort(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("b", 64)
+	identity := func(reference string) string {
+		t.Helper()
+		container := object(t, postgresInspect)
+		container["Config"].(map[string]any)["Image"] = reference
+		images, _, err := Services(map[string]any{"postgres": map[string]any{"id": "id"}}, func(string) (map[string]any, error) { return container, nil }, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := inputidentity.Identity(images)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	bare := identity("ghcr.io/cybermonklabs/legion/ci" + digest)
+	if got := identity("ghcr.io:443/cybermonklabs/legion/ci" + digest); got != bare {
+		t.Errorf("ghcr.io:443 keys %s, ghcr.io keys %s; want one identity", got, bare)
+	}
+	if got := identity("ghcr.io:5000/cybermonklabs/legion/ci" + digest); got == bare {
+		t.Errorf("ghcr.io:5000 keys the identity ghcr.io keys, %s; another port is another registry", got)
+	}
+}
+
+func TestCanonicalReference(t *testing.T) {
+	for reference, want := range map[string]string{
+		"ghcr.io:443/cybermonklabs/legion/ci@sha256:abc": "ghcr.io/cybermonklabs/legion/ci@sha256:abc",
+		"ghcr.io/cybermonklabs/legion/ci@sha256:abc":     "ghcr.io/cybermonklabs/legion/ci@sha256:abc",
+		"localhost:443/legion/ci:tag":                    "localhost/legion/ci:tag",
+		"ghcr.io:4430/cybermonklabs/legion/ci":           "ghcr.io:4430/cybermonklabs/legion/ci",
+		"postgres:443":                                   "postgres:443",
+		"library/postgres:443":                           "library/postgres:443",
+	} {
+		if got := canonicalReference(reference); got != want {
+			t.Errorf("canonicalReference(%q) = %q, want %q", reference, got, want)
+		}
 	}
 }
 
@@ -308,5 +347,4 @@ func TestParseObjectUnicodeIdentities(t *testing.T) {
 	}
 }
 
-// The Python encoder's exact canonical projection of postgresInspect, natsInspect and the extras.
 const pythonSettingsCanonical = `{"schema":1,"settings":{"bazel-remote":{"big":12345678901234567890,"command":["--max_size=5"],"limits":{},"proxy":null,"ratio":0.25},"nats":{"command":null,"entrypoint":null,"environment":[],"healthcheck":{},"resources":{"CapAdd":["SYS_PTRACE"],"CapDrop":null,"CpuPeriod":1500000000.0,"CpuQuota":-1,"Memory":9007199254740993,"MemorySwap":null,"NanoCpus":1500000000,"PidsLimit":null,"Privileged":true,"ReadonlyRootfs":null,"SecurityOpt":["seccomp=unconfined"],"ShmSize":null},"user":null,"working_directory":""},"postgres":{"command":["postgres","-c","fsync=off"],"entrypoint":["docker-entrypoint.sh"],"environment":["GREETING=caf\u00e9 \u2603 \ud83d\ude00 <&>","LANG=en_US.utf8","PATH=/usr/local/bin:/usr/bin","POSTGRES_PASSWORD=postgres","lower=after-upper"],"healthcheck":{"Interval":1000000000,"Retries":30,"Test":["CMD-SHELL","pg_isready"],"Timeout":5000000000},"resources":{"CapAdd":null,"CapDrop":null,"CpuPeriod":0,"CpuQuota":0,"Memory":0,"MemorySwap":0,"NanoCpus":0,"PidsLimit":null,"Privileged":false,"ReadonlyRootfs":false,"SecurityOpt":null,"ShmSize":67108864},"user":"","working_directory":""}}}`
