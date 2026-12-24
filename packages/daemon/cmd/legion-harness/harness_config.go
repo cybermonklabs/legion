@@ -38,10 +38,12 @@ type harnessConfig struct {
 	MaxModelSteps yaml.Node         `yaml:"max_model_steps"`
 	maxModelSteps *int
 	CostLimit     *float64 `yaml:"cost_limit"`
-	Operators     []string `yaml:"operators"`
-	StdioActor    string   `yaml:"stdio_actor"`
-	RecordDir     string   `yaml:"record_dir"`
-	OutputDir     string   `yaml:"output_dir"`
+	// MemoryBudgetMiB is --memory-budget.
+	MemoryBudgetMiB *int     `yaml:"memory_budget_mib"`
+	Operators       []string `yaml:"operators"`
+	StdioActor      string   `yaml:"stdio_actor"`
+	RecordDir       string   `yaml:"record_dir"`
+	OutputDir       string   `yaml:"output_dir"`
 	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
 	Toolwrap string `yaml:"toolwrap"`
 	Executor struct {
@@ -133,6 +135,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"output-tokens", cfgInt(cfg.OutputTokens)},
 		{"max-model-steps", cfgInt(cfg.maxModelSteps)},
 		{"cost-limit", cfgFloat(cfg.CostLimit)},
+		{"memory-budget", cfgInt(cfg.MemoryBudgetMiB)},
 		{"record-dir", cfgString(cfg.RecordDir)},
 		{"output-dir", cfgString(cfg.OutputDir)},
 		{"workdir", cfgString(cfg.Executor.Workdir)},

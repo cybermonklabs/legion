@@ -152,6 +152,10 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	if err := s.resume(); err != nil {
 		return stop(err)
 	}
+	// The session's routes are known now: hold only what its own windows need.
+	d.mu.Lock()
+	d.reserveLocked(ctx, e, turnMemory(s.reservedWindow()))
+	d.mu.Unlock()
 	for {
 		if err := s.drain(); err != nil {
 			return stop(err)

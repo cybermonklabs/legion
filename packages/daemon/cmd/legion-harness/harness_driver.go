@@ -61,6 +61,7 @@ type driverFlags struct {
 	outputTokens        int
 	maxModelSteps       int
 	costLimit           float64
+	memoryBudget        int
 }
 
 func (f *routeFlags) register(cmd *cobra.Command) {
@@ -81,6 +82,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the default answer token allowance when a model's catalog entry does not set output_tokens")
 	cmd.Flags().IntVar(&f.maxModelSteps, "max-model-steps", driver.DefaultMaxModelSteps, "the maximum number of model steps in one turn, a positive integer")
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the USD limit on recorded turn spend; positive limits require input and output prices on serving routes, 0 sets none")
+	cmd.Flags().IntVar(&f.memoryBudget, "memory-budget", driver.DefaultMemoryBudget>>20, "the resident memory, in MiB, the driver's running turns may take with its idle process: it takes a session's lease only when a reservation for the session's largest context window fits, and a session that does not waits in the log; 0 takes every session")
 }
 
 func (f *driverFlags) registerConfig(cmd *cobra.Command, gateway *harnessFlags) {
@@ -92,6 +94,9 @@ func (f *driverFlags) registerConfig(cmd *cobra.Command, gateway *harnessFlags) 
 		}
 		if f.maxModelSteps < 1 {
 			return errors.New("--max-model-steps must be positive")
+		}
+		if f.memoryBudget < 0 {
+			return errors.New("--memory-budget must not be negative")
 		}
 		return nil
 	}
@@ -130,6 +135,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		ShakeProtectTokens: driver.DefaultShakeProtectTokens, ShakeMinSavings: driver.DefaultShakeMinSavings,
 		KeepRecentTokens: driver.DefaultKeepRecentTokens,
 		MaxModelSteps:    f.maxModelSteps,
+		MemoryBudget:     int64(f.memoryBudget) << 20,
 	}, nil
 }
 
