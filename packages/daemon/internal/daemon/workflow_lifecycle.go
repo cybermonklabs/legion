@@ -197,18 +197,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.tickWorkerLane(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
-	if w.rates != nil {
-		group.Go(func() error {
-			w.rates.run(running)
-			return nil
-		})
-	}
-	if w.receipts != nil {
-		group.Go(func() error {
-			w.receipts.Run(running)
-			return nil
-		})
-	}
 	group.Go(func() error {
 		w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise))
 		return nil
@@ -349,6 +337,7 @@ func (w *workflowRuntime) stop() {
 	if w == nil {
 		return
 	}
+	w.stopObservingGitHub()
 	w.stopGatewayClassMarks()
 	w.stampRecordedBoot()
 	w.closeNATS()

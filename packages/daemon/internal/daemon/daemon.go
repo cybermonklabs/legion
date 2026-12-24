@@ -293,6 +293,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
+		workflow.observeGitHub(pg.Worker(ctx, pg.ClassSupervise), quota)
 		hold.nameBoot(ctx, workflow.bootRecord)
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
@@ -463,6 +464,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		}
+		if err == nil {
+			workflow.publishRateEvents(pg.Worker(ctx, pg.ClassSupervise), func() time.Time { return s.stopBy })
+		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
 			lane, endLane := context.WithCancel(ctx)
@@ -595,7 +599,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
-			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota)
+			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow)
 			if err != nil {
 				s.halt(err)
 			}

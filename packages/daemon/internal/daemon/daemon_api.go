@@ -34,7 +34,7 @@ func (l *servingLatch) reach() { l.served.Store(true) }
 
 func (l *servingLatch) serving() bool { return l.served.Load() }
 
-func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime, quota *gitHubQuotaListener) error {
+func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime) error {
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})
 	var handlers []intake.Handler
 	var client dispatch.Client
@@ -185,27 +185,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return nil
 	})
-	if quota != nil {
-		address := quota.listener.Addr().String()
-		s.log.Info("github quota metrics listening", "address", address)
-		group.Go(func() error {
-			if err := quota.server.Serve(quota.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				return fmt.Errorf("serve GitHub quota metrics on %s: %w", address, err)
-			}
-			return nil
-		})
-		group.Go(func() error {
-			<-s.stopping.Done()
-			drain, cancel := context.WithDeadline(context.WithoutCancel(ctx), s.drainBy)
-			defer cancel()
-			err := quota.server.Shutdown(drain)
-			if errors.Is(err, context.DeadlineExceeded) {
-				_ = quota.server.Close()
-				return nil
-			}
-			return err
-		})
-	}
 	group.Go(func() error {
 		select {
 		case <-serverStarted:
@@ -257,9 +236,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return err
 	})
-	stopRates := func() {}
 	if workflow != nil {
-		stopRates = workflow.startRateEvents(pg.Worker(serving, pg.ClassSupervise), func() time.Time { return s.stopBy })
 		group.Go(func() error { return workflow.run(pg.Worker(serving, pg.ClassSupervise)) })
 		group.Go(func() error {
 			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
@@ -277,7 +254,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		return nil
 	})
 	err := group.Wait()
-	stopRates()
+	workflow.stopObservingGitHub()
 	return err
 }
 

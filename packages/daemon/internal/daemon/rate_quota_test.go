@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrateevents"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -175,6 +178,71 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Fatalf("dial after caller stop = %v, want connection refused", err)
+	}
+}
+
+func TestAHeldBootServesItsGitHubQuotaReadsItsRatesAndPublishesThem(t *testing.T) {
+	t.Cleanup(func() { githubrest.SetTransport(nil) })
+	github := rateStandInFor(t, quotaFixtureInstallations())
+	url := workflowNATS(t)
+	streams, err := testnats.Connect(t, url).JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	readRateLane(t, streams)
+	cfg := workflowConfig(t, url)
+	cfg.GitHubApps = config.GitHubApps{
+		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
+		Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
+	}
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.githubAPI, o.appCalls = github.url, quickAppMints()
+	o.environ = tmuxBootEnviron(cfg.StateDir, gitHubQuotaListenAddrVariable+"=127.0.0.1:0")
+	tick := make(chan time.Time, 1)
+	o.rateEventsFirstTick = tick
+	held, release := make(chan struct{}), make(chan struct{})
+	o.holdCatchUp = func(ctx context.Context) {
+		close(held)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	var logs testlog.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, o)) }()
+	defer func() {
+		close(release)
+		cancel()
+		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+	testwait.Receive(t, "the boot to reach its catch-up", held)
+
+	addresses := loggedMessages(t, logs.String(), "github quota metrics listening")
+	if len(addresses) != 1 {
+		t.Fatalf("quota listener startup messages with the catch-up held = %v; want one with the bound address", addresses)
+	}
+	address, _ := addresses[0]["address"].(string)
+	testwait.Eventually(t, "a github_rate_reading line for installation 77 with the catch-up held", func() bool {
+		return slices.ContainsFunc(rateLines(t, logs.String()), func(line rateLine) bool { return line.InstallationID == "77" && line.Error == "" })
+	})
+	probe := daemon{t: t, base: "http://" + address, client: pollClient}
+	status, body := probe.request(http.MethodGet, "/metrics", nil, false)
+	if status != http.StatusOK || !strings.Contains(string(body), `installation="77"`) {
+		t.Fatalf("GET /metrics with the catch-up held = %d, want 200 with installation 77's rate read:\n%s", status, body)
+	}
+	tick <- time.Now().Truncate(githubrateevents.Interval).Add(githubrateevents.Interval)
+	const noneSubject = "notifications.envoy.github_rate._none.legion-daemon"
+	testwait.Eventually(t, "a github_rate message on "+noneSubject+" with the catch-up held", func() bool {
+		return len(onSubject(storedRates(t, streams), noneSubject)) > 0
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("the daemon returned (%v) while its catch-up was held", err)
+	default:
 	}
 }
 

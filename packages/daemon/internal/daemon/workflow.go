@@ -201,6 +201,7 @@ type workflowRuntime struct {
 	rates                                                              *rateReader
 	rateEvents                                                         *rateEvents
 	receipts                                                           *githubrate.ReceiptStream
+	stopRateReads, stopRateEvents                                      func()
 	ownsTransport                                                      bool
 
 	watchedRunClock interface {
