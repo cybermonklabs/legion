@@ -143,7 +143,7 @@ fixture() {
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/.github/runner-image" \
-    "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/docker" "$root/packages/envoy/infra/aws" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
@@ -267,6 +267,13 @@ package testimage
 const Image = "$REGISTRY@$NATS"
 YAML
   done
+  cat > "$root/packages/envoy/infra/aws/dispatch_scripts_live_test.go" <<YAML
+package aws_test
+
+const AWSCLIImage = "$REGISTRY@$NATS"
+const PgvectorImage = "$REGISTRY@$NATS"
+const PostgresClientImage = "$REGISTRY@$NATS"
+YAML
   cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
 const NATS_IMAGE = "$REGISTRY@$NATS";
 export { NATS_IMAGE };

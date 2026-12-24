@@ -77,11 +77,12 @@ type addedMap struct {
 
 type gitRepo struct {
 	checkout string
+	git      string
 	env      []string
 }
 
 func (r gitRepo) command(args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-C", r.checkout, "-c", "core.attributesFile=" + os.DevNull}, args...)...)
+	cmd := exec.Command(r.git, append([]string{"-C", r.checkout, "-c", "core.attributesFile=" + os.DevNull}, args...)...)
 	cmd.Env = append(r.env[:len(r.env):len(r.env)], "GIT_NO_LAZY_FETCH=1")
 	return cmd
 }
@@ -478,7 +479,11 @@ func project(checkout string, pack io.Writer) (projection, error) {
 	if selectedHead == "" && named {
 		return data, fmt.Errorf("REGISTRY_MODE=%s needs REGISTRY_HEAD_SHA", mode)
 	}
-	r := gitRepo{checkout: checkout, env: append(slices.DeleteFunc(os.Environ(), func(value string) bool {
+	git := os.Getenv("LEGION_REGISTRY_GIT")
+	if git == "" {
+		git = "git"
+	}
+	r := gitRepo{checkout: checkout, git: git, env: append(slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "GIT_")
 	}), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")}

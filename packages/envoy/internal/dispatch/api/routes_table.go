@@ -22,9 +22,10 @@ import (
 type Auth string
 
 const (
-	AuthPublic Auth = "public"
-	AuthAny    Auth = "any"
-	AuthBearer Auth = "bearer"
+	AuthPublic  Auth = "public"
+	AuthAny     Auth = "any"
+	AuthBearer  Auth = "bearer"
+	AuthBrowser Auth = "browser"
 )
 
 type WriteScope string
@@ -137,6 +138,8 @@ type routeDecl struct {
 
 	WriteClass writeScope
 
+	WritesContent bool
+
 	ID *idRoute
 
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
@@ -155,6 +158,7 @@ type routeDecl struct {
 
 	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
 	ResultsScope bool
+	Judge        *JudgeAdmission
 
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool

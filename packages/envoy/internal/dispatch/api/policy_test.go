@@ -36,7 +36,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
-		"DelegationRead": true,
+		"DelegationRead": true, "Judge": true, "PublisherReads": true,
 	}
 	excluded := map[string]string{
 		"Description":          "the declaration's prose",
@@ -59,6 +59,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"DecisionBlockExempt":  "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
 		"GoingExempt":          "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers": "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
+		"WritesContent":        "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[apiRoute]()) {

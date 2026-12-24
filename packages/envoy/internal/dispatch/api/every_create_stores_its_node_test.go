@@ -12,22 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// everyCreateStoresItsNode is TestEveryCreateStoresItsNode's walk of routes, the composed routes
-// with the test hooks in. It holds every write route to leaving no row of a project-owned kind
-// without its node in the project, or between the parties, the row belongs to (the node a read
-// limited to a project depends on). It calls every POST route whose declaration states a write
-// class (routeDecl.WriteClass) - read from the declarations the composed routes were mounted
-// from, so the set is the server's own - on a server seeded with one object of each kind, settles
-// every document the calls left owing a settlement, then asks graphcensus.ProjectComplete, the
-// census's completeness read, which names any row left without a node, with no project, or with
-// another than its row's.
-//
 // A POST row needs a request the route takes. postCalls holds one for every row. A route that can
 // create an issue, a document, an ask or a message gets a body that makes one, which the test
 // holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
@@ -126,7 +115,7 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	}
 	fixture.message = decodeBody[model.Message](t, direct).ID
 	rig.settleIntents(t, fixture.message)
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
@@ -230,7 +219,7 @@ func askBlockEdit(block, question string) postCall {
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	documents, ok := rig.direct.deps.Docs.(*docs.Service)
+	documents, ok := documentServiceOf(rig.direct.deps.Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", rig.direct.deps.Docs)
 	}
@@ -327,10 +316,12 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
 	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
+	"POST /api/v1/artifacts/{id}/_test/delete-mark":                        noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
 	"POST /api/v1/asks/{id}/rewrites":                                      noObject,
+	"POST /api/v1/asks/{id}/instructed-rewrites":                           noObject,
 	"POST /api/v1/definitions":                                             noObject,
 	"POST /api/v1/comments/{id}/resolve":                                   noObject,
 	"POST /api/v1/comments/{id}/reopen":                                    noObject,
@@ -361,6 +352,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
 	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
+	"POST /api/v1/issues/{key}/_test/events":                               noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
 	"POST /api/v1/github/_test/age":                                        noObject,

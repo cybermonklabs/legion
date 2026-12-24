@@ -131,6 +131,7 @@ var readsWithoutAViewer = map[string]string{
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
 	"IssueRepository":     noNode,
 	"ItemBlockAt":         nodeDetail,
+	"ItemBlockTextsAt":    nodeDetail + " - the reference list reads the source text of blocks refs.Edges already held to its caller",
 	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
 	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
@@ -531,7 +532,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
-				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"})
+				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil)
 				return err
 			})
 		}
@@ -600,7 +601,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 type recordingQueryer struct {
-	inner      store.Queryer
+	inner      BatchQueryer
 	statements []string
 }
 
@@ -612,4 +613,11 @@ func (r *recordingQueryer) Query(ctx context.Context, sql string, args ...any) (
 func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
+}
+
+func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatch(ctx, batch)
 }

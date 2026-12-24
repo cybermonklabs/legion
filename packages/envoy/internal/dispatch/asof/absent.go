@@ -37,37 +37,19 @@ import (
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (ReasonPullRequest).
-//
-// The comment beside a route's list that names no member of an ask's wording says why the route
-// gives none that can be unknown at the cut.
 type AbsentField struct {
 	Pointer string
 	Reason  string
 }
 
 // Reasons a past-time answer can leave out a field.
-//
-// Letters used in comments:
-// L: ReasonLiveness.
-// G: ReasonGraph.
-// M: ReasonComponents.
-// E: ReasonNoEvent, ReasonPullRequest, reasonDeliveryState, ReasonSessionPublication,
-// reasonReplyBlock, ReasonAnchorBlock, ReasonNoToken, reasonUntypedBlockID,
-// ReasonUndatedBlockIndex, reasonAnchorOrphaned, ReasonAnchorBlockID, ReasonAskWording,
-// reasonReviewHashFill and ReasonRewrite.
-// P: ReasonParts.
-// D: ReasonProjectDefault.
-// B: ReasonMigrationFill.
-// T: reasonBody.
-// H: ReasonGitHub and ReasonCurrentDeploy.
 const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
 	ReasonNoEvent    = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
-	ReasonPullRequest = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
-	// reasonDeliveryState applies to a delivery attempt.
+	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
 	// ReasonSessionPublication leaves out both items and total when the window contains a
 	// matching human-authored event whose published_destinations name the session's topic
@@ -78,15 +60,15 @@ const (
 	// reasonReplyBlock covers text, removed and, for Dispatch-Trees: 1, text_tree. Reconciliation
 	// dates its rewrite by the post's last edit (refs.IndexOwedItemBlocks), so an unchanged post
 	// gives no proof either. A post deleted at any time gives a removed block with no text, not
-	// an omission. A reply to an ask part has the same omissions for ReasonParts.
 	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		ReasonParts
 	// ReasonAnchorBlock applies to the place of an anchored block.
 	ReasonAnchorBlock = "A stored document version records the id of a typed block only. " +
 		"No record gives the place of this block in the document at the cut."
 	// ReasonNoToken applies to a document version.
-	ReasonNoToken = "Dispatch stored this version with no document token. All such versions are from before 2026-11-03."
-	// reasonUntypedBlockID applies to a block ID.
+	ReasonNoToken         = "Dispatch stored this version with no document token. All such versions are from before 2026-11-03."
+	ReasonCheckRepository = "A migration filled each project's default repository with no event. " +
+		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	reasonUntypedBlockID = "A stored document version records the id of a typed block only. " +
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
@@ -96,11 +78,8 @@ const (
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
-	// reasonAnchorOrphaned applies when the newest event at the cut gives the mark as present,
-	// but the record shows it gone before the next comment event with no refresh to date it
-	// (CommentAnchorsOrphanedNotGivenStatement). An accept or reject could record it gone before
-	// 409 ANCHOR_ORPHANED appended its own event. A suggestion delete can still record it gone
-	// with no event dating the change; earlier cuts cannot tell that delete from an older 409.
+	reasonCheckRepository = "A migration filled each project's default repository with no event. " +
+		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	reasonAnchorOrphaned = "No record gives the time at which the mark of this anchor went out of the document. " +
 		"Only an anchor refresh event gives that time."
 	// ReasonAnchorBlockID applies when the newest event at the cut names no block and the
@@ -117,13 +96,8 @@ const (
 	// event's wording, or the current row if no event follows (AsksWordingUnknownStatement).
 	// This also affects derived fields: an agent answer's ask question and an ask search hit's
 	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
-	// GET /api/v1/asks/open omits no wording; its route's declaration says why.
 	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
-	// reasonReviewHashFill omits content_sha256 and content_sha256_source from the approval at
-	// every cut when the latest review's source is backfill (docs.FillReviewContentHashes).
-	// An insert pin is known at the cut; a review with no pin gives neither field. The fill
-	// leaves review event payloads alone. GET /api/v1/artifacts/{id}/reviews does not serve as_of.
 	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// ReasonRewrite applies to the rewrite of an ask.
@@ -142,11 +116,8 @@ const (
 	// ReasonCurrentDeploy covers not_counted for results of production or graph checks read
 	// after merge or on the default branch (api's readsTheLiveDeploy).
 	ReasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
-	// A person's thread marks (user_threads) and agent conversation marks are rows of the present,
-	// rewritten in place, so no record gives a thread entry or its unread count at a cut.
-	ReasonThreadMarks = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
-	// An issue's priority membership (priority_members) is rewritten in place.
-	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	ReasonThreadMarks   = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	ReasonPriorityRank  = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
 // IssueListingFields are the fields of an issue in the listing, each issue at prefix.
@@ -155,6 +126,7 @@ func IssueListingFields(prefix string) []AbsentField {
 		{prefix + "/route_status", ReasonLiveness},
 		{prefix + "/route_holder", ReasonLiveness},
 		{prefix + "/route_status_reason", ReasonLiveness},
+		{prefix + "/claim_liveness", ReasonLiveness},
 		{prefix + "/components/ids", ReasonComponents},
 		{prefix + "/components/unknown", ReasonComponents},
 	}
@@ -208,8 +180,6 @@ func MessageFields(prefix string) []AbsentField {
 	return postFields(prefix, undatedMessageAttempt)
 }
 
-// postFields are the fields of a post at prefix: its body, the block that it replies to, and the
-// members attempt of each of its delivery attempts.
 func postFields(prefix string, attempt []string) []AbsentField {
 	fields := []AbsentField{
 		{prefix + "/body", reasonBody},

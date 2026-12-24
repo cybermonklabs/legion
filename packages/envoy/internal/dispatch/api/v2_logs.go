@@ -393,7 +393,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since = positions.after
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}

@@ -69,6 +69,7 @@ var routePostV1IssuesKeyArtifacts = declareRoute(routeDecl{
 	RefusesClosedOwner: true,
 	Successor:          successorIs(http.MethodPost, "/issues/{key}/artifacts"),
 	WriteClass:         scopeProject,
+	WritesContent:      true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
 		Request: jsonArtifactUpload{}, Multipart: true, Advice: writeAdvice{},

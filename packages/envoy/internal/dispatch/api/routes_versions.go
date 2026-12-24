@@ -230,6 +230,7 @@ type routeRow struct {
 	CreatesCredential       bool
 	CreatesCredentialStates []string
 	Scope                   writeScope
+	WritesContent           bool
 	ProjectOf               projectPath
 	AdminsReach             bool
 	AccessAccountsReach     bool
@@ -240,6 +241,8 @@ type routeRow struct {
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
+	Judge               *JudgeAdmission
+	PublisherReads      bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -324,14 +327,14 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
 		Description: declaration.Description,
-		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative, Shape: declaration.Shape,
+		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt,
+		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge,
 	}
 	switch {
 	case declaration.HandlerKey != "":
