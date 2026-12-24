@@ -1,38 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# The history tests. Their variants each clone a database of their own, so asof_test skips them and
-# the parts below run them, each within a small test's 60 s: TestAVersionBeforeTheHistoryAnswersAtItsCut
-# by its entities, and the last of its parts every entity no other part names.
-# keep
-HISTORY = [
-    "TestAHistoryRowCommitsWithItsWrite",
-    "TestAPickedEntityReadsItsHistoryAtACut",
-    "TestAProcessReadsHistoryWithinOneReReadOfAFillDone",
-    "TestAVersionBeforeTheHistoryAnswersAtItsCut",
-    "TestTheHistoryTakesEveryPayloadShapeProductionHolds",
-]
-
-# keep
-HISTORY_VERSIONS = "TestAVersionBeforeTheHistoryAnswersAtItsCut"
-
-# keep
-HISTORY_VERSION_PARTS = {
-    "asof_history_versions_asks_test": [
-        "ask_followers",
-        "asks",
-        "issue_external_links",
-    ],
-    "asof_history_versions_issues_test": [
-        "issue_components",
-        "issue_links",
-        "issues",
-    ],
-    "asof_history_versions_posts_test": [
-        "comments",
-        "messages",
-    ],
-    "asof_history_versions_projects_test": ["projects"],
-}
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "asof",
@@ -97,17 +63,12 @@ go_test(
         "shadows_test.go",
         "undated_writes_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(HISTORY),
-    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/asof/asof_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":asof"],
     services = ["postgres"],
-    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -125,53 +86,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-)
-
-# keep
-go_test_part(
-    name = "asof_history_test",
-    size = "small",
-    timeout = "short",
-    of = "asof_test",
-    args = [
-        "-test.run",
-        anchored([name for name in HISTORY if name != HISTORY_VERSIONS]),
-    ],
-    deadline = 60,
-    shared = True,
-)
-
-# keep
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        timeout = "short",
-        of = "asof_test",
-        args = [
-            "-test.run",
-            "^" + HISTORY_VERSIONS + "$$/^(" + "|".join(entities) + ")$$",
-        ],
-        deadline = 60,
-        shared = True,
-    )
-    for name, entities in HISTORY_VERSION_PARTS.items()
-]
-
-# keep
-go_test_part(
-    name = "asof_history_versions_test",
-    size = "small",
-    timeout = "short",
-    of = "asof_test",
-    args = [
-        "-test.run",
-        anchored([HISTORY_VERSIONS]),
-        "-test.skip",
-        "^" + HISTORY_VERSIONS + "$$/^(" + "|".join([entity for entities in HISTORY_VERSION_PARTS.values() for entity in entities]) + ")$$",
-    ],
-    deadline = 60,
-    shared = True,
 )
 
 # keep

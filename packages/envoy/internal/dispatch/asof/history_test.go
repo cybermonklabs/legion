@@ -109,8 +109,9 @@ var historyCommitAt = time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 // created_at, type and owner columns; a write that rolls back leaves none; an event of a type the
 // trigger does not name writes none. And the entity's own rows: each event its shadow reads that
 // writes no row of its table, and each event that its owners leave out.
+//
+//nolint:paralleltest // it runs alone, so that its own variants hold the binary's parallel slots and it ends within the 60 s case cap.
 func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
-	t.Parallel()
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
 			t.Parallel()
@@ -407,8 +408,9 @@ func deparsedWhen(t *testing.T, w world, entity *historyEntity, clause string) s
 // history row is changed to disagree with its event's payload answers, at its cut, the history
 // row's value. Each read answers the payload's value first, so the row holds a state the payload
 // decides too.
+//
+//nolint:paralleltest // it runs alone, so that its own variants hold the binary's parallel slots and it ends within the 60 s case cap.
 func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
-	t.Parallel()
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
 			t.Parallel()
@@ -466,10 +468,79 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 // each event's created_at and each time the entity's times name. Then each non-event rule of the
 // shadow holds its payload and its cut fixed, sets the rule's source in each variant, and compares
 // the payload derivation with the history reader in each. Each variant runs on a database of its
-// own, beside the others.
+// own, beside the others. This test runs the entities that no group of the tests below names, and
+// fails where a group names a table that no registered history holds or two groups name one table;
+// each test's variants fit a test case's time.
+//
+//nolint:paralleltest // it runs alone, so that its own variants hold the binary's parallel slots and it ends within the 60 s case cap.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
-	t.Parallel()
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, ungroupedHistories(t))
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the asks and their followers.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheAsksHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, askHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the issues, their components, their links
+// and their external links.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheIssuesHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments and the messages.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeThePostsHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, postHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the projects.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheProjectsHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, projectHistories)
+}
+
+var (
+	askHistories     = []string{"ask_followers", "asks"}
+	issueHistories   = []string{"issue_components", "issue_external_links", "issue_links", "issues"}
+	postHistories    = []string{"comments", "messages"}
+	projectHistories = []string{"projects"}
+)
+
+func ungroupedHistories(t *testing.T) []string {
+	t.Helper()
+	grouped := map[string]bool{}
+	for _, group := range [][]string{askHistories, issueHistories, postHistories, projectHistories} {
+		for _, table := range group {
+			if _, ok := historyEntities[table]; !ok || !slices.Contains(store.HistoryEntities[:], table) {
+				t.Fatalf("a group of TestAVersionBeforeTheHistoryAnswersAtItsCut names %s, which no registered history holds", table)
+			}
+			if grouped[table] {
+				t.Fatalf("two groups of TestAVersionBeforeTheHistoryAnswersAtItsCut name %s, which would run twice", table)
+			}
+			grouped[table] = true
+		}
+	}
+	var rest []string
 	for _, entity := range registeredHistory() {
+		if !grouped[entity.table] {
+			rest = append(rest, entity.table)
+		}
+	}
+	return rest
+}
+
+func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables []string) {
+	for _, entity := range registeredHistory() {
+		if !slices.Contains(tables, entity.table) {
+			continue
+		}
 		t.Run(entity.table, func(t *testing.T) {
 			t.Parallel()
 			requireHistoryMigrations(t, entity)
@@ -536,8 +607,9 @@ func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 // where the entity's owners select the event and none where they do not; the fill, run over the
 // same event, writes the row the trigger wrote; the row copies the event's id, seq, created_at,
 // type and owners; and each typed column the entity takes from a payload member holds that member.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
 func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
-	t.Parallel()
 	w := newWorld(t)
 	defaults := &columnDefaults{w: w, values: map[string]any{}}
 	captured := map[string]bool{}
