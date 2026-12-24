@@ -114,7 +114,7 @@ func TestProtectedBasesRequiresEveryConfiguringProject(t *testing.T) {
 			f := newAccessFixture(t, testServerOptions{})
 			f.project(t, "DEFAULTS")
 			issue := f.project(t, "OVERRIDE")
-			seedExec(t, f.database, "project repository", `update projects set default_repo='Acme/Shared' where key='DEFAULTS'`)
+			seedExec(t, f.database, "project repository", `update projects set default_repo='acme/shared' where key='DEFAULTS'`)
 			seedExec(t, f.database, "issue repository", `update issues set repo='acme/shared' where key=$1`, issue)
 			person := personalTokenOwnedBy(t, f.database, accessFull, model.ScopePerson)
 			put := func(branch string) *httptest.ResponseRecorder {
