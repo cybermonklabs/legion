@@ -29,8 +29,7 @@
 # The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
 #
 # Run from the repository root.
-# CI runs the build in release.yaml's legion_build job, at the step "Build legion";
-# (//.github/scripts:check_legion_release_paths), and .github/scripts/go-release-notices.sh runs
+# CI runs the build in release.yaml's legion_build job, at the step "Build legion".
 set -euo pipefail
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'
