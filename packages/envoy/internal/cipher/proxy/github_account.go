@@ -78,16 +78,13 @@ type githubAccount struct {
 	Source       string
 }
 
-// callFields records the account binding on forwarded calls that used it.
+// callFields records the account binding on forwarded calls that used it. The call line writes
+// the installation itself (serveBound's logCarried).
 func (a githubAccount) callFields() []any {
 	if a.Account == "" {
 		return nil
 	}
-	fields := []any{"account", a.Account, "account_source", a.Source}
-	if a.Installation != 0 {
-		fields = append(fields, "installation", a.Installation)
-	}
-	return fields
+	return []any{"account", a.Account, "account_source", a.Source}
 }
 
 // boundGitHubApp holds only the selected name's granted slots and their current values.
@@ -136,12 +133,13 @@ func (n githubName) spelled() string {
 	return githubname.Entry(n.account, n.repository)
 }
 
-// githubGraphQL holds the one bounded parse shared by account binding and operation checks.
+// githubGraphQL holds the bounded parse shared by account binding, operation checks and logging.
 type githubGraphQL struct {
-	body      []byte
-	document  string
-	variables map[string]any
-	tokens    []graphQLToken
+	body          []byte
+	document      string
+	variables     map[string]any
+	tokens        []graphQLToken
+	operationName string
 	// read says the body is a JSON object with a string query, and so that document, variables
 	// and tokens are its.
 	read      bool
@@ -150,7 +148,7 @@ type githubGraphQL struct {
 
 // readGitHubGraphQL parses an API GraphQL POST without consuming its forwarded body.
 func readGitHubGraphQL(r *http.Request, apiHost, host string) githubGraphQL {
-	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != "/graphql" {
+	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != githubGraphQLPath {
 		return githubGraphQL{}
 	}
 	if r.Body == nil || r.Body == http.NoBody {
@@ -182,7 +180,7 @@ func readBoundedBody(r *http.Request) ([]byte, bool) {
 }
 
 // parseGitHubGraphQL reads a GraphQL request's body as GitHub reads it: the document under
-// "query" and the variables under "variables", keys matched byte for byte, which a decode into a
+// "query", "variables" and "operationName", keys matched byte for byte, which a decode into a
 // struct would match without regard to case, and the document's tokens. A body that is no JSON
 // object with a string query keeps its bytes and is not read. Only the variables the document
 // names ($name, where it declares or uses one) are kept: GitHub runs a document with the
@@ -196,6 +194,7 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
 		return githubGraphQL{body: body}
 	}
 	_ = json.Unmarshal(fields["variables"], &graphql.variables)
+	_ = json.Unmarshal(fields["operationName"], &graphql.operationName)
 	graphql.tokens, graphql.read = graphQLTokens(graphql.document), true
 	named := map[string]bool{}
 	for i := 0; i+1 < len(graphql.tokens); i++ {

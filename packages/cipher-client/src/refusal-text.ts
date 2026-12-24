@@ -1,61 +1,29 @@
-// packages/cipher-client/src/refusal-text.ts
-//
-// What this package prints of a refusal the broker or an issuer answered: the broker's own
-// sentences it prints as written (`isKnownBrokerRefusal`), the stand-in for any other text
-// (`REFUSAL_TEXT_WITHHELD`), and the OAuth codes it shows (`shownOAuthCode`). A refusal's text is
-// a peer's choice of characters, so it prints only where it is one of these. The token client's
-// errors (`token-errors.ts`, which its broker requests in `broker-request.ts` throw) and the
-// person-identity client (`person-identity.ts`) read this policy; the corpus the broker's own
-// library writes (packages/envoy/internal/cipher/oauth/testdata) holds it to what the broker
-// sends.
-
 import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./wire";
 
-/**
- * The refusal texts of the broker's this client prints as the broker wrote them: the ones the
- * shared corpus pins (`packages/envoy/internal/cipherclient/testdata/wire.json`, which the Go
- * client reads too), each fixed words naming no token. Any other `error_description` is a peer's
- * free text: a broker, or anything at `AGENT_SECRETS_URL`, can put there the subject token it was
- * sent, so it is withheld, as nats-server's text other than its fixed refusals is
- * (`@legion/envoy-client/errors`). The status and the OAuth code still say what was refused, and
- * the broker's own log keeps its text.
- */
 export const KNOWN_BROKER_REFUSALS: ReadonlySet<string> = new Set([
   "no entry lists the account this token names",
   "too many token requests; try again later",
   "the proof's iat is outside the broker's skew window",
 ]);
 
-/** A person as the broker's sentences name one: an email address. Where the trade is a person's
- *  sign-in it must be that person (`TokenSource.person`); a machine's trade has no person to
- *  compare, and the slot is bounded. */
 const PERSON_SLOT =
   "(?<person>[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,3})";
-/** A project key as Dispatch writes one (`DSP`, `INFRA`). */
 const PROJECT_SLOT = "[A-Z][A-Z0-9]{1,15}";
-/** A session name, which must be the one this client traded under. */
 const SESSION_SLOT = "(?<session>[^'\\s]{1,128})";
 
-/** The other slots the exchange policy's sentences carry, each the shape of what fills it. */
 const EMAIL = "[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,3}";
 const K8S_ACCOUNT = "system:serviceaccount:[a-z0-9][a-z0-9.-]{0,62}:[a-z0-9][a-z0-9.-]{0,252}";
 const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
 const WORKFLOW_PATH = "[A-Za-z0-9_./-]{1,200}";
 const GIT_REF = "refs/[A-Za-z0-9_./-]{1,200}";
 const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
-/** A ref pattern a result entry lists its workflow under (`refs/heads/*`), and a list of them as
- *  the policy joins them, with ", ". */
 const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
-/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`): a released
- * broker's 40-digit commit, today's commit of either length (envoy's commitid.Words), and a
- * number. */
 const CLAIM_FORM =
   "(?:40 lowercase hex digits|40 lowercase hex characters, or 64 for a SHA-256 repository|a positive decimal number a signed 64-bit integer holds)";
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
 const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
-/** A job entry's list as its setting spells it: one key, or `public` and up to 16 private keys. */
 const JOB_LIST = `(?:public(?:,${PROJECT_SLOT}){0,16}|${PROJECT_SLOT})`;
 const SERVICE = "[A-Za-z0-9._-]{1,100}";
 const CLOUD_PROJECT = "[a-z][a-z0-9-]{4,29}";
@@ -64,22 +32,12 @@ const INSTANCE_PATTERN = "[A-Za-z0-9*?._\\[\\]-]{1,100}";
 const NUMBER = "[0-9]{1,6}";
 const CLAIM = "[A-Za-z0-9_.:-]{1,64}";
 const URI = "[A-Za-z0-9:/._-]{1,200}";
-/** An issuer's name in `BROKER_K8S_OIDC_ISSUER` (Go's `issuerNamePattern`), as `%q` writes it and
- *  the broker's OAuth library hands it on: its `RFC6749Error.GetDescription` writes each double
- *  quote of a description as a single one. */
 const ISSUER_NAME = "'[a-z0-9-]{1,64}'";
-/** A list of issuer names, as `%q` writes a Go `[]string` and the library hands it on:
- *  `['home' 'other']`. */
 const ISSUER_LIST = `\\[${ISSUER_NAME}(?: ${ISSUER_NAME}){0,31}\\]`;
-/** A Dispatch scope word as a device login's request names one, and a list of them as the broker
- *  joins them (`oauthwire.ConsentableScopes`). */
 const SCOPE_WORD = "[a-z][a-z0-9_-]{0,63}";
 const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
-/** The exchange policy's one sentence of what a session name may be (Go's `exchange.SessionRule`). */
 const SESSION_RULE =
   "a session name is printable, carries no whitespace, '\\*' or '>', and is at most [0-9]{1,4} bytes";
-/** The exchange policy's sentence refusing a session that only a Legion daemon's own entry fixes
- *  (Go's `exchange.DaemonSessionRule`). */
 const DAEMON_SESSION_RULE =
   "that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself";
 
@@ -87,8 +45,6 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** A Go format's literal words, escaped, with each `%s`, `%d` or `%q` replaced by its slot in
- *  order; a `%q` slot's pattern carries the quotes the description holds. */
 function formatPattern(format: string, slots: readonly string[]): string {
   const words = format.split(/%[sdq]/);
   if (words.length !== slots.length + 1) {
@@ -97,8 +53,6 @@ function formatPattern(format: string, slots: readonly string[]): string {
   return words.map((word, at) => escapeRegExp(word) + (slots[at] ?? "")).join("");
 }
 
-/** The exchange policy's sentences (`packages/envoy/internal/cipher/exchange`), by the sentinel
- *  each wraps, as the broker hands them on: `The subject token was refused: <sentinel>: <detail>.` */
 const POLICY_SENTINELS = {
   noEntry: "exchange: no entry lists this identity",
   issuerNotNamed: "exchange: the identity's entry does not name the issuer of its token",
@@ -126,12 +80,6 @@ function policy(sentinel: keyof typeof POLICY_SENTINELS, format: string, ...slot
   return `${escapeRegExp(`The subject token was refused: ${POLICY_SENTINELS[sentinel]}: `)}${formatPattern(format, slots)}\\.`;
 }
 
-/**
- * The exchange policy's own refusals of a subject token, each the Go format it is written with and
- * the shape of each slot, in place of an open "The subject token was refused: <anything>" pattern,
- * which let a token cut into pieces through. The refusal that quotes an error text of its own
- * (`not a person's Google identity token (%v)`) is left out, so it is withheld.
- */
 const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   policy(
     "noPodBinding",
@@ -186,9 +134,6 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     REPOSITORY,
     GIT_REF
   ),
-  // A job written in a result entry's workflow at a ref other than the one the entry takes it at,
-  // such as the copy on the run's own branch, and a run of one repository whose job is another
-  // repository's result entry's workflow (`exchange.Set.resultRun`).
   policy(
     "noEntry",
     "a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it",
@@ -317,8 +262,6 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     PROJECT_SLOT,
     PROJECT_LIST
   ),
-  // A job entry's list (`exchange.JobProjects`, as its setting spells it): one project key, or
-  // `public` and its private keys; the request named one key the list does not name.
   policy(
     "projectsFixed",
     "%s's entry gives its token the projects %s, and the request named %s, which that list does not name",
@@ -332,77 +275,55 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     PERSON_SLOT,
     NUMBER
   ),
-  // A machine login decided with no word on what kind of member its approver is
-  // (`exchange.ApproverUnknown`), which no caller of the policy means to ask for: the broker
-  // asks Dispatch before it decides, so this says the broker asked nothing.
   policy(
     "approverKindUnknown",
     "%s's machine login was decided with member kind %d",
     PERSON_SLOT,
     NUMBER
   ),
-  // A restricted member's Dispatch sign-in, which would act in every project its person reaches.
   policy(
     "restrictedSignIn",
     "%s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead",
     PERSON_SLOT
   ),
-  // The broker's own audience check (`oauth/exchange.go`, `audience`), which wraps no sentinel.
   `${escapeRegExp("The subject token was refused: ")}${formatPattern("the subject token was not minted for %s, which is the audience this broker accepts from %s", [URI, URI])}\\.`,
 ];
-/**
- * The broker's refusal sentences (`packages/envoy/internal/cipher/oauth/exchange.go`'s hints),
- * as whole-text patterns. Their slots take a person's email, which must be the signed-in person's
- * where the trade is a sign-in, a project key, or a session name, which must be the one this
- * client traded under. These carry the remedy a person acts on (`Sign in again with
- * agent-secrets login`, `set AGENT_SECRETS_PROJECTS`, `Ask under a name of your own`).
- * `refusal-descriptions.json` holds each as the broker's own library writes it.
- */
 const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `${PERSON_SLOT} revoked this machine's sign-in, so the key this proof was signed with trades nothing\\. Sign in again with \`agent-secrets login\`\\.`,
   `${PERSON_SLOT}'s sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on\\. Sign in again with \`agent-secrets login\`\\.`,
   `${PERSON_SLOT}'s sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it\\. Sign in again with \`agent-secrets login\`\\.`,
-  // A sign-in nothing on this box cures: Google gave the person's address to another account.
   `The Google account this token was minted for no longer holds ${PERSON_SLOT}: another account holds that address now, and the broker takes no sign-in of the account it replaced\\.`,
   "The machine login the subject token belongs to has ended\\.",
   "The machine login has ended\\.",
   "Another live machine login holds the key this proof was signed with\\. A (?:machine makes a key of its own|sign-in makes a box key of its own)\\.",
-  // The same two trades refused a key a live read token is bound to.
   "A live read token is bound to the key this proof was signed with\\. Make a new key\\.",
   `The token names a project its person cannot see: ${PROJECT_SLOT}\\.`,
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
-  // The exchange's answer to a subject token whose `iss` names no issuer it takes
-  // (`oauth/exchange.go`, `issuerNotTakenRefusal`).
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,
   "The person pods' cluster could not be asked whom this pod acts for; try again\\.",
   "The pod's roster is unavailable; try again\\.",
   "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again\\.",
+  "Whether the machine this sign-in acts through may write under the session name could not be decided; try again\\.",
+  `The session name '${SESSION_SLOT}' belongs to another identity: the one the broker's configuration fixes it for\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity of ${PERSON_SLOT}: (?:one of their Dispatch sign-ins, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it with that sign-in|their sign-in on a machine or their machine login, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that identity), or ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: another person, who holds it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that machine, or as a person signed in on that machine with \`agent-secrets login\`, or ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires and may not trade under it now\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' was released; a pod trades only under a registration its registrar has not released\\.`,
   `The session name '${SESSION_SLOT}' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds\\.`,
   `The session name '${SESSION_SLOT}' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds\\.`,
-  // A trade for the approve capability's proxy placeholder that is no person's sign-in, or that a
-  // broker serving no approve capability was asked (`approve.go`'s grantApprove): which of the two
-  // the person reads off their own box, and neither is a broken sign-in. Beside it, a placeholder
-  // trade a session narrowed to reading made (`exchange.go`): it approves nothing.
   "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it\\.",
   "A trade for the approve capability's proxy placeholder asks for the scope read, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof\\.",
-  // Dispatch's hold of a person (`membership_held`), as the wire corpus's own sentences write it:
-  // the same person each time. The second is an Identity-Aware Proxy deployment's broker's
-  // (`BROKER_HOLD_REQUIRES_DEADLINE`), where the Workspace Directory, not a sign-in, ends the hold.
   `${PERSON_SLOT}'s credentials are held by Dispatch; they work again when \\k<person> signs in to Dispatch, or when Dispatch can confirm \\k<person> with Google again`,
   `Google's Workspace Directory no longer confirms ${PERSON_SLOT}; their credentials work again once it does`,
-  // A read trade's own refusals: the cut (`as_of`), the launcher credential a read trade never
-  // makes or moves, the holder's proof (`DPoP-Holder`), the key a read token may not share
-  // with a launcher credential, and a job entry's read trade, whose token is minted whole.
-  // A Dispatch sign-in's read trade is refused too, since its token is minted whole with the scopes
-  // its person approved.
   "The 'as_of' parameter names a cut, and only a trade that asks for the scope read may name one\\.",
   "The 'as_of' parameter is not an RFC 3339 time with at most six fractional digits\\.",
   "The 'as_of' parameter names the zero time, which is no cut: a trade that reads the present names no cut\\.",
@@ -418,12 +339,6 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "The DPoP-Holder proof is signed with the key the DPoP proof is signed with, and the holder's key is a key of its own\\.",
   "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key\\. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key\\.",
   "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key\\. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential\\.",
-  // A device login refused by the broker's own words (`machine.Service`, `api/edge.go`), behind
-  // its `<CODE>: `: a Dispatch sign-in where the broker serves none (DISPATCH_SIGNIN_OFF, which its
-  // device request, its poll, its refresh and its trade each answer), a scope its person may not
-  // approve (SCOPE_NOT_CONSENTABLE), an `actions` member on a machine login's detail
-  // (ACTIONS_ON_MACHINE_LOGIN), and a device scope other than one of machine or dispatch
-  // (SCOPE_INVALID). The scope word is one the request sent.
   "this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
   `the scope "${SCOPE_WORD}" is not consentable; a Dispatch sign-in may approve only ${SCOPE_LIST}`,
   "a machine login's launcher_credential detail carries no actions member, not even an empty list",
@@ -431,11 +346,6 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   ...POLICY_REFUSAL_PATTERNS,
 ].map((source) => new RegExp(`^${source}$`));
 
-/**
- * The fixed sentence the broker's OAuth library (authelia.com/provider/oauth2, an RFC6749Error's
- * description) writes ahead of each hint, by error code, and the `<CODE>: ` the broker's own
- * refusals (`oauth.WriteRefusal`) write ahead of their message.
- */
 const LIBRARY_DESCRIPTIONS: readonly string[] = [
   "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.",
   "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.",
@@ -443,13 +353,10 @@ const LIBRARY_DESCRIPTIONS: readonly string[] = [
   "The authorization server encountered an unexpected condition that prevented it from fulfilling the request.",
 ];
 const REFUSAL_CODE_PREFIX = /^[A-Z][A-Z_]{1,63}: /;
-/** The prefixes the broker writes in place of the library's sentence: a code and a colon. */
 const CODE_PREFIXES = [POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS].map(
   (code) => `${code}: `
 );
 
-/** `text` with the library's fixed sentence, the broker's refusal code, or one of
- *  {@link CODE_PREFIXES}, taken off its front. */
 function brokerHint(text: string): string {
   for (const fixed of LIBRARY_DESCRIPTIONS) {
     if (text.startsWith(`${fixed} `)) return text.slice(fixed.length + 1);
@@ -460,16 +367,11 @@ function brokerHint(text: string): string {
   return text.replace(REFUSAL_CODE_PREFIX, "");
 }
 
-/** What a trade sent that a refusal's slots may name: the signed-in person, where the trade is a
- *  sign-in, and the session name. */
 export interface RefusalContext {
   readonly person?: string;
   readonly session?: string;
 }
 
-/** Whether `text` is one of the broker's known refusals, as its library writes it: one the corpus
- *  pins ({@link KNOWN_BROKER_REFUSALS}), or one of its sentences whose slots hold only what
- *  `context` allows. The first sentence that matches decides. */
 export function isKnownBrokerRefusal(text: string, context: RefusalContext = {}): boolean {
   const hint = brokerHint(text);
   if (KNOWN_BROKER_REFUSALS.has(hint)) return true;
@@ -485,19 +387,8 @@ export function isKnownBrokerRefusal(text: string, context: RefusalContext = {})
   return false;
 }
 
-/** What stands in for a refusal text that is not one of {@link KNOWN_BROKER_REFUSALS}. */
 export const REFUSAL_TEXT_WITHHELD = "(its text is withheld)";
 
-/**
- * The OAuth error codes of the broker's library the clients handle: RFC 6749's token-endpoint
- * codes (Section 5.2: invalid_request, invalid_client, invalid_grant, unauthorized_client,
- * unsupported_grant_type, invalid_scope) and its two an authorization server answers when it
- * cannot serve (Section 4.1.2.1: server_error, temporarily_unavailable, and access_denied, which
- * an issuer answers a refused grant with), RFC 8693's invalid_target (Section 2.2.2), and RFC
- * 9449's invalid_dpop_proof and use_dpop_nonce (Sections 5 and 8). The broker's library writes
- * each of these (`packages/envoy/internal/cipher/oauth/testdata/refusal-codes.json`, which the Go
- * refusal corpus writes from the library's own errors).
- */
 export const LIBRARY_OAUTH_ERROR_CODES: ReadonlySet<string> = new Set([
   "invalid_request",
   "invalid_client",
@@ -513,25 +404,13 @@ export const LIBRARY_OAUTH_ERROR_CODES: ReadonlySet<string> = new Set([
   "use_dpop_nonce",
 ]);
 
-/** The broker's own OAuth error codes, beside its library's: `membership_held`
- *  (`oauthwire.MembershipHeld`), a person Dispatch holds, which a client trades again on. The
- *  wire corpus (`packages/envoy/internal/cipherclient/testdata/wire.json`) answers each. */
 export const BROKER_OAUTH_ERROR_CODES: ReadonlySet<string> = new Set(["membership_held"]);
 
-/**
- * The OAuth error codes the clients handle, the only ones a text shows: the library's
- * ({@link LIBRARY_OAUTH_ERROR_CODES}) and the broker's own ({@link BROKER_OAUTH_ERROR_CODES}). The
- * broker's other codes of its own (`RATE_LIMITED`) go in its text, not here. A code is a peer's
- * choice of characters, which can be a token the client sent it, lowercased past the
- * case-sensitive scrub, so no other code is ever shown.
- */
 export const KNOWN_OAUTH_ERROR_CODES: ReadonlySet<string> = new Set([
   ...LIBRARY_OAUTH_ERROR_CODES,
   ...BROKER_OAUTH_ERROR_CODES,
 ]);
 
-/** `code` as a text shows it: one of {@link KNOWN_OAUTH_ERROR_CODES} as itself, "" for none, and
- *  any other as `unrecognised error code (<N> chars)`, which names none of its characters. */
 export function shownOAuthCode(code: string): string {
   if (code === "") return "";
   return KNOWN_OAUTH_ERROR_CODES.has(code)

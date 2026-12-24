@@ -1,8 +1,3 @@
-// Package fencecases is what the tests of every reader of a fence share of
-// text/testdata/cases/fences.json, the table text's CodeBlockLines, pmdoc's Parse,
-// QuestionBlocks and SearchSnippet, refs' QuestionMap and the load test's scanners answer alike:
-// one row's schema (Case) and the table's decoder (Read). No production code imports it, and it
-// imports no package of the module, so text's own tests can use it.
 package fencecases
 
 import (
@@ -14,30 +9,17 @@ import (
 	"testing"
 )
 
-// Case is one row of the table: a text, one of its lines, and how a reader of a fence reads that
-// line.
 type Case struct {
-	Name string `json:"name"`
-	Text string `json:"text"`
-	// Line is the line the row is about, counted from 0 in Lines.
-	Line int `json:"line"`
-	// Reads is how the line reads: "opens" or "closes" a fence, "code" inside one, or "prose".
-	Reads string `json:"reads"`
-	// Fenced is, for a line of code, whether its block is a fence (and so has an opening line a
-	// search snippet carries in front of it) rather than an indented block; false where the row
-	// leaves it out.
-	Fenced bool `json:"fenced"`
-	// Lines is Text split at each line feed, as every reader of the table splits it.
-	Lines []string `json:"-"`
+	Name   string   `json:"name"`
+	Text   string   `json:"text"`
+	Line   int      `json:"line"`
+	Reads  string   `json:"reads"`
+	Fenced bool     `json:"fenced"`
+	Lines  []string `json:"-"`
 }
 
-// readings are the values a row's reads column takes.
 var readings = []string{"opens", "closes", "code", "prose"}
 
-// Read decodes the table at path, which the calling test names relative to its own package
-// directory. It fails t where the file cannot be read or does not decode, where a row holds a
-// column no Case names or leaves out name, text, line or reads, where reads is none of opens,
-// closes, code and prose, where line is no line of the text, and where the table holds no row.
 func Read(t testing.TB, path string) []Case {
 	t.Helper()
 	raw, err := os.ReadFile(path)

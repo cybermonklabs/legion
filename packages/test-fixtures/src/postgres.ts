@@ -2,50 +2,14 @@ import { randomUUID } from "node:crypto";
 import { SQL } from "bun";
 import { until } from "./wait";
 
-// A PostgreSQL database of a test's own. A Bun test that writes to PostgreSQL writes to a database
-// of its own and never to the database a variable of the environment names: that one is the
-// server's shared database, which another test binary, another file or another role of the pod
-// writes too. The server is the one LEGION_TEST_PG_DSN names, the variable the pod and CI give
-// every suite, or DISPATCH_TEST_DATABASE_URL's for a caller that names it: that is the variable
-// the Dispatch stack of packages/envoy-client is given. A suite that takes its database from here
-// reads neither variable itself.
-
 export type ServerVariable = "LEGION_TEST_PG_DSN" | "DISPATCH_TEST_DATABASE_URL";
 
 export interface OwnDatabase {
   readonly name: string;
   readonly url: string;
-  /**
-   * Drops the database with force, so a connection a client or a child left open does not keep
-   * it on the server. A backend that outlives the forced drop's SIGTERM is named, waited for and
-   * dropped past ({@link dropOwned}). A second call finds nothing to drop.
-   */
   drop(): Promise<void>;
 }
 
-export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): boolean {
-  const server = process.env[variable];
-  return server !== undefined && server !== "";
-}
-
-/**
- * Makes a database of the caller's own on the server `variable` names and returns its name, its
- * URL and its drop. The database is made `strategy file_copy`, a copy of template1's files, as the
- * Go tests' own fixture makes one: it writes no WAL for the copy, and every database made from the
- * pod's or CI's template1 has pgvector.
- *
- * It throws, naming the variable, where the variable is unset or empty or holds no URL, and
- * naming `prefix` where that is not a lowercase letter followed by at most 29 lowercase letters,
- * digits and underscores: the name goes into the statement unquoted and must fit PostgreSQL's 63
- * bytes. Neither refusal prints the server's URL, which carries its password.
- *
- * If creation fails, even while closing the administrative connection after CREATE committed,
- * it attempts to drop that exact owned name before rejecting with the original error. If that
- * cleanup also fails, it rejects with an AggregateError whose `cause` and first error are the
- * original error. Its second error names the database, says its drop failed, and has the drop's
- * error as its `cause`, so Bun's renderer, which prints the member errors and not the aggregate's
- * own message, still names the database.
- */
 export async function ownDatabase(
   prefix: string,
   variable: ServerVariable = "LEGION_TEST_PG_DSN"
@@ -110,7 +74,6 @@ async function onServer(server: string, statement: string): Promise<void> {
   }
 }
 
-/** A backend of a database as pg_stat_activity shows it. */
 interface Backend {
   readonly pid: number;
   readonly application_name: string | null;
@@ -121,22 +84,10 @@ interface Backend {
   readonly backend_start: Date | null;
 }
 
-/** PostgreSQL's 55006, object_in_use. */
 const OBJECT_IN_USE = "55006";
 
-/**
- * Each drop that waits for backends to leave, by database, with them as its wait last read. A drop
- * whose wait gave up stays until its connection has closed.
- */
 const waitingDrops = new Map<string, readonly Backend[]>();
 
-/**
- * One line for each drop of an owned database that waits for backends to leave, naming each
- * backend as the drop's wait last read it. A drop whose wait gave up keeps its line until its
- * connection has closed, which is when its own failure, naming the same backends, moves on. A wait
- * around the drop that ends at the same deadline and gives up in between names them from here
- * (codex-shared-real.test.ts's teardown steps).
- */
 export function dropsWaiting(): string[] {
   return [...waitingDrops].map(
     ([name, backends]) =>
@@ -144,18 +95,6 @@ export function dropsWaiting(): string[] {
   );
 }
 
-/**
- * Drops `name` from `server` with force. PostgreSQL's forced drop sends each other backend of the
- * database SIGTERM, waits 5 s for them to exit, and answers 55006 while one is still attached
- * (CountOtherDBBackends). On that answer this names each backend still attached, waits until those
- * backends have left pg_stat_activity, and drops once more: two attempts at most, the second only
- * once the named backends are gone, and a second 55006 fails naming the backends attached then.
- * The wait is `until` of `./wait`, which ends at the row's guard under `bun test` and at
- * LEGION_PROOF_DEADLINE_MS outside it; past that, the drop fails naming each backend still there
- * with its pid and state; while it waits, and until its connection has closed after a wait that
- * gave up, `dropsWaiting` names them. The Go tests' `testdb.Drop`
- * (packages/daemon/internal/testpg/testdb/testdb.go) names its holders the same way.
- */
 async function dropOwned(server: string, name: string): Promise<void> {
   const statement = `drop database if exists ${name} with (force)`;
   const admin = new SQL(server);
@@ -198,7 +137,6 @@ async function dropOwned(server: string, name: string): Promise<void> {
   }
 }
 
-/** Runs the forced drop, and answers PostgreSQL's 55006 where it refused the drop so. */
 async function inUseRefusal(admin: SQL, statement: string): Promise<Error | undefined> {
   try {
     await admin.unsafe(statement);
@@ -209,10 +147,6 @@ async function inUseRefusal(admin: SQL, statement: string): Promise<Error | unde
   }
 }
 
-// No statement text is read, as testdb.Drop reads none (testdb.go:260-263): ownDatabase makes the
-// database of every caller, from any Bun test to a capture script, a caller can open clients of
-// its own on it (kind-at-cut/capture.ts:80), and a statement can hold a role's password, which a
-// public CI log would then show.
 async function backendsOf(admin: SQL, name: string): Promise<Backend[]> {
   return await admin<Backend[]>`
     select pid, application_name, backend_type, state, wait_event_type, wait_event, backend_start

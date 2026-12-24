@@ -5,7 +5,8 @@ import "net/http"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Auth: authAny,
-		Read: readNoHistory,
+		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "Recorded Legion field changes, without calling a daemon or writing state. Stored history stays readable without a configured daemon. " +
 			"Required RFC3339 from and to select [from,to): from is inclusive, to exclusive, equal bounds select nothing, and reversed bounds are refused. " +
 			"Stored times have microsecond precision: each bound is rounded upward to a microsecond for comparison, preserving exact half-open boundaries with finer fractional seconds. " +

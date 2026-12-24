@@ -29,10 +29,8 @@ envoy_send(session_id="<id>", message="Review complete: <url>", in_reply_to="<id
 
 ### From a subagent
 
-- A `task` subagent registers no session of its own: `envoy_whoami`'s `session_id` is the parent's, and the parent forwards a reply to your `agent://` address.
-  Never give a peer the `subagent` field of `envoy_whoami`: it is not an address.
-- Start the message with who you are and where a reply reaches you ("From <name>, a subagent of session <id>; a reply to <id> reaches me"), because the recipient sees only the parent as sender.
-  An empty `session_id` means your messages carry no sender at all.
+- In an Oh My Pi `task` subagent, get the reply address from `envoy_whoami`'s `session_id`, or send with `envoy_send` and let the peer use the delivery's `reply_with`.
+  If `envoy_whoami` says the address is the parent's, the parent still receives and forwards the reply.
 - A publish to a role your parent holds reaches nobody, because the listener drops a role message whose holder is its source. `write` to the parent's `agent://` address instead.
 
 ## Read a delivery

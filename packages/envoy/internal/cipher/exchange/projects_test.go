@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry is the part of the check that this pure
-// package can prove: an operator's entry decides its token's one project, so an account, a
-// workflow and a Google entry each refuse a request naming any other; a token that names no
-// person names no project at all; and a trade that acts as its person carries exactly the list it
-// asked for, which the exchange then holds to what Dispatch says that person may see.
 func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 	set := listed(t)
 	other := []string{"OTHER"}
@@ -80,13 +75,6 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 	})
 }
 
-// TestAJobTradeNamesOnlyProjectsOfItsEntry: a job entry's token carries the entry's scope and
-// whole list whatever the trade names, since the entry is the deployment's grant, so a request
-// naming no project, or only keys of the list, gets that whole list. A request naming a key the
-// list does not name is refused, a public project's under a public list included: the broker
-// cannot tell a public project's key from one no project holds. It holds for a pod, a workflow
-// and a machine alike, and each token's list is its own: the taken rows change the list each
-// answer carries before the next row asks.
 func TestAJobTradeNamesOnlyProjectsOfItsEntry(t *testing.T) {
 	set := listed(t)
 	type decision struct {
@@ -99,8 +87,7 @@ func TestAJobTradeNamesOnlyProjectsOfItsEntry(t *testing.T) {
 		scope     exchange.ProjectScope
 		projects  []string
 		taken     [][]string
-		// refused holds requests the list does not answer, each naming last the key it lacks.
-		refused [][]string
+		refused   [][]string
 	}{
 		{name: "named ACME", decisions: []decision{
 			{"a pod", func(p []string) (exchange.Claims, error) {
@@ -147,9 +134,6 @@ func TestAJobTradeNamesOnlyProjectsOfItsEntry(t *testing.T) {
 	}
 }
 
-// TestMappedProjects: the person and projects an operator's entry gives a principal, which a
-// release reads for a pod or a machine with no token in hand; a principal no entry lists, and a
-// person's own, are answered false. A job entry of each kind answers no person and its whole list.
 func TestMappedProjects(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -189,9 +173,6 @@ func TestMappedProjects(t *testing.T) {
 	}
 }
 
-// TestProjectsForAccountAnswersWhatTheTokenWouldCarry: the projects a token minted for one
-// account carries, read from the very entries Pod and Google mint from, so a grant made from this
-// answer and the token of that account cannot disagree.
 func TestProjectsForAccountAnswersWhatTheTokenWouldCarry(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {

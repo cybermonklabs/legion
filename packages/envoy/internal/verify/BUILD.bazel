@@ -12,9 +12,11 @@ go_library(
 
 go_test(
     name = "verify_test",
+    size = "small",  # keep
     srcs = [
         "github_test.go",
         "slack_test.go",
     ],
+    data = ["testdata/signing-vector.json"],  # keep
     embed = [":verify"],
 )
