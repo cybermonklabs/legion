@@ -2,7 +2,6 @@ CREATE OR REPLACE VIEW events.issue_intervals
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     now64(3, 'UTC') AS as_of,
-    toDateTime64(0, 3, 'UTC') AS no_time,
     toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
     'Tuple(from_at DateTime64(3, \'UTC\'), to_at DateTime64(3, \'UTC\'), rank UInt8, kind String, segment String, person String, ref String, detail String)' AS claim_row,
     'Tuple(from_at DateTime64(3, \'UTC\'), to_at DateTime64(3, \'UTC\'))' AS span_row,
@@ -33,7 +32,7 @@ FROM (
             arraySort(c -> (c.rank, c.from_at, c.ref, c.person, c.segment, c.detail), claims) AS ranked,
             arrayMap(c -> c.from_at, ranked) AS ranked_from,
             arrayMap(c -> c.to_at, ranked) AS ranked_to,
-            arraySort(arrayDistinct(arrayConcat([no_time], arrayMap(c -> c.from_at, claims), arrayMap(c -> c.to_at, claims),
+            arraySort(arrayDistinct(arrayConcat([cuts[1]], arrayMap(c -> c.from_at, claims), arrayMap(c -> c.to_at, claims),
                 arrayMap(v -> v.from_at, visit_spans), arrayMap(v -> v.to_at, visit_spans)))) AS bounds,
             arrayMap(b -> arrayFirstIndex((f, t) -> f <= b AND t > b, ranked_from, ranked_to), bounds) AS bound_claims,
             arraySort(e -> (e.1, e.2), arrayConcat(

@@ -3,7 +3,6 @@ package telemetry_test
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -20,7 +19,31 @@ var claimsLinearColumns = map[string]string{
 		"kind, segment, state, person, detail, ref, open",
 }
 
-func TestTheLinearClaimViewsGiveTheFormerViewsRows(t *testing.T) {
+type claimViewControl struct {
+	project, what string
+	replacements  []string
+}
+
+func TestTheLinearStageVisitsGiveTheFormerViewsRows(t *testing.T) {
+	claimViewMatchesFormer(t, "stage_visits", []claimViewControl{
+		{"WIDE", "counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
+		{"EDGE", "reads no claim state that ends before it starts", []string{
+			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}},
+		{"EDGE", "reads a visit that ends before it starts against no state but those", []string{
+			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}},
+	})
+}
+
+func TestTheLinearIssueIntervalsGiveTheFormerViewsRows(t *testing.T) {
+	claimViewMatchesFormer(t, "issue_intervals", []claimViewControl{
+		{"WIDE", "labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
+		{"WIDE", "labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
+		{"EDGE", "starts its bounds at 1970", []string{"[cuts[1]]", "[toDateTime64(0, 3, 'UTC')]"}},
+	})
+}
+
+func claimViewMatchesFormer(t *testing.T, view string, controls []claimViewControl) {
+	t.Helper()
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)
 	fill := append(append(append([]string{}, mixFill...), wideFill("WIDE", 3, 3000, 40, 12, 9100000)...), edgeFill...)
@@ -29,56 +52,36 @@ func TestTheLinearClaimViewsGiveTheFormerViewsRows(t *testing.T) {
 			t.Fatalf("fill: %v", err)
 		}
 	}
-	differ := func(t *testing.T, view, project string) (rows, missing, extra int) {
-		t.Helper()
-		issues := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.issue_facts WHERE project = '"+project+"' ORDER BY issue_key"))
-		if len(issues) == 0 {
-			t.Fatalf("project %s has no issue", project)
-		}
-		for _, issue := range issues {
-			read := func(name string) string {
-				return "SELECT " + claimsLinearColumns[view] + " FROM events." + name + " WHERE project = '" + project + "' AND issue_key = '" + issue + "'"
-			}
-			linear, former := read(view), read(view+"_former")
-			rows += count(t, store, "SELECT count() FROM ("+linear+")")
-			missing += count(t, store, "SELECT count() FROM ("+former+" EXCEPT ALL "+linear+")")
-			extra += count(t, store, "SELECT count() FROM ("+linear+" EXCEPT ALL "+former+")")
-		}
-		return rows, missing, extra
-	}
 	if got := count(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'EDGE' AND issue_key = 'EDGE-1'"); got != 6 {
 		t.Fatalf("EDGE-1 has %d stage visits, want 6: its four step runs, its launch and its check run", got)
 	}
-	for _, view := range []string{"stage_visits", "issue_intervals"} {
-		viewBeside(t, store, view, claimsLinearFormer, "_former")
-		for _, project := range []string{"TL", "MIX", "WIDE", "EDGE"} {
-			rows, missing, extra := differ(t, view, project)
-			t.Logf("events.%s of %s: %d rows; %d of the former view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
-			if rows == 0 {
-				t.Errorf("events.%s of %s gives no row to compare", view, project)
-			}
-			if missing != 0 || extra != 0 {
-				t.Errorf("events.%s of %s: %d of the former view's rows missing and %d rows it lacks, want none", view, project, missing, extra)
-			}
+	differ := func(t *testing.T, project string) (rows, missing, extra int) {
+		t.Helper()
+		read := func(name string) string {
+			return "SELECT " + claimsLinearColumns[view] + " FROM events." + name + " WHERE project = '" + project + "'"
+		}
+		linear, former := read(view), read(view+"_former")
+		return count(t, store, "SELECT count() FROM ("+linear+")"),
+			count(t, store, "SELECT count() FROM ("+former+" EXCEPT ALL "+linear+")"),
+			count(t, store, "SELECT count() FROM ("+linear+" EXCEPT ALL "+former+")")
+	}
+	viewBeside(t, store, view, claimsLinearFormer, "_former")
+	for _, project := range []string{"TL", "MIX", "WIDE", "EDGE"} {
+		rows, missing, extra := differ(t, project)
+		t.Logf("events.%s of %s: %d rows; %d of the former view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
+		if rows == 0 {
+			t.Errorf("events.%s of %s gives no row to compare", view, project)
+		}
+		if missing != 0 || extra != 0 {
+			t.Errorf("events.%s of %s: %d of the former view's rows missing and %d rows it lacks, want none", view, project, missing, extra)
 		}
 	}
-	for _, control := range []struct {
-		view, project, what string
-		replacements        []string
-	}{
-		{"stage_visits", "WIDE", "counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
-		{"stage_visits", "EDGE", "reads no claim state that ends before it starts", []string{
-			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}},
-		{"stage_visits", "EDGE", "reads a visit that ends before it starts against no state but those", []string{
-			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}},
-		{"issue_intervals", "WIDE", "labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
-		{"issue_intervals", "WIDE", "labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
-	} {
-		restore := changedView(t, store, control.view, control.replacements...)
-		_, missing, extra := differ(t, control.view, control.project)
-		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", control.view, control.what, missing, extra)
+	for _, control := range controls {
+		restore := changedView(t, store, view, control.replacements...)
+		_, missing, extra := differ(t, control.project)
+		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", view, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
-			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", control.view, control.what, control.project)
+			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", view, control.what, control.project)
 		}
 		restore()
 	}
@@ -202,4 +205,11 @@ FROM (SELECT arrayJoin(arrayZip(range(1, length(events) + 1), events)) AS z, z.1
     ('2026-12-01 06:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c1","body":"Stage started: implementer edge-1-impl-1\\nSession: ses_e4\\nModel: m"}'),
     ('2026-12-01 07:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c2","body":"Stage ended: edge-1-impl-1, exit 0"}'),
     ('2026-12-01 08:00:00', 'result.recorded', 'session', 'ses_e9', '{"result_id":"r1","issue":"EDGE-1","check_block_id":"c1","check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"abc"}')] AS events))`,
+	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 9300300 + n, e.2, 'EDGE', 'EDGE-2', '', 'user', 'ann@example.com', toDateTime64(e.1, 3, 'UTC'),
+    concat('{"key":"EDGE-2","status":"', e.3, '","labels":["type:proof"],"blocked_by":[],"assignee":"","title":"t","created_at":"1969-12-31T22:00:00Z"}'),
+    '', 'EDGE', '', [], now64(3)
+FROM (SELECT arrayJoin(arrayZip(range(1, length(events) + 1), events)) AS z, z.1 AS n, z.2 AS e FROM (SELECT [
+    ('1969-12-31 22:00:00', 'issue.created', 'in_progress'),
+    ('1969-12-31 23:00:00', 'issue.updated', 'done')] AS events))`,
 }

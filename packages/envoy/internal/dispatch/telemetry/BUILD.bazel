@@ -125,14 +125,17 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
     ],
-    "telemetry_containers_linear_views_test": [
+    "telemetry_containers_linear_views_quadratic_test": [
         "TestTheLinearViewsGiveTheQuadraticViewsRows",
     ],
     "telemetry_containers_linear_views_claims_test": [
         "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
     ],
-    "telemetry_containers_linear_claim_views_test": [
-        "TestTheLinearClaimViewsGiveTheFormerViewsRows",
+    "telemetry_containers_linear_claim_visits_test": [
+        "TestTheLinearStageVisitsGiveTheFormerViewsRows",
+    ],
+    "telemetry_containers_linear_claim_intervals_test": [
+        "TestTheLinearIssueIntervalsGiveTheFormerViewsRows",
     ],
     "telemetry_containers_linear_claim_views_memory_test": [
         "TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnderHalfAGibibyte",
