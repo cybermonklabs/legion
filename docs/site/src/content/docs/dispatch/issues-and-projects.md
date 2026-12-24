@@ -10,8 +10,13 @@ as `CORE`, and its issues are numbered under it: `CORE-1`, `CORE-2`.
 
 ## Issues across projects
 
-Open **Issues** in the sidebar to see open issues from projects you can read, in board order.
+Open **Issues** in the sidebar to see issues from projects you can read, in board order.
 Scroll down or select **Show more** to load the next page. Select an issue's key or title to open it.
+
+**Mine**, **Triage**, **Pinned**, and **All** change which issues the table shows.
+The address keeps the view and any filters, grouping, or order you choose, so you can share that list.
+**Roots only** shows issues with no parent you can read. **Parent** shows the direct children or
+the whole subtree of an issue. Choosing either one clears the other.
 
 Drag a row or use `Shift+J` and `Shift+K` on a focused row to change its place in board order.
 You can move it between issues from different projects. If Dispatch refuses the move, the row

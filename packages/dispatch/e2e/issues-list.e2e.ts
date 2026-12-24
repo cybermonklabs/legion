@@ -28,15 +28,15 @@ test("opens the cross-project Issues table in board order and opens an issue fro
     const table = page.getByRole("table", { name: "Issues across projects" });
     await expect(table).toBeVisible();
     const rows = table.locator('[data-list-part="issue-row"]');
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toHaveAccessibleName(`${first.key} First on the board`);
     await expect(rows.nth(1)).toHaveAccessibleName(`${second.key} Second on the board`);
     await expect(rows.nth(0).getByRole("cell", { name: "BB", exact: true })).toBeVisible();
     await expect(rows.nth(1).getByRole("cell", { name: "AA", exact: true })).toBeVisible();
     expect(reads.map((url) => Object.fromEntries(url.searchParams))).toEqual([
-      { limit: "100", open: "true", sort: "rank" },
+      { limit: "100", sort: "rank" },
     ]);
-    await expect(table.getByRole("row", { name: `${closed.key} Closed issue` })).toHaveCount(0);
+    await expect(table.getByRole("row", { name: `${closed.key} Closed issue` })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("issues-list.png") });
     await table.getByRole("link", { name: `${second.key} Second on the board` }).click();
     await expect(page).toHaveURL(new RegExp(`/issues/${second.key}(?:/|$)`));
@@ -139,9 +139,10 @@ test("a restricted member's ranked Issues pages and totals include only their pr
     const rows = page
       .getByRole("table", { name: "Issues across projects" })
       .locator('[data-list-part="issue-row"]');
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toHaveAccessibleName(`${first.key} Visible first`);
     await expect(rows.nth(1)).toHaveAccessibleName(`${second.key} Visible second`);
+    await expect(rows.nth(2)).toHaveAccessibleName(`${closed.key} Already closed`);
     await expect(page.getByRole("button", { name: "Show more" })).toHaveCount(0);
   } finally {
     await context.close();
@@ -167,13 +168,13 @@ test("scrolling the ranked Issues list loads its next page from the server curso
     if (request.method() === "GET" && url.pathname === "/api/v2/issues") reads.push(url);
   });
   await page.goto("/issues");
-  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await expect(page.getByText("Showing 100 of 101 issues in board order.")).toBeVisible();
   expect(reads).toHaveLength(1);
   const box = page.getByTestId("issues-across-scroll");
   await box.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await expect(page.getByText("101 open issues in board order.", { exact: true })).toBeVisible();
+  await expect(page.getByText("101 issues in board order.", { exact: true })).toBeVisible();
   expect(reads).toHaveLength(2);
   expect(reads[1]?.searchParams.get("cursor")).toEqual(expect.any(String));
   expect(reads[1]?.searchParams.has("offset")).toBe(false);

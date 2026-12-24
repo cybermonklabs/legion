@@ -4,10 +4,10 @@ import type { Json200, Op } from "../../api/paths";
 import type { IssueSummary } from "../../api/types";
 import type { MoveCache } from "../rank-move/useRankMove";
 
-export type IssuesAcrossPageData = Json200<Op<"/api/v2/issues", "get">>;
+export type IssuesAcrossPageData = Json200<Op<"/api/v2/issues", "get">> & {
+  visible_projects?: string[];
+};
 type LoadedPages = InfiniteData<IssuesAcrossPageData>;
-
-export const openRankedIssuesKey = ["issues-across", "open-rank"] as const;
 
 export function distinctIssues(data: LoadedPages | undefined): IssueSummary[] {
   const byKey = new Map<string, IssueSummary>();
@@ -17,8 +17,10 @@ export function distinctIssues(data: LoadedPages | undefined): IssueSummary[] {
   return [...byKey.values()];
 }
 
-export function listMoveCache(client: QueryClient): MoveCache<LoadedPages> {
-  const queryKey = openRankedIssuesKey;
+export function listMoveCache(
+  client: QueryClient,
+  queryKey: readonly unknown[]
+): MoveCache<LoadedPages> {
   return {
     queryKey,
     read: () => client.getQueryData<LoadedPages>(queryKey),

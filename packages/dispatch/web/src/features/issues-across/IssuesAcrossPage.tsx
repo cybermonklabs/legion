@@ -21,6 +21,7 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { IssueRow } from "../../components/list/IssueRow";
 import {
   InheritedRank,
   type RankExplanation,
@@ -39,19 +40,20 @@ import {
   ISSUE_ROW_ATTRIBUTE,
   type Item,
 } from "../project/issues-table-model";
+import { GroupRow } from "../project/issues-table-rows";
 import { type RankDestination, useRankMove } from "../rank-move/useRankMove";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { useIssuesAcrossRank } from "./issues-across-rank";
+import { IssuesAcrossControls } from "./IssuesAcrossControls";
 import {
-  distinctIssues,
-  type IssuesAcrossPageData,
-  listMoveCache,
-  openRankedIssuesKey,
-} from "./list-move-cache";
+  acrossParams,
+  type IssuesAcrossParams,
+  useIssuesAcrossAddress,
+} from "./issues-across-address";
+import { useIssuesAcrossRank } from "./issues-across-rank";
+import { distinctIssues, type IssuesAcrossPageData, listMoveCache } from "./list-move-cache";
 import { RankedIssueRow } from "./RankedIssueRow";
 
-const PAGE_SIZE = 100;
 const COLUMNS = [
   "status",
   "key",
@@ -98,8 +100,11 @@ function IssuesAcrossTable({
   rankEntries,
   rankLoans,
   total,
+  group,
+  orderLabel,
+  viewKey,
 }: {
-  move: (intent: { key: string; destination: RankDestination }) => void;
+  move: ((intent: { key: string; destination: RankDestination }) => void) | undefined;
   moveError: string | undefined;
   issues: readonly IssueSummary[];
   hasMore: boolean;
@@ -109,6 +114,9 @@ function IssuesAcrossTable({
   rankEntries: ReadonlyMap<string, RankExplanation>;
   rankLoans: ReadonlyMap<string, readonly RankStackLoan[]>;
   total: number;
+  group: IssuesAcrossParams["group"];
+  orderLabel: string;
+  viewKey: string;
 }): ReactNode {
   useKeymapScope("project");
   const layout = useTableLayout("dispatch-issues-across", COLUMN_LAYOUT);
@@ -137,10 +145,10 @@ function IssuesAcrossTable({
             ),
           }),
           enableColumnFilter: false,
-          enableGrouping: false,
+          enableGrouping: column.id === group,
           enableSorting: false,
         })),
-    [allColumns, rankEntries, rankLoans]
+    [allColumns, group, rankEntries, rankLoans]
   );
   const rows = useMemo(() => buildItems(issues, (actor) => actor.id), [issues]);
   const model = useDataTable({
@@ -154,8 +162,8 @@ function IssuesAcrossTable({
     onPaginationChange: ignoreTableChange,
     onSortingChange: ignoreTableChange,
     rows,
-    state: TABLE_STATE,
-    viewKey: "open-rank",
+    state: { ...TABLE_STATE, grouping: group === undefined ? [] : [group] },
+    viewKey,
   });
   const keyboardRow = useRef<{ row: HTMLElement; key: string; from: number } | null>(null);
   const focusedRow = () => {
@@ -165,7 +173,7 @@ function IssuesAcrossTable({
   const moveFocused = (direction: number) => {
     const row = focusedRow();
     const key = row?.getAttribute(ISSUE_ROW_ATTRIBUTE);
-    if (row === undefined || key == null) return;
+    if (move === undefined || row === undefined || key == null) return;
     const index = issues.findIndex((issue) => issue.key === key);
     if (index < 0 || !issues[index + direction]) return;
     keyboardRow.current = { row, key, from: index };
@@ -177,7 +185,7 @@ function IssuesAcrossTable({
       id: "issues-move-down",
       keys: "Shift+J",
       label: "Move issue down",
-      when: () => !!focusedRow(),
+      when: () => move !== undefined && !!focusedRow(),
       run: () => moveFocused(1),
     },
     {
@@ -185,7 +193,7 @@ function IssuesAcrossTable({
       id: "issues-move-up",
       keys: "Shift+K",
       label: "Move issue up",
-      when: () => !!focusedRow(),
+      when: () => move !== undefined && !!focusedRow(),
       run: () => moveFocused(-1),
     },
   ]);
@@ -209,18 +217,19 @@ function IssuesAcrossTable({
       !loadingMore &&
       moreError === undefined &&
       lastDrawn !== undefined &&
-      lastDrawn >= rows.length - 20
+      lastDrawn >= model.displayRows.length - 20
     ) {
       onLoadMore();
     }
-  }, [hasMore, lastDrawn, loadingMore, moreError, onLoadMore, rows.length]);
+  }, [hasMore, lastDrawn, loadingMore, model.displayRows.length, moreError, onLoadMore]);
 
+  const Row = move === undefined ? IssueRow<Item> : RankedIssueRow;
   return (
     <>
       <div className="mb-3" ref={layout.attachAbove}>
         <p className={`text-sm ${textSecondaryOnCanvas}`}>
           {issues.length < total ? `Showing ${issues.length} of ` : ""}
-          {total} {total === 1 ? "open issue" : "open issues"} in board order.
+          {total} {total === 1 ? "issue" : "issues"} {orderLabel}.
         </p>
       </div>
       {moveError === undefined ? null : <p role="alert">{moveError}</p>}
@@ -228,7 +237,7 @@ function IssuesAcrossTable({
         collisionDetection={closestCenter}
         sensors={sensors}
         onDragEnd={({ active, over }) => {
-          if (over === null || active.id === over.id) return;
+          if (move === undefined || over === null || active.id === over.id) return;
           move({
             key: String(active.id),
             destination: (shown) => shown.findIndex(({ key }) => key === over.id),
@@ -237,7 +246,7 @@ function IssuesAcrossTable({
       >
         <SortableContext items={dragKeys} strategy={verticalListSortingStrategy}>
           <DataTable
-            empty="No open issues."
+            empty="No matching issues."
             fillColumn="title"
             filterCounts={NO_COUNTS}
             label="Issues across projects"
@@ -250,9 +259,24 @@ function IssuesAcrossTable({
             }}
             onOpenFilterChange={ignoreTableChange}
             openFilter={undefined}
-            renderGroup={() => null}
+            renderGroup={({ entry, index, measure }) => (
+              <GroupRow
+                busy={false}
+                columns={model.table.getVisibleLeafColumns().length}
+                continued={entry.continued}
+                epics={[]}
+                grouping={group ?? ""}
+                index={index}
+                measure={measure}
+                onRename={ignoreTableChange}
+                onStartAll={ignoreTableChange}
+                row={entry.row}
+                shown={entry.shown}
+                viewportWidth={layout.boxWidth}
+              />
+            )}
             renderRow={({ index, measure, row }) => (
-              <RankedIssueRow
+              <Row
                 allIn={issues.length === total}
                 busy={false}
                 index={index}
@@ -282,22 +306,21 @@ function IssuesAcrossTable({
 
 export function IssuesAcrossPage(): ReactNode {
   useDocumentTitle("Issues · Dispatch");
+  const [address, changeAddress] = useIssuesAcrossAddress();
+  const requestFilters = useMemo(() => acrossParams(address), [address]);
+  const queryKey = ["issues-across", requestFilters] as const;
+  const canMove = address.group === undefined && address.sort === "rank";
   const issues = useInfiniteQuery({
     getNextPageParam: (page: IssuesAcrossPageData) => page.next_cursor,
     initialPageParam: undefined as string | undefined,
-    queryKey: openRankedIssuesKey,
-    queryFn: ({ pageParam }) =>
-      api.get(
-        "/api/v2/issues",
-        {},
-        { cursor: pageParam, limit: PAGE_SIZE, open: true, sort: "rank" }
-      ),
+    queryKey,
+    queryFn: ({ pageParam, signal }) => api.listIssuesAcross(requestFilters, pageParam, signal),
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
   const { fetchNextPage } = issues;
   const client = useQueryClient();
-  const { move, error: moveError, pending } = useRankMove("all", listMoveCache(client));
+  const { move, error: moveError, pending } = useRankMove("all", listMoveCache(client, queryKey));
   const loadMore = useCallback(() => {
     if (!pending) void fetchNextPage({ cancelRefetch: false });
   }, [fetchNextPage, pending]);
@@ -323,6 +346,12 @@ export function IssuesAcrossPage(): ReactNode {
           Issues
         </h1>
       </header>
+      <IssuesAcrossControls
+        address={address}
+        change={changeAddress}
+        rows={rows}
+        visibleProjects={issues.data?.pages[0]?.visible_projects}
+      />
       {rankError === undefined ? null : (
         <QueryError
           error={rankError.error}
@@ -335,24 +364,31 @@ export function IssuesAcrossPage(): ReactNode {
       {issues.isError && total === undefined ? (
         <QueryError
           error={issues.error}
-          message="Could not load open issues."
+          message="Could not load issues."
           onRetry={() => void issues.refetch()}
           retrying={issues.isFetching}
         />
       ) : total === undefined ? (
-        <LoadingSkeleton label="Loading open issues" />
+        <LoadingSkeleton label="Loading issues" />
       ) : (
         <IssuesAcrossTable
+          group={address.group}
           hasMore={issues.hasNextPage}
           issues={rows}
           loadingMore={issues.isFetchingNextPage}
           moreError={issues.isFetchNextPageError ? issues.error : undefined}
-          move={move}
+          move={canMove ? move : undefined}
           moveError={moveError}
           onLoadMore={loadMore}
           rankEntries={rankEntries}
           rankLoans={rankLoans}
           total={total}
+          orderLabel={
+            address.sort === "rank"
+              ? "in board order"
+              : `ordered by ${address.sort === "updated" ? "last update" : address.sort === "created" ? "creation" : "priority"}`
+          }
+          viewKey={JSON.stringify(requestFilters)}
         />
       )}
     </section>

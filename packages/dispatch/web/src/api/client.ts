@@ -1687,6 +1687,14 @@ export class DispatchApiClient {
     );
   }
 
+  listIssuesAcross(
+    filters: Readonly<Record<string, string | string[]>>,
+    cursor: string | undefined,
+    signal: AbortSignal
+  ): Promise<Json200<Op<"/api/v2/issues", "get">> & { visible_projects?: string[] }> {
+    return this.read("/api/v2/issues", {}, { ...filters, cursor, limit: 100 }, { signal });
+  }
+
   /** The reading pane opts in only for a cold read it started in response to a row press. */
   #inboxRead<P extends InboxPressRoute>(
     pattern: P,

@@ -101,7 +101,19 @@ test("Group by project gives interleaved ranked issues adjacent project groups",
   const bFirst = await createIssue({ project: "BB", title: "Beta first" });
   const aSecond = await createIssue({ project: "AA", title: "Alpha second" });
   const bSecond = await createIssue({ project: "BB", title: "Beta second" });
+  const grouped = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/v2/issues" && url.searchParams.get("group") === "project";
+  });
   await page.goto("/issues?group=project");
+  const response = await grouped;
+  expect(response.status()).toBe(200);
+  expect((await response.json()).items.map(({ key }: { key: string }) => key)).toEqual([
+    aFirst.key,
+    aSecond.key,
+    bFirst.key,
+    bSecond.key,
+  ]);
   const rows = page
     .getByRole("table", { name: "Issues across projects" })
     .locator('[data-list-part="issue-row"]');
