@@ -29,6 +29,7 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
 
 test("a component's card is described by its prose, and one whose prose is blank has no description", () => {
   const component = (id: string, title: string, prose: string): ArchitectureComponentRead => ({
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,

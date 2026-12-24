@@ -1,0 +1,15 @@
+["TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall"]	300
+["TestAFrozenTransactionIdSeedFailsItsAssertion"]	300
+["TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText"]	300
+["TestApplySourceTextsRefusesIncompleteExtraAndRefusedMetadata"]	300
+["TestColumnSourcesReadTheShippedSet"]	300
+["TestTheBaselineRepeatsADatabaseGuard"]	300
+["TestTheComparisonFindsEachControl"]	300
+["TestTheCutReadsThePinnedSourcesAppliedTexts"]	300
+["TestTheCutRefusesBadFlagsWithoutPrintingTheirValues"]	300
+["TestTheCutWritesTheSameBytesTwice"]	300
+["TestTheDriverBuildsAtACommit"]	300
+["TestTheInventoryJudgesARecordedTable"]	300
+["TestTheProveRefusesItsInputs"]	300
+["TestTheRecomputeStatementsFollowTheRunOfIndexes"]	300
+["TestTheSourceDriverReadsAppliedTextsAtACommit"]	300

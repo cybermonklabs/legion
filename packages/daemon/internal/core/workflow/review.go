@@ -14,18 +14,9 @@ type ReviewDecision struct {
 	Body      string
 	Person    bool
 	Refused   string
-	Deferred  DeferredStuck
 	ToldHead  string
 	ToldState string
 	Told      []StuckTold
-}
-
-type DeferredStuck struct {
-	Repo    string
-	Number  int64
-	Head    string
-	Record  string
-	Version int64
 }
 
 type StuckTold struct {
@@ -55,6 +46,7 @@ const (
 	MergeStateUnstable = "unstable"
 	MergeStateHasHooks = "has_hooks"
 	MergeStateBlocked  = "blocked"
+	MergeStateBehind   = "behind"
 	MergeStateUnknown  = "unknown"
 
 	MergeabilityUnknown   = "UNKNOWN"
@@ -216,11 +208,11 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 }
 
 func approvalStands(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.Head && !codeOnItsWay(pr)
+	return reviewed != "" && (reviewed == pr.Head || reviewed == pr.CleanReviewFrom) && !codeOnItsWay(pr)
 }
 
 func approvalSetAside(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && !approvalStands(pr, reviewed) && !codeOnItsWay(pr)
+	return reviewed != "" && reviewed != pr.Head && reviewed != pr.CleanReviewFrom && reviewed != pr.PendingReviewFrom && !codeOnItsWay(pr)
 }
 
 func codeOnItsWay(pr PullRequest) bool {
@@ -240,7 +232,7 @@ func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest) bool {
 
 func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 	switch {
-	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks:
+	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks || pr.MergeState == MergeStateBehind:
 		return mergeEndsRound
 	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, pr.Checks == "":
 		return mergeWaitsQuietly
@@ -271,10 +263,6 @@ func nullOutlived(nulls int64, since, last, at core.Time) bool {
 	return nulls >= 2 && last-since >= nullMergeableFloor || at-since >= nullMergeableTellAfter
 }
 
-func reviewedConflictingHead(row Row, pr PullRequest) bool {
-	return pr.State == PullRequestOpen && conflictRound(pr) && row.Record != "" && row.Commit == pr.Head && row.Decision.State == ""
-}
-
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
@@ -297,23 +285,6 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 			st.tellStuckMergeState(t, row, r)
 			st.openRound(ti, worked)
 			return
-		}
-		stuck, has := st.s.PullRequest, st.s.PullRequest.State != ""
-		if r.other > 0 {
-			stuck, has = st.s.Linked[r.other-1], true
-		}
-		if r.cause == stuckUndecided && has {
-			if row.Decision.Deferred != (DeferredStuck{}) {
-				if deferredFor(row, stuck) {
-					st.openRound(ti, worked)
-					return
-				}
-				st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
-			}
-			if reviewedConflictingHead(row, stuck) && owedMergeForward(st.s, stuck, Reviewing) {
-				st.openRound(ti, worked)
-				return
-			}
 		}
 		if r.stuckAs(before) {
 			st.openRound(ti, worked)
@@ -478,22 +449,6 @@ func rejectedPull(s State, t Task, row Row, other int) (string, string) {
 	return fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
 }
 
-func deferredFor(row Row, pr PullRequest) bool {
-	waiting := row.Decision.Deferred
-	return pr.State == PullRequestOpen && waiting.Repo == pr.Repo && waiting.Number == pr.Number && waiting.Head == pr.Head &&
-		waiting.Record == row.Record && waiting.Version == row.Version
-}
-
-func withoutDeferred(row Row) Row {
-	d := row.Decision
-	d.Deferred = DeferredStuck{}
-	if d.Refused == "" && d.State == "" {
-		d = ReviewDecision{}
-	}
-	row.Decision = d
-	return row
-}
-
 func (st *stepping) tellStuckMergeState(t Task, row Row, r round) {
 	d := row.Decision
 	if r.other > 0 {
@@ -654,7 +609,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 }
 
 func decisionHeld(d ReviewDecision) bool {
-	return d.State != "" || d.Head != "" || d.Body != "" || d.Person || d.Refused != "" || d.Deferred != (DeferredStuck{}) ||
+	return d.State != "" || d.Head != "" || d.Body != "" || d.Person || d.Refused != "" ||
 		d.ToldHead != "" || d.ToldState != "" || len(d.Told) != 0
 }
 

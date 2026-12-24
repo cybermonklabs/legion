@@ -100,6 +100,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
+		privacyStores:            privacyTestStores(),
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
 		podView:                  &fakePodReader{},
@@ -109,6 +110,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		admins:                   []string{"alice"},
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
+		pushPublicKey:            pushTestPublicKey,
 	})
 	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}

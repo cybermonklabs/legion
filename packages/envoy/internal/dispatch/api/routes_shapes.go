@@ -158,11 +158,12 @@ type referenceTargetsQuery struct {
 }
 
 type referencesQuery struct {
-	To    string `query:"to"`
-	From  string `query:"from"`
-	Kind  string `query:"kind"`
-	Since int64  `query:"since"`
-	View  string `query:"view" enum:"node"`
+	To             string `query:"to"`
+	From           string `query:"from"`
+	Kind           string `query:"kind"`
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
+	Since          int64  `query:"since"`
+	View           string `query:"view" enum:"node"`
 }
 
 type referenceQuestionsQuery struct {
@@ -346,6 +347,14 @@ type publishFrameQuery struct {
 }
 
 type liveWritePauseQuery struct {
+	Wait string `query:"wait"`
+}
+
+type socketPauseQuery struct {
+	Wait string `query:"wait"`
+}
+
+type writePauseQuery struct {
 	Wait string `query:"wait"`
 }
 

@@ -21,11 +21,6 @@ func TestTheBackendNamesItsKindAndTheProjectItsSecretsAreIn(t *testing.T) {
 	}
 }
 
-// TestADeleteSetsTheDeletionMomentAndNoEarliestPurge: once the writer deletes a secret, Describe
-// and List with IncludeDeleted answer it with the moment the delete set as its Deleted, and leave
-// EarliestPurge and its words unset: Secret Manager's expire_time is both the deletion and the
-// last moment it can be restored.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 func TestADeleteSetsTheDeletionMomentAndNoEarliestPurge(t *testing.T) {
 	ctx := context.Background()
@@ -57,12 +52,6 @@ func TestADeleteSetsTheDeletionMomentAndNoEarliestPurge(t *testing.T) {
 	}
 }
 
-// TestARefusedTagWriteOfASharedSecretIsAccessDeniedAndNotLanded: where IAM refuses an annotations
-// UpdateSecret PermissionDenied, with a message that names no permission, the tag write's error
-// says PermissionDenied, and the writer reads it as access denied and not as a write that landed,
-// which is what a form's line that a shared secret's owner and tier are an administrator's to
-// change rests on.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).

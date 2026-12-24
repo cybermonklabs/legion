@@ -199,6 +199,103 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	}
 }
 
+func TestAStaleOwnerStepDoesNotBorrowItsSiblingsAcceptance(t *testing.T) {
+	t.Parallel()
+	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 5}
+	version := record.PlanVersion{Issue: c.key, Generation: 1, Version: 1, ArtifactID: "two-owner-steps",
+		Source: record.PlanSourceOwner, GivenBy: c.architect, GivenAt: c.at.Add(-time.Hour)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, id := range []string{"a", "b"} {
+		tasks = append(tasks, record.PlanTask{Issue: c.key, Generation: 1, Task: id, PlanVersion: 1,
+			BlockText: "Work on " + id, State: record.TaskRunning, Place: place})
+		for _, step := range record.TodaysSteps {
+			step.Issue, step.Generation, step.Task = c.key, 1, id
+			steps = append(steps, step)
+		}
+	}
+	tasks = append(tasks, record.PlanTask{Issue: c.key, Generation: 1, Task: "join", PlanVersion: 1,
+		BlockText: "Join the two changes.", State: record.TaskWaiting, Needs: []string{"a", "b"}, Merges: true})
+	steps = append(steps, record.PlanStep{Issue: c.key, Generation: 1, Task: "join", Position: 1, Role: "tester", Type: "testing"})
+	var runs [2]record.Run
+	if err := store.Transact(t.Context(), c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := seedRunningPlan(ctx, tx, c.records, version, tasks, steps, nil,
+			map[string]claim.Token{"a": c.architect, "b": c.architect}); err != nil {
+			return err
+		}
+		for i, task := range []string{"a", "b"} {
+			run, found, err := c.records.LatestRun(ctx, tx, c.key, record.StepPlace{Task: task, Kind: place.Kind, Place: place.Position})
+			if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != 1 || run.Ref.Starts() != 1 ||
+				run.Role != claim.RoleArchitect || run.Claim != c.architect {
+				return fmt.Errorf("seeded acceptance of task %s = %+v (%t, %v), want its open run 1 under the owner", task, run, found, err)
+			}
+			runs[i] = run
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := ownerStepOf("a", 1, 0)
+	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, stale, c.at.Add(-time.Minute)))
+	if err := store.Transact(t.Context(), c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, ended, err := c.records.EndRun(ctx, tx, runs[0].Ref, ""); err != nil || !ended {
+			return fmt.Errorf("end task a's acceptance before the outbox reads it: ended %t, error %v", ended, err)
+		}
+		return c.records.MoveTask(ctx, tx, runs[0].Ref.Task(), place, record.TaskPassed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, c.pool, c.key); got.Phase != phase.Accepting || got.Hold != nil || got.ChildrenWait != nil {
+		t.Fatalf("issue standing = %s, hold %+v, child wait %+v; want unheld acceptance", got.Phase, got.Hold, got.ChildrenWait)
+	}
+
+	publisher := &outboxPublisher{}
+	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(t.Context()); err != nil {
+		t.Fatalf("deliver stale owner-step: %v", err)
+	}
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Errorf("stale owner-step published %+v while task b was accepting; want no publish", published)
+	}
+	if rows := outboxRows(t, c.pool); rows != 0 {
+		t.Fatalf("stale owner-step left %d outbox rows; want no wait, retry, start or Dispatch write", rows)
+	}
+	if err := store.Transact(t.Context(), c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		ended, found, err := c.records.Run(ctx, tx, runs[0].Ref)
+		if err != nil || !found || ended.Mark != record.RunEnded || !ended.NoticeEndedAt.IsZero() || ended.OwnerTold != (record.OwnerTold{}) {
+			t.Errorf("task a after its stale notice = %+v (%t, %v); want the ended run left unmarked", ended, found, err)
+		}
+		live, found, err := c.records.Run(ctx, tx, runs[1].Ref)
+		if err != nil || !found || live.Mark != record.RunOpen || live.OwnerTold != (record.OwnerTold{}) || !live.NoticeEndedAt.IsZero() {
+			return fmt.Errorf("task b after task a's notice = %+v (%t, %v); want the original open, untold run", live, found, err)
+		}
+		plan, err := c.records.Plan(ctx, tx, c.key, 1)
+		if err != nil {
+			return err
+		}
+		a, hasA := plan.TaskOf("a")
+		b, hasB := plan.TaskOf("b")
+		if !hasA || a.State != record.TaskPassed || !hasB || b.State != record.TaskRunning || b.Place != place {
+			return fmt.Errorf("task standing after the stale notice: a = %+v, b = %+v; want a passed and b still accepting", a, b)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	current := ownerStepOf("b", 1, 0)
+	publisher = &outboxPublisher{}
+	c.deliver(current, publisher)
+	published := publisher.publishes()
+	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(c.architect) {
+		t.Fatalf("current owner-step sent %+v, want one publish to the owner", published)
+	}
+	if got, ok := published[0].payload.(record.Notice); !ok || got.OwnerStep == nil || *got.OwnerStep != *current.OwnerStep {
+		t.Fatalf("published payload = %+v, want task b's own step and attempt %+v", published[0].payload, current.OwnerStep)
+	}
+}
+
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)

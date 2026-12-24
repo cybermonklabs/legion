@@ -20,12 +20,12 @@ type serverWriteState struct {
 	claimWalkStatement                                     string
 	claimWalkBound                                         time.Duration
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	receiving                                              receivingBodies
 	repeatFoundInFlight                                    func()
 	statusChangeAfterStep                                  func(ctx context.Context, step int)
 	deleteLeavesSettlement                                 bool
 	slowWrites                                             sync.Map
 	slowWritesArming                                       sync.Mutex
-	slowWriteRuns                                          sync.Map
 	newIssueOverride                                       atomic.Pointer[newIssueSettings]
 	loneCRCallers                                          auth.CallerLog
 }

@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2154,SC2034 # root, work and evidence are the caller's (lib/rig.sh); the arrays are the caller's to read
+# shellcheck shell=bash disable=SC2154,SC2034 # root, work, evidence and bun_bin are the caller's (lib/rig.sh); the arrays are the caller's to read
 
 dispatch_broker_url=
 dispatch_broker_dispatch_env=()
@@ -17,7 +17,7 @@ unset _dispatch_broker_name
 dispatch_broker_start() {
   local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity"
   : >"$log"
-  FAKE_BROKER_PORT='' start_process dispatch_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  FAKE_BROKER_PORT='' start_process dispatch_broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start dispatch_broker "$dispatch_broker_pid" 120 "the fake secrets broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:') || fail "the fake secrets broker reported no port in $log"

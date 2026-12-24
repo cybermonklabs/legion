@@ -1,0 +1,22 @@
+kind: Added
+custom:
+  Issue: INFRA-759
+body: |-
+  Warm pods of a virtual workspace: `runtime.kubernetes.sandbox.virtual.warm_pool`
+  (`owner/name: N`, for a repository `repositories` names) has the daemon keep N pods of that
+  repository started with no issue, named `pool-<project>-<owner>-<name>-<8 hex>-<index>` and
+  labelled `legion.dev/pool: guest`. A new issue of the repository whose pod mounts a virtual
+  workspace, keeps no volume and runs no plan slot takes a ready one in place of a new pod: the
+  daemon patches `legion.dev/issue` alone onto the warm pod's Sandbox, its pod template and its pod,
+  and only then sends the pod's launcher (`legion launcher --pool`, which says hello with the pod's
+  own pool token and no role) the issue's secrets over its connection (`launcher_adopt`): the git
+  cache's token and CA, which it writes into a memory volume the `vws` sidecar mounts and the
+  roles directory's cover hides from every role, and each role's launcher token and gh files. The
+  launcher then runs `workspace-init provision --virtual` as its child, within the bound the daemon
+  gives an issue pod's workspace-init (`workspace.ProvisionBound`), and starts its roles. Role-init
+  binds each role's gh directory read-only, so a role writes none of its gh files over the writable
+  volume a warm pod's launcher fills. The first launch also writes the gateway-class mark the
+  issue's record asks for onto the warm pod's template. A warm pod projects no issue's Secret; the
+  daemon sends the adoption again whenever those secrets change. The pool makes another warm pod in
+  the adopted one's place at once, and an adopted pod is released as an issue's own pod is, never
+  returning to the pool. Daemon API contract entry 20261221120732 (`warm-pool-adoption`).

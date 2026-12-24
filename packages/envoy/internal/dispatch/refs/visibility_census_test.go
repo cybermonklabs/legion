@@ -94,6 +94,9 @@ const (
 )
 
 var readsWithoutAViewer = map[string]string{
+	"AskBlockHeld": serverWork + " - a writer of an ask's own edges reads whether the block index of the document " +
+		"the ask names still holds that block as an ask block; it is a fact of that index, it answers no reader, and the " +
+		"caller then writes edges with their own predicates, which every read of the graph binds",
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -602,7 +605,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 type recordingQueryer struct {
-	inner      store.Queryer
+	inner      BatchQueryer
 	statements []string
 }
 
@@ -614,4 +617,11 @@ func (r *recordingQueryer) Query(ctx context.Context, sql string, args ...any) (
 func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
+}
+
+func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatch(ctx, batch)
 }
