@@ -231,7 +231,7 @@ daemon_go_comparison() {
     daemon_go_setup_error "$directory" "The Job could not read the tested commit from $config."
     return 3
   fi
-  if [ -n "${LEGION_BASE_SHA:-}" ] || [ -z "$ref" ]; then
+  if [ -n "${LEGION_BASE_SHA:-}" ] || [ -z "$ref" ] || [[ -v CI_COMPARISON_KIND ]]; then
     if [[ -v LEGION_BASE_SHA ]]; then comparison_env+=("LEGION_BASE_SHA=$LEGION_BASE_SHA"); fi
     if [[ -v CI_COMPARISON_KIND ]]; then comparison_env+=("CI_COMPARISON_KIND=$CI_COMPARISON_KIND"); fi
     return 0

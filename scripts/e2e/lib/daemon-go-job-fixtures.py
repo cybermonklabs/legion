@@ -254,6 +254,16 @@ def downloader_flags():
     return [f"--downloader_config={STAGED_DOWNLOADER_CONFIG}"]
 
 
+def stage_change_base(snapshots):
+    stage = Path("bazel/stage-change-base.py")
+    if os.environ.get("LEGION_BASE_SHA") and not os.environ.get("LEGION_BASE_SNAPSHOTS") and stage.is_file():
+        # Use the tested checkout's producer and declarations, not the job driver's revision.
+        subprocess.run([sys.executable, stage, "--fetch-missing-blobs",
+                        "--repository", "dispatch_migrations_base",
+                        os.environ["LEGION_BASE_SHA"], snapshots], check=True)
+        os.environ["LEGION_BASE_SNAPSHOTS"] = str(snapshots)
+
+
 def prepare(directory, config, daemon_helper):
     flags = downloader_flags()
     groups = step_packages(config["steps"])
@@ -279,8 +289,12 @@ def prepare(directory, config, daemon_helper):
         if config.get("race"):
             flags.append("--config=race")
         bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]
+        migration = {label for binding in bindings
+                     for label in binding.variables.get("DISPATCH_MIGRATION_BASE_STATE", ())}
         for targets in batches.values():
             try:
+                if migration.intersection(targets):
+                    stage_change_base(directory / "change-base")
                 outputs, root = build_outputs(bazel, flags, targets)
                 paths.update(outputs)
             except (OSError, ValueError, subprocess.CalledProcessError) as error:

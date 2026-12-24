@@ -91,7 +91,7 @@ tool_harness_test(
     src = "daemon-go-job-bucket.test.sh",
     data = [
         "daemon-go-ci-only-report.jq",
-        "daemon-go-events.jq",
+        "daemon-go-job-bazel.py",
         "daemon-go-job-run.sh",
         "daemon-go-job-shared.sh",
         "//.github/actions/setup-bazel:downloader.cfg",
