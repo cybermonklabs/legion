@@ -122,6 +122,9 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `Enter` | Open the focused issue (from the row) |
 | `x` | Select or deselect the focused issue |
 
+On the cross-project Issues list (`/issues`), focus a row and press `Shift+J` or `Shift+K`
+to move it down or up in board order, including between issues of different projects.
+
 ## Board
 
 | Keys | Action |
