@@ -441,5 +441,284 @@ theorem parentSourceBeforeReentryReachesFromBoot (merge : OpaqueMerge.State) :
 
 #print axioms parentSourceBeforeReentryReachesFromBoot
 
+private inductive ParentSetupEvent : TimedFleet.Event → Prop
+  | create i : ParentSetupEvent (.base (.engine (.engine (.create i))))
+  | mark key : ParentSetupEvent (.base (.engine (.eligibleChild key)))
+  | tick : ParentSetupEvent .tick
+  | enqueue key : ParentSetupEvent (.base (.engine (.enqueue key)))
+  | commit key : ParentSetupEvent (.base (.engine (.commit key)))
+  | move : ParentSetupEvent reparentLabel
+
+private theorem parentSetupKeepsDrain (s : RuleRunner.State) (f : TimedFleet.State)
+    {event : TimedFleet.Event} (setup : ParentSetupEvent event) :
+    (s.native.captureFleet s.fleet event f).drain = s.native.drain := by
+  change (if s.native.limits.isSome then s.native.drain.afterFleet s.fleet event f else s.native.drain) = s.native.drain
+  split
+  · apply NativeDrain.afterFleetUnchanged
+    rintro i ⟨kind, id⟩
+    cases setup <;> cases kind <;> exact ⟨rfl, rfl⟩
+  · rfl
+
+private theorem bootedParentOldRows (merge : OpaqueMerge.State) :
+    (bootedFirstExecutableParent merge).native.drain.rows 0 = (lateReverseTapeState merge 19).native.drain.rows 0 := by
+  let rows (d : NativeDrain.State) := d.rows 0
+  calc
+    _ = rows (bootedReopen merge).native.drain := rfl
+    _ = rows (bootedFence merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
+    _ = rows (bootedAway merge).native.drain := rfl
+    _ = rows (parentRecorded merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
+    _ = rows (parentQueued merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.commit overdue))
+    _ = rows (childDue merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.enqueue overdue))
+    _ = rows (childEligible merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .tick)
+    _ = rows (withDest merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.mark childKey))
+    _ = rows (withChild merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 2))
+    _ = rows (currentRoot merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 1))
+    _ = _ := rfl
+
+private def completeParentOldEffect (s : RuleRunner.State) (address : NativeDrain.Addr) : RuleRunner.State :=
+  {s with native := {s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose address .completed)}}
+
+private theorem completeParentOldEffectEdge (s : RuleRunner.State) (address : NativeDrain.Addr)
+    (effect : OpaqueModeDrain.Effect) (gap : s.gap = none) (unattached : s.modeIssue = none)
+    (draining : NativeDrain.InDrain s.native.drain s.fleet 0)
+    (openRow : NativeDrain.Open s.native.drain 0 address effect)
+    (receipt : (s.native.drain.rows 0).receipts address = some 0)
+    (epoch : 0 < (s.native.drain.ledger s.fleet 0).epoch)
+    (settled : s.native.drain.mayCompleteStart s.fleet 0 effect 0 := by intro kind; cases kind) :
+    RuleRunner.Step Original s .dispatch (.drain (.complete 0 address)) (completeParentOldEffect s address) := by
+  have step := NativeDrain.Step.complete s.native.drain s.fleet 0 address effect 0 draining openRow receipt epoch settled
+  have keeps : s.keepsMode s.fleet := by intro i bound; rw [unattached] at bound; cases bound
+  simpa only [completeParentOldEffect, gap, Option.map_none, RuleRunner.Rules.afterNativeDutyDrain] using
+    (RuleRunner.Step.drain (rules := Original) s rfl step keeps (Or.inr (Or.inl rfl)) trivial)
+
+private def parentEffects1 (merge : OpaqueMerge.State) := completeParentOldEffect
+  (bootedFirstExecutableParent merge) (.admissionGrant 0, 3)
+private def parentEffects2 (merge : OpaqueMerge.State) := completeParentOldEffect (parentEffects1 merge) (.start, 3)
+private def parentEffects3 (merge : OpaqueMerge.State) := completeParentOldEffect (parentEffects2 merge) (.executionGrant, 3)
+private def parentEffects4 (merge : OpaqueMerge.State) := completeParentOldEffect (parentEffects3 merge) (.personAsk, 5)
+private def parentEffectsDone (merge : OpaqueMerge.State) := completeParentOldEffect (parentEffects4 merge) (.personAsk, 6)
+
+private theorem completeBootedParentOrdinaryEffects (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (bootedFirstExecutableParent merge) (parentEffectsDone merge) ∧
+    ((parentEffectsDone merge).native.drain.ledger (parentEffectsDone merge).fleet 0).covered := by
+  let s := bootedFirstExecutableParent merge
+  let a := parentEffects1 merge
+  let b := parentEffects2 merge
+  let c := parentEffects3 merge
+  let d := parentEffects4 merge
+  have frameS : s.native.drain.rows 0 = (lateReverseTapeState merge 19).native.drain.rows 0 := bootedParentOldRows merge
+  have frameA : a.native.drain.rows 0 = (lateReverseTapeState merge 20).native.drain.rows 0 :=
+    congrArg (fun x => x.dispose (.admissionGrant 0, 3) .completed) frameS
+  have frameB : b.native.drain.rows 0 = (lateReverseTapeState merge 21).native.drain.rows 0 :=
+    congrArg (fun x => x.dispose (.start, 3) .completed) frameA
+  have frameC : c.native.drain.rows 0 = (lateReverseTapeState merge 22).native.drain.rows 0 :=
+    congrArg (fun x => x.dispose (.executionGrant, 3) .completed) frameB
+  have frameD : d.native.drain.rows 0 = (lateReverseTapeState merge 23).native.drain.rows 0 :=
+    congrArg (fun x => x.dispose (.personAsk, 5) .completed) frameC
+  have frameEnd : (parentEffectsDone merge).native.drain.rows 0 = (lateReverseTapeState merge 24).native.drain.rows 0 :=
+    congrArg (fun x => x.dispose (.personAsk, 6) .completed) frameD
+  have e1 := completeParentOldEffectEdge s (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
+    ⟨(by intro bad; cases bad), .a2, .a1, rfl⟩
+    ⟨(by rw [frameS]), rfl, (by rw [frameS]), (by intro bad; cases bad)⟩ (by rw [frameS]) (by decide)
+  have e2 := completeParentOldEffectEdge a (.start, 3) ⟨3, .start, .a2, 0⟩ rfl rfl
+    ⟨(by intro bad; cases bad), .a2, .a1, rfl⟩
+    ⟨(by rw [frameA]), rfl, (by rw [frameA]), (by intro bad; cases bad)⟩ (by rw [frameA]) (by decide)
+    (by intro _; exact ⟨rfl, _, _, .running, rfl, rfl, rfl, rfl, by decide, rfl⟩)
+  have e3 := completeParentOldEffectEdge b (.executionGrant, 3) ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
+    ⟨(by intro bad; cases bad), .a2, .a1, rfl⟩
+    ⟨(by rw [frameB]), rfl, (by rw [frameB]), (by intro bad; cases bad)⟩ (by rw [frameB]) (by decide)
+  have e4 := completeParentOldEffectEdge c (.personAsk, 5) ⟨5, .personAsk, .a2, 0⟩ rfl rfl
+    ⟨(by intro bad; cases bad), .a2, .a1, rfl⟩
+    ⟨(by rw [frameC]), rfl, (by rw [frameC]), (by intro bad; cases bad)⟩ (by rw [frameC]) (by decide)
+  have e5 := completeParentOldEffectEdge d (.personAsk, 6) ⟨6, .personAsk, .a2, 0⟩ rfl rfl
+    ⟨(by intro bad; cases bad), .a2, .a1, rfl⟩
+    ⟨(by rw [frameD]), rfl, (by rw [frameD]), (by intro bad; cases bad)⟩ (by rw [frameD]) (by decide)
+  refine ⟨.next (.next (.next (.next (.next .initial e1) e2) e3) e4) e5, ?_⟩
+  intro address effect effectAt
+  change ((parentEffectsDone merge).native.drain.rows 0).effects address = some effect at effectAt
+  rw [frameEnd] at effectAt
+  obtain ⟨q, saved⟩ := lateReverseTapeOrdinaryCovered merge address effect effectAt
+  refine ⟨q, ?_⟩
+  change ((parentEffectsDone merge).native.drain.rows 0).dispositions address = some q
+  rw [frameEnd]
+  exact saved
+
+private abbrev workDebt : NativeDutyDrain.Debt := ⟨parentKey, 0, 1, none⟩
+private def proposeParentPrefixWork (s : RuleRunner.State) (id : Nat) : RuleRunner.State :=
+  {s with native := {s.native with dutyDrain := s.native.dutyDrain.record 0 0 (.work id) ⟨workDebt, .carry⟩}}
+
+private def parentFirstCarry (merge : OpaqueMerge.State) := proposeParentPrefixWork (parentEffectsDone merge) 4
+private def parentBothCarries (merge : OpaqueMerge.State) := proposeParentPrefixWork (parentFirstCarry merge) 7
+
+private theorem knownOldWorkEligible (merge : OpaqueMerge.State) (id : Nat) (which : id = 4 ∨ id = 7) :
+    NativeDutyDrain.eligible (bootedAway merge).fleet 0 (.work id) = some workDebt := by
+  rcases which with rfl | rfl <;>
+    exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+
+private theorem bootedWorkSnapshots (merge : OpaqueMerge.State) (id : Nat) (which : id = 4 ∨ id = 7) :
+    (parentEffectsDone merge).native.dutyDrain.snapshots (0, 0, .work id) = some workDebt := by
+  change (NativeDutyDrain.eligible (bootedAway merge).fleet 0 (.work id)).orElse (fun _ => none) = some workDebt
+  rw [knownOldWorkEligible merge id which]
+  rfl
+
+private theorem carryParentPrefixWorkEdge (s : RuleRunner.State) (id : Nat)
+    (config : s.native.limits.isSome)
+    (live : (s.native.drain.ledger s.fleet 0).process ≠ .crashed)
+    (epoch : (s.native.drain.ledger s.fleet 0).epoch = 1)
+    (phase : IssueDrainPhase s 0 .a2 .a1)
+    (unwritten : s.native.dutyDrain.dispositions (0, 0, .work id) = none)
+    (unproposed : s.native.dutyDrain.proposals (0, 0, .work id) = none)
+    (frozen : s.native.dutyDrain.snapshots (0, 0, .work id) = some workDebt)
+    (strict : s.native.dutyDrain.growingCuts (0, 0) = none)
+    (eligible : NativeDutyDrain.eligible s.fleet 0 (.work id) = some workDebt) :
+    RuleRunner.Step Original s .dispatch (.dutyDrain 0 0 (.work id) ⟨workDebt, .carry⟩) (proposeParentPrefixWork s id) :=
+  .dutyDrain _ _ _ _ _ ⟨config, live, epoch, unwritten, .a1, phase, Or.inl ⟨unproposed,
+    .carry _ _ ((NativeDutyDrain.State.frozenCut strict).trans frozen) eligible ⟨rfl, rfl, rfl, fun _ h => h⟩⟩⟩
+
+private theorem parentPrefixWorkStillEligible (merge : OpaqueMerge.State) (id : Nat) (which : id = 4 ∨ id = 7) :
+    NativeDutyDrain.eligible (parentEffectsDone merge).fleet 0 (.work id) = some workDebt := by
+  rcases which with rfl | rfl <;>
+    exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+
+private theorem parentPrefixCarryEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (parentEffectsDone merge) .dispatch (.dutyDrain 0 0 (.work 4) ⟨workDebt, .carry⟩)
+      (parentFirstCarry merge) ∧
+    RuleRunner.Step Original (parentFirstCarry merge) .dispatch (.dutyDrain 0 0 (.work 7) ⟨workDebt, .carry⟩)
+      (parentBothCarries merge) :=
+  ⟨carryParentPrefixWorkEdge _ 4 rfl (by intro bad; cases bad) rfl rfl rfl rfl
+    (bootedWorkSnapshots merge 4 (Or.inl rfl)) rfl (parentPrefixWorkStillEligible merge 4 (Or.inl rfl)),
+   carryParentPrefixWorkEdge _ 7 rfl (by intro bad; cases bad) rfl rfl rfl rfl
+    (bootedWorkSnapshots merge 7 (Or.inr rfl)) rfl (parentPrefixWorkStillEligible merge 7 (Or.inr rfl))⟩
+
+private theorem parentPrefixTypedCoverage (merge : OpaqueMerge.State) :
+    (parentBothCarries merge).native.dutyDrain.covered (parentBothCarries merge).fleet 0 .a2 0 := by
+  let s := parentBothCarries merge
+  have supported (duty : NativeDuties.Duty) :
+      (∃ debt, s.native.dutyDrain.cut s.fleet 0 .a2 0 duty = some debt) ∨
+      (∃ record, s.native.dutyDrain.proposals (0, 0, duty) = some record) →
+        duty = .work 4 ∨ duty = .work 7 := by
+    rintro (⟨debt, found⟩ | ⟨record, found⟩)
+    · rw [NativeDutyDrain.State.frozenCut rfl] at found
+      change (NativeDutyDrain.eligible (bootedAway merge).fleet 0 duty).orElse (fun _ => none) = some debt at found
+      cases eligible : NativeDutyDrain.eligible (bootedAway merge).fleet 0 duty with
+      | none => rw [eligible] at found; cases found
+      | some saved =>
+        have source := (NativeDutyDrain.eligibleSource eligible).1
+        cases duty with
+        | refusal id => cases source
+        | parent parent =>
+          by_cases same : parent = overdue
+          · subst parent
+            have link := (NativeDutyDrain.eligibleSource eligible).2.2.2.2.1.1
+            change (some 2 : Option Nat) = some 0 at link
+            cases link
+          · change (put (fun _ => none) overdue (some parentNotice) parent).map _ = some saved at source
+            simp [put, same] at source
+        | work id =>
+          by_cases four : id = 4
+          · exact Or.inl (congrArg NativeDuties.Duty.work four)
+          by_cases seven : id = 7
+          · exact Or.inr (congrArg NativeDuties.Duty.work seven)
+          change (put (put (fun _ => none) 4 (some _)) 7 (some _) id).map _ = some saved at source
+          simp [put, four, seven] at source
+    · change put (put (fun _ => none) (0, 0, NativeDuties.Duty.work 4) (some _))
+        (0, 0, NativeDuties.Duty.work 7) (some _) (0, 0, duty) = some record at found
+      by_cases four : duty = .work 4
+      · exact Or.inl four
+      by_cases seven : duty = .work 7
+      · exact Or.inr seven
+      simp [put, four, seven] at found
+  have resolves (id : Nat) (which : id = 4 ∨ id = 7) :
+      (s.native.dutyDrain.resolve s.fleet 0 0 (.work id)).isSome := by
+    have resolve : s.native.dutyDrain.resolve s.fleet 0 0 (.work id) = some ⟨workDebt, .carry⟩ := by
+      rcases which with rfl | rfl <;>
+        apply NativeDutyDrain.State.resolveCarry rfl rfl (by intro h; exact h rfl) _
+      all_goals try (exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩)
+      all_goals
+        rintro (⟨row, found, stale⟩ | impossible)
+        · have known : ({bootedParentRow with modeEpoch := 1} : Issue) = row := Option.some.inj found
+          subst row
+          rcases stale with key | closed | ⟨_, stopped, _⟩
+          · exact key rfl
+          · cases closed
+          · cases stopped
+        · exact impossible
+    rw [resolve]
+    rfl
+  have both (duty : NativeDuties.Duty) (which : duty = .work 4 ∨ duty = .work 7) :
+      (s.native.dutyDrain.resolve s.fleet 0 0 duty).isSome := by
+    rcases which with rfl | rfl
+    · exact resolves 4 (Or.inl rfl)
+    · exact resolves 7 (Or.inr rfl)
+  exact ⟨fun duty debt found => both duty (supported duty (Or.inl ⟨debt, found⟩)),
+    fun duty record found => both duty (supported duty (Or.inr ⟨record, found⟩))⟩
+
+private theorem bootedParentOrdinaryCoverage (merge : OpaqueMerge.State) (generation : Nat) :
+    (parentBothCarries merge).native.drain.coveredAtSwitch (parentBothCarries merge).fleet 0 generation := by
+  apply NativeDrain.State.coveredAtSwitchOfNoneHeld
+  · exact (completeBootedParentOrdinaryEffects merge).2
+  · rintro id ⟨res, held, exactId, _, _, _, pending, _⟩
+    have same := List.mem_singleton.mp held
+    subst res
+    change 3 = id at exactId
+    subst id
+    cases pending
+  · intro worker held
+    change worker ∈ ([] : List NativeDrain.CommittedWorker) at held
+    cases held
+
+private def concludeBootedParent (merge : OpaqueMerge.State) (aborted : Bool) : RuleRunner.State :=
+  let s := parentBothCarries merge
+  let epoch := if aborted then 2 else 1
+  let mode := if aborted then OpaqueModeDrain.Mode.a2 else .a1
+  let event : NativeDrain.Event := if aborted then .abortSwitch 0 1 else .finishSwitch 0 1 .a1
+  let fleet := NativeDrain.reflect s.fleet 0 {bootedParentRow with modeEpoch := 1} mode epoch
+  {s with fleet, native := {s.native with
+    drain := (s.native.drain.handoverGrants s.fleet 0 mode epoch).setControl 0 {phase := .active mode, epoch}
+    dutyDrain := Original.afterNativeDutyDrain s 0 fleet event}}
+
+private theorem bootedFinishParent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (parentBothCarries merge) .dispatch (.drain (.finishSwitch 0 1 .a1))
+      (concludeBootedParent merge false) :=
+  .drain _ rfl (.finishSwitch _ _ 0 {bootedParentRow with modeEpoch := 1} .a2 .a1 1
+    rfl (by intro bad; cases bad) rfl rfl rfl (bootedParentOrdinaryCoverage merge 1))
+    (by intro _ h; cases h) (Or.inr (Or.inr (by intro bad; cases bad))) (Or.inr (Or.inr (parentPrefixTypedCoverage merge)))
+
+private theorem bootedAbortParent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (parentBothCarries merge) .dispatch (.drain (.abortSwitch 0 1))
+      (concludeBootedParent merge true) :=
+  .drain _ rfl (.abortSwitch _ _ 0 {bootedParentRow with modeEpoch := 1} .a2 .a1 1
+    rfl (by intro bad; cases bad) rfl rfl rfl (bootedParentOrdinaryCoverage merge 2))
+    (by intro _ h; cases h) (Or.inr (Or.inr (by intro bad; cases bad))) (Or.inr (Or.inr (parentPrefixTypedCoverage merge)))
+
+/-- The two covered conclusions of the actual boot prefix preserve the
+same reopened parent source. There is no old snapshot to install. -/
+theorem bootedParentReentryHasBothCoveredConclusions (merge : OpaqueMerge.State) :
+    ∃ before legacy native,
+      RuleRunner.Path Original (lateReverseTapeState merge 0) before ∧
+      (world before).currentArchitect parentKey 3 ∧
+      before.native.dutyDrain.snapshots (0, 0, .parent overdue) = none ∧
+      RuleRunner.Step Original before .dispatch (.drain (.finishSwitch 0 1 .a1)) legacy ∧
+      RuleRunner.Step Original before .dispatch (.drain (.abortSwitch 0 1)) native ∧
+      DutyOpen legacy parentKey (.parent overdue) ∧ DutyOpen native parentKey (.parent overdue) ∧
+      NativeDutyDrain.source (timed legacy) (.parent overdue) = some ⟨parentKey, 1, 2, none⟩ ∧
+      NativeDutyDrain.source (timed native) (.parent overdue) = some ⟨parentKey, 1, 2, none⟩ := by
+  have prefix := ((((parentRecordedPath merge).next (bootedAwayEdge merge)).next (bootedParentFenceEdge merge)).next
+    (bootedReopenEdge merge)).next (bootedParentAnswerEdge merge)
+  obtain ⟨ordinary, _⟩ := completeBootedParentOrdinaryEffects merge
+  obtain ⟨first, second⟩ := parentPrefixCarryEdges merge
+  have append {s u v : RuleRunner.State} (front : RuleRunner.Path Original s u)
+      (back : RuleRunner.Path Original u v) : RuleRunner.Path Original s v := by
+    induction back with
+    | initial => exact front
+    | next _ edge ih => exact ih.next edge
+  refine ⟨parentBothCarries merge, concludeBootedParent merge false, concludeBootedParent merge true,
+    ((append prefix ordinary).next first).next second, ⟨rfl, rfl⟩, noBootedParentSnapshot merge,
+    bootedFinishParent merge, bootedAbortParent merge, ?_, ?_, rfl, rfl⟩
+  all_goals exact ⟨rfl, ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl,
+    (by intro _ h; cases h with | tail _ impossible => cases impossible)⟩, ⟨_, rfl⟩, rfl, rfl⟩
+
+#print axioms bootedParentReentryHasBothCoveredConclusions
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
