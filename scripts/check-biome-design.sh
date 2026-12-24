@@ -47,7 +47,8 @@ fi
 log=$(mktemp)
 head_files=$(mktemp)
 base_files=$(mktemp)
-trap 'rm -f "$log" "$head_files" "$base_files"' EXIT
+ranges=$(mktemp)
+trap 'rm -f "$log" "$head_files" "$base_files" "$ranges"' EXIT
 # The sha256 and path of each file below the design directories of $1, NUL-terminated and sorted.
 design_files() {
   local dir found=()
@@ -74,33 +75,36 @@ if [[ ${#paths[@]} -eq 0 ]]; then
   exit 0
 fi
 
-declare -A design_lines=()
+declare -A design_lines=() whole=()
 for path in "${paths[@]}"; do
-  if [[ ! -f $base_root/files/$path ]]; then
-    count=$(awk 'END { print NR }' "$path") || {
-      echo "check-biome-design: could not count the lines of $path" >&2
-      exit 2
-    }
-    for ((n = 1; n <= count; n++)); do
-      design_lines["$path:$n"]=1
-    done
+  if [[ ! -f $base_root/files/$path ]] || LC_ALL=C grep -aq $'\r.' -- "$path"; then
+    whole["$path"]=1
     continue
   fi
+  if ! base_real=$(readlink -f -- "$base_root/files/$path") || ! head_real=$(readlink -f -- "$path"); then
+    echo "check-biome-design: could not resolve $path or its change base copy" >&2
+    exit 2
+  fi
   diff_status=0
-  hunks=$(git diff --no-index -U0 --no-color --no-ext-diff -- "$base_root/files/$path" "$path") ||
+  hunks=$(git diff --no-index --text -U0 --no-color --no-ext-diff -- "$base_real" "$head_real") ||
     diff_status=$?
   if [[ $diff_status -gt 1 ]]; then
     echo "check-biome-design: could not read the changed lines of $path from the change base (git diff exited $diff_status)" >&2
     exit 2
   fi
+  hunk_seen=false
   while IFS= read -r hunk; do
     [[ $hunk =~ ^@@\ -[0-9]+(,[0-9]+)?\ \+([0-9]+)(,([0-9]+))?\ @@ ]] || continue
+    hunk_seen=true
     first=${BASH_REMATCH[2]}
     count=${BASH_REMATCH[4]:-1}
     for ((n = first; n < first + count; n++)); do
       design_lines["$path:$n"]=1
     done
   done <<<"$hunks"
+  if [[ $diff_status == 1 && $hunk_seen == false ]]; then
+    whole["$path"]=1
+  fi
 done
 
 status=0
@@ -131,29 +135,51 @@ while IFS= read -r line; do
     reported=$((reported + BASH_REMATCH[1]))
   fi
 done <"$log"
+"$biome" lint --config-path=biome.design.jsonc --only=plugin --colors=off \
+  --max-diagnostics=none --no-errors-on-unmatched --error-on-warnings --reporter=github \
+  -- "${paths[@]}" >"$ranges" 2>&1 || true
+declare -A known=()
+for path in "${paths[@]}"; do
+  known["$path"]=1
+done
+here=$PWD/
+real_here=$(pwd -P)/
+parsed=0
 set_aside=0
 on_changed=()
-header=""
 while IFS= read -r line; do
-  if [[ -n $header ]]; then
-    [[ -n ${line// /} ]] || continue
-    if [[ $line != "  i "* ]]; then
-      if [[ -n ${design_lines[$header]+x} ]]; then
-        on_changed+=("$header")
-      else
-        set_aside=$((set_aside + 1))
+  [[ $line =~ ^::(error|warning)\ title=[^,]*,file=([^,]*),line=([0-9]+),endLine=([0-9]+), ]] || continue
+  parsed=$((parsed + 1))
+  file=${BASH_REMATCH[2]}
+  first=${BASH_REMATCH[3]}
+  last=${BASH_REMATCH[4]}
+  file=${file//%2C/,}
+  file=${file//%3A/:}
+  file=${file//%25/%}
+  file=${file#"$real_here"}
+  file=${file#"$here"}
+  hit=false
+  if [[ -z ${known[$file]+x} || -n ${whole[$file]+x} ]]; then
+    hit=true
+  else
+    for ((n = first; n <= last; n++)); do
+      if [[ -n ${design_lines["$file:$n"]+x} ]]; then
+        hit=true
+        break
       fi
-    fi
-    header=""
-  elif [[ $line =~ ^([^[:space:]].*):([0-9]+):[0-9]+\ plugin( |$) ]]; then
-    header="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+    done
   fi
-done <"$log"
+  if [[ $hit == true ]]; then
+    on_changed+=("$file:$first")
+  else
+    set_aside=$((set_aside + 1))
+  fi
+done <"$ranges"
 for finding in "${on_changed[@]}"; do
   echo "check-biome-design: design lint fails on $finding, a line this change adds or changes"
 done
 echo "check-biome-design: design lint: ${#on_changed[@]} finding(s) on lines this change adds or changes, $set_aside on lines it does not touch"
-if [[ $set_aside -gt 0 && $set_aside == "$reported" ]]; then
+if [[ ${#on_changed[@]} == 0 && $set_aside -gt 0 && $set_aside == "$reported" && $parsed == "$reported" ]]; then
   echo "check-biome-design: design lint passes: each finding is on a line this change does not touch (INFRA-8370)"
   exit 0
 fi

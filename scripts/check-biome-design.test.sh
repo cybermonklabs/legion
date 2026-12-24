@@ -27,7 +27,7 @@ fixture() {
   ln -s "$scripts_node_modules" "$root/scripts/node_modules"
   cat > "$root/biome.design.jsonc" <<'JSON'
 {
-  "files": { "includes": ["packages/dispatch/web/src/**/*.ts"] },
+  "files": { "includes": ["packages/dispatch/web/src/**/*.ts", "packages/dispatch/web/src/**/*.tsx"] },
   "linter": { "rules": { "preset": "none" } },
   "plugins": ["./planted.grit"]
 }
@@ -98,6 +98,68 @@ check_run "fails" "$(is "$status" 1)"
 check_run "names the finding in the new file" \
   "$(contains "$out" '^check-biome-design: design lint fails on packages/dispatch/web/src/fresh.ts:3, a line this change adds or changes$')"
 check_run "does not say it passes" "$(is "$(contains "$out" 'design lint passes')" false)"
+
+multiline='const designBypass = (value: string): string => value;
+
+export const legacy = designBypass(`one
+two
+three`);
+export const kept = 2;
+'
+
+echo "case: a change to a later line of a finding that spans several lines fails"
+root=$(fixture multiline)
+base_file "$root" packages/dispatch/web/src/multi.ts "$multiline"
+printf '%s' "${multiline/two/TWO}" > "$root/packages/dispatch/web/src/multi.ts"
+run_design "$root"
+check_run "fails" "$(is "$status" 1)"
+check_run "names the finding whose span holds the changed line" \
+  "$(contains "$out" '^check-biome-design: design lint fails on packages/dispatch/web/src/multi.ts:3, a line this change adds or changes$')"
+check_run "does not say it passes" "$(is "$(contains "$out" 'design lint passes')" false)"
+
+echo "case: a base file that is a symbolic link, as Bazel's runfiles hold it, compares by content"
+root=$(fixture linked)
+mkdir -p "$root.store" "$root.srcdir/design_lint_base/files/packages/dispatch/web/src"
+printf '%s' "$legacy" > "$root.store/legacy.ts"
+ln -s "$root.store/legacy.ts" "$root.srcdir/design_lint_base/files/packages/dispatch/web/src/legacy.ts"
+printf '%s' "${legacy/kept = 2/kept = 3}" > "$root/packages/dispatch/web/src/legacy.ts"
+run_design "$root"
+check_run "exits 0" "$(is "$status" 0)"
+check_run "counts the legacy finding on a line the change does not touch" \
+  "$(contains "$out" '^check-biome-design: design lint: 0 finding(s) on lines this change adds or changes, 1 on lines it does not touch$')"
+
+echo "case: a NUL byte in an unrelated string does not hide an added finding"
+root=$(fixture nul)
+mkdir -p "$root.srcdir/design_lint_base/files/packages/dispatch/web/src"
+printf 'const designBypass = (value: number): number => value;\n\nexport const raw = "a\000b";\nexport const kept = 2;\n' \
+  > "$root.srcdir/design_lint_base/files/packages/dispatch/web/src/nul.ts"
+printf 'const designBypass = (value: number): number => value;\n\nexport const raw = "a\000b";\nexport const kept = 2;\nexport const added = designBypass(2);\n' \
+  > "$root/packages/dispatch/web/src/nul.ts"
+run_design "$root"
+check_run "fails" "$(is "$status" 1)"
+check_run "names the added finding" \
+  "$(contains "$out" '^check-biome-design: design lint fails on packages/dispatch/web/src/nul.ts:5, a line this change adds or changes$')"
+
+echo "case: a new file with CR line endings counts every finding as added"
+root=$(fixture cr-new)
+printf 'const designBypass = (value: number): number => value;\rexport const legacy = designBypass(1);\r' \
+  > "$root/packages/dispatch/web/src/fresh.tsx"
+run_design "$root"
+check_run "fails" "$(is "$status" 1)"
+check_run "names the finding in the new file" \
+  "$(contains "$out" '^check-biome-design: design lint fails on packages/dispatch/web/src/fresh.tsx:2, a line this change adds or changes$')"
+
+echo "case: a changed file with CR line endings does not hide an added finding"
+root=$(fixture cr-changed)
+mkdir -p "$root.srcdir/design_lint_base/files/packages/dispatch/web/src"
+printf 'const designBypass = (value: number): number => value;\rexport const kept = 2;\r' \
+  > "$root.srcdir/design_lint_base/files/packages/dispatch/web/src/changed.ts"
+printf 'const designBypass = (value: number): number => value;\rexport const kept = 2;\rexport const added = designBypass(2);\r' \
+  > "$root/packages/dispatch/web/src/changed.ts"
+run_design "$root"
+check_run "fails" "$(is "$status" 1)"
+check_run "names the added finding" \
+  "$(contains "$out" '^check-biome-design: design lint fails on packages/dispatch/web/src/changed.ts:3, a line this change adds or changes$')"
 
 echo "case: a failing design run with a finding this script cannot match keeps Biome's status (a stand-in design Biome)"
 root=$(fixture unmatched)
