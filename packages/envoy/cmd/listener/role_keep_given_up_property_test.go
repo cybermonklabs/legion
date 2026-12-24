@@ -217,9 +217,11 @@ func (r *givenUpRun) play(ops []givenUpOp, label string) {
 }
 
 // givenUpTail ends every seeded run with a copy the floor passes and one a drain ends with its
-// dead letter, so each run has something of both kinds to judge.
+// dead letter, so each run has something of both kinds to judge. It restarts listener 0 first: a
+// floor that listener read earlier in the run, reused for up to keptFloorReuse, can lie below the
+// copy the tail means the floor to pass.
 var givenUpTail = []givenUpOp{
-	{kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opExpired}, {kind: opDrain},
+	{kind: opRestart}, {kind: opFresh}, {kind: opKeep}, {kind: opFill, n: 20}, {kind: opKeep}, {kind: opExpired}, {kind: opDrain},
 }
 
 func givenUpSeed(seed uint64, steps, lanes int) []givenUpOp {
