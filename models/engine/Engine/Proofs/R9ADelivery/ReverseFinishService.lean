@@ -52,16 +52,23 @@ theorem exactNativeInstallSettlesOpenDuty (r : Runner Original) (input : InputTr
       ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = old + 1 ∧
       (timed (r.state j)).current key)
     (cutover : CutoverConclusion r settled key.issue (old + 1) owner target abort)
-    (returns : (if abort then owner else target) = .a2)
+    (installScope : (owner = .a1 ∧ target = .a2 ∧ abort = false) ∨
+      (owner = .a2 ∧ target = .a1 ∧ abort = true ∧ ¬ DutyOpen (r.state fence) key duty ∧
+        (r.state (fence + 1)).native.dutyDrain.snapshots (key.issue, old, duty.native) = none ∧
+        ∃ opened debt, fence < opened ∧ opened < n ∧ LastDutyOpening r opened (settled + 1) key duty debt))
     (installed : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res)
     (current : (timed (r.state (settled + 1))).current key)
     (granted : res.route = .alreadyWorking ∨
       ∃ grant, (fleet (r.state (settled + 1))).grantReplies res.id = some (.committed grant))
     (openRun : ∀ j ≥ n, DutyOpen (r.state j) key duty ∧ ¬ IssueReplaced r j key)
     (unread : ∀ j, n ≤ j → j ≤ settled → ¬ ReadDuty r (project r input) j duty key id) :
-    DeliveryOutcome r (project r input) n key duty ∨ DepartedDuty r (project r input) n key duty id ∨
+    DeliveryOutcome r (project r input) n key duty ∨ LiveDepartedDuty r (project r input) n key duty id ∨
       DutyModeDisposition r n key duty := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  have returns : (if abort then owner else target) = .a2 := by
+    rcases installScope with ⟨_, mode, finished⟩ | ⟨mode, _, aborted, _⟩
+    · simpa [finished] using mode
+    · simpa [aborted] using mode
   let k := settled + 1
   have atInstall : n ≤ k := by dsimp [k]; omega
   have opened := executable.1
@@ -87,8 +94,8 @@ theorem exactNativeInstallSettlesOpenDuty (r : Runner Original) (input : InputTr
     rcases staleNativeDepartureOrFence r input boot causal fair.1 k key duty id stamp ticket
       openAt admitted current surviving owns stored sameKey role marked stale with delivered | departed | ⟨next, after, target, switch⟩
     · exact Or.inl (installedOutcomeAlsoDischargesEarlierDuty r input boot causal fenced atInstall phase cutover delivered)
-    · exact Or.inr (Or.inl (departedDutyFromLaterObservation r (project r input) atInstall (clock k atInstall).symm
-        (fun j lo hi => unread j lo (by dsimp [k] at hi; omega)) departed))
+    · exact Or.inr (Or.inl (Or.inl (departedDutyFromLaterObservation r (project r input) atInstall (clock k atInstall).symm
+        (fun j lo hi => unread j lo (by dsimp [k] at hi; omega)) departed)))
     · let epoch := ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch
       have onward : DutyFenceAt r key.issue epoch next := ⟨switch.1, switch.2.1, target, switch.2.2⟩
       rcases fairAdmittedFenceDischargesExactDuty r input boot fair.2.1 coverage configured n key duty epoch next
@@ -116,12 +123,15 @@ theorem exactNativeInstallSettlesOpenDuty (r : Runner Original) (input : InputTr
     rcases coveredSwitchHasReaderOrVacancy r input boot causal lower upper phase cutover reader with running | vacant
     · exact (noReader running).elim
     · exact vacant
-  refine Or.inr (Or.inl ⟨departed, departedAfter, ⟨prior, nowGone⟩,
-    (fun j lo hi => unread j lo (Nat.le_trans hi during)), (openRun _ (by omega)).1, clock _ (by omega), ?_⟩)
+  have departure : ReaderDepartsAt (r.state departed) (r.state (departed+1)) key id := ⟨prior, nowGone⟩
+  have noRead (j : Nat) (lo : n ≤ j) (hi : j ≤ departed) := unread j lo (Nat.le_trans hi during)
+  have postOpen := (openRun (departed+1) (by omega)).1
+  have postClock := clock (departed+1) (by omega)
   rcases vacantNativeIssueOwesOrWaits r boot k key current admitted owns vacant with owed | ⟨ask, wait, unanswered⟩
-  · refine Or.inr (Or.inr ⟨fence, settled, old, res, owner, target, abort, by omega, during, fenced, before,
-      (fun j lo hi => ⟨(window j lo hi).1, (window j lo hi).2.1, (window j lo hi).2.2.1⟩),
-      cutover, returns, installed, ?_, owed⟩)
+  · refine Or.inr (Or.inl (Or.inr ⟨departed, departedAfter, departure, noRead, postOpen, postClock,
+      Or.inr ⟨fence, settled, old, res, owner, target, abort, by omega, during, fenced, before,
+        (fun j lo hi => ⟨(window j lo hi).1, (window j lo hi).2.1, (window j lo hi).2.2.1⟩),
+        cutover, installScope, installed, ?_, owed⟩⟩))
     intro j lo _
     exact ⟨(openRun j (by omega)).1, clock j (by omega)⟩
   · have occupied (j : Nat) (lo : departed ≤ j) (hi : j ≤ k) : res ∈ (fleet (r.state j)).occupied := by
@@ -131,8 +141,9 @@ theorem exactNativeInstallSettlesOpenDuty (r : Runner Original) (input : InputTr
     rcases waitAfterDepartureOfRegisteredWait r input boot causal fair.1 departedAfter
       (by dsimp [k]; omega) opened (fun j lo _ => ⟨currentAt j (by omega), (openRun j (by omega)).1⟩)
       installed.2.2 occupied wait unanswered with immediate | deferred
-    · exact Or.inl (Or.inr (Or.inr immediate))
-    · exact Or.inr (Or.inl deferred)
+    · exact Or.inr (Or.inl (Or.inl ⟨departed, departedAfter, departure, noRead, postOpen, postClock,
+        Or.inr (Or.inr immediate)⟩))
+    · exact Or.inr (Or.inl (Or.inr ⟨departed, departedAfter, departure, noRead, postOpen, postClock, Or.inl deferred⟩))
 
 /-- The selected A1-to-A2 finish returns native service for the same
 open duty. The reverse drain cannot supply a read for its prior reader. -/
@@ -153,7 +164,7 @@ theorem reverseFinishSettlesLiveDuty (r : Runner Original) (input : InputTrace) 
       (timed (r.state (settled + 1))).current key ∧
       (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state (settled + 1))).grantReplies res.id = some (.committed grant)) ∧
       (∀ k ≥ n, DutyOpen (r.state k) key duty ∧ ¬ IssueReplaced r k key)) :
-    DeliveryOutcome r (project r input) n key duty ∨ DepartedDuty r (project r input) n key duty id ∨
+    DeliveryOutcome r (project r input) n key duty ∨ LiveDepartedDuty r (project r input) n key duty id ∨
     DutyModeDisposition r n key duty ∨ LateDutyCutover r (project r input) n key duty ∨
     LegacyCarriedDuty r (project r input) n key duty := by
   obtain ⟨fence, settled, old, res, lower, upper, fenced, before, window, cutover,
@@ -162,7 +173,7 @@ theorem reverseFinishSettlesLiveDuty (r : Runner Original) (input : InputTrace) 
   have unread (j : Nat) (lo : n ≤ j) (hi : j ≤ settled) : ¬ ReadDuty r (project r input) j duty key id :=
     reverseDrainHasNoRead r input boot configured (window j (by omega) hi).2.1
   rcases exactNativeInstallSettlesOpenDuty r input boot causal fair coverage first.1 reader
-    lower upper fenced before window cutover rfl installed current granted openRun unread with delivered | departed | typed
+    lower upper fenced before window cutover (Or.inl ⟨rfl, rfl, rfl⟩) installed current granted openRun unread with delivered | departed | typed
   · exact Or.inl delivered
   · exact Or.inr (Or.inl departed)
   · exact Or.inr (Or.inr (Or.inl typed))
