@@ -7,8 +7,8 @@
 -	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 +	createsCredential := route.CreatesCredential
  	delegationAdmitted := delegationAdmits(route)
- 	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
- 	// at all, in the gate's order: the deploys-only check, the caller-introspection exception,
+ 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+ 		if !deploysScope && deploysOnlyRequest(r) {
 @@ -2646,8 +2646,6 @@
  			return
  		case refusesACut && !credential.Cut.IsZero():
