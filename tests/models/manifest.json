@@ -145,8 +145,7 @@
           "module": "packages/envoy",
           "package": "./internal/dispatch/legion/fencemodel",
           "run": "^TestTheFenceCodeAgreesWithItsModel$",
-          "postgres": true,
-          "binary": "MODELS_DISPATCH_FENCE_REPLAY_TEST"
+          "postgres": true
         }
       ],
       "faults": [
@@ -163,26 +162,22 @@
         {
           "name": "go-no-epoch-comparison",
           "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch",
-          "violates": "fenceCodeAgrees",
-          "binary": "MODELS_DISPATCH_FENCE_GO_NO_EPOCH_COMPARISON"
+          "violates": "fenceCodeAgrees"
         },
         {
           "name": "go-step-reads-before-gate",
           "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch",
-          "violates": "fenceCodeAgrees",
-          "binary": "MODELS_DISPATCH_FENCE_GO_STEP_READS_BEFORE_GATE"
+          "violates": "fenceCodeAgrees"
         },
         {
           "name": "go-raise-reads-before-gate",
           "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch",
-          "violates": "fenceCodeAgrees",
-          "binary": "MODELS_DISPATCH_FENCE_GO_RAISE_READS_BEFORE_GATE"
+          "violates": "fenceCodeAgrees"
         },
         {
           "name": "go-raise-at-fence-waits",
           "patch": "packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-at-fence-waits.patch",
-          "violates": "fenceCodeAgrees",
-          "binary": "MODELS_DISPATCH_FENCE_GO_RAISE_AT_FENCE_WAITS"
+          "violates": "fenceCodeAgrees"
         }
       ],
       "depths": {

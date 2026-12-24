@@ -738,11 +738,7 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 				endChild(t, cmd, waited)
 				_ = tty.Close()
 				_ = controller.Close()
-				select {
-				case <-captured:
-				case <-time.After(testwait.CleanupShare()):
-					t.Errorf("the terminal capture had not ended %s after its files closed", testwait.CleanupShare())
-				}
+				testwait.ReceiveInCleanup(t, "the terminal capture to end after its files closed", captured)
 			})
 			go func() { _ = cmd.Wait(); close(waited) }()
 			go func() {

@@ -272,6 +272,9 @@ type Deps struct {
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
+	// PodView reads the pods agents' sessions run in (cmd/dispatch: DISPATCH_POD_VIEW_PROJECT).
+	// A nil reader gives the pod routes an empty page.
+	PodView PodReader
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
@@ -669,6 +672,8 @@ type DepsInput struct {
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
+
+	PodView PodReader
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
@@ -865,6 +870,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
+		PodView:                  input.PodView,
 		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
@@ -3441,8 +3447,11 @@ type actorInput struct {
 // ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
-// reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming
-// where it stands (unstorableJSON).
+// reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
+// said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
+// (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
+// (instructedRewriteBody), so a member either takes later ships as a new route. A string the body
+// holds anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }

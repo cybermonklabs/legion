@@ -228,9 +228,17 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if row.Verdict.Status != verdict.Pass {
 		return faultError(row, unpatched)
 	}
-	run, err := s.prebuilt(f.Binary)
+	declared, err := s.declaredGoTest(m, test)
 	if err != nil {
 		return faultError(row, err.Error())
+	}
+	if declared != nil && declared.Faults[f.Name] != "" {
+		ran, err := s.runDeclaredGoTest(ctx, m, test, depth, row, declared, declared.Faults[f.Name])
+		if err != nil {
+			return faultError(row, err.Error())
+		}
+		ran.Verdict = verdict.Fault(ran.Verdict)
+		return []report.Row{ran}
 	}
 	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 	if err != nil {
@@ -248,7 +256,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if !rebuild {
 		warm = ""
 	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched, prebuilt: run.binary != ""})
+	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
 	}
@@ -271,7 +279,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 			return []report.Row{row}
 		}
 	}
-	row, err = s.goInTree(ctx, m, test, exe, tree, depth, row, test.Run, "", run)
+	row, err = s.goInTree(ctx, m, test, exe, tree, depth, row, test.Run, "")
 	if err != nil {
 		return faultError(row, err.Error())
 	}

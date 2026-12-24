@@ -39,11 +39,9 @@ The validator refuses unknown fields.
 | `go_tests[].tags` | Optional array of Go build tags, each matching `[A-Za-z0-9_.]+`. |
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
 | `go_tests[].parallel` | Optional positive integer passed to `go test -parallel` for subtests within this check. |
-| `go_tests[].binary` | Optional environment variable name matching `[A-Za-z_][A-Za-z0-9_]*`. Its non-empty value names a prebuilt test binary for the unpatched run. See [Run checks](#run-checks). Not allowed with `fuzz`. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. A fault with no TLC run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
-| `faults[].binary` | Optional environment variable name matching `[A-Za-z_][A-Za-z0-9_]*`, only on a fault whose property names a `go_test`. Its non-empty value names a prebuilt test binary built with the fault's patch, for that fault's run. See [Run checks](#run-checks). Each fault names its own variable, and none names a `go_tests[].binary` variable, since that binary holds no fault's patch. |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool preparation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the Bazel model leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
@@ -182,7 +180,7 @@ The command and its time appear on standard error, not in the model's checker or
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.
-It builds the tests with `-trimpath`: each check runs in a scratch tree of its own, and without it Go keys every compiled package on the tree's directory, so each check compiled the module's packages again.
+On the source-build path the runner uses `-trimpath`: each check has its own scratch tree, and without it Go keys each compiled package on the tree's directory.
 A test that reads its own source path from `runtime.Caller` gets the module path followed by the file's path in the module, not a filesystem path.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
@@ -190,52 +188,18 @@ It leaves each variable unset when the corresponding depth field is absent, also
 For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` to the test database connection string.
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
-Ordinary Go tests run side by side, up to `--jobs`, whatever their package: each is a `go test` of its own in a tree of its own, and their rows come in manifest order.
+Ordinary Go tests run side by side, up to `--jobs`, and their rows come in manifest order.
+By default each check invokes `go test` in its own scratch tree.
+The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+executable and run it once per selected test with the declared `test2json` converter.
+A Go fault that the `faults` object of that declaration (`MODELS_GO_TEST_BINARY`) names runs the executable the object gives it in the same way, in the checkout's package directory rather than a patched tree, so its patch reaches the run only through that executable's build; other patched, tagged and fuzz tests use the source build.
+The object maps each such fault's name to its executable's path relative to `TEST_SRCDIR`, and the runner refuses a name that is no fault of a property a Go test of the declared package checks, and a path that is absolute or leaves `TEST_SRCDIR`, with `NORESULT` for that Go test.
+For a model's Bazel leg, the graph checks (`.github/scripts/go_name_lists.py`) hold a `faults` object to the leg's build: it names every Go fault of the declared package, each to one `go_test` the leg holds whose one `go_patched_library` applies that fault's own patch alone, so the unpatched executable or another fault's fails the check.
 Fuzz targets run serially, each with `-parallel` and `GOMAXPROCS` set to the CPUs the runner may use, so the fuzzer starts one worker for each; they never receive the entry's optional subtest `parallel` setting.
 The CPUs the runner may use are the fewest of Go's own count (`GOMAXPROCS`, at most the CPUs the affinity mask allows) and the CPU quota of each cgroup from the process's own up to the root of the cgroup mount, rounded up to whole CPUs: cgroup v2's `cpu.max`, and cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`. `go -C tools run ./models/cmd/models cpus` prints the count.
 Go itself reads the quota of the process's own cgroup alone. On a box whose cgroup root grants 8 of 288 CPUs to the cgroups below it, the airlock's two-minute fuzz with no count, in a scope capped at 24 GiB, started 288 workers, each with its own model process: it reached that cap and its fuzz stage used 797 s of CPU, where 8 workers peaked at 2.6 GB and used 348 s.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
-
-An entry's `binary` field names an environment variable.
-When that variable has a non-empty value, the unpatched run uses the test binary at that path instead of building the package.
-When the variable is unset or empty, the runner uses `go test`.
-A fault's `binary` field works the same way for that fault: the runner still makes the fault's patched tree, and runs the binary there in place of `go test` of the patched package.
-A fault with no `binary`, or whose variable is unset or empty, builds its patched tree with `go test`.
-An entry with `fuzz` cannot name a prebuilt binary because fuzzing requires an instrumented build.
-
-The path can be absolute or relative to `$RUNFILES_DIR`, or to `$TEST_SRCDIR` when `$RUNFILES_DIR` is unset or empty.
-This accepts the path Bazel's `$(rlocationpath)` supplies.
-A relative path requires one of those directories.
-Both the binary and test2json must be regular executable files.
-An invalid path gives `NORESULT` naming its variable before the runner copies the tree, for an entry's unpatched run and for a fault alike.
-
-The runner invokes `test2json -t -p <import path> <binary> -test.v=test2json -test.run <run> -test.count=1`.
-An entry with `parallel` also receives `-test.parallel N`.
-The binary runs in its package's directory within the scratch tree, which for a fault is the patched tree.
-The import path is the `module` line of the `go.mod` in that tree joined with the package.
-Where a `go test` run's tree copies the directory and embedded files of each package the test compiles, which the runner lists with `go list -deps -test`, a prebuilt run's tree copies only the files of the test package's own directory, since the binary already holds the rest.
-So a prebuilt run runs no `go list`, and neither its import path nor the package files of its tree need Go's module cache or its build cache.
-A `go.mod` that the runner cannot read or that has no `module` line gives `NORESULT`.
-For a `run` pattern that is not a list of literal names, the binary's own `-test.list` lists the selected tests.
-The caller must supply a binary built from the intended source files: the unpatched files for an entry's `binary`, and the files with the fault's patch applied for a fault's.
-The runner does not verify that correspondence.
-For a model's Bazel leg, the graph checks do (`.github/scripts/go_name_lists.py`): each fault's variable must name a `go_test` the leg holds whose one `go_patched_library` applies that fault's own patch, so the unpatched binary or another fault's fails the check.
-
-Set `MODELS_TEST2JSON` to use a prebuilt test2json, with the same absolute or runfiles-relative path rules.
-Bazel targets can supply `//bazel/go:test2json`.
-When `MODELS_TEST2JSON` is unset or empty, the runner uses `go tool test2json`.
-The Go distribution ships no test2json binary, so the first such call builds it into Go's build cache.
-A non-empty `MODELS_TEST2JSON` that names no executable gives `NORESULT` naming that variable.
-
-The binary receives the environment described above, with `GO_TEST_WRAP=0` and these enclosing Bazel test variables removed:
-
-- `XML_OUTPUT_FILE`, so rules_go cannot overwrite the enclosing test's XML report.
-- `GO_TEST_RUN_FROM_BAZEL`, so rules_go cannot change the working directory to its runfiles.
-- `TEST_TOTAL_SHARDS`, `TEST_SHARD_INDEX` and `TEST_SHARD_STATUS_FILE`, so the enclosing test's shard settings cannot select fewer tests.
-- `TESTBRIDGE_TEST_ONLY` and `TESTBRIDGE_TEST_RUNNER_FAIL_FAST`, so the enclosing test's filter and fail-fast setting do not apply.
-- `TEST_TIMEOUT`, so the enclosing test's whole timeout does not start again when the binary starts.
-
 `build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
 What the binary's environment shares with `run --depth deep`'s check of the entry is `GOWORK` at its tree's own workspace, so both build the same build list, `MODELS_DEPTH=deep`, the `deep` depth's Go inputs, whichever depth then runs, and its `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES`, in place of any the caller set; a `ci` run gives the `ci` depth's name, its Go inputs, which leave out the `deep`-only ones, and its seeds and cases instead. Its `LEGION_TEST_MODEL_TRACE_CACHE` is a directory of its own, not the run's. It does not share what `run` adds: `NO_COLOR`, `FORCE_COLOR`, the pinned Quint tools and the Lean executable. `build-go` starts from the caller's environment and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
 An entry whose module, package and tags another entry shares is built once.
@@ -323,7 +287,6 @@ An unreported count stays `states=unknown` or `samples=unknown`, not zero.
 A check that did not start a checker omits `time=`.
 A check that uses several checker commands adds their wall times.
 A `go test` row also gives `build=` and `run=`: the time `go test` took to build the test binary, up to the `start` event it prints when the binary starts, and the time the binary ran after that.
-A prebuilt run reports `build=0.0s` and counts the converter command's whole elapsed time as `run=`.
 A row leaves the split out where no binary ran: a build that failed, for which `go` prints a `start` event of its own, and a command the limit stopped before the event. It also leaves it out for a `start` outside the command's own span, which a clock step can produce.
 As each of a model's stages (typecheck, test, simulate, exhaustive, go-tests, build, fuzz, faults) starts and ends, `run` writes a line with a UTC time and the seconds since the model's checks began to standard error, for example `models: stall-notice: stage go-tests ended at 09:10:28.408Z (+300.0s, 298.1s wall)`.
 These lines appear in a CI job log while the stages run.
@@ -411,7 +374,6 @@ Lean and Go checks, and faults that patch a `code` path, also copy the model's `
 The axioms check uses the build's tree and copies the declared script.
 Lean fault trees copy the baseline build's `.lake` directory. Go-only faults reuse the baseline executable.
 Go checks copy the module pins, package dependencies, embeds, test data and selected Go inputs, plus every module the root `go.work` uses and each repository-local module that a replacement in the root `go.work` or in a member's `go.mod` names, at any version. Go decides which of those replacements apply, so the tree may hold a module Go never reads, never lack one it reads. A replacement target that is not a module is not read as one and is not among those modules; its declared path is a manifest-validation input, which the tree carries, so a directory there that holds no `go.mod` is copied. Either way the tree holds what the checkout holds, and Go reports the target in the tree exactly when it reports it in the checkout. The copy takes each path where the kernel reads it and follows no link: it copies each link as a link, a link inside a copied directory too, and copies what the link leads to where the kernel reads that. So a file under a linked directory, such as test data under one, is placed there, and a test that reads a link as a link finds one.
-A prebuilt run copies the test package's own directory in place of the package dependencies and embeds (see [Run checks](#run-checks)).
 Each Go tree, including a fault's tree, gets its own `go.work` at the highest `go` line of the root `go.work` and the members, after any fault patch. A replacement target's line raises nothing: Go needs the `go.work` at least each member's line and no higher for a target (a target at `go 1.26` builds under a `go 1.22` workspace), and a target may be one Go never reads. Its `use` lines are the members: each module the root `go.work` uses, in its order, then the Go test's module and the `tools` module if the repository has one, where the root `go.work` does not use them, each named relative to the tree's root. Go looks a replacement up member by member in that order, which decides which one applies or whether two conflict. Its `replace` lines are the root `go.work`'s own, but one: Go refuses a workspace module the `go.work` replaces at every version, so where the root `go.work` replaces such an added module that way with the module's own directory, the line is left out, since the member builds that directory anyway; with any other target the line stays and Go refuses the workspace. The tree holds each member's `go.mod` as the checkout does, so Go applies the members' replacements itself, by its own rules: the `go.work`'s over theirs, and a conflict between two members refused where Go refuses it.
 
 A relative replacement in `go.work` or in a member's `go.mod` keeps its text. An absolute replacement changes only the checkout root prefix. For example, `/checkout/lib` and `/checkout/lib/` become `/scratch/lib` and `/scratch/lib/`. The walk uses the cleaned directory to copy and check the target, but Go compares the written paths when it decides whether replacements conflict (`replacementFrom` and `checkMultiplePathsUncached` in `cmd/go/internal/modload`). The runner refuses paths outside the repository or absolute paths it cannot relocate while preserving their spelling and destination. Go also records the written path in the test main's build information, so an absolute replacement requires that compile again in each tree. Local replacements, including different module identities and symlink aliases, resolve within the tree. The root `go.work.sum` is copied if present.

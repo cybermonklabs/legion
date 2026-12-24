@@ -101,6 +101,11 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+var (
+	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
+	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
+)
+
 // The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
@@ -982,6 +987,16 @@ var (
 	// Dispatch that runs without its test hooks or that lists no test model of that name
 	// (DISPATCH_TEST_MODELS).
 	TestModelUnserved = Condition{"test model not served"}
+)
+
+// The conditions of a person's Rewrite.
+var (
+	// RewriteInstructionsOverBound is a Rewrite whose instructions hold more characters than their
+	// bound, counted as code points once the white space at both ends is trimmed.
+	RewriteInstructionsOverBound = Condition{"rewrite instructions over their bound"}
+	// RewriteBodyGiven is a Rewrite with no instructions, POST /asks/{id}/rewrites, sent a body that
+	// holds anything: the route takes none.
+	RewriteBodyGiven = Condition{"rewrite body given"}
 )
 
 // The conditions of a person's Define and of the words a person asked about.

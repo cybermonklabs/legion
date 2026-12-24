@@ -53,13 +53,15 @@ tool_step_test(
         "//tools/models/cmd/models",
     ] + [":fencemodel_test_" + fault for fault in GO_FAULTS],
     deadline = 60,
-    env = {
-        "MODELS_DISPATCH_FENCE_REPLAY_TEST": "$(rlocationpath :fencemodel_test)",
-        "MODELS_TEST2JSON": "$(rlocationpath //bazel/go:test2json)",
-    } | {
-        "MODELS_DISPATCH_FENCE_" + fault.upper().replace("-", "_"): "$(rlocationpath :fencemodel_test_%s)" % fault
-        for fault in GO_FAULTS
-    },
+    env = {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :fencemodel_test)",
+        "faults": {fault: "$(rlocationpath :fencemodel_test_%s)" % fault for fault in GO_FAULTS} | {"go-no-epoch-comparison": "$(rlocationpath :fencemodel_test)"},
+        "import_path": "github.com/sjawhar/envoy/internal/dispatch/legion/fencemodel",
+        "model": "dispatch-fence",
+        "module": "packages/envoy",
+        "package": "./internal/dispatch/legion/fencemodel",
+        "test2json": "$(rlocationpath //bazel/go:test2json)",
+    })},
     tags = [
         "cpu:4",
         "no-sandbox",

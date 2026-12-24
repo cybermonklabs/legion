@@ -362,7 +362,7 @@ func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
 	cmdRegister([]string{"--wait", longest}, &stdout, &stderr)
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("register --wait %s sent the helper nothing, %s before the test binary's deadline; stderr %q", longest, waitMargin, stderr.String())
+		t.Fatalf("register --wait %s sent the helper nothing, %s before the test binary's deadline; stderr %q", longest, waitMargin(), stderr.String())
 	}
 	if int64(req.WaitSeconds) != helper.MaxWaitSeconds {
 		t.Fatalf("register --wait %s sent wait_seconds %d; want it unchanged", longest, req.WaitSeconds)

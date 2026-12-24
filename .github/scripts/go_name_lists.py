@@ -65,13 +65,14 @@ passes the inner (its effective -test.run and -test.skip). A shell service test 
 test, so it is no target here either. Nor is a model's leg: a step whose command, in the checkout
 (bazel/sh:checkout.sh, named in its args or LEGION_WRAPPED_TEST), is tests/models/matrix-leg.sh,
 and which names the inner it holds in neither (formal_model_dispatch_fence): the models command
-runs the inner's package itself, as the binary its manifest entry names or with go test, so the
-step passes the inner no arguments of its own to read; its model's manifest entry
-(tests/models/manifest.json) must list that package under go_tests, or the inner runs nowhere and
-the check fails. Each fault of that entry that names a binary runs the executable the leg's env
-gives that variable (fault_binaries): a go_test the leg's data holds, built from one
-go_patched_library of the fault's own patch and no other, which no other fault and no go test of
-the entry runs. Any other step that holds an inner and names it nowhere fails.
+runs the inner's package itself, as the executable its env's MODELS_GO_TEST_BINARY declares or
+with go test, so the step passes the inner no arguments of its own to read; its model's manifest
+entry (tests/models/manifest.json) must list that package under go_tests, or the inner runs
+nowhere and the check fails. Where that declaration has a `faults` object, it maps each Go fault
+of the declared package, and nothing else, to the executable that fault runs (fault_binaries): a
+go_test the leg's data holds, built from one go_patched_library of the fault's own patch and no
+other, which no other fault and not the declared go test runs. Any other step that holds an inner
+and names it nowhere fails.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -112,6 +113,8 @@ LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationp
 CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
 MODELS_LEG = "tests/models/matrix-leg.sh"
 MANIFEST = Path("tests/models/manifest.json")
+# tools/models/internal/runner/go.go's declaration of the executables a model's leg runs.
+DECLARED_GO_TEST = "MODELS_GO_TEST_BINARY"
 # The kind of bazel/go_patch.bzl's rule that builds a fault's copy of a Go library with the fault's
 # patch applied.
 PATCHED_LIBRARY = "go_patched_library"
@@ -369,61 +372,86 @@ def unlisted_inners(model: str, entries: list, held: list) -> list:
 
 
 def fault_binaries(model: str, entries: list, package: str, data: list, env: dict, graph) -> list:
-    """The problems of the binaries a model's leg gives the faults of the model's manifest entries.
-    A fault that names a `binary` runs, in place of go test of its patched tree, the executable the
-    leg's env gives that variable. So the variable must name, by one make variable, a go_test the
-    leg's data holds, whose direct inputs hold one go_patched_library that applies the fault's own
-    patch and no other. A fault that ran the binary of the entry's go test would test no change, and
-    one that ran another fault's binary would be caught by that fault's change, not its own."""
-    unpatched = {label_of(env.get(test["binary"], ""), package): test
-                 for entry in entries for test in entry.get("go_tests", []) if test.get("binary")}
-    found, mapped = [], {}
-    for fault in (fault for entry in entries for fault in entry.get("faults", []) if fault.get("binary")):
-        name, variable, patch = fault["name"], fault["binary"], os.path.normpath(fault["patch"])
-        build = f"set {variable} to the $(rlocationpath ...) of a go_test built from {patch}"
-        if variable not in env:
-            found.append(f"its models leg runs {model}, whose fault {name} names the binary {variable}, and its env "
-                         f"sets no {variable}, so the fault builds its patched tree with go test within the leg's "
-                         f"deadline: {build}")
+    """The problems of the executables a model's leg gives the faults of the model's manifest
+    entries. The leg's MODELS_GO_TEST_BINARY declares the go test the models command runs in place
+    of go test of its package, and its `faults` object maps a Go fault of that package (one whose
+    property a go test of the package checks) to the executable the fault runs in place of go test
+    of its patched tree. A leg with such an object maps each Go fault of the package, and nothing
+    else, or the fault left out builds its patched tree within the leg's deadline. Each executable
+    must be named by one make variable, a go_test the leg's data holds, whose direct inputs hold one
+    go_patched_library that applies the fault's own patch and no other. A fault that ran the
+    declared go test's executable would test no change, and one that ran another fault's would be
+    caught by that fault's change, not its own."""
+    if DECLARED_GO_TEST not in env:
+        return []
+    try:
+        declared = json.loads(env[DECLARED_GO_TEST])
+    except ValueError:
+        declared = None
+    faults = declared.get("faults", {}) if isinstance(declared, dict) else None
+    if not isinstance(faults, dict) or not all(isinstance(value, str) for value in faults.values()):
+        return [f"its {DECLARED_GO_TEST} is no JSON object whose faults map each fault's name to a string, so what "
+                "the faults run cannot be read: set it to json.encode of the declaration with faults = "
+                "{fault: \"$(rlocationpath ...)\"}"]
+    if not faults:
+        return []
+    module, go_package = str(declared.get("module", "")), str(declared.get("package", ""))
+    declared_package = os.path.normpath(os.path.join(module, go_package))
+    tests = {test["name"] for entry in entries for test in entry.get("go_tests", [])
+             if os.path.normpath(os.path.join(test["module"], test["package"])) == declared_package}
+    checked = {prop["name"] for entry in entries for prop in entry.get("properties", [])
+               if prop.get("go_test") in tests}
+    go_faults = {fault["name"]: fault for entry in entries for fault in entry.get("faults", [])
+                 if fault.get("violates") in checked}
+    binary = declared.get("binary")
+    unpatched = label_of(binary, package) if isinstance(binary, str) else None
+    found = [f"its {DECLARED_GO_TEST} maps {name}, which is no fault of {model} on a property a go test of "
+             f"{declared_package} checks, so the models command refuses it: map only the manifest's Go faults of "
+             "that package" for name in sorted(faults) if name not in go_faults]
+    mapped = {}
+    for name, fault in go_faults.items():
+        patch = os.path.normpath(fault["patch"])
+        build = f"map it to the $(rlocationpath ...) of a go_test built from {patch}"
+        if name not in faults:
+            found.append(f"its {DECLARED_GO_TEST} maps faults of {model} but not its Go fault {name}, so the fault "
+                         f"builds its patched tree with go test within the leg's deadline: {build}")
             continue
-        sets = f"its env sets {variable}, the binary of the {model} fault {name}, to"
-        target = label_of(env[variable], package)
+        maps = f"its {DECLARED_GO_TEST} maps the {model} fault {name} to"
+        target = label_of(faults[name], package)
         if target is None:
-            found.append(f'{sets} "{env[variable]}", which is not one $(rlocationpath ...), so what the fault runs '
+            found.append(f'{maps} "{faults[name]}", which is not one $(rlocationpath ...), so what the fault runs '
                          f"cannot be read: {build}")
             continue
         if target not in data:
-            found.append(f"{sets} {target}, which its data does not hold, so Bazel does not build it for the leg: "
+            found.append(f"{maps} {target}, which its data does not hold, so Bazel does not build it for the leg: "
                          f"hold {target} in its data")
             continue
-        if target in unpatched:
-            test = unpatched[target]
-            found.append(f"{sets} {target}, the unpatched binary its go test {test['name']} runs ({test['binary']}), "
-                         f"so the fault runs no patched code: {build}")
+        if target == unpatched:
+            found.append(f"{maps} {target}, the unpatched executable its binary declares, so the fault runs no "
+                         f"patched code: {build}")
             continue
-        mapped.setdefault(target, []).append((name, variable))
+        mapped.setdefault(target, []).append(name)
         if target not in graph.rules or graph.rules[target].kind != "go_test":
-            found.append(f"{sets} {target}, which is no go_test, so it runs no patched replay: {build}")
+            found.append(f"{maps} {target}, which is no go_test, so it runs no patched replay: {build}")
             continue
         libraries = [item for item in graph.dependencies.get(target, ())
                      if item in graph.rules and graph.rules[item].kind == PATCHED_LIBRARY]
         if len(libraries) != 1:
-            found.append(f"{sets} {target}, whose direct inputs hold {len(libraries) or 'no'} {PATCHED_LIBRARY} "
+            found.append(f"{maps} {target}, whose direct inputs hold {len(libraries) or 'no'} {PATCHED_LIBRARY} "
                          f"rules, not one, so it does not build the fault's own patched code: build it from one "
                          f"{PATCHED_LIBRARY} of {patch}")
             continue
         patches = sorted(path for item in graph.dependencies.get(libraries[0], ())
                          if (path := bazel_patterns.path_of(item)) and path.endswith(".patch"))
         if patches != [patch]:
-            found.append(f"{sets} {target}, whose {PATCHED_LIBRARY} {libraries[0]} applies "
+            found.append(f"{maps} {target}, whose {PATCHED_LIBRARY} {libraries[0]} applies "
                          f"{', '.join(patches) or 'no patch'}, not {patch} alone, so the fault does not run its own "
                          f"patched code: patch {libraries[0]} with {patch} alone")
-    for target, faults in mapped.items():
-        if len(faults) > 1:
-            found.append(f"its env sets {' and '.join(variable for _, variable in faults)}, the binaries of the "
-                         f"{model} faults {' and '.join(name for name, _ in faults)}, to the one target {target}, "
-                         "so at most one of them runs its own patched code: give each fault the go_test built from "
-                         "its own patch")
+    for target, names in mapped.items():
+        if len(names) > 1:
+            found.append(f"its {DECLARED_GO_TEST} maps the {model} faults {' and '.join(names)} to the one target "
+                         f"{target}, so at most one of them runs its own patched code: give each fault the go_test "
+                         "built from its own patch")
     return found
 
 

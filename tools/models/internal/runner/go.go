@@ -5,12 +5,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/mod/modfile"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -162,14 +158,17 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		row.Verdict = noResult("Lean build did not pass")
 		return row, nil
 	}
-	var run prebuilt
 	if !fuzzStage {
-		if run, err = s.prebuilt(test.Binary); err != nil {
+		prebuilt, err := s.declaredGoTest(m, test)
+		if err != nil {
 			row.Verdict = noResult(err.Error())
 			return row, nil
 		}
+		if prebuilt != nil {
+			return s.runDeclaredGoTest(ctx, m, test, depth, row, prebuilt, prebuilt.Binary)
+		}
 	}
-	tree, err := s.tree(ctx, m, treeOptions{test: &test, prebuilt: run.binary != ""})
+	tree, err := s.tree(ctx, m, treeOptions{test: &test})
 	if err != nil {
 		if interrupted := interruptErr(ctx); interrupted != nil {
 			return report.Row{}, interrupted
@@ -181,79 +180,114 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		return row, nil
 	}
 	defer os.RemoveAll(tree)
-	return s.goInTree(ctx, m, test, exe, tree, depth, row, pattern, fuzz, run)
+	return s.goInTree(ctx, m, test, exe, tree, depth, row, pattern, fuzz)
 }
 
-const test2jsonVariable = "MODELS_TEST2JSON"
+type declaredGoTest struct {
+	Model      string            `json:"model"`
+	Module     string            `json:"module"`
+	Package    string            `json:"package"`
+	ImportPath string            `json:"import_path"`
+	Binary     string            `json:"binary"`
+	Test2JSON  string            `json:"test2json"`
+	Faults     map[string]string `json:"faults"`
+	expected   []string
+}
 
-type prebuilt struct{ binary, test2json string }
-
-func (s *session) prebuilt(variable string) (prebuilt, error) {
-	if variable == "" || s.env[variable] == "" {
-		return prebuilt{}, nil
+func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*declaredGoTest, error) {
+	const key = "MODELS_GO_TEST_BINARY"
+	raw := s.env[key]
+	// The declared artifact is a build of the unpatched, untagged package, not
+	// a build of a Lean harness, a fuzz target, or a different source tree.
+	if raw == "" || m.Kind != "quint" || len(test.Tags) != 0 || test.Fuzz != "" {
+		return nil, nil
 	}
-	binary, err := s.executable(variable)
-	if err != nil {
-		return prebuilt{}, err
+	match := literalRun.FindStringSubmatch(test.Run)
+	if match == nil {
+		return nil, nil
 	}
-	run := prebuilt{binary: binary}
-	if s.env[test2jsonVariable] != "" {
-		if run.test2json, err = s.executable(test2jsonVariable); err != nil {
-			return prebuilt{}, err
+	var declared declaredGoTest
+	if err := json.Unmarshal([]byte(raw), &declared); err != nil {
+		return nil, fmt.Errorf("%s: %w", key, err)
+	}
+	if declared.Model == "" || declared.Module == "" || declared.Package == "" || declared.ImportPath == "" {
+		return nil, fmt.Errorf("%s must name a model, module, package and import path", key)
+	}
+	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) {
+		return nil, nil
+	}
+	root := s.env["TEST_SRCDIR"]
+	if !filepath.IsAbs(root) || !filepath.IsLocal(declared.Binary) || !filepath.IsLocal(declared.Test2JSON) {
+		return nil, fmt.Errorf("%s must name a test executable and test2json relative to the absolute TEST_SRCDIR", key)
+	}
+	declared.Binary = filepath.Join(root, declared.Binary)
+	declared.Test2JSON = filepath.Join(root, declared.Test2JSON)
+	for _, name := range slices.Sorted(maps.Keys(declared.Faults)) {
+		if !goFaultOf(m, name, declared.Module, declared.Package) {
+			return nil, fmt.Errorf("%s maps the fault %q, but %s has no such fault on a property that a Go test of the package %s checks", key, name, m.ID, declared.Package)
 		}
-	}
-	return run, nil
-}
-
-func (s *session) executable(variable string) (string, error) {
-	path := s.env[variable]
-	if !filepath.IsAbs(path) {
-		runfiles := cmp.Or(s.env["RUNFILES_DIR"], s.env["TEST_SRCDIR"])
-		if runfiles == "" {
-			return "", fmt.Errorf("%s is the relative path %q, and neither RUNFILES_DIR nor TEST_SRCDIR is set", variable, path)
+		if !filepath.IsLocal(declared.Faults[name]) {
+			return nil, fmt.Errorf("%s must name the test executable of the fault %q relative to the absolute TEST_SRCDIR", key, name)
 		}
-		abs, err := filepath.Abs(filepath.Join(runfiles, path))
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", variable, err)
-		}
-		path = abs
+		declared.Faults[name] = filepath.Join(root, declared.Faults[name])
 	}
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return "", fmt.Errorf("%s names %q, which is not a regular executable file", variable, path)
-	}
-	return path, nil
+	declared.expected = strings.Split(match[1]+match[2], "|")
+	return &declared, nil
 }
 
-func (run prebuilt) command(importPath, pattern string) []string {
-	converter := []string{"go", "tool", "test2json"}
-	if run.test2json != "" {
-		converter = []string{run.test2json}
+func goFaultOf(m manifest.Model, name, module, pkg string) bool {
+	i := slices.IndexFunc(m.Faults, func(f manifest.Fault) bool { return f.Name == name })
+	return i >= 0 && slices.ContainsFunc(m.Properties, func(p manifest.Property) bool {
+		return p.Name == m.Faults[i].Violates && slices.ContainsFunc(m.GoTests, func(test manifest.GoTest) bool {
+			return test.Name == p.GoTest && test.Module == module && filepath.Clean(test.Package) == filepath.Clean(pkg)
+		})
+	})
+}
+
+func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest, binary string) (report.Row, error) {
+	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath, binary,
+		"-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run=" + test.Run}
+	if test.Parallel > 0 {
+		argv = append(argv, "-test.parallel="+strconv.Itoa(test.Parallel))
 	}
-	return append(converter, "-t", "-p", importPath, run.binary, "-test.v=test2json", "-test.run", pattern, "-test.count=1")
+	env := s.goEnv(m, s.Root, "", depth)
+	// This process reports to the model runner, not to the outer Bazel test.
+	env["GO_TEST_WRAP"] = "0"
+	delete(env, "GO_TEST_RUN_FROM_BAZEL")
+	delete(env, "TESTBRIDGE_TEST_ONLY")
+	delete(env, "TESTBRIDGE_TEST_RUNNER_FAIL_FAST")
+	delete(env, "TEST_TOTAL_SHARDS")
+	out := s.capture(ctx, checker.Command{
+		Args: argv, Dir: filepath.Join(s.Root, test.Module, test.Package), Env: env, SplitStderr: true,
+	})
+	if out.Problem == checker.Interrupted {
+		return report.Row{}, context.Canceled
+	}
+	if limitBeforeStart(ctx, out) {
+		row.Seed = ""
+	}
+	row.Elapsed = out.Elapsed
+	if out.Elapsed != nil && !out.Incomplete() {
+		row.Go = &report.GoTime{Run: *out.Elapsed}
+	}
+	keepEvents := s.options.Report != "" && row.Fault == ""
+	var events []string
+	row.Verdict, events = verdict.Go(out, declared.expected, declared.ImportPath, false, keepEvents)
+	if keepEvents {
+		s.goEvents(events)
+	}
+	return row, nil
 }
 
-var bazelTestVariables = []string{
-	"XML_OUTPUT_FILE", "GO_TEST_RUN_FROM_BAZEL", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE",
-	"TESTBRIDGE_TEST_ONLY", "TESTBRIDGE_TEST_RUNNER_FAIL_FAST", "TEST_TIMEOUT",
-}
-
-func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.GoTest, exe, tree string, depth manifest.Depth, row report.Row, pattern, fuzz string, run prebuilt) (report.Row, error) {
+func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.GoTest, exe, tree string, depth manifest.Depth, row report.Row, pattern, fuzz string) (report.Row, error) {
 	row.Elapsed, row.Go = nil, nil
 
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
-	workdir := mod
-	if run.binary != "" {
-		workdir = filepath.Join(mod, test.Package)
-		for _, name := range bazelTestVariables {
-			delete(env, name)
-		}
-		env["GO_TEST_WRAP"] = "0"
-	}
 	var outputs []checker.Output
-	capture := func(dir string, args []string, timeout time.Duration, split bool) checker.Output {
-		out := s.capture(ctx, checker.Command{Args: args, Dir: dir, Env: env, Timeout: timeout, SplitStderr: split})
+	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
+		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
 		outputs = append(outputs, out)
 		return out
 	}
@@ -267,29 +301,17 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 		return row, nil
 	}
-	var importPath string
-	if run.binary == "" {
-		imported := capture(mod, goCommand(test, "list", "-f", "{{.ImportPath}}", pkg), 0, true)
-		importPath = strings.TrimSpace(imported.Text)
-		if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
-			return noresult(imported, "go list did not report the package import path", false)
-		}
-	} else {
-		var err error
-		if importPath, err = prebuiltImportPath(mod, test); err != nil {
-			row.Verdict = noResult(manifest.OneLine(err.Error()))
-			return row, nil
-		}
+	goArgs := func(subcommand string, args ...string) []string { return goCommand(test, subcommand, args...) }
+	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
+	importPath := strings.TrimSpace(imported.Text)
+	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
+		return noresult(imported, "go list did not report the package import path", false)
 	}
 	var expected []string
 	if match := literalRun.FindStringSubmatch(pattern); match != nil {
 		expected = strings.Split(match[1]+match[2], "|")
 	} else {
-		args, split := []string{run.binary, "-test.list", pattern}, true
-		if run.binary == "" {
-			args, split = goTestCommand(test, "-list", pattern, pkg), false
-		}
-		listing := capture(workdir, args, 0, split)
+		listing := capture(goTestCommand(test, "-list", pattern, pkg), 0, false)
 		if listing.Incomplete() || listing.Code != 0 {
 			return noresult(listing, "Go could not list selected tests", false)
 		}
@@ -299,21 +321,15 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			}
 		}
 	}
-	var argv []string
-	parallel := "-parallel"
-	if run.binary == "" {
-		argv = goTestCommand(test, "-json", "-run", pattern)
-	} else {
-		argv, parallel = run.command(importPath, pattern), "-test.parallel"
-	}
+	argv := goTestCommand(test, "-json", "-run", pattern)
 	if fuzz == "" && test.Parallel > 0 {
-		argv = append(argv, parallel, strconv.Itoa(test.Parallel))
+		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
 	}
 	timeout := checker.Timeout
 	var corpus string
 	var before []string
 	if fuzz != "" {
-		cache := capture(mod, []string{"go", "env", "GOCACHE"}, 0, false)
+		cache := capture([]string{"go", "env", "GOCACHE"}, 0, false)
 		dir := strings.TrimSpace(cache.Text)
 		if cache.Incomplete() || cache.Code != 0 || !filepath.IsAbs(dir) {
 			return noresult(cache, "go env did not report GOCACHE", false)
@@ -336,17 +352,11 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			return row, nil
 		}
 	}
-	if run.binary == "" {
-		argv = append(argv, pkg)
-	}
-	out := capture(workdir, argv, timeout, true)
+	out := capture(append(argv, pkg), timeout, true)
 	if out.Problem == checker.Interrupted {
 		return report.Row{}, context.Canceled
 	}
 	row.Go = goTime(out)
-	if run.binary != "" && row.Go != nil {
-		row.Go.Build, row.Go.Run = 0, *out.Elapsed
-	}
 	if out.Incomplete() && limitDetail(ctx, "") != "" {
 		return noresult(out, "", out.Elapsed != nil)
 	}
@@ -362,23 +372,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	row.Verdict, row.Elapsed = v, checker.Elapsed(outputs...)
 	return row, nil
-}
-
-func prebuiltImportPath(mod string, test manifest.GoTest) (string, error) {
-	name := path.Join(filepath.ToSlash(test.Module), "go.mod")
-	data, err := manifest.ReadSource(filepath.Join(mod, "go.mod"))
-	if err != nil {
-		var read *fs.PathError
-		if errors.As(err, &read) {
-			err = read.Err
-		}
-		return "", fmt.Errorf("cannot read %s for the prebuilt binary's import path: %w", name, err)
-	}
-	module := modfile.ModulePath(data)
-	if module == "" {
-		return "", fmt.Errorf("%s has no module line to give the prebuilt binary's import path", name)
-	}
-	return path.Join(module, filepath.ToSlash(test.Package)), nil
 }
 
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {

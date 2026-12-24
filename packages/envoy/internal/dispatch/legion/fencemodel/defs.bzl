@@ -20,7 +20,7 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
 
     Each fault's test is `<name>_<fault>`, and its library `<name>_<fault>_patched_library`
     (go_patched_library), so Bazel builds the faulted replay the models command runs in place of
-    go test of a patched tree (tests/models/manifest.json's faults[].binary), whose build would
+    go test of a patched tree (the `faults` of the leg's MODELS_GO_TEST_BINARY), whose build would
     otherwise fall inside the step's deadline.
 
     Args:

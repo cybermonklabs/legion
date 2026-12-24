@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "runner",
@@ -34,7 +33,6 @@ go_library(
         "//tools/models/internal/report",
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",
-        "@org_golang_x_mod//modfile",
     ],
 )
 
@@ -55,7 +53,6 @@ go_test(
         "lean_test.go",
         "limit_test.go",
         "owned_endpoint_test.go",
-        "prebuilt_test.go",
         "quint_test.go",
         "replacement_chain_test.go",
         "replacements_test.go",
@@ -78,7 +75,7 @@ go_test(
     data = glob(["testdata/**"]) + ["//bazel/go:test2json"],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
-    env = {"MODELS_TEST2JSON": "$(rlocationpath //bazel/go:test2json)"},  # keep
+    env = {"TEST2JSON_RLOCATION": "$(rlocationpath //bazel/go:test2json)"},  # keep
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
@@ -90,12 +87,6 @@ go_test(
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",
     ],
-)
-
-# keep
-go_srcs(
-    name = "nested_models_go_srcs",
-    deps = ["//tools/models/cmd/models"],
 )
 
 # The model manifest names these files, not their enclosing packages.
@@ -126,7 +117,6 @@ go_test_part(
     ],
     data = [
         ":manifest_source_paths",
-        ":nested_models_go_srcs",
         "//packages/envoy/internal/ciphertoken:all_files",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/mergestate:all_files",
@@ -138,9 +128,10 @@ go_test_part(
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:dispatch_fence_manifest_paths",
         "//tests/models:nested_manifest_paths",
+        "//tools/models/cmd/models",
     ],
     deadline = 60,
-    env = {},  # keep
+    env = {"MODELS_BINARY_RLOCATION": "$(rlocationpath //tools/models/cmd/models)"},
     tools = [
         "go",
         "source_tree",

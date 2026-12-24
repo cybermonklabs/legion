@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -76,6 +78,220 @@ func TestGoTestCannotStart(t *testing.T) {
 	rows := s.results.Rows
 	if len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != verdict.NoResult || !strings.Contains(rows[0].Verdict.Detail, "go not found") || rows[0].Elapsed != nil {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestDeclaredGoTestBinaryKeepsTheManifestVerdictAndEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, ran string
+		want      string
+	}{
+		{"selected test ran", "TestComparison", verdict.Pass},
+		{"different test ran", "TestSomethingElse", verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run, m.GoTests[0].Tags, m.GoTests[0].Parallel = "^TestComparison$", nil, 3
+			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
+			s.env["TEST_SRCDIR"] = s.work
+			s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`
+			s.env["GO_TEST_RUN_FROM_BAZEL"] = "1"
+			s.env["TESTBRIDGE_TEST_ONLY"] = "TestSomethingElse"
+			s.env["TEST_TOTAL_SHARDS"] = "2"
+			calls := 0
+			s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+				t.Fatal("declared executable must not load or build the source packages")
+				return nil, nil
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				calls++
+				want := []string{filepath.Join(s.work, "_main/test2json"), "-t", "-p", goPackage,
+					filepath.Join(s.work, "_main/checks.test"), "-test.v=test2json", "-test.count=1", "-test.paniconexit0",
+					"-test.run=^TestComparison$", "-test.parallel=3"}
+				if !slices.Equal(c.Args, want) || c.Dir != filepath.Join(s.Root, "mod/checks") ||
+					c.Env["MODELS_DEPTH"] != "ci" || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(s.Root, "fixed/data.json") {
+					t.Fatalf("unexpected declared executable command: %v in %s", c.Args, c.Dir)
+				}
+				if c.Env["GO_TEST_WRAP"] != "0" || c.Env["GO_TEST_RUN_FROM_BAZEL"] != "" ||
+					c.Env["TESTBRIDGE_TEST_ONLY"] != "" || c.Env["TEST_TOTAL_SHARDS"] != "" {
+					t.Fatal("the outer Bazel test's filters or wrapper reached the replay")
+				}
+				return checker.Output{Text: goEvents(tc.ran, "pass")}
+			}
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if calls != 1 || len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Verdict.Status != tc.want {
+				t.Fatalf("after %d commands, rows %+v, want property agrees with %s", calls, rows, tc.want)
+			}
+			if !strings.Contains(strings.Join(s.results.GoEvents, "\n"), tc.ran) {
+				t.Fatalf("report lost the Go test events: %v", s.results.GoEvents)
+			}
+		})
+	}
+}
+
+const declaredChild = "MODELS_DECLARED_BINARY_CHILD"
+
+func TestDeclaredBinaryChild(t *testing.T) {
+	if os.Getenv(declaredChild) == "" {
+		t.Skip("runs only as the declared test executable of the declared fault tests")
+	}
+	if filepath.Base(os.Args[0]) == "fault.test" {
+		t.Fatal("planted model disagreement")
+	}
+}
+
+const test2jsonEnv = "TEST2JSON_RLOCATION"
+
+var goTest2JSON = sync.OnceValue(func() checker.Output {
+	return checker.Capture(context.Background(), checker.Command{Args: []string{"go", "tool", "-n", "test2json"}, SplitStderr: true})
+})
+
+func test2jsonPath(t *testing.T) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(test2jsonEnv)
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //bazel/go:test2json in its data and names its rlocationpath in %s", test2jsonEnv, test2jsonEnv)
+		}
+		return filepath.Join(srcdir, runfile)
+	}
+	out := goTest2JSON()
+	path := strings.TrimSpace(out.Text)
+	if out.Incomplete() || out.Code != 0 || !filepath.IsAbs(path) {
+		t.Fatalf("go tool -n test2json: %+v", out)
+	}
+	return path
+}
+
+func declaredFaultFixture(t *testing.T, faults string) (*session, manifest.Model, *[]checker.Command) {
+	t.Helper()
+	s, m, _ := fixture(t)
+	m.GoTests[0].Run, m.GoTests[0].Tags = "^TestDeclaredBinaryChild$", nil
+	f := faultPatch(t, s, "break-agreement", "source/logic.go", "baseline", "planted")
+	f.Violates = "agrees"
+	m.Faults = []manifest.Fault{f}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runfiles := filepath.Join(s.work, "_main")
+	if err := os.MkdirAll(runfiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"checks.test": exe, "fault.test": exe, "test2json": test2jsonPath(t)} {
+		if err := os.Symlink(target, filepath.Join(runfiles, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.env["TEST_SRCDIR"], s.env[declaredChild], s.env["LEGION_TEST_CHECKOUT"] = s.work, "1", s.Root
+	s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks",` +
+		`"binary":"_main/checks.test","test2json":"_main/test2json","faults":` + faults + `}`
+	s.Packages = func(_ context.Context, test manifest.GoTest) (map[string][]string, error) {
+		t.Errorf("a declared executable loaded the packages of %s", test.Name)
+		return nil, errors.New("refused by the test")
+	}
+	var ran []checker.Command
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		ran = append(ran, c)
+		return checker.Capture(ctx, c)
+	}
+	return s, m, &ran
+}
+
+func TestANamedFaultRunsItsDeclaredExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		name, binary, fault string
+		exit                int
+	}{
+		{"the fault's executable fails, so the fault is caught", "_main/fault.test", verdict.Pass, 0},
+		{"control: the unpatched executable passes, so the fault escapes", "_main/checks.test", verdict.Fail, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, ran := declaredFaultFixture(t, `{"break-agreement":"`+tc.binary+`"}`)
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
+				rows[1].Verdict.Status != tc.fault || s.results.ExitCode() != tc.exit {
+				t.Fatalf("rows %+v, exit %d, want the unpatched PASS, the fault %s and exit %d", rows, s.results.ExitCode(), tc.fault, tc.exit)
+			}
+			command := func(binary string) []string {
+				return []string{filepath.Join(s.work, "_main/test2json"), "-t", "-p", goPackage, filepath.Join(s.work, binary),
+					"-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run=^TestDeclaredBinaryChild$"}
+			}
+			if len(*ran) != 2 || !slices.Equal((*ran)[0].Args, command("_main/checks.test")) || !slices.Equal((*ran)[1].Args, command(tc.binary)) ||
+				(*ran)[1].Dir != filepath.Join(s.Root, "mod/checks") {
+				t.Fatalf("ran %+v, want the unpatched executable and then %v in %s", *ran, command(tc.binary), filepath.Join(s.Root, "mod/checks"))
+			}
+		})
+	}
+}
+
+func TestDeclaredFaultsRefuseAnUnknownFaultAndAPathOutsideTheRunfiles(t *testing.T) {
+	outside := `MODELS_GO_TEST_BINARY must name the test executable of the fault "break-agreement" relative to the absolute TEST_SRCDIR`
+	for _, tc := range []struct{ name, faults, detail string }{
+		{"unknown fault", `{"no-such-fault":"_main/fault.test"}`,
+			`MODELS_GO_TEST_BINARY maps the fault "no-such-fault", but fixture has no such fault on a property that a Go test of the package checks checks`},
+		{"fault of a property no Go test checks", `{"break-mutex":"_main/fault.test"}`,
+			`MODELS_GO_TEST_BINARY maps the fault "break-mutex", but fixture has no such fault on a property that a Go test of the package checks checks`},
+		{"path above the runfiles", `{"break-agreement":"../fault.test"}`, outside},
+		{"absolute path", `{"break-agreement":"/bin/true"}`, outside},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, ran := declaredFaultFixture(t, tc.faults)
+			m.Properties = append(m.Properties, manifest.Property{Name: "mutex", Kind: "hold"})
+			m.Faults = append(m.Faults, manifest.Fault{Name: "break-mutex", Violates: "mutex"})
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			property := slices.IndexFunc(rows, func(r report.Row) bool { return r.Property == "agrees" && r.Fault == "" })
+			fault := slices.IndexFunc(rows, func(r report.Row) bool { return r.Fault == "break-agreement" })
+			if len(*ran) != 0 || property < 0 || rows[property].Verdict.Status != verdict.NoResult || rows[property].Verdict.Detail != tc.detail ||
+				fault < 0 || rows[fault].Verdict.Status != verdict.NoResult || rows[fault].Verdict.Detail != unpatched || s.results.ExitCode() != 1 {
+				t.Fatalf("ran %+v, rows %+v, want no command, agrees NORESULT with detail %q and the fault NORESULT", *ran, rows, tc.detail)
+			}
+		})
+	}
+}
+
+func TestAFaultTheDeclarationDoesNotNameBuildsItsPatchedTree(t *testing.T) {
+	s, m, _ := declaredFaultFixture(t, `{"break-agreement":"_main/fault.test"}`)
+	other := faultPatch(t, s, "break-other", "source/logic.go", "baseline", "other")
+	other.Violates = "agrees"
+	m.Faults = append(m.Faults, other)
+	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		return map[string][]string{"mod/checks": nil}, nil
+	}
+	test2json := filepath.Join(s.work, "_main/test2json")
+	var declared, built []checker.Command
+	var source string
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		switch {
+		case c.Args[0] == test2json:
+			declared = append(declared, c)
+		case c.Args[0] == "go" && c.Args[1] == "list":
+			return checker.Output{Text: goPackage + "\n"}
+		case c.Args[0] == "go" && c.Args[1] == "test":
+			built = append(built, c)
+			data, err := os.ReadFile(filepath.Join(filepath.Dir(c.Dir), "source/logic.go"))
+			if err != nil {
+				t.Error(err)
+			}
+			source = string(data)
+			return checker.Output{Text: goEvents("TestDeclaredBinaryChild", "fail")}
+		}
+		return checker.Capture(ctx, c)
+	}
+	s.model(t.Context(), selected(m, "go-tests"), nil)
+	rows := s.results.Rows
+	if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" || rows[1].Verdict.Status != verdict.Pass ||
+		rows[2].Fault != "break-other" || rows[2].Verdict.Status != verdict.Pass || s.results.ExitCode() != 0 {
+		t.Fatalf("rows %+v, exit %d, want the unpatched PASS and both faults caught", rows, s.results.ExitCode())
+	}
+	if len(declared) != 2 || declared[1].Args[4] != filepath.Join(s.work, "_main/fault.test") {
+		t.Fatalf("declared executables ran %+v, want the unpatched one and break-agreement's", declared)
+	}
+	if len(built) != 1 || source != "other\n" || !slices.Contains(built[0].Args, "-json") || built[0].Args[len(built[0].Args)-1] != "./checks" {
+		t.Fatalf("go test ran %+v in a tree whose source is %q, want one go test -json of ./checks in break-other's patched tree", built, source)
 	}
 }
 
