@@ -59,7 +59,7 @@ func (r *outbox) testingHeadRead(ctx context.Context, row record.OutboxRow, payl
 			}
 			return nil
 		}
-		applied, err := r.applyMergeabilityAnswer(ctx, github, *pr, pull, answerAt, fmt.Sprintf("testing-head-read:%s:%d:%d", row.Issue, row.ID, attempt))
+		applied, err := r.applyMergeabilityAnswer(ctx, *pr, pull, answerAt, fmt.Sprintf("testing-head-read:%s:%d:%d", row.Issue, row.ID, attempt))
 		if err != nil {
 			return fmt.Errorf("apply the testing head read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}
