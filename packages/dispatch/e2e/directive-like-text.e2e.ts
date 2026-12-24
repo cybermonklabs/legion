@@ -11,7 +11,7 @@ import {
   listPriorities,
   markdownRoundTrip,
 } from "./api";
-import { documentEditor, openSpec, placeCaretAtEnd, typeAtEnd } from "./editor";
+import { documentEditor, focusEditable, openSpec, placeCaretAtEnd, typeAtEnd } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -41,7 +41,7 @@ test("a line :0{x} typed in a priority's description reads back as typed after a
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor.locator("p")).toHaveText(["Why it matters."]);
-    await expect(editor).toHaveAttribute("contenteditable", "true");
+    await focusEditable(editor);
 
     await placeCaretAtEnd(editor);
     await page.keyboard.press("Enter");
@@ -53,7 +53,7 @@ test("a line :0{x} typed in a priority's description reads back as typed after a
     await page.reload();
     await expect(editor.locator("p")).toHaveText(["Why it matters.", LINE]);
     await expect(page.getByText(NOT_MARKDOWN)).toHaveCount(0);
-    await expect(editor).toHaveAttribute("contenteditable", "true");
+    await focusEditable(editor);
     expect((await stored())?.description_tree_exact).toBe(true);
 
     await placeCaretAtEnd(editor);

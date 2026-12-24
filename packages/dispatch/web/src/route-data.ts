@@ -120,6 +120,7 @@ export const ROUTES = [
     module: "features/priorities/PriorityPage.tsx",
     component: "PriorityPage",
     load: "lazy",
+    markdown: true,
   },
   {
     id: "project",

@@ -204,6 +204,7 @@ const PriorityShown = memo(function PriorityShown({
               <PriorityDescription
                 boxed={false}
                 canWrite={canWrite}
+                deferEditor
                 description={description}
                 descriptionTree={descriptionTree}
                 descriptionTreeExact={descriptionTreeExact}

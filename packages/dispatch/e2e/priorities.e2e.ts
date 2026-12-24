@@ -24,7 +24,13 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
-import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
+import {
+  actionBar,
+  expectParagraphReadings,
+  focusEditable,
+  placeCaretAtEnd,
+  placeCaretIn,
+} from "./editor";
 import { barAction, controlRow } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
@@ -857,7 +863,10 @@ test("a priority row opens its description, its title its page, and what is writ
     await expect(titleHeading(page)).toHaveText(renamed);
     const ownEditor = page.getByRole("textbox", { exact: true, name: "Description" });
     await ownEditor.click();
+    await expect(ownEditor).toBeEditable();
+    await expect(ownEditor).toBeFocused();
     await page.keyboard.type(explained);
+    await expect(ownEditor).toHaveText(explained);
     await ownEditor.blur();
     await page.getByRole("link", { name: "‹ Priorities" }).click();
     await expect(page.getByRole("row", { name: `#2 ${renamed}` })).toBeVisible();
@@ -1112,8 +1121,8 @@ test("a priority's own page writes its title and description and lists only its 
     await title.blur();
 
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    await focusEditable(editor);
     await expect(editor).toHaveClass(/\bProseMirror\b/);
-    await expect(editor).toHaveAttribute("contenteditable", "true");
     await expect(editor.getByRole("heading", { name: "Why" })).toBeVisible();
     await expect(editor.getByRole("listitem")).toHaveText([
       "Every machine runs the daemon",
@@ -1170,6 +1179,7 @@ test("a priority's own page writes its title and description and lists only its 
     const description = section(page, "Description");
     await description.getByRole("button", { exact: true, name: "Description" }).focus();
     await page.keyboard.press("Tab");
+    await expect(editor).toBeEditable();
     await expect(editor).toBeFocused();
     await editor.blur();
 
@@ -1185,6 +1195,8 @@ test("a priority's own page writes its title and description and lists only its 
     await expect.poll(() => topOf(work)).toBeLessThan(open);
     await description.getByRole("button", { exact: true, name: "Description, closed" }).click();
     await expect(editor.getByRole("listitem").last()).toHaveText(line);
+    await focusEditable(editor);
+    await editor.blur();
     await expect.poll(() => topOf(work)).toBe(open);
 
     await page.setViewportSize(DESKTOP);
@@ -2215,8 +2227,10 @@ test("what a reader types into a priority survives a reload made before the typi
 
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("nothing is waiting on one");
-    await pauseClock(page);
     await editor.click();
+    await expect(editor).toBeEditable();
+    await expect(editor).toBeFocused();
+    await pauseClock(page);
     await page.keyboard.press("ControlOrMeta+End");
     await page.keyboard.type(" Typed before the reload.");
     await page.reload();
@@ -2304,6 +2318,7 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
     await page.goto(`/priorities/${kept.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toBeVisible();
+    await focusEditable(editor);
     await placeCaretAtEnd(editor);
     await page.keyboard.type(" Done.");
     await editor.blur();
@@ -2334,6 +2349,7 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.goto(`/priorities/${priority.id}`);
       await expect(editor).toBeVisible({ timeout: 30_000 });
       await readOnly(words, where);
+      await expect(editor).toHaveAttribute("aria-readonly", "true");
       await typeInto(words);
       await spendPageClock(
         page,
@@ -2377,6 +2393,7 @@ test("a person's edit of a description keeps a hard break before inline HTML, st
     await expectParagraphReadings(editor, reading.paragraphs);
     expect(await aroundBreak(paragraphs.first()), "the break as the page opens").toEqual(sides);
 
+    await focusEditable(editor);
     await placeCaretIn(editor, "after", word);
     for (let at = 0; at < word.length; at += 1) await page.keyboard.press("Backspace");
     await page.keyboard.type(typed);
@@ -2417,8 +2434,10 @@ test("another person's description the editor cannot keep whole, landing while t
     await page.goto(`/priorities/${raced.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("second host");
-    await pauseClock(page);
     await editor.click();
+    await expect(editor).toBeEditable();
+    await expect(editor).toBeFocused();
+    await pauseClock(page);
     await page.keyboard.press("ControlOrMeta+End");
     await page.keyboard.type(" typed");
     await patchPriority(raced.id, { description: withHtml }, { login: "bob" });
@@ -2447,8 +2466,10 @@ test("what a reader types into a priority's description is written as the tab cl
     await page.goto(`/priorities/${seed.ids[0]}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("nothing is waiting on one");
-    await pauseClock(page);
     await editor.click();
+    await expect(editor).toBeEditable();
+    await expect(editor).toBeFocused();
+    await pauseClock(page);
     await page.keyboard.press("ControlOrMeta+End");
     await page.keyboard.type(" Typed before the tab closed.");
     await page.close();
@@ -2948,6 +2969,8 @@ async function openTableField(cell: TableCell, editor?: Locator): Promise<Locato
     const control = editor ?? cell.page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(async () => {
       await control.click();
+      await expect(control).toBeEditable();
+      await expect(control).toBeFocused();
       await cell.page.keyboard.press("ControlOrMeta+End");
       expect(await control.evaluate(caretAtEnd), "the caret stands at the editor's end").toBe(true);
     }).toPass({ timeout: 5_000 });
@@ -3292,8 +3315,8 @@ const tableCells: {
     field: "description",
     name: "typing unwritten, another person's exact text arrives",
     run: async (cell) => {
-      await pauseClock(cell.page);
       await openTableField(cell);
+      await pauseClock(cell.page);
       await cell.page.keyboard.type(" one-b");
       await otherWrites(cell, BOB_EXACT);
       await cell.page.clock.resume();
@@ -3304,8 +3327,8 @@ const tableCells: {
     field: "description",
     name: "typing unwritten, another person's inexact text arrives",
     run: async (cell) => {
-      await pauseClock(cell.page);
       await openTableField(cell);
+      await pauseClock(cell.page);
       await cell.page.keyboard.type(" one-c");
       await otherWrites(cell, BOB_HTML);
       await cell.page.clock.resume();
@@ -3416,8 +3439,8 @@ const tableCells: {
     field: "description",
     name: "refused and kept, she presses Use my text",
     run: async (cell) => {
-      await pauseClock(cell.page);
       await openTableField(cell);
+      await pauseClock(cell.page);
       await cell.page.keyboard.type(" four-a");
       await otherWrites(cell, BOB_EXACT);
       await cell.page.clock.resume();
@@ -3432,8 +3455,8 @@ const tableCells: {
     field: "description",
     name: "refused and kept over an inexact text, she presses Use my text",
     run: async (cell) => {
-      await pauseClock(cell.page);
       await openTableField(cell);
+      await pauseClock(cell.page);
       await cell.page.keyboard.type(" four-b");
       await otherWrites(cell, BOB_HTML);
       await cell.page.clock.resume();
@@ -3448,8 +3471,8 @@ const tableCells: {
     field: "description",
     name: "refused and kept, another person writes again, then she presses Use my text",
     run: async (cell) => {
-      await pauseClock(cell.page);
       await openTableField(cell);
+      await pauseClock(cell.page);
       await cell.page.keyboard.type(" four-c");
       await otherWrites(cell, BOB_EXACT);
       await cell.page.clock.resume();

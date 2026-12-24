@@ -16,7 +16,7 @@ import {
   listPriorities,
   patchPriority,
 } from "./api";
-import { documentEditor, openSpec, placeCaretIn } from "./editor";
+import { documentEditor, focusEditable, openSpec, placeCaretIn } from "./editor";
 import { expectNoHelpText } from "./help-text";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
@@ -54,6 +54,7 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
         });
         await page.goto(`/priorities/${priority.id}`);
         editor = page.getByRole("textbox", { exact: true, name: "Description" });
+        await focusEditable(editor);
         stored = () => storedDescription(priority.id);
       } else {
         await createProject({ key: "CORE", name: "Core" });
@@ -292,6 +293,7 @@ test("the keyboard exit leaves a new empty item's text as it was", async ({ page
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Target");
+  await focusEditable(editor);
   await placeCaretIn(editor, "after", "Target");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Control+m");
@@ -328,6 +330,7 @@ test("a priority description reopens a nested empty item under its parent", asyn
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Parent");
+  await focusEditable(editor);
   await placeCaretIn(editor, "after", "Parent");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Tab");
@@ -340,6 +343,7 @@ test("a priority description reopens a nested empty item under its parent", asyn
   const stored = () => storedDescription(priority.id);
   await expect.poll(async () => markdownItems(await stored())).toEqual(nested);
   await page.reload();
+  await focusEditable(editor);
   await expect(editor).toContainText("Parent");
   expect(await listItems(editor)).toEqual(nested);
   await expect(editor.locator("h1, h2, h3, h4, h5, h6")).toHaveCount(0);
@@ -355,6 +359,7 @@ test("a priority description keeps a sub-item under its emptied parent", async (
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("A");
+  await focusEditable(editor);
   await placeCaretIn(editor, "after", "A");
   await page.keyboard.press("Enter");
   await page.keyboard.type("B");
@@ -372,6 +377,7 @@ test("a priority description keeps a sub-item under its emptied parent", async (
   const stored = () => storedDescription(priority.id);
   await expect.poll(async () => markdownItems(await stored())).toEqual(emptied);
   await page.reload();
+  await focusEditable(editor);
   await expect(editor).toContainText("A");
   expect(await listItems(editor)).toEqual(emptied);
 });
@@ -392,6 +398,7 @@ for (const [kind, description] of [
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("P");
+    await focusEditable(editor);
     await placeCaretIn(editor, "after", "P");
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");
@@ -412,6 +419,7 @@ for (const [kind, description] of [
     const stored = () => storedDescription(priority.id);
     await expect.poll(async () => markdownItems(await stored())).toEqual(moved);
     await page.reload();
+    await focusEditable(editor);
     await expect(editor).toContainText("B");
     expect((await listItems(editor)).map((item) => item.slice(0, 2))).toEqual(moved);
   });
@@ -444,6 +452,7 @@ async function openDescription(page: Page, title: string, description: string, s
   await page.goto(`/priorities/${id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText(shown);
+  await focusEditable(editor);
   const settle = () =>
     spendPageClock(page, 5_000, () => writesOut.size, 0, "a write of the description never ended");
   const landed = (holds: (stored: string) => boolean, message: string) =>

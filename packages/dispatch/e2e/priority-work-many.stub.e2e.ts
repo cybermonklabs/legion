@@ -8,6 +8,7 @@ import { expect } from "@playwright/test";
 
 import { ISSUE_PAGE_ROWS } from "../web/src/api/issue-pages";
 import { createIssue, createPriority, createProject, patchIssue } from "./api";
+import { nextFrames } from "./frames";
 import { stubbed } from "./stub/stub-test";
 
 const EDITOR_LIBRARY = /\/assets\/lib-[\w-]{8}\.js$/;
@@ -102,7 +103,13 @@ test("the first row of a priority's work stays where it first stood while the re
   await expect(firstRow).toContainText("Work item");
   await expect(work.getByText(LOADING_THE_REST)).toBeVisible();
   await expect(work.getByRole("group", { name: "Issues by status" })).toHaveCount(0);
-  expect(held, "the page asked for the editor's library, and the row holds it").toHaveLength(1);
+  const editor = main.getByRole("textbox", { exact: true, name: "Description" });
+  const editable = editor.and(page.locator('[contenteditable="true"]'));
+  await expect(editor).toBeVisible();
+  await editor.evaluate((box: HTMLElement) => box.focus({ preventScroll: true }));
+  await expect
+    .poll(() => held.length, "the page asked for the editor's library, and the row holds it")
+    .toBe(1);
   expect(wholeHeld, "the page asked for its work's whole read, and the row holds it").toHaveLength(
     1
   );
@@ -114,9 +121,11 @@ test("the first row of a priority's work stays where it first stood while the re
   for (const project of PROJECTS) {
     await expect(main.getByRole("link", { name: `Open in ${project}` })).toBeVisible();
   }
+  await expect(editable).toHaveCount(0);
   library.resolve();
-  const editor = main.getByRole("textbox", { exact: true, name: "Description" });
+  await expect(editable).toBeFocused();
   await expect(editor).toContainText("runs past the first page");
+  await nextFrames(page);
   expect(
     await page.evaluate(() => window.firstRowTops ?? []),
     "the first row's top in each frame from its first until the bar, the links and the editor are drawn"

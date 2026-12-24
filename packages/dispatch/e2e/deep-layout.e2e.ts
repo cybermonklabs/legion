@@ -3,6 +3,7 @@
  */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 
+import { focusEditable } from "./editor";
 import { nextFrames } from "./frames";
 import { type LayoutReading, measureLayout } from "./layout-measure";
 import {
@@ -113,6 +114,30 @@ async function assertDrawnAskQuestion(editor: Locator, expected: DocumentShape):
   }
 }
 
+async function awaitLayoutDrawing(page: Page, view: View): Promise<void> {
+  if (view !== "description") {
+    await awaitDrawn(page, view, DEADLINES.draw);
+    return;
+  }
+  const editor = editorOf(page, view);
+  await focusEditable(editor, DEADLINES.draw);
+  await awaitDrawn(page, view, DEADLINES.draw);
+  await editor.blur();
+}
+
+async function awaitChromeDrawing(page: Page, view: View): Promise<void> {
+  if (view !== "description") {
+    await awaitDrawn(page, view, DEADLINES.draw);
+    return;
+  }
+  const description = editorOf(page, view);
+  await expect(description).toContainText(/\S/, { timeout: DEADLINES.draw });
+  await settledValue("what the priority description draws", () => drawnShape(description), {
+    intervals: [250],
+    timeout: DEADLINES.draw,
+  });
+}
+
 async function readBase(
   browser: Browser,
   base: BaseSource,
@@ -138,7 +163,7 @@ async function readBase(
   const page = await openLayoutPage(browser, WINDOW, base.dist);
   try {
     await visit(page.page, seeded.path);
-    await awaitDrawn(page.page, seeded.view, DEADLINES.draw);
+    await awaitLayoutDrawing(page.page, seeded.view);
     const editor = editorOf(page.page, seeded.view);
     if (source === "structural") await assertDrawnAskQuestion(editor, expected);
     const shape = source === "drawn" ? await drawnShape(editor) : await structuralDOMShape(editor);
@@ -164,7 +189,7 @@ async function documentDifferences(
   source: "drawn" | "structural"
 ): Promise<string[]> {
   await visit(page, seeded.path);
-  await awaitDrawn(page, seeded.view, DEADLINES.draw);
+  await awaitLayoutDrawing(page, seeded.view);
   const editor = editorOf(page, seeded.view);
   if (source === "structural") await assertDrawnAskQuestion(editor, expected);
   const shape = source === "drawn" ? await drawnShape(editor) : await structuralDOMShape(editor);
@@ -218,7 +243,7 @@ async function checkDeepView(
       DEADLINES.draw,
       async () => {
         await visit(page, referenceSeed.path);
-        await awaitDrawn(page, view, DEADLINES.draw);
+        await awaitChromeDrawing(page, view);
         return readChrome(page);
       }
     );
@@ -1138,11 +1163,11 @@ test(CHROME_CONTROL_TITLE, async ({ browser }, testInfo) => {
   const record: Record<string, unknown> = {};
   try {
     await visit(page, referenceSeed.path);
-    await awaitDrawn(page, view, DEADLINES.draw);
+    await awaitChromeDrawing(page, view);
     const oneParagraph = await readChrome(page);
     record.oneParagraph = oneParagraph;
     await visit(page, seeded.path);
-    await awaitDrawn(page, view, DEADLINES.draw);
+    await awaitChromeDrawing(page, view);
     const drawn = await readChrome(page);
     record.drawn = drawn;
     expect(chromeDifferences(view, oneParagraph, drawn), "step 2 on the page as drawn").toEqual([]);

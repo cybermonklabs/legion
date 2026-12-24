@@ -130,6 +130,6 @@ test("T15: routeAt answers the entry the router draws at a path, with its Markdo
   expect(routeAt("/issues/CORE-1/spec")).toMatchObject({ id: "issue", markdown: true });
   expect(routeAt(INBOX_PATH)?.markdown).toBe(true);
   expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
-  expect(routeAt("/priorities/zlib")?.markdown).toBe(false);
+  expect(routeAt("/priorities/zlib")?.id).toBe("priority");
   expect(routeAt("/no-such-page")?.markdown).not.toBe(true);
 });

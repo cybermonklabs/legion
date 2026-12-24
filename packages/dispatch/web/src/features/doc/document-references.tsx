@@ -82,14 +82,22 @@ function sameAnswers(
 
 export const DocumentReferences = memo(function DocumentReferences({
   editor,
+  preview,
   seed,
   source,
 }: {
   editor: EditorHandle | undefined;
+  preview?:
+    | {
+        keys: readonly OfferedReference[];
+        onTitles: (references: EditorReferences) => void;
+      }
+    | undefined;
   seed?: ReferenceSeed | undefined;
   source: TextSource | undefined;
 }): ReactNode {
-  const [offered, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
+  const [editorOffers, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
+  const offered = preview?.keys ?? editorOffers;
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
   const reports = useRef(0);
   const opened = useRef(false);
@@ -239,9 +247,11 @@ export const DocumentReferences = memo(function DocumentReferences({
     () => ({ mentions, onKeys, scan: scanReferences, statusMark: statusGlyphElement, targets }),
     [mentions, onKeys, targets]
   );
+  const onPreviewTitles = preview?.onTitles;
   useLayoutEffect(() => {
     editor?.setReferences(references);
-  }, [editor, references]);
+    onPreviewTitles?.(references);
+  }, [editor, onPreviewTitles, references]);
   useEffect(() => {
     if (editor === undefined) return;
     return () => editor.setReferences(null);

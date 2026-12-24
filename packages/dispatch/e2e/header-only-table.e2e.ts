@@ -13,7 +13,7 @@ import {
   listPriorities,
 } from "./api";
 import { watchDocumentWrites } from "./document-writes";
-import { documentEditor, openSpec, placeCaret } from "./editor";
+import { documentEditor, focusEditable, openSpec, placeCaret } from "./editor";
 import { sql } from "./psql";
 import { engineTables } from "./read-back";
 import { spendPageClock } from "./round-trips";
@@ -335,6 +335,7 @@ test.describe("a drag across a short row of a table in a priority's description,
         const traffic = watchApiRequests(page);
         await page.goto(`/priorities/${priority.id}`);
         const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+        await focusEditable(editor);
         await expect
           .poll(() => cellsPerRow(editor), "the editor does not draw the short row unrepaired")
           .toEqual(drawn);

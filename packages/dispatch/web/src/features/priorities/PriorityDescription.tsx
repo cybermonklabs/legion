@@ -1,15 +1,23 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import type { DocumentJSON, YDoc } from "@legion/proof-editor";
+import type { DocumentJSON, TextSelection, YDoc } from "@legion/proof-editor";
 import "@legion/proof-editor/style.css";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   drawReferenceTitle,
   type ReferenceTarget as EditorReferenceTarget,
+  type OfferedReference,
   type ReferenceTitles,
+  readsReferences,
   serializeWithTitles,
+  textblockCandidates,
 } from "@legion/proof-editor/reference-titles";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type PointerEvent as ReactPointerEvent,
   useContext,
   useEffect,
   useId,
@@ -25,6 +33,7 @@ import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
+import { scanReferences } from "../doc/drawn-titles";
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -49,6 +58,9 @@ const NONE_WRITTEN = "No description is written.";
 const DESCRIPTION_BOX = dispatchWritingBox("priority-description", "priority-description");
 const NOT_MARKDOWN =
   "Dispatch cannot read this description as markdown, so it cannot be edited on this page.";
+const NO_OFFERS: readonly OfferedReference[] = [];
+const TASK_BOX = "input[data-task-checkbox]";
+const MOVED_PX = 4;
 
 function editorBoxes(body: ReactNode): ReactNode {
   return (
@@ -58,14 +70,49 @@ function editorBoxes(body: ReactNode): ReactNode {
   );
 }
 
-function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
-  return (element, parsed, { renderSpec, serializer }, taskComments, beforeAttach) => {
+function offeredIn(tree: ProseMirrorNode): readonly OfferedReference[] {
+  const offered = new Map<string, OfferedReference>();
+  tree.descendants((block) => {
+    if (!block.isTextblock) return true;
+    if (readsReferences(block)) {
+      for (const { key, mention } of textblockCandidates(block, scanReferences)) {
+        offered.set(`${mention}:${key}`, { key, mention });
+      }
+    }
+    return false;
+  });
+  return [...offered.values()];
+}
+
+function drawTaskBoxes(body: ParentNode): void {
+  for (const item of body.querySelectorAll<HTMLLIElement>('li[data-item-type="task"]')) {
+    const checked = item.getAttribute("data-checked") === "true";
+    item.classList.add(
+      "proof-task-item",
+      checked ? "proof-task-item-checked" : "proof-task-item-unchecked"
+    );
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.className = "proof-task-checkbox";
+    box.checked = checked;
+    box.dataset.taskCheckbox = "true";
+    box.setAttribute("contenteditable", "false");
+    box.setAttribute("aria-label", checked ? "Mark task as incomplete" : "Mark task as complete");
+    item.prepend(box);
+  }
+}
+
+function descriptionPaint(
+  titles: ReferenceTitles | undefined,
+  offer: ((keys: readonly OfferedReference[]) => void) | undefined
+): PaintMarkdown {
+  return (element, parsed, { renderSpec, serializer }, taskComments) => {
     const tree = drawnTree(parsed, taskComments);
+    offer?.(offeredIn(tree));
     let bodyFragment: DocumentFragment;
     if (titles === undefined) {
       bodyFragment = document.createDocumentFragment();
       serializer.serializeFragment(tree.content, undefined, bodyFragment);
-      beforeAttach?.(bodyFragment);
     } else {
       const slots: [HTMLElement, EditorReferenceTarget][] = [];
       bodyFragment = serializeWithTitles(
@@ -80,14 +127,37 @@ function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
           return slot;
         }
       );
-      beforeAttach?.(bodyFragment);
       for (const [slot, target] of slots) {
         slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
       }
     }
+    drawTaskBoxes(bodyFragment);
     element.replaceChildren(bodyFragment);
     markFirstTextBlock(element, element.getAttribute("elementtiming"));
   };
+}
+
+type Press = { readonly left: number; readonly top: number } | { readonly task: number };
+
+function handOver(
+  view: EditorHandle["view"],
+  box: HTMLElement,
+  at: Press | undefined,
+  typed: string
+): void {
+  if (!view.editable) return;
+  if (at !== undefined && "task" in at) {
+    view.dom.querySelectorAll<HTMLInputElement>(TASK_BOX)[at.task]?.click();
+  } else if (at !== undefined) {
+    const { left, top } = box.getBoundingClientRect();
+    const place = view.posAtCoords({ left: left + at.left, top: top + at.top });
+    if (place !== null) {
+      const selection = view.state.selection.constructor as typeof TextSelection;
+      view.dispatch(view.state.tr.setSelection(selection.near(view.state.doc.resolve(place.pos))));
+    }
+  }
+  view.focus();
+  if (typed !== "") view.dispatch(view.state.tr.insertText(typed));
 }
 
 interface Held {
@@ -138,17 +208,15 @@ function save(held: Held, send: Latest["send"]): void {
   if (markdown !== held.base) write(held, send, markdown);
 }
 
-function draw(held: Held, markdown: string, tree: DisplayTree | undefined, undoable = false): void {
-  if (tree === undefined) held.handle.setMarkdown(markdown, { undoable });
-  else held.handle.setDocumentJSON(tree as DocumentJSON);
-  held.fromTree = tree !== undefined;
-}
-
-function take(held: Held, markdown: string, tree: DisplayTree | undefined): void {
-  if (held.handle.getMarkdown() !== markdown) draw(held, markdown, tree);
-  held.base = held.handle.getMarkdown();
-  held.made = held.base;
-  held.from = markdown;
+function draw(
+  handle: EditorHandle,
+  markdown: string,
+  tree: DisplayTree | undefined,
+  undoable = false
+): boolean {
+  if (tree === undefined) handle.setMarkdown(markdown, { undoable });
+  else handle.setDocumentJSON(tree as DocumentJSON);
+  return tree !== undefined;
 }
 
 function redraw(
@@ -160,7 +228,7 @@ function redraw(
   held.base = held.handle.getMarkdown();
   held.from = markdown;
   try {
-    draw(held, markdown, tree);
+    held.fromTree = draw(held.handle, markdown, tree);
     held.base = held.handle.getMarkdown();
     held.made = held.base;
   } catch (error) {
@@ -184,6 +252,7 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
 export function PriorityDescription({
   boxed = true,
   canWrite,
+  deferEditor = false,
   description,
   descriptionTree,
   descriptionTreeExact,
@@ -196,6 +265,7 @@ export function PriorityDescription({
 }: {
   boxed?: boolean;
   canWrite: boolean;
+  deferEditor?: boolean;
   description: string;
   descriptionTree: DisplayTree | undefined;
   descriptionTreeExact: boolean | undefined;
@@ -207,6 +277,10 @@ export function PriorityDescription({
   references?: readonly ReferenceTarget[] | undefined;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLDivElement>(null);
+  const pointer = useRef<{ readonly x: number; readonly y: number } | undefined>(undefined);
+  const press = useRef<Press | undefined>(undefined);
+  const typed = useRef("");
   const held = useRef<Held | undefined>(undefined);
   const seen = useRef(description);
   const [ownKept, setOwnKept] = useState(NOTHING_KEPT);
@@ -225,8 +299,9 @@ export function PriorityDescription({
       follow(current, latest.current, setFailure);
     });
   };
-  const latest = useRef({ description, kept, reading, send, setKept, writes });
-  latest.current = { description, kept, reading, send, setKept, writes };
+  const live = { description, kept, reading, send, setKept, writes };
+  const latest = useRef(live);
+  latest.current = live;
   const { createEditor } = useContext(DocumentRuntime);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
@@ -235,21 +310,56 @@ export function PriorityDescription({
 
   const none = description.trim() === "";
   const seed = useMemo(() => referenceSeed(references), [references]);
-  const titles = seed?.titles;
+  const [offered, setOffered] = useState(NO_OFFERS);
+  const [answers, setAnswers] = useState<ReferenceTitles>();
+  const titles = useMemo((): ReferenceTitles | undefined => {
+    const known = seed?.titles;
+    if (answers === undefined || known === undefined) return answers ?? known;
+    return {
+      ...answers,
+      targets: { get: (key) => answers.targets.get(key) ?? known.targets.get(key) },
+    };
+  }, [answers, seed]);
+  const offer = useMemo(
+    () =>
+      deferEditor
+        ? (keys: readonly OfferedReference[]) => setOffered((was) => replaceEqualDeep(was, keys))
+        : undefined,
+    [deferEditor]
+  );
   const standIn = useMemo(
     () => ({
       className: EDITOR_BOXES.view,
-      paint: descriptionPaint(titles),
+      paint: descriptionPaint(titles, offer),
       wrap: editorBoxes,
     }),
-    [titles]
+    [offer, titles]
   );
   const failed = failure?.text === description ? failure.reason : undefined;
   const drawn = failed === undefined && (canWrite || !none);
+  const [requested, setRequested] = useState(!deferEditor);
+  const mountEditor = drawn && requested;
+  const [revealed, setRevealed] = useState(false);
+  const awaiting = deferEditor && drawn && !revealed;
+  const fromStandIn = useMemo(
+    () => (awaiting ? { keys: offered, onTitles: setAnswers } : undefined),
+    [awaiting, offered]
+  );
+  const asTextbox = awaiting
+    ? {
+        "aria-busy": requested || undefined,
+        "aria-describedby": unreadable ? why : undefined,
+        "aria-label": label,
+        "aria-multiline": true,
+        "aria-readonly": true,
+        role: "textbox",
+        tabIndex: writes ? 0 : undefined,
+      }
+    : undefined;
 
   useEffect(() => {
     const parent = root.current;
-    if (!drawn || parent === null || login === undefined) return;
+    if (!mountEditor || parent === null || login === undefined) return;
     let mounted = true;
     let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
@@ -285,18 +395,20 @@ export function PriorityDescription({
         void created.destroy();
         return;
       }
+      const { description: from, reading: tree } = latest.current;
+      const fromTree = created.getMarkdown() !== from && draw(created, from, tree);
+      const base = created.getMarkdown();
       const current: Held = {
-        base: "",
-        from: "",
-        fromTree: false,
+        base,
+        from,
+        fromTree,
         handle: created,
-        made: "",
+        made: base,
         madeOn: new Map(),
         sent: [],
         timer: undefined,
       };
-      take(current, latest.current.description, latest.current.reading);
-      seen.current = latest.current.description;
+      seen.current = from;
       held.current = current;
       doc.on("update", onUpdate);
       setEditor(created);
@@ -321,12 +433,21 @@ export function PriorityDescription({
       void handle?.destroy();
       ydoc?.destroy();
       setEditor(undefined);
+      setRevealed(false);
     };
-  }, [createEditor, drawn, login, queryClient]);
+  }, [createEditor, login, mountEditor, queryClient]);
 
   useLayoutEffect(() => {
-    editor?.reveal();
-  }, [editor]);
+    if (!editor) return;
+    editor.reveal();
+    const box = field.current;
+    if (deferEditor && box !== null && box.contains(document.activeElement)) {
+      handOver(editor.view, box, press.current, typed.current);
+    }
+    press.current = undefined;
+    typed.current = "";
+    setRevealed(true);
+  }, [deferEditor, editor]);
 
   useEffect(() => {
     if (editor === undefined) return;
@@ -382,8 +503,51 @@ export function PriorityDescription({
       void onSave(text, over, known ?? over);
       return;
     }
-    draw(current, text, undefined, true);
+    current.fromTree = draw(current.handle, text, undefined, true);
     write(current, send, current.handle.getMarkdown(), known ?? current.made);
+  };
+
+  const pointAtField = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pointer.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined;
+  };
+
+  const enterField = (event: ReactFocusEvent<HTMLDivElement>) => {
+    if (writes && event.target === event.currentTarget && pointer.current === undefined) {
+      setRequested(true);
+    }
+  };
+
+  const pressField = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const start = pointer.current;
+    pointer.current = undefined;
+    const { button, clientX, clientY, currentTarget: box, target } = event;
+    if (button !== 0 || !(target instanceof Element)) return;
+    const task = target.closest<HTMLInputElement>(TASK_BOX);
+    if (task !== null) event.preventDefault();
+    if (!writes) return;
+    if (task !== null) {
+      press.current = { task: [...box.querySelectorAll(TASK_BOX)].indexOf(task) };
+    } else {
+      const dragged =
+        start !== undefined && Math.hypot(clientX - start.x, clientY - start.y) >= MOVED_PX;
+      if (dragged || target.closest("a, button") !== null) return;
+      const { left, top } = box.getBoundingClientRect();
+      press.current = { left: clientX - left, top: clientY - top };
+    }
+    setRequested(true);
+    box.focus({ preventScroll: true });
+  };
+
+  const typeInField = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!writes || event.target !== event.currentTarget || event.nativeEvent.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      setRequested(true);
+    } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      typed.current += event.key;
+      setRequested(true);
+    }
   };
 
   return (
@@ -401,6 +565,7 @@ export function PriorityDescription({
       {drawn ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: dispatch:// link clicks bubble here, as they do on a document; the editor handles the keyboard's activation of its own links.
         <div
+          {...asTextbox}
           className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:ring-2 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasFocusVisibleRing}`}
           data-read-only={!writes}
           onBlur={(event) => {
@@ -409,9 +574,15 @@ export function PriorityDescription({
               event.currentTarget.contains(event.relatedTarget)
             )
               return;
+            pointer.current = undefined;
             if (held.current !== undefined) rest(held.current, latest.current, setFailure);
           }}
           onClick={followReference}
+          onClickCapture={awaiting ? pressField : undefined}
+          onFocus={awaiting ? enterField : undefined}
+          onKeyDown={awaiting ? typeInField : undefined}
+          onPointerDownCapture={awaiting ? pointAtField : undefined}
+          ref={field}
         >
           <div ref={root} />
           {editor !== undefined ? null : none ? (
@@ -427,8 +598,13 @@ export function PriorityDescription({
               variant="editor"
             />
           )}
-          <ReadTogether waiting={!unreadable}>
-            <DocumentReferences editor={editor} seed={seed} source={undefined} />
+          <ReadTogether waiting={!deferEditor && !unreadable}>
+            <DocumentReferences
+              editor={editor}
+              preview={fromStandIn}
+              seed={seed}
+              source={undefined}
+            />
           </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>

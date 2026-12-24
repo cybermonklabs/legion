@@ -5,6 +5,7 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type {} from "../web/src/features/doc/editor";
 import { createPriority, createProject, listPriorities } from "./api";
+import { focusEditable } from "./editor";
 import { engineDocument, uploadedDocument } from "./read-back";
 import { expect, type Locator, test } from "./test";
 
@@ -123,6 +124,7 @@ async function record(name: string, value: unknown): Promise<void> {
 
 async function heldEditor(editor: Locator): Promise<void> {
   await expect(editor).toBeVisible();
+  await focusEditable(editor);
   await expect
     .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) === true), {
       message: "the description's editor has no test handle",

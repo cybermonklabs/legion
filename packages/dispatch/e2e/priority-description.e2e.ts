@@ -74,9 +74,16 @@ test("a priority with no description: the first row of its work stays where it f
   const main = page.getByTestId("main-content");
   await expect(main.locator("[data-issue-row]").first()).toBeVisible();
   const editor = main.getByRole("textbox", { exact: true, name: "Description" });
-  await expect(editor).toHaveCount(0);
+  const editable = editor.and(page.locator('[contenteditable="true"]'));
+  await expect(editor).toBeVisible();
+  await expect(editable).toHaveCount(0);
+  const requested = page.waitForRequest(EDITOR_LIBRARY);
+  await editor.evaluate((box: HTMLElement) => box.focus({ preventScroll: true }));
+  await requested;
+  await expect(editable).toHaveCount(0);
   release();
   await expect(editor).toBeVisible();
+  await expect(editable).toBeFocused();
   await twoFrames(page);
   expect(
     await page.evaluate(() => window.watchedTops ?? []),

@@ -18,8 +18,9 @@ import {
   getArtifactText,
   markdownRoundTrip,
 } from "./api";
-import { connectedDot, documentEditor, documentTransport, openSpec } from "./editor";
+import { connectedDot, documentEditor, documentTransport, focusEditable, openSpec } from "./editor";
 import { evaluateAsJsonText } from "./json-text";
+import { shapeDifferences as drawnDifferences, drawnShape, shapeOf } from "./nesting-layout";
 import { type DocumentShape, engineReadBack, engineShapes } from "./read-back";
 import { settledState } from "./settled";
 import {
@@ -76,6 +77,9 @@ const ROW_BUDGET_MS =
   ENGINE_MS +
   3 * SERVER_MS +
   2 * (2 * LOAD_MS + 3 * CALL_MS + CLOSE_MS) +
+  2 * LOAD_MS +
+  4 * CALL_MS +
+  CLOSE_MS +
   ENGINE_MS +
   SAMPLES * (2 * LOAD_MS + CALL_MS + CLOSE_MS) +
   LOAD_MS +
@@ -554,8 +558,8 @@ class DeepRow {
     return { answeredAsReader, context, page, pageErrors };
   }
 
-  private async closeContext(context: BrowserContext, what: string): Promise<void> {
-    if (!this.open.delete(context)) return;
+  private async closeContext(context: BrowserContext, what: string): Promise<boolean> {
+    if (!this.open.delete(context)) return false;
     const closing = (async () => {
       await context.unrouteAll({ behavior: "ignoreErrors" });
       await context.close();
@@ -570,12 +574,15 @@ class DeepRow {
       console.log(line);
       this.evidence.unclosed.push(line);
       this.fail(what, line);
+      return false;
     } else if (typeof answer === "string") {
       this.fail(what, answer);
+      return false;
     }
+    return true;
   }
 
-  private close(session: Session, what: string): Promise<void> {
+  private close(session: Session, what: string): Promise<boolean> {
     return this.closeContext(session.context, what);
   }
 
@@ -771,12 +778,25 @@ class DeepRow {
     });
     const stored = this.stored;
     const drawn: { drawing: Drawing; kind: StoredPage; label: string }[] = [];
+    let readerClosed = false;
     for (const kind of ["version", "description"] as const) {
-      const label = `step (3), the ${kind === "version" ? "numbered version's" : "priority's"} page`;
+      const label =
+        kind === "version"
+          ? "step (3), the numbered version's page"
+          : "step (3), the priority reader";
       await this.attempt(label, async () => {
         if (stored === undefined) throw new Error("step (3) stored no document to open");
         const path = kind === "version" ? stored.versionPath : stored.priorityPath;
-        drawn.push({ drawing: await this.storedPage(label, kind, path), kind, label });
+        const { drawing, closed } = await this.storedPage(label, kind, path);
+        if (drawing !== undefined) drawn.push({ drawing, kind, label });
+        if (kind === "description") readerClosed = closed;
+      });
+    }
+    if (readerClosed && stored !== undefined) {
+      const writer = "step (3), the priority writer";
+      await this.attempt(writer, async () => {
+        const drawing = await this.priorityDrawing(writer, stored.priorityPath);
+        drawn.push({ drawing, kind: "description", label: writer });
       });
     }
     if (drawn.length === 0) return;
@@ -801,7 +821,11 @@ class DeepRow {
     });
   }
 
-  private async storedPage(label: string, kind: StoredPage, path: string): Promise<Drawing> {
+  private async storedPage(
+    label: string,
+    kind: StoredPage,
+    path: string
+  ): Promise<{ drawing: Drawing | undefined; closed: boolean }> {
     const session = await this.bounded(
       LOAD_MS,
       "a reader's context",
@@ -818,6 +842,8 @@ class DeepRow {
       ...refusals.map((line) => [line, page.getByText(line)] as const),
     ];
     const states: (readonly [string, Locator])[] = [...failures, ["drawn", editor]];
+    let drawing: Drawing | undefined;
+    let closed: boolean;
     try {
       const shown = await this.bounded(
         LOAD_MS,
@@ -830,12 +856,6 @@ class DeepRow {
         })()
       );
       if (shown !== "drawn") throw new Error(`${path} drew "${shown}" in place of the document`);
-      await this.bounded(CALL_MS, "the editor's handle", expectHandle(editor, CALL_MS));
-      const drawing = await this.bounded(
-        CALL_MS,
-        "the reading of each drawn block",
-        drawnBlocks(editor)
-      );
       const at = `${this.name}, ${label}`;
       expect.soft(session.pageErrors, `${at}: the page throws no error`).toEqual([]);
       expect
@@ -853,16 +873,64 @@ class DeepRow {
               .soft(page.getByText(line), `${at}: no "${line}"`)
               .toHaveCount(0, { timeout: CALL_MS });
           }
-          await expect
-            .soft(editor, `${at}: the editor takes no edit`)
-            .toHaveAttribute("contenteditable", "false", { timeout: CALL_MS });
           if (kind === "description") {
+            await expect.soft(editor, `${at}: the description takes no edit`).not.toBeEditable({
+              timeout: CALL_MS,
+            });
             await expect
               .soft(editor, `${at}: the description says it is read-only`)
               .toHaveAttribute("aria-readonly", "true", { timeout: CALL_MS });
+          } else {
+            await expect
+              .soft(editor, `${at}: the editor takes no edit`)
+              .toHaveAttribute("contenteditable", "false", { timeout: CALL_MS });
           }
         })()
       );
+      if (kind === "description") {
+        const wanted = shapeOf(this.fixture.pm_json);
+        await expect
+          .poll(
+            async () => drawnDifferences("the priority preview", wanted, await drawnShape(editor)),
+            { message: `${at}: all blocks are drawn inside their parent blocks`, timeout: CALL_MS }
+          )
+          .toEqual([]);
+      } else {
+        await this.bounded(CALL_MS, "the editor's handle", expectHandle(editor, CALL_MS));
+        drawing = await this.bounded(
+          CALL_MS,
+          "the reading of each drawn block",
+          drawnBlocks(editor)
+        );
+        expect
+          .soft(drawing.misplaced, `${at}: each block is drawn inside its parent block's element`)
+          .toEqual([]);
+      }
+    } finally {
+      closed = await this.close(session, label);
+    }
+    return { drawing, closed };
+  }
+
+  private async priorityDrawing(label: string, path: string): Promise<Drawing> {
+    const session = await this.bounded(
+      LOAD_MS,
+      "the priority writer's context",
+      this.openSession("alice")
+    );
+    const { page } = session;
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    try {
+      await page.goto(path, { timeout: LOAD_MS });
+      await focusEditable(editor, CALL_MS);
+      await expectHandle(editor, CALL_MS);
+      const drawing = await this.bounded(
+        CALL_MS,
+        "the reading of each drawn block in the priority editor",
+        drawnBlocks(editor)
+      );
+      const at = `${this.name}, ${label}`;
+      expect.soft(session.pageErrors, `${at}: the editor throws no error`).toEqual([]);
       expect
         .soft(drawing.misplaced, `${at}: each block is drawn inside its parent block's element`)
         .toEqual([]);

@@ -28,6 +28,11 @@ export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
 }
 
+export async function focusEditable(editor: Locator, timeout?: number): Promise<void> {
+  await editor.focus({ timeout });
+  await expect(editor).toBeEditable({ timeout });
+}
+
 export interface EditorModel {
   readonly markdown: string;
   readonly selection: { readonly from: number; readonly to: number; readonly empty: boolean };

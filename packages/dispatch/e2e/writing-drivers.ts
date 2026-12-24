@@ -584,6 +584,8 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         await expect(list).toHaveCount(0);
       };
       await editor.click();
+      await expect(editor).toBeEditable();
+      await expect(editor).toBeFocused();
       await keyboardOnly(editor);
       await page.keyboard.type(SCROLL_QUERY);
       await expectPickerArrowWalk(editor, SCROLL_ROWS);

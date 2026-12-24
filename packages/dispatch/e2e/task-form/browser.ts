@@ -1,6 +1,6 @@
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createPriority } from "../api";
-import { connectedDot, documentEditor } from "../editor";
+import { connectedDot, documentEditor, focusEditable } from "../editor";
 import { keptRewrites } from "../kept-assets";
 import { pauseClock } from "../page-clock";
 import { navigateInApp } from "../sends";
@@ -112,7 +112,7 @@ async function openMarkdownEditor(page: Page): Promise<void> {
   });
   await page.goto(`/priorities/${priority.id}`);
   const editor = descriptionEditor(page);
-  await expect(editor).toBeEditable();
+  await focusEditable(editor);
   await expect.poll(() => page.evaluate(() => window.__taskFormHandle !== undefined)).toBe(true);
   await dispose();
   expect(sites(), "an actual setMarkdown call site was instrumented").toBeGreaterThan(0);
