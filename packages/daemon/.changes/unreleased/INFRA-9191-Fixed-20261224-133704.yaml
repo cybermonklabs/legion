@@ -10,7 +10,7 @@ body: >-
   time. The pod is now built with the slot of every claim that may start in it, so the round ends
   the wait it was opened for. The plan's slots are settled first, and the claims are read under a
   bound of their own: a launch that cannot read the issue's claims still builds the slots of the
-  plan's agents, and a claim whose role's App cannot be read loses only its own slot.
+  plan's agents, and the claims of a role whose App cannot be read lose their slots and no other.
 time: 2026-12-24T13:37:04Z
 custom:
     Issue: INFRA-9191

@@ -129,7 +129,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 			"claim", l.spec.Claim, "err", err)
 	}
 	if err := r.takeClaimSlots(ctx, l); err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims or the App of a role a claim holds; its pod keeps the slots of its plan's agents and of every other claim, and a claim left without its slot waits for the pod's update round",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims, or the App of a role some of them hold; its pod keeps the slots of its plan's agents and gets no slot of a claim it could not resolve, whose start waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
 	l.roles = slices.Clone(l.roles)
