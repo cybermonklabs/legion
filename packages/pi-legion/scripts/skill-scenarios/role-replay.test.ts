@@ -131,7 +131,7 @@ test("the dispatch stand-in refuses what the real parser refuses", async () => {
     expect(observed.stderr.trim()).toBe(stderr.trim());
     expect(observed.row).toMatchObject({ accepted: false });
   }
-}, 100_000);
+});
 
 test("the dispatch stand-in answers what the parser accepts", () => {
   const results = dispatchCalls([
@@ -144,13 +144,13 @@ test("the dispatch stand-in answers what the parser accepts", () => {
     expect(result.stdout).toContain(i === 0 ? "example-ask" : "TEST-455");
     expect(result.row).toMatchObject({ accepted: true });
   }
-}, 60_000);
+});
 
 test("no stand-in call reaches the network", () => {
   for (const result of dispatchCalls([["open-asks"], ["search"], ["read", "--help"]])) {
     expect(result.row?.network_calls).toBe(0);
   }
-}, 60_000);
+});
 
 test("a scripted server refusal replaces an otherwise valid write", () => {
   const [observed] = dispatchCalls([
@@ -236,7 +236,7 @@ test("a mapped replay preserves its deterministic failure without a judge", () =
   );
   expect(score.verdict).toBe("fail");
   expect(score.judgments).toEqual([]);
-}, 20_000);
+});
 
 test("accepted board writes affect the next fixture read", () => {
   const [before, ranked, labelled, after] = dispatchCalls([
@@ -253,7 +253,7 @@ test("accepted board writes affect the next fixture read", () => {
     labels: ["legion"],
     last_seq: 19,
   });
-}, 75_000);
+});
 
 test("the replay shell sees both its stand-in path and Dispatch address", () => {
   const script = [

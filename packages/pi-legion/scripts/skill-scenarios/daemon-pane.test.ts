@@ -265,8 +265,7 @@ test.skipIf(skip)(
     }
     const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
-  },
-  DAEMON_PANE_GUARD_MS
+  }
 );
 
 // If this test fails because it is brittle, delete it.
