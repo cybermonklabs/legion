@@ -1,0 +1,178 @@
+{
+  "cases": [
+    {
+      "name": "unscoped obligation",
+      "predicate": { "type": "work.obligation_opened" },
+      "verdict": "accepted"
+    },
+    {
+      "name": "specific obligation",
+      "predicate": { "type": "work.obligation_opened", "id": "obligation-1" },
+      "verdict": "accepted"
+    },
+    {
+      "name": "specific review",
+      "predicate": { "type": "review.ready_changed", "id": "review-1" },
+      "verdict": "accepted"
+    },
+    {
+      "name": "specific evidence",
+      "predicate": { "type": "evidence.standing_changed", "id": "evidence-1" },
+      "verdict": "accepted"
+    },
+    {
+      "name": "starting session with version 1 UUID",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-1000-8000-000000000022",
+        "state": "starting"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "running session with version 4 UUID",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-4000-8000-000000000022",
+        "state": "running"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "waiting session with version 8 UUID and uppercase variant",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-8000-A000-000000000022",
+        "state": "waiting"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "failed session",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-4000-8000-000000000022",
+        "state": "failed"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "ended session",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-4000-8000-000000000022",
+        "state": "ended"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "exhausted session",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-4000-8000-000000000022",
+        "state": "exhausted"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "nil UUID",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-0000-0000-000000000000",
+        "state": "running"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "max UUID",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "state": "running"
+      },
+      "verdict": "accepted"
+    },
+    {
+      "name": "null obligation ID",
+      "predicate": { "type": "work.obligation_opened", "id": null },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "empty obligation ID",
+      "predicate": { "type": "work.obligation_opened", "id": "" },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "null request ID on a review",
+      "predicate": { "type": "review.ready_changed", "id": "review-1", "request_id": null },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "empty request ID on a review",
+      "predicate": { "type": "review.ready_changed", "id": "review-1", "request_id": "" },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "null state on evidence",
+      "predicate": { "type": "evidence.standing_changed", "id": "evidence-1", "state": null },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "empty state on evidence",
+      "predicate": { "type": "evidence.standing_changed", "id": "evidence-1", "state": "" },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "null ID on a session fact",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "id": null,
+        "request_id": "00000000-0000-4000-8000-000000000022",
+        "state": "running"
+      },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "empty ID on a session fact",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "id": "",
+        "request_id": "00000000-0000-4000-8000-000000000022",
+        "state": "running"
+      },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "wrong UUID version",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-9000-8000-000000000022",
+        "state": "running"
+      },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "wrong UUID variant",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "00000000-0000-4000-7000-000000000022",
+        "state": "running"
+      },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "uppercase max is not the max UUID spelling",
+      "predicate": {
+        "type": "session.fact_recorded",
+        "request_id": "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+        "state": "running"
+      },
+      "verdict": "WAIT_PREDICATE_INVALID"
+    },
+    {
+      "name": "unknown predicate member",
+      "predicate": { "type": "work.obligation_opened", "unexpected": "selector" },
+      "verdict": "invalid body"
+    }
+  ]
+}

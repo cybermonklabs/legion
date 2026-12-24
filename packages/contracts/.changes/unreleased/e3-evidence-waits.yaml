@@ -1,5 +1,7 @@
 kind: Added
-body: A typed wait can name a review round or evidence record by ID, or a session request by ID and state, to wake on the matching Dispatch event.
+body: >-
+  A typed wait can name a review round or evidence record by ID, or a session request by ID
+  and state. An unsupported predicate or invalid selector returns `WAIT_PREDICATE_INVALID` (400).
 time: 2026-12-23T13:49:18Z
 custom:
     Issue: INFRA-3570

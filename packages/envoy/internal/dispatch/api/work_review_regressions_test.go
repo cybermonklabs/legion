@@ -41,6 +41,91 @@ func TestEngineRoutesRejectInvalidContractBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestEngineSessionRequestCheckoutCommitRefusal(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"reviewer", "tester"} {
+		t.Run(role, func(t *testing.T) {
+			rig, caller, key, revision := newWorkLedgerRig(t)
+			path := "/api/v2/issues/" + key + "/work-record/decisions"
+			body := workLedgerBody(revision)
+			actionID := uuid.NewString()
+			checkout := map[string]any{
+				"repo": "example/project", "ref": "main", "base": nil, "copy_key": nil, "pod_key": nil,
+			}
+			body["actions"] = []any{map[string]any{
+				"action_id": actionID, "kind": "session_request", "task_id": "ship",
+				"role": role, "model": nil, "work_label": "Check", "agent_key": nil,
+				"brief": "Check this task.", "inputs": []string{}, "checkout": checkout,
+			}}
+			post := func(t *testing.T) *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.serve(caller.presenting(t, http.MethodPost, path, "architect", body))
+			}
+			type workWrites struct {
+				issueRevision  int64
+				recordRevision int64
+				answers        int
+				decisions      int
+				actions        int
+				sessions       int
+				tasks          int
+				events         int
+			}
+			readWrites := func(t *testing.T) workWrites {
+				t.Helper()
+				var got workWrites
+				err := rig.database.Pool.QueryRow(t.Context(), `select
+					(select last_seq from issues where key=$1),
+					coalesce((select record_revision from work_records where issue_key=$1), -1),
+					(select count(*) from engine_requests where request_id=$2),
+					(select count(*) from work_decisions where issue_key=$1),
+					(select count(*) from work_actions where issue_key=$1),
+					(select count(*) from work_session_requests where issue_key=$1),
+					(select count(*) from work_tasks where issue_key=$1),
+					(select count(*) from events where issue_key=$1 and type in ('request.answered','work.session_requested'))`,
+					key, body["request_id"]).Scan(&got.issueRevision, &got.recordRevision,
+					&got.answers, &got.decisions, &got.actions, &got.sessions, &got.tasks, &got.events)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			for _, form := range []string{"null", "absent"} {
+				t.Run(form, func(t *testing.T) {
+					if form == "null" {
+						checkout["commit"] = nil
+					} else {
+						delete(checkout, "commit")
+					}
+					response := post(t)
+					if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_BODY" {
+						t.Fatalf("HTTP %d %s; want HTTP 400 INVALID_BODY", response.Code, response.Body)
+					}
+					if got, want := readWrites(t), (workWrites{issueRevision: revision, recordRevision: -1}); got != want {
+						t.Fatalf("writes after refusal: %+v, want %+v", got, want)
+					}
+				})
+			}
+			t.Run("pinned", func(t *testing.T) {
+				checkout["commit"] = strings.Repeat("a", 40)
+				response := post(t)
+				requireTaken(t, "decide with a pinned checkout", response, http.StatusOK)
+				answer := decodeBody[engineevent.EngineHTTPAnswer](t, response)
+				var result engineevent.EngineRequestWorkDecisionResult
+				if err := json.Unmarshal(answer.Result, &result); err != nil || answer.Answer != "committed" ||
+					result.RecordRevision != 1 || len(result.Actions) != 1 || result.Actions[0].ActionID != actionID ||
+					result.Actions[0].RequestID == nil || result.Actions[0].RuntimeHandle == nil {
+					t.Fatalf("pinned decision did not record one session request: %s (%v)", response.Body, err)
+				}
+				if got := readWrites(t); got.recordRevision != 1 || got.answers != 1 || got.decisions != 1 ||
+					got.actions != 1 || got.sessions != 1 || got.tasks != 1 || got.events != 2 {
+					t.Fatalf("writes after pinned decision: %+v", got)
+				}
+			})
+		})
+	}
+}
+
 func deliverySetWire(revision int64, delivers string) map[string]any {
 	return map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "expected_revision": revision,
 		"authority_epoch": 1, "expected_record_revision": 0, "verification_version": 1, "delivers": delivers, "pull_requests": []any{}}

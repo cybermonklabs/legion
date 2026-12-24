@@ -24,10 +24,6 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
-	if err := tx.QueryRow(ctx, `select greatest($2, coalesce(max(event_seq), 0))
-		from engine_wait_signals where project = $1`, issue.Project, issue.AppliedEventSeq).Scan(&w.DeclaredEventSeq); err != nil {
-		return EngineWait{}, false, err
-	}
 	return RegisterEngineWait(ctx, tx, w)
 }
 
@@ -97,10 +93,13 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 		(attempt_id, wait_id, issue_key, run_epoch, mode_epoch, session_id, waiting_on, ends_on,
 		 deadline, state, declared_at, declared_event_seq)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10,
-		 greatest($11, (select max(applied_event_seq) from engine_obligations where issue_key = $3)))
+		 greatest(0, (select max(applied_event_seq) from engine_obligations where issue_key = $3),
+		     (select greatest(i.applied_event_seq, (select max(s.event_seq)
+		         from engine_wait_signals s where s.project = i.project))
+		      from engine_issues i where i.issue_key = $3)))
 		returning `+declaredWaitColumns,
 		w.AttemptID, w.ID, w.Issue, w.RunEpoch, w.ModeEpoch, w.SessionID, w.WaitingOn, ends,
-		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq))
+		w.Deadline, w.DeclaredAt))
 	if err != nil {
 		return EngineWait{}, false, err
 	}
