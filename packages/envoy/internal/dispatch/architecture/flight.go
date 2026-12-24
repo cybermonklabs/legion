@@ -129,27 +129,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	}
 	owner, name, token, importErr := i.resolve(ctx, &source)
 	if importErr != nil {
-		// Each step of the sync that reads GitHub -- resolve here, then Ref, Dir and DirFiles --
-		// gives up this source's read when it fails, which the running import's attempt records
-		// (githubreads), whatever failed inside it. The client notes only the answers no caller
-		// takes as data; a repository the App is not installed on, a missing Contents permission,
-		// a branch GitHub does not have and a 4xx GitHub answers a read with are answers it leaves
-		// to its caller, so the sync notes them here. ctx carries the values of the caller that
-		// started the flight, so a sync that a route, a command or a push's import
-		// (Importer.Pushed's worker) started notes nothing. The content of the files (a note over
-		// notes.MaxFileSize, notes.Parse, the projection) is no GitHub read: last_error records
-		// it, and the attempt does not.
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, nil)
 	}
-	// A repository's map head takes the file of its default branch alone (mapAuthority). A source
-	// of another branch, or of a repository whose default branch GitHub did not name, imports its
-	// architecture and writes no version. Where no enabled source imports the default branch, no
-	// sync can refresh the head, so a source of another branch retires it (retirement) in the
-	// transaction that ends its sync, whatever that sync then fails at, as a rename of its own
-	// branch makes its head lookup fail; it writes its read into a head that is retired already or
-	// absent too, so no older read writes a version after it. A repository whose map counts so
-	// needs an enabled source on its default branch, also after that branch is renamed.
 	mapRepo := refs.RepoKey(source.Repo)
 	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
 	orphaned := false
@@ -177,14 +159,6 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement)
 	}
-	// A read of the commit the source imported last is as new a read of the branch as any other,
-	// so it writes the head row's read order too. Where the row's newest read read this commit, the
-	// row names this commit's version, and the read asks GitHub nothing more. Where it read another
-	// commit, as after a branch that moved back or a change of the default branch, nothing stored
-	// says which version this commit holds, so the read lists .dispatch below as a moved head does
-	// and names that version. A repository with no head row lists .dispatch too, so the first sync
-	// after the deploy stores a version and a head row. A file this process refused at this very
-	// head stores no row, and that one listing was its read.
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
 		switch {
 		case !authority:
@@ -212,16 +186,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			mapEntry = entry
 		}
 	}
-	// The architecture entry of the .dispatch listing is the .dispatch/architecture tree itself,
-	// so its id is the subtree id last_tree_sha holds
-	// (TestGitHubsDispatchListingNamesTheArchitectureSubtreeAndTheMap).
 	archTreeSHA := ""
 	if archEntry != nil {
 		archTreeSHA = archEntry.SHA
 	}
-	// The listed file, or no file (the empty blob id): the version the head row names, where it is
-	// that one; else the version of its blob id that the table holds, with no GitHub read; else the
-	// file itself, read and checked.
 	mapBlob := ""
 	if mapEntry != nil {
 		mapBlob = mapEntry.SHA
@@ -260,13 +228,6 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		}
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
-			// The client refuses the source's content at two bounds before any blob read, by the
-			// listing: a set over notes.MaxFiles or notes.MaxSetSize is notes.ErrSetTooLarge
-			// (notes.CheckSet), and a note over notes.MaxFileSize is notes.ErrFileTooLarge
-			// (notes.CheckSize), which a blob's decoded size after the read GitHub answered can be
-			// too. Each is the source's content and no failure of GitHub's, so the attempt does
-			// not note it, and the source records it (failed), as the results route reads the same
-			// two bounds (specresults.Reads.FilesAt).
 			if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
 				githubreads.NoteFailure(ctx, importErr)
 			}

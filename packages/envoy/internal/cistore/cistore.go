@@ -83,10 +83,11 @@ type Check struct {
 	Status        string       `json:"status"`
 	Conclusion    string       `json:"conclusion"`
 	ObservedAt    string       `json:"observed_at"`
-	StartedAt     string       `json:"started_at,omitempty"`
 	AppID         string       `json:"app_id,omitempty"`
 	SuiteID       string       `json:"suite_id,omitempty"`
+	StartedAt     string       `json:"started_at,omitempty"`
 	CompletedAt   string       `json:"completed_at,omitempty"`
+	RunAttempt    int          `json:"run_attempt,omitempty"`
 	MergeWindow   bool         `json:"merge_window,omitempty"`
 	MergeBot      bool         `json:"merge_bot,omitempty"`
 	Concluded     ConcludedRun `json:"concluded,omitzero"`
@@ -109,21 +110,6 @@ type ConcludedRun struct {
 type CIOKRun struct {
 	ConcludedRun
 	StartedAt string `json:"started_at,omitempty"`
-}
-
-// AppRun is a run that the record keeps beside a check's own run as the newest run of the check's
-// name by another App (State.ChecksByApp): its id, its status, GitHub's conclusion word of it and
-// when the record observed it, which order two observations of one run as they order a check's
-// (observationMayReplace). It is a value, so two records' runs compare whole (keepAppRuns).
-type AppRun struct {
-	CheckRunID checkRunID `json:"check_run_id"`
-	Status     string     `json:"status"`
-	Conclusion string     `json:"conclusion"`
-	ObservedAt string     `json:"observed_at"`
-}
-
-func (c Check) appRun() AppRun {
-	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt}
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -158,20 +144,24 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 // it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
 // this release no longer reads and the next write of the record drops.
 type Suite struct {
-	ID            string `json:"id"`
-	AppID         string `json:"app_id"`
-	Status        string `json:"status"`
-	Conclusion    string `json:"conclusion"`
-	ObservedAt    string `json:"observed_at"`
-	NoPullRequest bool   `json:"no_pull_request,omitempty"`
+	ID               string `json:"id"`
+	AppID            string `json:"app_id"`
+	Status           string `json:"status"`
+	Conclusion       string `json:"conclusion"`
+	ObservedAt       string `json:"observed_at"`
+	NoPullRequest    bool   `json:"no_pull_request,omitempty"`
+	LatestRuns       int    `json:"latest_runs,omitempty"`
+	CompletedAttempt int    `json:"completed_attempt,omitempty"`
 }
 
-// Status is the newest terminal commit status of one context on a commit (recordStatus). A status
+// Status is the newest terminal commit status of one context on a commit (applyStatus). A status
 // is an entry of its own kind: a check run of its name is another entry, it never stands for a
 // check run nor for the tester or architect check run that carries a verdict, and it takes no
 // part in whether the head is ready to settle (SettlementReady). Dispatch's CI reconcile records
-// it from GitHub's read of the head; no webhook does, since a status event names no pull request.
+// it from GitHub's read of the head (recordStatus), and the listener from a `status` delivery of
+// its App's webhook, onto every record of the commit (Store.RecordStatusHeld).
 type Status struct {
+	ID          string `json:"id,omitempty"`
 	Context     string `json:"context"`
 	State       string `json:"state"`
 	CreatedAt   string `json:"created_at"`
@@ -180,10 +170,6 @@ type Status struct {
 	ObservedAt  int64  `json:"observed_at"`
 }
 
-// maxSuiteAttempts is how many attempts of a suite's workflow run the record keeps, the newest: a
-// run older than the oldest kept attempt belongs to no attempt, so Dispatch's selection reads its
-// name ambiguous rather than pass. maxSuitePathBytes bounds a suite's workflow file as Dispatch
-// bounds a workflow file in a repository's .dispatch/ci-checks.yaml.
 const (
 	maxSuiteAttempts  = 100
 	maxSuitePathBytes = 1000
@@ -193,20 +179,11 @@ const (
 // workflow_run delivery (Store.RecordSuiteEvent) or a listing of the head's workflow runs
 // (Writer.RecordWorkflowRuns) gave of it, or that such a listing did not give it.
 type SuiteFacts struct {
-	// Path is the suite's workflow file, cut to maxSuitePathBytes on a UTF-8 boundary.
-	Path string `json:"path,omitempty"`
-	// Event is the event that started the suite's workflow run, which decides whether GitHub
-	// counts the suite's runs for the pull request (contracts.CountedWorkflowEvent).
-	Event string `json:"event,omitempty"`
-	// RunID is the decimal id of the suite's workflow run, which a re-run keeps.
-	RunID string `json:"run_id,omitempty"`
-	// Attempts are the attempts of the workflow run the record was given, sorted by Number, the
-	// newest maxSuiteAttempts kept.
+	Path     string    `json:"path,omitempty"`
+	Event    string    `json:"event,omitempty"`
+	RunID    string    `json:"run_id,omitempty"`
 	Attempts []Attempt `json:"attempts,omitempty"`
-	// Listed says a listing of the head's workflow runs ran and did not give the suite, so the
-	// record holds it with no facts and no settle asks a read for it again; the facts a later
-	// write gives take the mark away.
-	Listed bool `json:"listed,omitempty"`
+	Listed   bool      `json:"listed,omitempty"`
 }
 
 // Attempt is one attempt of a suite's workflow run: its number (run_attempt) and the first start
@@ -256,8 +233,8 @@ type State struct {
 	Number           string                       `json:"number"`
 	SHA              string                       `json:"sha"`
 	Checks           map[string]Check             `json:"checks"`
-	Suites           map[string]Suite             `json:"suites"`
 	ChecksByApp      map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
+	Suites           map[string]Suite             `json:"suites"`
 	Statuses         map[string]Status            `json:"statuses,omitempty"`
 	LastEventAt      int64                        `json:"last_event_at"`
 	Generation       uint64                       `json:"generation"`
@@ -267,6 +244,8 @@ type State struct {
 	Runs             map[string][]Check           `json:"runs,omitempty"`
 	RunsWhole        bool                         `json:"runs_whole,omitempty"`
 	SuiteFacts       map[string]SuiteFacts        `json:"suite_facts,omitempty"`
+	JobAttempts      map[checkRunID]int           `json:"job_attempts,omitempty"`
+	DroppedRuns      map[string][]checkRunID      `json:"dropped_runs,omitempty"`
 	Overflowed       bool                         `json:"overflowed,omitempty"`
 	Webhook          bool                         `json:"webhook,omitempty"`
 	WebhookAt        int64                        `json:"webhook_at,omitempty"`
@@ -352,10 +331,7 @@ func Key(owner, repo, number, sha string) string {
 // before the record held statuses. For included checks it includes the concluded run
 // (Check.Concluded), its id and conclusion, only where the check keeps one, so a
 // new concluded run moves the snapshot and a record that keeps none hashes as it
-// did before checks kept one. It includes each run of another App the record keeps
-// beside a check's own (State.ChecksByApp), its name, App, id, status and
-// conclusion, so such a run that arrives, or that moves on, moves the snapshot, and
-// a record that keeps none hashes as it did before the record kept them.
+// did before checks kept one.
 //
 // It leaves out every run of the merge window's own (Check.MergeWindow) and of the
 // merge bot's (Check.MergeBot): the snapshot is the CI runs a verify answer verified,
@@ -432,8 +408,6 @@ func (s State) HoldsSuite(suiteID string) bool {
 	return held && (facts.Known() || facts.Listed)
 }
 
-// eachRun yields every run the record holds: the one of each name in Checks and the others in
-// Runs.
 func (s State) eachRun() iter.Seq[Check] {
 	return func(yield func(Check) bool) {
 		for _, check := range s.Checks {
@@ -488,12 +462,14 @@ type Store struct {
 	verify          bool
 	mergeWindowApp  string
 	mergeBotApp     string
+	verdictApp      string
 	summaryObserver SummaryObserver
 	ttl             time.Duration
 	maxAge          atomic.Int64
 	casHook         func(key string)
 	queueHook       func(key string)
 	carriesHeadScan func(asked string, scanned []jetstream.KeyValueEntry) []jetstream.KeyValueEntry
+	pendingJobs     sync.Map
 }
 
 type openOpts struct {
@@ -504,6 +480,7 @@ type openOpts struct {
 	summaryObserver SummaryObserver
 	mergeWindowApp  string
 	mergeBotApp     string
+	verdictApp      string
 }
 
 // Option configures Open.
@@ -549,7 +526,7 @@ func WithVerify(on bool) Option {
 }
 
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
-// (ENVOY_MERGE_WINDOW_APP_ID): a run named checknames.MergeWindowCheck that this App posted is
+// (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
 // same run, which keeps the mark it holds, and while the head's settlement waits on its verify
 // answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
@@ -559,13 +536,21 @@ func WithMergeWindowApp(id string) Option {
 }
 
 // WithMergeBotApp names the GitHub App that posts the merge bot's own check run
-// (ENVOY_MERGE_BOT_APP_ID): a run named checknames.MergeBotCheck that this App posted is written
+// (ENVOY_MERGE_BOT_APP_ID): a run named contracts.MergeBotCheck that this App posted is written
 // into the head's record marked (Check.MergeBot), unless the record already holds the same run,
 // which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away, starts no
 // verify request and settles no settled head again (applyCheckRun). Empty, the default, counts no
 // run as the merge bot's, so every run re-arms as it always did.
 func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
+}
+
+// WithVerdictApp names the configured verdict App (ENVOY_REVIEWER_APP_ID), whose completed suites
+// the webhook route and Dispatch's read never record (contracts.VerdictAppsOwnSuite): the
+// whole-suite rule skips its runs, so where that App is GitHub Actions a head whose Actions run
+// names a suite the record lacks still settles (settlementReady). Empty, the default, skips none.
+func WithVerdictApp(id string) Option {
+	return func(o *openOpts) { o.verdictApp = id }
 }
 
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
@@ -609,6 +594,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
+		verdictApp:      o.verdictApp,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -731,11 +717,6 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 	return changed, w.recordOtherSpellings(ctx, head, runs)
 }
 
-// wholeListing folds runs, a whole listing of one head's check runs, into a record of the head,
-// each run by the record's own rules as RecordRuns writes it (Checks keeps the newest run of each
-// name, Runs the others), and marks the record's runs whole (State.RunsWhole), also where the
-// listing holds no run: the listing holds every run GitHub has at the head, so the record then
-// holds each one.
 func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
 	return func(st *State) bool {
 		changed := !st.RunsWhole
@@ -749,15 +730,6 @@ func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
 	}
 }
 
-// recordOtherSpellings folds runs, a whole listing of head's check runs, into each record the bucket
-// holds of head under another spelling of the repository's name that differs in case alone, as
-// RecordHeadRuns folds it into head's own (wholeListing). A reader takes a head as whole only where
-// every such record is (MergeStates), the records expire one by one, and a build before RunsWhole
-// wrote records that read not whole, so each record of the head takes the listing, which leaves
-// none of them holding less than the others. Each record's spelling is the one the record itself
-// holds (State.Owner, State.Repo). It writes no record the bucket does not hold (updateHeld), passes
-// over one past its bound, whose head reads overflowed whatever it holds, and returns at the first
-// failure, with an error that names the record.
 func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) error {
 	s := w.store
 	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
@@ -785,7 +757,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 		if Key(held.Owner, held.Repo, head.Number, head.SHA) != key {
 			return fmt.Errorf("cistore: the CI record %s names %s/%s, whose key is another", key, held.Owner, held.Repo)
 		}
-		_, err = s.updateHeld(ctx, held.Owner, held.Repo, head.Number, head.SHA, s.marked(byRead, func(st *State) bool {
+		_, err = s.updateHeld(ctx, held.Owner, held.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 			return !st.Overflowed && fold(st)
 		}))
 		if err != nil && !errors.Is(err, bus.ErrTooLarge) {
@@ -1108,16 +1080,12 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 // or a value that does not decode, never an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
-	entry, err := w.store.kv().Get(key)
+	kv := w.store.kv()
+	entry, err := kv.Get(key)
 	return w.readHead(key, entry, err)
 }
 
-// ReadHeadFromLeader is ReadHead with the record read from the stream's leader within RecordWait,
-// as CarriesHead reads every record, where ReadHead's one KV Get may be answered by a copy of the
-// bucket up to one write behind the leader (bus.KeyValue.Get). A reader that decides on what a
-// write of its own just put, such as Dispatch's stamp of a head from its read (cireconcile's
-// takeUpHead), reads it here: a copy may still answer the record as it was before that write, or
-// no record, or the record without a stop that has landed since.
+// ReadHeadFromLeader reads the leader when the caller depends on a write a replica may not hold.
 func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
@@ -1297,15 +1265,16 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
-// (decodeRecord), and whether it leaves one. A retired head record, and a state stored under a key
-// other than the one its identity builds, are not kept: the summary loop addresses a record by the
-// key its identity builds, so a record stored under any other key could never be claimed, and it
-// waits out its TTL uncached. It is exported for a reader of the bucket's watch in another
-// package, which reads each put as the listener's own copy reads it.
+// (decodeRecord), and whether it leaves one. A retired head record, a commit's pending job attempts
+// (pendingJobsKind), and a state stored under a key other than the one its identity builds, are
+// not kept: the summary loop addresses a record by the key its identity builds, so a record stored
+// under any other key could never be claimed, and it waits out its TTL uncached. It is exported
+// for a reader of the bucket's watch in another package, which reads each put as the listener's
+// own copy reads it.
 func DecodeState(entry kvwatch.Entry) (State, bool, error) {
 	var st State
 	hasKind, err := st.decodeJSON(entry.Value)
@@ -1313,7 +1282,7 @@ func DecodeState(entry kvwatch.Entry) (State, bool, error) {
 		var marker struct {
 			Kind string `json:"kind"`
 		}
-		if json.Unmarshal(entry.Value, &marker) == nil && marker.Kind == retiredHeadKind {
+		if json.Unmarshal(entry.Value, &marker) == nil && (marker.Kind == retiredHeadKind || marker.Kind == pendingJobsKind) {
 			return State{}, false, nil
 		}
 	}
@@ -1598,7 +1567,7 @@ const mergeBotRunMarked = "merge bot run marked"
 // those and answers the delivery as it answers a failed attributed write, and nothing is
 // published.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
-	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, func(head contracts.CIHead) func(*State) bool {
+	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(head contracts.CIHead) func(*State) bool {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
 		if held.CheckName == "" {
@@ -1608,24 +1577,36 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 	})
 }
 
-// RecordHeldSuiteEvent folds observation, a workflow_run delivery that names no pull request
-// (contracts.GithubSuiteEventUnattributed), into every record the store already holds of its
-// commit through the attributed path's own rule (applySuiteEvent), and answers as RecordHeld does,
-// under the same rules: it makes no record, keeps each record's webhook mark as it finds it,
-// answers only while the copy can be served, and goes on past a record past its bounds. A re-run
-// after its pull request merged names that pull request nowhere, so without it a record that took
-// the re-run's check runs (RecordHeld) would lack their suite's facts, and Dispatch's selection
-// would read GitHub for them.
-func (s *Store) RecordHeldSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
-	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, func(contracts.CIHead) func(*State) bool {
-		return func(st *State) bool { return applySuiteEvent(st, observation) }
+// RecordStatusHeld folds observation, the commit status of a `status` delivery, which names no
+// pull request (contracts.GithubStatusEventObservation), into every record the store already
+// holds of its commit, as RecordHeld folds a check run, and answers how many records it changed.
+// Each write is the read's own rule (applyStatus): the record keeps the newest terminal status of
+// each context, and a new context, or a newer status in another state, re-arms the record. It
+// keeps the record's webhook mark as it finds it (byHeld), makes no record, and at the record's
+// bounds the status gives way (write), as RecordHeld's write does.
+//
+// A status in a state the record does not keep (contracts.TerminalStatusState), pending among
+// them, changes no record and is no error, nor is one whose delivery lists branches that contain
+// the commit, none at it (contracts.StatusObservation.NoBranchHead): no pull request from a branch
+// of the repository was at the commit when GitHub made the status, so a record the store holds of
+// it is a head a pull request has moved past, which the status would re-arm and settle again. A
+// status with no context is refused before anything is read. It answers, waits and fails as
+// RecordHeld does.
+func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.StatusObservation) (records int, err error) {
+	if observation.Context == "" {
+		return 0, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
+			observation.State, observation.Owner, observation.Repo, observation.SHA)
+	}
+	if !contracts.TerminalStatusState(observation.State) || observation.NoBranchHead {
+		return 0, nil
+	}
+	heads, err := s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, func(contracts.CIHead) func(*State) bool {
+		return func(st *State) bool { return s.applyStatus(st, observation) }
 	})
+	return len(heads), err
 }
 
-// recordHeld writes mutation's write for each head the store holds a record of at sha
-// (heldHeads) onto that record alone, for RecordHeld and RecordHeldSuiteEvent, which say what it
-// answers.
-func (s *Store) recordHeld(ctx context.Context, owner, repo, sha string, mutation func(contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
+func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string, write func(head contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
 	cancel()
@@ -1636,7 +1617,7 @@ func (s *Store) recordHeld(ctx context.Context, owner, repo, sha string, mutatio
 	written := make([]contracts.CIHead, 0, len(heads))
 	var refused error
 	for _, head := range heads {
-		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, head.SHA, s.marked(byHeld, mutation(head)))
+		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, sha, status, s.marked(byHeld, write(head)))
 		if errors.Is(err, bus.ErrTooLarge) {
 			if refused == nil {
 				refused = err
@@ -1706,15 +1687,18 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	}))
 }
 
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
-	name := observation.CheckName
-	current := st.Checks[name]
+func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (changed bool) {
+	if st.Checks == nil {
+		st.Checks = map[string]Check{}
+	}
+	key := observation.CheckName
+	current, held := st.Checks[key]
 	id := checkRunID(observation.CheckRunID)
 	if observation.AppID == "" && id != 0 {
 		if current.CheckRunID == id {
 			observation.AppID = current.AppID
 		} else {
-			for app, run := range st.ChecksByApp[name] {
+			for app, run := range st.ChecksByApp[key] {
 				if run.CheckRunID == id {
 					observation.AppID = app
 					break
@@ -1722,56 +1706,13 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 			}
 		}
 	}
-	marked := current.MergeWindow || current.MergeBot
-	ownApp := s.ownAppOf(st, name)
-	owned := ownApp != "" && observation.AppID == ownApp ||
-		current.CheckRunID == id && marked
-	if owned && len(st.ChecksByApp[name]) == 0 &&
-		(current.CheckRunID >= id || current.AppID == "" || marked) {
-		return s.applyNamedRun(st, observation)
-	}
-	runs := appRunsOf(st, name, ownApp)
-	changed := s.applyNamedRun(st, observation)
-	if !owned {
-		run := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
-		runs = foldAppRun(runs, observation.AppID, run, appRunMayReplace)
-	}
-	if !keepAppRuns(st, name, runs) {
-		return changed
-	}
-	st.LastEventAt = s.clock.Now().UnixMilli()
-	rearm(st)
-	st.SettledHash = ""
-	return true
-}
-
-// ownAppOf is the App whose runs of key are the window's or the bot's own check, as the store was
-// opened with it, or, where it was opened without that App, as a Writer is, the App of the run
-// Checks holds of key where that run is marked as the window's or the bot's (Check.MergeWindow,
-// Check.MergeBot).
-func (s *Store) ownAppOf(st *State, key string) string {
-	switch key {
-	case checknames.MergeWindowCheck:
-		if s.mergeWindowApp != "" {
-			return s.mergeWindowApp
+	defer func() {
+		if changed && st.reconcileCIAppRuns(key, current, s.ownCheckApp(key)) {
+			st.LastEventAt = s.clock.Now().UnixMilli()
+			rearm(st)
+			st.SettledHash = ""
 		}
-	case checknames.MergeBotCheck:
-		if s.mergeBotApp != "" {
-			return s.mergeBotApp
-		}
-	}
-	if current := st.Checks[key]; current.MergeWindow || current.MergeBot {
-		return current.AppID
-	}
-	return ""
-}
-
-func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bool {
-	if st.Checks == nil {
-		st.Checks = map[string]Check{}
-	}
-	key := observation.CheckName
-	current, held := st.Checks[key]
+	}()
 	next := Check{
 		Name:        observation.CheckName,
 		CheckRunID:  checkRunID(observation.CheckRunID),
@@ -1783,16 +1724,17 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 		SuiteID:     observation.SuiteID,
 		StartedAt:   observation.StartedAt,
 		CompletedAt: observation.CompletedAt,
+		RunAttempt:  observation.RunAttempt,
 	}
 	if held && next.CheckRunID == current.CheckRunID {
 		next.MergeWindow, next.MergeBot = current.MergeWindow, current.MergeBot
 		next.StartedAt = cmp.Or(next.StartedAt, current.StartedAt)
+		next.RunAttempt = cmp.Or(next.RunAttempt, current.RunAttempt)
 	} else {
 		next.MergeWindow, next.MergeBot = s.mergeWindowRun(observation), s.mergeBotRun(observation)
 	}
 	incoming := next
 	if held {
-		// kept says an older run changed Runs, a change written whatever Checks does.
 		kept := false
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
@@ -1834,7 +1776,7 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 			return kept
 		}
 		named := current
-		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt
+		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
 		if named == next {
 			st.Checks[key] = next
 			return true
@@ -1856,13 +1798,6 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 	return true
 }
 
-// keepRun keeps run, a run of the check key that Checks does not hold, in st's Runs, in order of
-// its id, and reports whether that changed st. It keeps no run of the window's or the bot's own
-// check names (contracts.SelfDependentCheck), whose runs no check reads: a check's ci_check and a
-// CI checks map both refuse those names (docs.CICheckRule, cichecks.Parse). A run Runs holds under
-// the same id is replaced only as Checks' run of a name is (observationMayReplace), and keeps its
-// stored App where the run names none, as a read whose answer gives the App as null does. A run in
-// Runs keeps no concluded run.
 func (st *State) keepRun(key string, run Check) bool {
 	if contracts.SelfDependentCheck(key) {
 		return false
@@ -1875,6 +1810,7 @@ func (st *State) keepRun(key string, run Check) bool {
 	if found {
 		held := runs[i]
 		run.AppID = cmp.Or(run.AppID, held.AppID)
+		run.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
 		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
 			return false
 		}
@@ -1888,58 +1824,42 @@ func (st *State) keepRun(key string, run Check) bool {
 	return true
 }
 
-func appRunsOf(st *State, name, ownApp string) map[string]AppRun {
-	runs := maps.Clone(st.ChecksByApp[name])
-	if ownApp != "" {
-		delete(runs, ownApp)
+func (s *Store) ownCheckApp(name string) string {
+	switch name {
+	case checknames.MergeWindowCheck:
+		return s.mergeWindowApp
+	case checknames.MergeBotCheck:
+		return s.mergeBotApp
+	default:
+		return ""
 	}
-	if own, held := st.Checks[name]; held && !own.MergeWindow && !own.MergeBot && own.AppID != ownApp {
-		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove)
-	}
-	return runs
 }
 
-func foldAppRun(runs map[string]AppRun, app string, run AppRun, replaces func(run, held AppRun) bool) map[string]AppRun {
-	if run.CheckRunID == 0 || app == "" {
-		return runs
+func (st *State) reconcileCIAppRuns(name string, before Check, ownApp string) bool {
+	if name != checknames.MergeWindowCheck && name != checknames.MergeBotCheck {
+		return st.reconcileLegacyApps(name, before)
 	}
-	if held, found := runs[app]; found && (run.CheckRunID < held.CheckRunID || run.CheckRunID == held.CheckRunID && !replaces(run, held)) {
-		return runs
-	}
-	if runs == nil {
-		runs = map[string]AppRun{}
-	}
-	runs[app] = run
-	return runs
-}
-
-func appRunMayReplace(run, held AppRun) bool {
-	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
-}
-
-func appRunRanksAbove(run, held AppRun) bool {
-	return appRunOrder(run, held) > 0
-}
-
-func keepAppRuns(st *State, name string, runs map[string]AppRun) bool {
-	own := st.Checks[name]
-	delete(runs, own.AppID)
-	maps.DeleteFunc(runs, func(_ string, run AppRun) bool { return run.CheckRunID == own.CheckRunID })
-	if maps.Equal(runs, st.ChecksByApp[name]) {
-		return false
-	}
-	if len(runs) == 0 {
-		delete(st.ChecksByApp, name)
-		if len(st.ChecksByApp) == 0 {
-			st.ChecksByApp = nil
+	primary := st.Checks[name]
+	runs := st.ChecksByApp[name]
+	changed := false
+	for app, run := range runs {
+		if app == ownApp || app == primary.AppID || run.CheckRunID == primary.CheckRunID {
+			delete(runs, app)
+			changed = true
 		}
-		return true
 	}
-	if st.ChecksByApp == nil {
-		st.ChecksByApp = map[string]map[string]AppRun{}
+	if before.AppID != ownApp && !before.MergeWindow && !before.MergeBot {
+		changed = st.keepLegacyApp(name, before.AppID, before.appRun()) || changed
 	}
-	st.ChecksByApp[name] = runs
-	return true
+	for _, run := range st.Runs[name] {
+		if run.AppID != ownApp && !run.MergeWindow && !run.MergeBot {
+			changed = st.keepLegacyApp(name, run.AppID, run.appRun()) || changed
+		}
+	}
+	if len(st.ChecksByApp[name]) == 0 {
+		delete(st.ChecksByApp, name)
+	}
+	return changed
 }
 
 func concludes(c Check) bool {
@@ -2031,16 +1951,22 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 		Conclusion:    observation.Conclusion,
 		ObservedAt:    observation.ObservedAt,
 		NoPullRequest: observation.SuiteListsNoPullRequest,
+		LatestRuns:    observation.SuiteLatestRuns,
 	}
 	if awaitsApproval(next) {
 		next.Status = approvalWaitStatus
 	}
+	attemptOfSuite(st, &next)
 	if current, ok := st.Suites[observation.SuiteID]; ok {
-		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
+		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) {
+			return false
+		}
+		keepSuiteCounts(&next, current)
+		if current == next {
 			return false
 		}
 		relisted := current
-		relisted.NoPullRequest = next.NoPullRequest
+		relisted.NoPullRequest, relisted.LatestRuns, relisted.CompletedAttempt = next.NoPullRequest, next.LatestRuns, next.CompletedAttempt
 		if relisted == next {
 			st.Suites[observation.SuiteID] = next
 			return true
@@ -2063,14 +1989,6 @@ func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.Suit
 	return err
 }
 
-// applySuiteEvent folds what observation says of its suite into st.SuiteFacts and reports whether
-// that changed it. A suite is taken only with its event, and the workflow file (cut to
-// maxSuitePathBytes on a UTF-8 boundary), the event and the run id are written where the record
-// holds none: GitHub gives one of each for a workflow run. The attempt is added where the record
-// lacks it, the newest maxSuiteAttempts kept, and keeps the first start any write gave it, so a
-// later action of the attempt or a listing that gives another start changes nothing. Facts take
-// the listed mark away. The facts move neither the settlement nor the quiet period, which the
-// listener takes from Checks alone.
 func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) bool {
 	if observation.SuiteID == "" || observation.Event == "" {
 		return false
@@ -2095,10 +2013,6 @@ func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) boo
 	return true
 }
 
-// withAttempt is attempts, sorted by Number, with attempt in it, and attempts itself where that
-// changes nothing: an attempt it lacks is added, the newest maxSuiteAttempts kept, and one it holds
-// with no start takes attempt's start. It never changes attempts in place, which a caller compares
-// the answer with.
 func withAttempt(attempts []Attempt, attempt Attempt) []Attempt {
 	i, found := slices.BinarySearchFunc(attempts, attempt.Number, func(held Attempt, number int) int {
 		return cmp.Compare(held.Number, number)
@@ -2115,7 +2029,6 @@ func withAttempt(attempts []Attempt, attempt Attempt) []Attempt {
 	return added[max(len(added)-maxSuiteAttempts, 0):]
 }
 
-// cutPath is path cut to maxSuitePathBytes, at the start of the rune the bound falls in.
 func cutPath(path string) string {
 	if len(path) <= maxSuitePathBytes {
 		return path
@@ -2132,42 +2045,59 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
 			observation.Context, observation.State)
 	}
-	name := observation.Context
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, name, s.marked(byRead, func(st *State) bool {
-		next := Status{
-			Context:     name,
-			State:       observation.State,
-			CreatedAt:   observation.CreatedAt,
-			URL:         observation.URL,
-			Description: observation.Description,
-		}
-		current, held := st.Statuses[name]
-		if held {
-			if !statusMayReplace(observation.CreatedAt, current.CreatedAt) {
-				return false
-			}
-			next.ObservedAt = current.ObservedAt
-			if current == next {
-				return false
-			}
-		}
-		now := s.clock.Now().UnixMilli()
-		next.ObservedAt = now
-		if st.Statuses == nil {
-			st.Statuses = map[string]Status{}
-		}
-		st.Statuses[name] = next
-		if !held || current.State != next.State {
-			rearm(st)
-			st.SettledHash = ""
-			st.LastEventAt = now
-		}
-		return true
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, observation.Context, s.marked(byRead, func(st *State) bool {
+		return s.applyStatus(st, observation)
 	}))
 }
 
-func statusMayReplace(incomingAt, storedAt string) bool {
-	return observationMayReplace(incomingAt, storedAt, "completed", "completed")
+func (s *Store) applyStatus(st *State, observation contracts.StatusObservation) bool {
+	name := observation.Context
+	next := Status{
+		ID:          observation.ID,
+		Context:     name,
+		State:       observation.State,
+		CreatedAt:   observation.CreatedAt,
+		URL:         observation.URL,
+		Description: observation.Description,
+	}
+	current, held := st.Statuses[name]
+	if held {
+		if !statusMayReplace(next, current) {
+			return false
+		}
+		next.ObservedAt = current.ObservedAt
+		if current == next {
+			return false
+		}
+	}
+	now := s.clock.Now().UnixMilli()
+	next.ObservedAt = now
+	if st.Statuses == nil {
+		st.Statuses = map[string]Status{}
+	}
+	st.Statuses[name] = next
+	if !held || current.State != next.State {
+		rearm(st)
+		st.SettledHash = ""
+		st.LastEventAt = now
+	}
+	return true
+}
+
+func statusMayReplace(incoming, stored Status) bool {
+	if !observationMayReplace(incoming.CreatedAt, stored.CreatedAt, "completed", "completed") {
+		return false
+	}
+	return observedOrder(incoming.CreatedAt, stored.CreatedAt) != 0 || statusIDOrder(incoming.ID, stored.ID) >= 0
+}
+
+func statusIDOrder(a, b string) int {
+	an, aErr := strconv.ParseUint(a, 10, 64)
+	bn, bErr := strconv.ParseUint(b, 10, 64)
+	if aErr != nil || bErr != nil {
+		return 0
+	}
+	return cmp.Compare(an, bn)
 }
 
 func rearm(st *State) {
@@ -2224,12 +2154,12 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // rewrites one and changes none), so the fold ranks what the records hold and never the order or
 // the revision they were read at.
 //
-// Each check, each App's newest run of a check's name beside it (State.ChecksByApp), each suite
-// and each commit status is the one the records rank highest (checkOrder, appRunOrder,
+// Each check, suite and commit status is the one the records rank highest (checkOrder,
 // suiteOrder, statusOrder). Runs holds every other run of each name any record holds, in Checks or
 // in Runs, each run once in the copy checkOrder ranks highest, sorted by id; the facts of each
-// suite are every record's together (mergeFacts); and the runs are whole only where each record's
-// are, since a record that is not whole may lack a run no other record holds. The webhook mark and
+// suite are every record's together (mergeFacts), as are their job attempts (the greater where two
+// differ) and their dropped runs; and the runs are whole only where each record's are, since a
+// record that is not whole may lack a run no other record holds. The webhook mark and
 // the overflow are any record's, and the last event, the mark's time and the schema the greatest
 // any holds. The identity is that of the record whose key sorts first. The rest of a record is
 // about settling that one record (its claim, generation, emitted settlements and verify answers)
@@ -2249,23 +2179,10 @@ func MergeStates(states ...State) State {
 	}
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}, RunsWhole: true}
-	byApp := map[string]map[string]AppRun{}
 	for _, st := range states {
 		for name, check := range st.Checks {
 			if held, ok := merged.Checks[name]; !ok || checkOrder(check, held) > 0 {
 				merged.Checks[name] = check
-			}
-			if !check.MergeWindow && !check.MergeBot && check.AppID != "" && check.CheckRunID != 0 {
-				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove)
-			}
-		}
-		for name, appRuns := range st.ChecksByApp {
-			runs := byApp[name]
-			for app, run := range appRuns {
-				runs = foldAppRun(runs, app, run, appRunRanksAbove)
-			}
-			if len(runs) > 0 {
-				byApp[name] = runs
 			}
 		}
 		for id, suite := range st.Suites {
@@ -2287,6 +2204,7 @@ func MergeStates(states ...State) State {
 			}
 			merged.SuiteFacts[id] = mergeFacts(merged.SuiteFacts[id], facts)
 		}
+		mergeNotes(&merged, st)
 		merged.RunsWhole = merged.RunsWhole && st.RunsWhole
 		merged.Webhook = merged.Webhook || st.Webhook
 		merged.Overflowed = merged.Overflowed || st.Overflowed
@@ -2294,7 +2212,6 @@ func MergeStates(states ...State) State {
 		merged.LastEventAt = max(merged.LastEventAt, st.LastEventAt)
 		merged.Schema = max(merged.Schema, st.Schema)
 	}
-	// others holds, for each name, every run but the one merged.Checks holds, by id.
 	var others map[string]map[checkRunID]Check
 	other := func(name string, run Check) {
 		if run.CheckRunID == merged.Checks[name].CheckRunID {
@@ -2331,6 +2248,18 @@ func MergeStates(states ...State) State {
 			return cmp.Compare(a.CheckRunID, b.CheckRunID)
 		})
 	}
+	for _, st := range states {
+		for name, appRuns := range st.ChecksByApp {
+			for app, run := range appRuns {
+				if appRunOrder(run, merged.ChecksByApp[name][app]) > 0 {
+					merged.keepLegacyApp(name, app, run)
+				}
+			}
+		}
+	}
+	for name := range merged.Runs {
+		merged.reconcileCIAppRuns(name, Check{}, "")
+	}
 	for name, check := range merged.Checks {
 		if !contracts.NamesCIOK(name) {
 			continue
@@ -2343,16 +2272,9 @@ func MergeStates(states ...State) State {
 		}
 		merged.Checks[name] = check
 	}
-	for name, runs := range byApp {
-		keepAppRuns(&merged, name, runs)
-	}
 	return merged
 }
 
-// mergeFacts is the facts of one suite that two records hold, together, the same in either order:
-// each of the workflow file, the event and the run id that either holds (the lesser where they
-// differ, which GitHub's one value of each for a workflow run never does), each attempt either
-// holds (mergeAttempts), and the listed mark where either holds it and neither the facts.
 func mergeFacts(a, b SuiteFacts) SuiteFacts {
 	merged := SuiteFacts{
 		Path:     eitherText(a.Path, b.Path),
@@ -2364,7 +2286,6 @@ func mergeFacts(a, b SuiteFacts) SuiteFacts {
 	return merged
 }
 
-// eitherText is the one of a and b that is not empty, the lesser where neither is.
 func eitherText(a, b string) string {
 	switch {
 	case a == "":
@@ -2375,10 +2296,6 @@ func eitherText(a, b string) string {
 	return min(a, b)
 }
 
-// mergeAttempts is the attempts of a and b, each sorted by Number, together, sorted by Number and
-// the newest maxSuiteAttempts kept. An attempt both hold keeps the start one of them holds, the
-// earlier where they differ (observedOrder, then the lesser text): each record kept the first
-// start a write gave it, and the fold cannot tell which write came first.
 func mergeAttempts(a, b []Attempt) []Attempt {
 	if len(b) == 0 {
 		return a
@@ -2412,17 +2329,23 @@ func identityOrder(a, b State) int {
 }
 
 func checkOrder(a, b Check) int {
-	if order := appRunOrder(a.appRun(), b.appRun()); order != 0 {
-		return order
-	}
 	return cmp.Or(
+		cmp.Compare(a.CheckRunID, b.CheckRunID),
+		observedOrder(a.ObservedAt, b.ObservedAt),
+		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
+		concludedOrder(a.Conclusion, b.Conclusion),
+		strings.Compare(a.Conclusion, b.Conclusion),
+		strings.Compare(a.Status, b.Status),
+		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
 		strings.Compare(a.Name, b.Name),
 		strings.Compare(a.AppID, b.AppID),
 		strings.Compare(a.SuiteID, b.SuiteID),
 		strings.Compare(a.StartedAt, b.StartedAt),
 		strings.Compare(a.CompletedAt, b.CompletedAt),
-		boolOrder(a.MergeWindow, b.MergeWindow))
+		boolOrder(a.MergeWindow, b.MergeWindow),
+		boolOrder(a.MergeBot, b.MergeBot),
+		cmp.Compare(a.RunAttempt, b.RunAttempt))
 }
 
 func appRunOrder(a, b AppRun) int {
@@ -2445,14 +2368,18 @@ func suiteOrder(a, b Suite) int {
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.AppID, b.AppID),
-		boolOrder(a.NoPullRequest, b.NoPullRequest))
+		boolOrder(a.NoPullRequest, b.NoPullRequest),
+		cmp.Compare(a.LatestRuns, b.LatestRuns),
+		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
 }
 
 func statusOrder(a, b Status) int {
 	return cmp.Or(
 		observedOrder(a.CreatedAt, b.CreatedAt),
+		statusIDOrder(a.ID, b.ID),
 		strings.Compare(a.State, b.State),
 		strings.Compare(a.CreatedAt, b.CreatedAt),
+		strings.Compare(a.ID, b.ID),
 		cmp.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
 		strings.Compare(a.Description, b.Description),
@@ -2547,7 +2474,7 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 	if err != nil || !ok {
 		return state, ok, err
 	}
-	written := cachedOf(state, revision)
+	written := cachedOf(state, revision, s.verdictApp)
 	written.stored = time.Now().UnixMilli()
 	s.mu.Lock()
 	moved := s.movedLocked(epoch, key, revision)
@@ -2628,7 +2555,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := cachedOf(*state, 0, s.verdictApp)
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
@@ -2725,7 +2652,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 		state.Generation == generation &&
 		state.Claim.sameHolder(claimID, generation, claimedAt) &&
 		state.Claim.Hash == hash &&
-		SettlementReady(state) &&
+		settlementReady(state, s.verdictApp) &&
 		state.Hash() == hash
 	if requested == 0 || !held {
 		return state, held, nil
@@ -2765,7 +2692,7 @@ func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleB
 			state.Generation != generation || claim.ClaimedAt >= staleBefore {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := cachedOf(*state, 0, s.verdictApp)
 		if current.Hash() != hash || !due(current, now, debounce) {
 			return false, nil
 		}
@@ -2893,25 +2820,6 @@ func reportedStatus(s Suite) string {
 		return "completed"
 	}
 	return s.Status
-}
-
-// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
-// a run id, no suite holds it (suiteHolds), and the record holds every check of its commit, which
-// an overflowed one does not. It is exported for a reader of the bucket in another package, which
-// tells a record the listener will settle from one it will not by the listener's own rule.
-func SettlementReady(st State) bool {
-	if st.Overflowed || !terminal(st) {
-		return false
-	}
-	if !hasCheckRunID(st) {
-		return false
-	}
-	for _, suite := range st.Suites {
-		if suiteHolds(suite) {
-			return false
-		}
-	}
-	return true
 }
 
 func suiteHolds(suite Suite) bool {

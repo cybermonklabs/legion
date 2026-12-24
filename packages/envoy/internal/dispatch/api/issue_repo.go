@@ -41,15 +41,11 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	return r.own, r.resolved, nil
 }
 
-// answer is the scanned resolve in checkIssueRepository's three states (answeredRepository).
 func (r *repoScan) answer(key string) repositoryAnswer {
 	_, resolved, err := r.resolve(key)
 	return answeredRepository(key, resolved, err)
 }
 
-// answeredRepository is the resolve of issueKey's repository, repo or err, in checkIssueRepository's
-// three states: the repository, nil answered where none resolves, and nil unanswered, logged, where
-// the resolve did not answer.
 func answeredRepository(issueKey string, repo *string, err error) repositoryAnswer {
 	if err != nil {
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
@@ -58,11 +54,6 @@ func answeredRepository(issueKey string, repo *string, err error) repositoryAnsw
 	return repositoryAnswer{repo: repo, answered: true}
 }
 
-// The record route resolves through this one function, and the results read through the same
-// terms in its read of the Verification document, answered in the same three states
-// (repoScan.answer): two hand-kept copies of this resolve are how a refusal and a result's answer
-// come to name different repositories.
-// proof that the repository holds no such commit (results_linked.go, refuseUnknownCommit).
 func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) repositoryAnswer {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
 	return answeredRepository(issueKey, repo, err)

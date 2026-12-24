@@ -33,17 +33,12 @@ type negativeControlInput struct {
 	value string
 }
 
-// emptyNegativeControls are the negative controls a pass is refused for: the field absent, the
-// empty string, and whitespace alone.
 var emptyNegativeControls = []negativeControlInput{
 	{name: "no negative_control", sent: false},
 	{name: "an empty negative_control", sent: true, value: ""},
 	{name: "a negative_control of whitespace alone", sent: true, value: " \t\n "},
 }
 
-// negativeControlCheckBlocks are the checks of negativeControlChecks, each with the words a failure
-// names it by, its `when` among them: the two that run before the merge, then the after_merge and
-// the default_branch check.
 var negativeControlCheckBlocks = []struct{ id, what string }{
 	{id: "nc-default", what: "check nc-default, which names no when"},
 	{id: "nc-before", what: "before_merge check nc-before"},
@@ -63,6 +58,16 @@ func negativeControlBody(check, verdict string, control negativeControlInput, fi
 func checkResultRowsOf(t *testing.T, database *store.Store, blockID string) int {
 	t.Helper()
 	return int(countRows(t, database, `select count(*) from check_results where check_block_id = $1`, blockID))
+}
+
+func storedCheckResultRow(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	var row string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select r.xmin::text || ' ' || row_to_json(r)::text from check_results r where r.id = $1`, id).Scan(&row); err != nil {
+		t.Fatalf("read the stored result %s: %v", id, err)
+	}
+	return row
 }
 
 func TestEachResultWriterRefusesAPassWithNoNegativeControl(t *testing.T) {
@@ -91,6 +96,7 @@ func TestEachResultWriterRefusesAPassWithNoNegativeControl(t *testing.T) {
 	`, issue.Key, verification.Artifact.ID, version, digest, mergeCommit).Scan(&storedID); err != nil {
 		t.Fatalf("store a pass with no negative control as the release before this rule stored one: %v", err)
 	}
+	before := storedCheckResultRow(t, database, storedID)
 
 	for _, route := range negativeControlRoutes(handler, issue.Key) {
 		requireTheRouteRefusesAPassWithNoNegativeControl(t, database, issue.Key, route)
@@ -109,6 +115,9 @@ func TestEachResultWriterRefusesAPassWithNoNegativeControl(t *testing.T) {
 	if stored.Verdict != "pass" || stored.CommitSHA != mergeCommit || stored.Role != "tester" || stored.NegativeControl != "" {
 		t.Fatalf("the pass stored before the rule reads back as %+v, want a pass at %s by tester with no negative control",
 			*stored, mergeCommit)
+	}
+	if after := storedCheckResultRow(t, database, storedID); after != before {
+		t.Fatalf("the stored pass changed: before %s, after %s", before, after)
 	}
 }
 
@@ -157,7 +166,6 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	stated := negativeControlInput{name: "a stated negative_control", sent: true, value: statedNegativeControl}
 	controls := append(append([]negativeControlInput{}, emptyNegativeControls...), stated)
 	for _, route := range negativeControlRoutes(handler, issue.Key) {
-		// The dry run leaves a closed issue to the record, which judges it under the issue's lock.
 		if !route.stores {
 			continue
 		}
@@ -196,11 +204,6 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	}
 }
 
-// negativeControlRoute is one of the four writers of a role's result, each of which judges its
-// negative control: the record (POST .../results), which stores a result it takes and answers 201,
-// and its dry run (POST .../results/dry-run), which stores nothing and answers 200 with the line the
-// record would print, each under /api/v1 and under /api/v2. prefix starts each failure a case of
-// the route prints, and codeName is the name the route's version answers a code by.
 type negativeControlRoute struct {
 	prefix   string
 	status   int
@@ -209,8 +212,6 @@ type negativeControlRoute struct {
 	send     func(t *testing.T, body map[string]any) *httptest.ResponseRecorder
 }
 
-// negativeControlRoutes are the record and the dry run of a result on issueKey, under /api/v1 and
-// then under /api/v2.
 func negativeControlRoutes(handler http.Handler, issueKey string) []negativeControlRoute {
 	post := func(target string) func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
@@ -250,8 +251,6 @@ func (route negativeControlRoute) requireAccepted(t *testing.T, response *httpte
 	}
 }
 
-// requireRefused holds that route refused a pass of check with 400 NEGATIVE_CONTROL_REQUIRED, its
-// error naming the field negative_control and the check.
 func (route negativeControlRoute) requireRefused(t *testing.T, response *httptest.ResponseRecorder, what, check string) {
 	t.Helper()
 	want := route.codeName(apicode.NegativeControlRequired)
@@ -265,12 +264,6 @@ func (route negativeControlRoute) requireRefused(t *testing.T, response *httptes
 	}
 }
 
-// requireTheRouteRefusesAPassWithNoNegativeControl holds that route answers a pass of a check the
-// issue does not hold 400 UNKNOWN_CHECK whatever its negative_control, and, for a check of each
-// `when`, refuses a pass whose negative_control is absent, empty or whitespace alone with 400
-// NEGATIVE_CONTROL_REQUIRED, storing nothing, and takes the same pass stating a negative control.
-// The record stores and appends an event for each pass stating its negative control, and the dry
-// run stores no row and appends no event for any call.
 func requireTheRouteRefusesAPassWithNoNegativeControl(t *testing.T, database *store.Store, issueKey string, route negativeControlRoute) {
 	t.Helper()
 	eventsBefore := resultEventsOn(t, database, issueKey)

@@ -1,7 +1,5 @@
 package cichecks
 
-//ci:reads .dispatch/ci-checks.yaml TestRepositoryCIChecksMapParses reads ../../../../../.dispatch/ci-checks.yaml and passes it to Parse
-
 import (
 	"bytes"
 	"errors"
@@ -178,7 +176,6 @@ func TestParseAllowsExactLimits(t *testing.T) {
 		t.Fatalf("Parse with ids of 1 failed: %v", err)
 	}
 
-	// Exact MaxFileSize (1 MiB) padded with spaces/comment fits.
 	header := []byte("app_id: 15368\n# ")
 	exact := append(header, bytes.Repeat([]byte("x"), MaxFileSize-len(header))...)
 	if len(exact) != MaxFileSize {

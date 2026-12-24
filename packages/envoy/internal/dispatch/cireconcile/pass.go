@@ -88,8 +88,6 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	return heads, held, rows.Err()
 }
 
-// A webhook can recreate an expired record with only the runs observed since.
-// Only a whole read whose writes landed makes that record complete again.
 const keptExpiry = `case when not $5::boolean and ci_record_expires_at <= now() then ci_record_expires_at
 	  else greatest(ci_record_expires_at, $4::timestamptz) end`
 
@@ -677,8 +675,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	if head.wholeAsked {
-		// Making runs whole does not wake the record watch. Mark even unchanged writes so a
-		// repeated whole read cannot clear its request before the settler is woken.
 		if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
 			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
@@ -946,7 +942,6 @@ func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return headCarriage{}, false, false
 	}
-	// Whole reads update aliases too; their webhook marks do not mark this record.
 	if c.marks && !carriage.Overflowed && carriage.AskedWaits {
 		carriage.Carried, carriage.Created = false, time.Time{}
 	}

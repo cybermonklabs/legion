@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// refuseResultsCommitAtCut refuses a read of the results at a cut that names a commit (?at=,
-// refuseParameterAtCut): the read compares a result with the commit through GitHub now, and a
 func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "at",
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
@@ -60,8 +58,6 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	return checks
 }
 
-// Project repository defaults have no complete event history, so a cut cannot
-// resolve a check's repository.
 func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 	at := elementsOf("/checks")
 	for index := range checks {

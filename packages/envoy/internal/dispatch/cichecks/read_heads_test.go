@@ -26,11 +26,6 @@ var (
 	_ Querier = pgx.Tx(nil)
 )
 
-// seedVersions stores two versions of acme/widgets' file, the newer naming a CI App, an App for
-// CodeQL, a renamed job, a workflow and a status creator, one version of acme/gadgets' that names
-// nothing, and one of acme/sprockets'; the head rows name acme/widgets' newer version and
-// acme/gadgets' one, acme/sprockets has no head row, and acme/sprockets-retired's head row names no
-// version.
 func seedVersions(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -95,8 +90,6 @@ func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 	}
 }
 
-// scriptedRows is pgx.Rows over rows of ReadHeads' columns: Scan fails with scanErr where it is
-// set, and Err answers err once the rows are read.
 type scriptedRows struct {
 	pgx.Rows
 	rows    [][]any
@@ -119,7 +112,6 @@ func (r *scriptedRows) Scan(dest ...any) error {
 	return nil
 }
 
-// scriptedQuerier answers its statement with rows, or fails it with err.
 type scriptedQuerier struct {
 	rows *scriptedRows
 	err  error
@@ -186,7 +178,6 @@ func TestDecodeReadsEmptyColumnsAsEmptyAndRefusesOnesThatDoNotDecode(t *testing.
 	}
 }
 
-// refusingQuerier fails its test on any statement.
 type refusingQuerier struct{ t *testing.T }
 
 func (q refusingQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {

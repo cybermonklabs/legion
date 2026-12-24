@@ -290,3 +290,64 @@ The processor and its CI measurement test are provided by INFRA-8421's pull requ
 - Committed SHA256: `8c2b273b029a3e8f3ba002e63fea9516e687a4c284f851b5c8ab45570cf9a9f4`
 - Redactions: 4 logins, 6 numeric ids, 6 node ids; ids mapped inside 17 string fields (`artifacts_url`, `avatar_url`, `cancel_url`, `check_suite_url`, `html_url`, `jobs_url`, `logs_url`, `rerun_url`, `url`, `workflow_url`); hosts in 211 fields; emails in 2 fields.
 - Use: pair `github/workflow_run/requested`; `From` for derived pair `github/workflow_run/in_progress` in `derived.go`; the CI encoded-size measurement above.
+
+## Check suites and their runs, read from GitHub's REST API
+
+These five files are not webhook examples: each holds three GitHub REST answers about one completed
+GitHub Actions check suite, under the members `suite` (`GET /repos/{o}/{r}/check-suites/{id}`),
+`latest` (`GET …/check-suites/{id}/check-runs?filter=latest&per_page=100`) and `all`
+(`GET …/check-suites/{id}/check-runs?filter=all&per_page=100`), each listing on one page. They are
+the suites dispatch://INFRA-3663/artifact/facts-suite-count-md reads, read again for the fixtures
+of Dispatch's suite count (`internal/dispatch/cievents`, plan plan-ci-from-events W2-E2).
+
+The 15 calls ran on 2026-12-20 between 01:11:03Z and 01:11:22Z, read-only under the `GITHUB_READ`
+profile, all answered 200. Suite 136214116973 was re-run once more after the facts were read (its
+third attempt's earliest run starts at 2026-12-18T23:40:12Z), so its newest attempt is the third, with
+38 runs, where the facts read the second with 9.
+The three answers of each suite were joined into one object with jq 1.7.1
+(`jq -n --slurpfile s … --slurpfile l … --slurpfile a … '{suite: $s[0], latest: $l[0], all: $a[0]}'`),
+and that object was put through `packages/envoy/scripts/scrub-github-fixture` (SHA256
+`58a02b0bad80875f3d35d28a4253928b472764350d3399506bde14cac31f34d4`) under jq 1.7.1, whose output is
+the committed file, so each id takes one value across the three answers. The scrub's scan reads
+`github.run` in four suites' run names and `host-go.test.sh` and `test-lib.sh` in one commit
+message as hosts; those three tokens are in the scan's exemption list (`hostExemptions`,
+`loadtest/cmd/webhook-corpus/scan.go`). Each id is renumbered, so a test rewrites the suite's and
+the runs' App, repository and head to its own, as the webhook examples' readers do.
+
+- Raw SHA256 is of the joined object before the scrub; the answers' own SHA256s are named after it.
+- Use: `internal/dispatch/cievents`'s suite count tests (`TestASuiteShortOfItsLatestRunsCountLeavesItsNamesTouched`).
+
+### suite-full-rerun-136214116973.json
+
+- Source: cybermonklabs/legion suite 136214116973 (workflow run 50402814049, CI), newest attempt 3, success, count 38; `latest` 38 runs, `all` 56.
+- Raw SHA256: `21cf77f351a5805dfcad8dfe8cf2678fc00f5fb2b9fe06f054b9f71b4f44da43` (suite `11a162e5c30f06955bd1e2692a6429b985e416dbd9b684e500352c005c07b8ff`, latest `d0d9abca05d162ecdfaef6ac728a1f8ff5e4cfc5d09b795454624b39663f1518`, all `c3306547d341bf5e31f5c05360bbb4d238a825a728b7976b35ffabeb0fe0c9f6`)
+- Committed SHA256: `4fa5bfbee51e43b703362e8bd4aecbe315d9292a2d76bd16fbccd376954f5dc6`
+- Redactions: 2 logins, 62 numeric ids, 61 node ids; ids mapped inside 476 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `external_id`, `html_url`, `url`); hosts in 2043 fields; emails in 2 fields.
+
+### suite-failed-rerun-136210303757.json
+
+- Source: cybermonklabs/legion suite 136210303757 (workflow run 50401346092), newest attempt 2, failure, count 9; `latest` 9 runs, `all` 18.
+- Raw SHA256: `6ef56d889d2e2d20774f1e6275de151902f9f80acbf4243d77a2dcdf8429f663` (suite `b3257f70fa9d89c1e2bf962cfb56e4d89a69b34f35c437b47538d38784d1e067`, latest `26923f4db8a2a522a10ad6b46b6e847422ddfcf01568a59d79bd0bbf1125d15b`, all `cb14809295087244fa998fc605b4515f7ccbd83569831cf18b40f4fc456ffedb`)
+- Committed SHA256: `8574fb43b5855cb2d81e8855cfea2dda39be3c85e4b5359f37f767c195612d0b`
+- Redactions: 2 logins, 23 numeric ids, 23 node ids; ids mapped inside 139 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 552 fields; emails in 3 fields.
+
+### suite-partial-rerun-136193127280.json
+
+- Source: cybermonklabs/legion suite 136193127280 (workflow run 50394833475), newest attempt 2 (a re-run of the failed job alone), success, count 20; `latest` 20 runs, `all` 40.
+- Raw SHA256: `bbc851b1275a226f8fde21e8a691ee7fbb610e02ad065707bf790b3a268ad1db` (suite `655e7fec6048d7cc5a8aa82586c09b809195bb726385aef6502d43a88462b4dd`, latest `547911909c44d1f468bc627a9b21da12fa5ded829e699af0ca7496c1e7e640cc`, all `c38b474120e8ae68b0740ee64ce116cd6ba6b5bfc51a4156053c4486977a2e90`)
+- Committed SHA256: `284e8515626ff1acc5de3c844786c3107f1af0e70d3b2eed165146744cea88d4`
+- Redactions: 2 logins, 46 numeric ids, 45 node ids; ids mapped inside 304 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 1329 fields; emails in 2 fields.
+
+### suite-cancelled-skipped-136221886086.json
+
+- Source: cybermonklabs/legion suite 136221886086 (workflow run 50405779536, CI), attempt 1, cancelled, count 9 (6 cancelled and 3 skipped runs); `latest` 9 runs, `all` 9.
+- Raw SHA256: `4fac07f5d221548da4f4b1b9bb147b2d1d37ed1157dc7a563637e88ab2ec2751` (suite `0acb24758c4a51cedba5e12abadcf03812f245d16aebf672f184c57c05ddcbff`, latest `649994a97fabb5f319bcec755ce8b0c6736a79d731dc5d27cd201eab3503da26`, all `dfcf9f4a2fbdaddec154b10ee9dc180319129efa9c9004e6cbb613a87ecb37bc`)
+- Committed SHA256: `39c27ac165af9403d27a4f38f14130c1167ed4be53af2d77e1025f74aafad436`
+- Redactions: 2 logins, 15 numeric ids, 14 node ids; ids mapped inside 94 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 447 fields; emails in 2 fields.
+
+### suite-matrix-fixed-name-jj-135917780615.json
+
+- Source: jj-vcs/jj suite 135917780615 (workflow run 50292960261, binaries.yml), attempt 1, success, count 8: one matrix job with a fixed `name:`, whose 8 legs GitHub names apart; `latest` 8 runs, `all` 8.
+- Raw SHA256: `a75818346244879a39bd97efd2a14440d32267bbba2c6538757a9d9bf2dae46d` (suite `7ba855b5533aec6994f551e85302fa65e98a2bb15e6cc43b021a298ba68b8189`, latest `6df5febfd3aedc7410dd15feb45eaf582e37bbacf4818c7985d6657dff6082c6`, all `293c9a87f76eef5d36b5421025896c5f14dfd8f5bd6500ba159c55c22b8e3d79`)
+- Committed SHA256: `92900da3721209d3651bf699f33bb5821fc326ec43edd6a4e7ef5064f73ee700`
+- Redactions: 2 logins, 15 numeric ids, 13 node ids; ids mapped inside 84 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 405 fields; emails in 2 fields.

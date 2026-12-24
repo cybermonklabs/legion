@@ -199,20 +199,6 @@ func (r *Reconciler) statusesUnread(ctx context.Context, head pullHead, cause er
 	githubreads.NoteFailuref(ctx, "ci reconcile read no commit status of %s#%s at %s: %w", head.repository(), head.number, head.sha, cause)
 }
 
-// readWorkflowRuns lists every page of head's GitHub Actions workflow runs, at most
-// maxWorkflowRunPages (githubapp.Client.HeadWorkflowRuns), where the record would lack the facts
-// of a GitHub Actions suite once the read's runs are written: held, the head's record under the key
-// the read's writes go to, lacks the facts of a suite of its own runs (cistore's
-// HeadRecord.HoldsEverySuite), or of the suite of a GitHub Actions run GitHub answered
-// (HoldsSuite), as at a head with no record. A check run and a check suite name no workflow file,
-// event or attempt: this listing is where GitHub pairs a suite with them. A head whose record holds
-// every such suite costs no request, so a head lists at most once for each suite the record lacks.
-// answer keeps what the listing gave, which record writes before the head's runs.
-// A listing GitHub refuses or fails writes nothing, named at WARN and noted as a failed read on the
-// attempt ctx carries (githubreads), as a refused status listing is (statusesUnread): the suites
-// stay without their facts, and a check that needs them reads unread. A rate limit or the caller's
-// end is answered as the failure it is, for the caller to read (stopAt, ctx.Err), and is the only
-// error it answers.
 func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
 	lacking := !held.HoldsEverySuite()
 	for _, suite := range actionsSuites(answer.runs) {
@@ -238,8 +224,6 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	return nil
 }
 
-// Do not write suites or statuses after an incomplete listing or run write:
-// they could re-arm settlement against an incomplete record.
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
 	if answer.listed {
 		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
@@ -257,13 +241,6 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 	return changedRecord || changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
 }
 
-// recordWorkflowRuns writes the whole listing of head's workflow runs (readWorkflowRuns) in one
-// write of the head's record (cistore.Writer.RecordWorkflowRuns): each run's suite with its
-// workflow file, event, run id and attempt, and each GitHub Actions suite the listing did not give
-// held as listed with no facts, of the record's runs and of suites, those of the runs the same read
-// writes after it, so no suite that read brings in is left for another read. A run that names no
-// check suite gives no suite. A write past the record's bound is refused, and cistore writes the
-// record marked Overflowed (refused).
 func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head pullHead, listed []githubapp.HeadWorkflowRun, suites []string) (changedRecord, ok bool) {
 	runs := make([]contracts.SuiteEventObservation, 0, len(listed))
 	for _, run := range listed {
@@ -287,8 +264,6 @@ func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head
 	return changed, true
 }
 
-// actionsSuites is the decimal id of each GitHub Actions suite of runs, once each, in the order the
-// runs name them.
 func actionsSuites(runs []github.CheckRun) []string {
 	var suites []string
 	for i := range runs {
@@ -320,11 +295,6 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 	return changedRecord, ok
 }
 
-// record, as the whole listing of the head's check runs it is (cistore.Writer.RecordHeadRuns),
-// which marks the record's runs whole, also where it holds no run.
-// settles (refused). The same listing then goes into the head's record under each other spelling
-// of the repository's name that the bucket holds; where that write fails after the head's own
-// landed, the head's own change still counts, and the head is read again after the wait.
 func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {

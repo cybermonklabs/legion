@@ -1195,9 +1195,6 @@ func (row ciRow) expiresWithin(from, to time.Duration) bool {
 		row.expires.Time.After(now.Add(from)) && row.expires.Time.Before(now.Add(to))
 }
 
-// passedForGood reports whether row's deadline is the one a clear leaves on a head it leaves unread
-// once its record is gone past its deadline: '-infinity', passed for every writer of the deadline
-// but a whole read whose writes landed, and read by no check of the due heads (clearExpiry).
 func (row ciRow) passedForGood() bool {
 	return row.expires.Valid && row.expires.InfinityModifier == pgtype.NegativeInfinity
 }
@@ -1633,17 +1630,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// A head whose record is still there once its deadline has passed -- here one a webhook made
-	// again, after the bucket dropped the one before, holding another job's run alone -- is read
-	// whole at the next pass that reads, though its record carries it, with no mark of the pass:
-	// the pass cannot tell such a record from one kept alive, and the one made again lacks the run
-	// that went with the one before. A read GitHub fails leaves the deadline passed, for the next
-	// pass to read the head whole again; a read whose writes landed writes both runs and moves the
-	// deadline on to the record's new expiry. A pass under a limit on the App reads nothing and
-	// leaves the row as it was. The controls are a check that moves the deadline of a record still
-	// there on, under which no row reads the head and the limited row's deadline moves; a take-up
-	// that stamps a carried head whose deadline had passed, under which neither read is made; and a
-	// failed read that moves a passed deadline on, under which the first row's deadline moves.
 	for _, row := range []struct {
 		name           string
 		lands, limited bool
@@ -1711,12 +1697,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		})
 	}
 
-	// A head whose record is still there past its deadline, and whose read GitHub then fails, waits
-	// out that failure's retry while its deadline stays passed: the check of the due heads at each
-	// pass leaves it unread again and keeps the failure's wait, so no pass inside the retry reads it,
-	// and the pass after the retry reads it whole and moves the deadline on. The control is a check
-	// that drops every wait of a head it leaves unread, under which the pass inside the retry reads
-	// the head again.
 	t.Run("a record still there past its deadline whose read failed waits out the failure's retry", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, verdictAppID)
@@ -1762,19 +1742,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// A head whose record is gone once its deadline has passed, and that a pass then leaves with no
-	// record -- its read fails, or a limit on the App ends the pass before it reads -- is marked and
-	// left unread with its deadline passed for good: a webhook may make the record again before the
-	// next read, whole and holding only the runs written since, and no writer but a whole read moves
-	// that deadline on -- not the record watch, not the settle (delivery's recordWatchWrite, api's
-	// recordCIExpiry), and not a pass that binds no writer meanwhile, which marks nothing more. The
-	// harness runs no record watch, and the row after the webhook is as the watch leaves it, its
-	// deadline as it was (delivery's TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut). So the
-	// next pass that reads reads the head whole, though that record carries it, and writes both
-	// runs. The controls are a clear that leaves the row with no deadline, under which that pass
-	// stamps the head with no read and the record lacks the run that went with the one before; and
-	// a pass with no writer that moves the passed deadline on as it moves another, under which it
-	// marks the issue again.
 	for _, row := range []struct {
 		name  string
 		reads int
@@ -1844,10 +1811,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		})
 	}
 
-	// A stamp kept with no deadline, as a pass stamped heads before rows kept one, whose record is
-	// still there, passed no deadline, so nothing says the record was made again: the pass takes the
-	// record's expiry as the deadline and reads nothing from GitHub. The control is a check that
-	// reads such a head whole, as one whose deadline passed, under which GitHub is asked for it.
 	t.Run("a stamp kept with no deadline whose record is still there takes its record's expiry with no read", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, verdictAppID)

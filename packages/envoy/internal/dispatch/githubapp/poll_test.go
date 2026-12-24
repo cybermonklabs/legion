@@ -59,6 +59,19 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
+func commitStatusPage(n, describe int) string {
+	statuses := make([]map[string]any, n)
+	for i := range statuses {
+		statuses[i] = map[string]any{"id": i + 1, "context": "ci/check-" + strconv.Itoa(i+1), "state": "success",
+			"description": strings.Repeat("y", describe)}
+	}
+	body, err := json.Marshal(statuses)
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}
+
 func checkObjects(field string, objects []map[string]any) string {
 	body, err := json.Marshal(map[string]any{"total_count": len(objects), field: objects})
 	if err != nil {
@@ -242,28 +255,24 @@ func TestAPolledReadPastTheBoundIsTooLarge(t *testing.T) {
 		fmt.Fprint(w, strings.Repeat("x", PollResponseLimit+1))
 	})
 
-	_, err := client.CommitCheckRuns(context.Background(), "installation-token", "acme", "web", "c0ffee", 100, nil)
+	_, _, err := client.CommitStatusList(context.Background(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
 	var tooLarge *ResponseTooLargeError
 	if !errors.As(err, &tooLarge) || tooLarge.Limit != PollResponseLimit {
-		t.Fatalf("a check-runs answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(PollResponseLimit))
+		t.Fatalf("a status list answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(PollResponseLimit))
 	}
 }
 
 func TestAPolledReadReadsPastTheGenericLimit(t *testing.T) {
-	objects := manyObjects(10)
-	for _, run := range objects {
-		run["output"] = map[string]any{"text": strings.Repeat("y", 1<<17)}
-	}
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", objects))
+		fmt.Fprint(w, commitStatusPage(10, 1<<17))
 	})
 
-	runs, err := client.CommitCheckRuns(context.Background(), "installation-token", "acme", "web", "c0ffee", 100, nil)
+	statuses, _, err := client.CommitStatusList(context.Background(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
 	if err != nil {
-		t.Fatalf("CommitCheckRuns of a commit with large outputs: %v", err)
+		t.Fatalf("the status list of a commit with long statuses: %v", err)
 	}
-	if len(runs) != len(objects) {
-		t.Fatalf("read %d runs, want %d", len(runs), len(objects))
+	if len(statuses) != 10 {
+		t.Fatalf("read %d statuses, want 10", len(statuses))
 	}
 }
 
@@ -277,12 +286,12 @@ func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
 	}
-	fake.limit("/repos/acme/web/commits/c0ffee/check-runs")
+	fake.limit("/repos/acme/web/commits/c0ffee/statuses")
 
-	_, err = client.CommitCheckRuns(ctx, token, "acme", "web", "c0ffee", 100, nil)
+	_, _, err = client.CommitStatusList(ctx, token, "acme", "web", "c0ffee", nil, 10, nil)
 	var limited *RateLimitError
 	if !errors.As(err, &limited) {
-		t.Fatalf("a rate-limited check-runs read: %v, want a *RateLimitError", err)
+		t.Fatalf("a rate-limited status list read: %v, want a *RateLimitError", err)
 	}
 	if limited.Held || limited.Status != http.StatusForbidden {
 		t.Fatalf("the limit = %+v, want GitHub's own 403, not one held before the request", limited)

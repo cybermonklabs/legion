@@ -58,11 +58,14 @@ type mockRecorder struct {
 	eventCalls     []contracts.SuiteEventObservation
 	heldCalls      []contracts.CIObservation
 	heldEventCalls []contracts.SuiteEventObservation
+	statusCalls    []contracts.StatusObservation
 	heldHeads      []contracts.CIHead
+	statusRecords  int
 	err            error
 	suiteErr       error
 	eventErr       error
 	heldErr        error
+	statusErr      error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
@@ -80,14 +83,19 @@ func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts
 	return m.eventErr
 }
 
+func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	m.heldEventCalls = append(m.heldEventCalls, observation)
+	return m.heldHeads, m.heldErr
+}
+
 func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
 	m.heldCalls = append(m.heldCalls, observation)
 	return m.heldHeads, m.heldErr
 }
 
-func (m *mockRecorder) RecordHeldSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
-	m.heldEventCalls = append(m.heldEventCalls, observation)
-	return m.heldHeads, m.heldErr
+func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) (int, error) {
+	m.statusCalls = append(m.statusCalls, observation)
+	return m.statusRecords, m.statusErr
 }
 
 var filterDate, filterTime = regexp.MustCompile(`^\d{4}/\d{2}/\d{2}$`), regexp.MustCompile(`^\d{2}:\d{2}:\d{2}$`)

@@ -32,6 +32,7 @@ type runtimeControl struct {
 const runtimeBot = "packages/envoy/internal/dispatch/mergebot/"
 const runtimeWorker = "packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go"
 const runtimeResultsCI = "packages/envoy/internal/dispatch/api/results_ci.go"
+const runtimeCISelection = "packages/envoy/internal/dispatch/cievents/selection.go"
 
 var runtimeControls = map[string]runtimeControl{
 	"skip-member":               {"group", "three-members", "worker", []runtimeMutation{{runtimeWorker, "for _, member := range req.Members {\n\t\tvar options []string", "for index, member := range req.Members {\n\t\tif index == 1 { continue }\n\t\tvar options []string"}}},
@@ -73,8 +74,8 @@ var runtimeControls = map[string]runtimeControl{
 		"if name, ok := wanted[run.Name]; ok {\n\t\t\tapps := map[string]int64{}\n\t\t\tmaps.Copy(apps, ciMap.Apps)\n\t\t\tapps[name] = run.AppID\n\t\t\tciMap.Apps = apps"}}},
 	"results-no-map": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked",
 		"ciSelectRecorded(recorded, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
-	"results-gap-read-failed-at-head": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "at.undecided = ciCaseRecordUndecided",
-		"at.undecided = ciCaseReadFailed"}}},
+	"results-gap-read-failed-at-head": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
+		"at.undecided = ciCaseRecordUndecided\n\t\tif note := ciRecordNote(", "at.undecided = ciCaseReadFailed\n\t\tif note := ciRecordNote("}}},
 	"results-record-twice": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\trecorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
 	"results-lists-github": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate)",
@@ -84,14 +85,39 @@ var runtimeControls = map[string]runtimeControl{
 		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {\n\treturn"}}},
 	"results-watch-uncounted": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = readCIRecordedHead(context.Background(), s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\trecorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
-	"results-no-attempts-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:",
-		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:"}}},
+	"results-no-attempts-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
+		"case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\t\tfact = \"earlier attempts not recorded\"\n\t\tcase answer.Case != cichecks.CaseReadFailed:",
+		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\t\tfact = \"earlier attempts not recorded\"\n\t\tcase answer.Case != cichecks.CaseReadFailed:"}}},
+	"results-any-app-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
+		"at.answers, at.read.byID = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
+		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.read.byID = ciSelect(recorded, s.deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
+	"results-no-map-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked",
+		"ciSelect(recorded, s.deps.DispatchChecks, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
+	"results-gap-read-failed": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
+		"at.undecided = ciCaseRecordUndecided\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)",
+		"at.undecided = ciCaseRecordUndecided\n\t\t\tif issueKey == \"ACME-2\" {\n\t\t\t\tat.undecided = ciCaseReadFailed\n\t\t\t}\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)"}}},
+	"results-gap-read-failed-at-head-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
+		"at.undecided = ciCaseRecordUndecided\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)",
+		"at.undecided = ciCaseRecordUndecided\n\t\t\tif issueKey == \"ACME-1\" {\n\t\t\t\tat.undecided = ciCaseReadFailed\n\t\t\t}\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)"}}},
+	"results-lists-github-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
+	"results-ordinary-lists-github": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate == nil {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
+	"results-no-undecided-line-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
+		"func (s *server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
+		"func (s *server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
+	"results-no-row-absent": {"results", "event", "server", []runtimeMutation{{runtimeCISelection,
+		`return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true`,
+		`return "", false`}}},
+	"results-no-attempts-line-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
+		"case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\t\tfact = \"earlier attempts not recorded\"\n\t\tcase answer.Case == cichecks.CaseReadFailed:",
+		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\t\tfact = \"earlier attempts not recorded\"\n\t\tcase answer.Case == cichecks.CaseReadFailed:"}}},
 	"results-warm-record-no-digest": {"results", "warm-record", "server", []runtimeMutation{{runtimeBot + "bot_view.go",
 		"facts.Records[pr.Number] = version", "_ = version"}}},
 	"agent-pass-for-red-group": {"group-ci-and-results", "", "server", []runtimeMutation{
 		{runtimeBot + "ready.go", "type IssueResults struct {", "type IssueResults struct {\n\tCurrentAgentPass bool"},
-		{"packages/envoy/internal/dispatch/api/gate_results.go", "results.CIHeads = ciHeads", `results.CIHeads = ciHeads
-	for _, check := range body.Checks {
+		{"packages/envoy/internal/dispatch/api/gate_results.go", "results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)", `results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	for _, check := range atHead {
 		if check.BlockID != "` + runtimeGroupCheck + `" || check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
 			continue
 		}
@@ -123,7 +149,7 @@ var runtimeControls = map[string]runtimeControl{
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
-		{"packages/envoy/internal/dispatch/api/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != "" && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
+		{"packages/envoy/internal/dispatch/api/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != noCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
 		staged, found, err := mergebotstore.New(s.deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
 		if err != nil {
 			return nil, 0, err

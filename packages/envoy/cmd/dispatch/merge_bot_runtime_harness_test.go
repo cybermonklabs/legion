@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -119,8 +120,6 @@ type runtimeCheck struct {
 	App        struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
-	// Number is the pull request whose CI record the harness wrote the run into; GitHub's check
-	// run names none.
 	Number int `json:"-"`
 }
 
@@ -140,11 +139,12 @@ type runtimeScenario struct {
 	SharedHead                map[int]int
 	Issues                    map[int]int
 	Verifications             map[int]string
+	BeforePublish             func(*mergeBotRuntime)
 	CreateStaged              bool
+	EventCI                   bool
 	CIRuns                    map[int][]runtimeCIRun
-	// An uppercase repository key isolates gate overflow from the window's exact-key read.
-	Overflowed    []int
-	BeforePublish func(*mergeBotRuntime)
+	Overflowed                []int
+	NoRecordRow               []int
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -338,19 +338,13 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
 	for number := 1; number <= pulls; number++ {
-		file := runtimePullFile(number)
-		if scenario.OneCIJob && number == 1 {
-			file = "tools/tagged-tests/probe.go"
-		}
+		file := h.pullFile(number)
 		baseFiles[file] = strings.TrimSuffix(strings.TrimPrefix(file, "pkg/"), ".go") + "\n"
 	}
 	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 	for i := range pulls {
 		file := h.pullFile(i + 1)
-		if scenario.OneCIJob && i == 0 {
-			file = "tools/tagged-tests/probe.go"
-		}
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, h.headRef(1)
@@ -377,10 +371,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C','alice')`); err != nil {
 		t.Fatal(err)
 	}
-	issues := 3
-	for _, issue := range scenario.Issues {
-		issues = max(issues, issue)
-	}
+	issues := h.issues()
 	for number := 4; number <= issues; number++ {
 		if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank,assignee) values($1,'ACME',$2,$3,'{"kind":"user","id":"alice"}',$4,'alice')`,
 			fmt.Sprintf("ACME-%d", number), number, fmt.Sprintf("Member %d", number), string(rune('A'+number-1))); err != nil {
@@ -528,7 +519,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 
 func (h *mergeBotRuntime) pullFile(number int) string {
 	if other, held := h.scenario.SameFile[number]; held {
-		return runtimePullFile(other)
+		number = other
+	}
+	if h.scenario.OneCIJob && number == 1 {
+		return "tools/tagged-tests/probe.go"
 	}
 	return runtimePullFile(number)
 }
@@ -564,8 +558,9 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 }
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
-		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
+		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
@@ -670,11 +665,21 @@ func (h *mergeBotRuntime) pullBody(number int) string {
 	return fmt.Sprintf("Dispatch: ACME-%d", issue)
 }
 
+func (h *mergeBotRuntime) issues() int {
+	issues := 3
+	for _, issue := range h.scenario.Issues {
+		issues = max(issues, issue)
+	}
+	return issues
+}
+
 func (h *mergeBotRuntime) acceptPulls() {
 	h.t.Helper()
 	for _, p := range h.pulls {
-		number, _ := h.issueOf(p.Number)
-		issue := fmt.Sprintf("ACME-%d", number)
+		issue := strings.TrimPrefix(h.pullBody(p.Number), "Dispatch: ")
+		if number, err := strconv.Atoi(strings.TrimPrefix(issue, "ACME-")); err != nil || number > h.issues() {
+			continue
+		}
 		if h.scenario.LegionBranches[p.Number] {
 			h.recordLegionAcceptance(issue, p)
 			continue

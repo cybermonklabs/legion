@@ -3,6 +3,7 @@ package contracts
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,7 +109,7 @@ func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 		want := CIObservation{
 			Owner: "cybermonklabs", Repo: "legion", Number: "4464", SHA: sha,
 			AppID: "15368", SuiteID: "120620605808", Status: "completed", Conclusion: "success",
-			ObservedAt: "2026-11-19T16:20:04Z",
+			ObservedAt: "2026-11-19T16:20:04Z", SuiteLatestRuns: 48,
 		}
 		if len(observations) != 1 || observations[0] != want {
 			t.Fatalf("observations = %+v, want only %+v", observations, want)
@@ -181,10 +182,19 @@ func TestAWorkflowRunMapsToItsSuitesFactsForEachPullRequestItLists(t *testing.T)
 			t.Errorf("observation %d = %+v, want %+v", i, got[i], expected)
 		}
 	}
+	for _, withoutPRs := range []map[string]any{
+		body(func(run map[string]any) { run["pull_requests"] = []any{} }),
+		body(func(run map[string]any) { delete(run, "pull_requests") }),
+	} {
+		got := GithubSuiteEventObservations("workflow_run", withoutPRs)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("observations without pull requests = %+v, want the commit-only observation %+v", got, want)
+		}
+	}
 	for name, refused := range map[string]map[string]any{
-		"no pull request": body(func(run map[string]any) { run["pull_requests"] = []any{} }),
-		"no suite":        body(func(run map[string]any) { delete(run, "check_suite_id") }),
-		"no event":        body(func(run map[string]any) { delete(run, "event") }),
+		"invalid pull request": body(func(run map[string]any) { run["pull_requests"] = []any{map[string]any{}} }),
+		"no suite":             body(func(run map[string]any) { delete(run, "check_suite_id") }),
+		"no event":             body(func(run map[string]any) { delete(run, "event") }),
 	} {
 		if got := GithubSuiteEventObservations("workflow_run", refused); got != nil {
 			t.Errorf("a delivery with %s maps to %+v, want none", name, got)
@@ -251,6 +261,107 @@ func TestNormalizeStatusObservationKeepsOnlyATerminalStatus(t *testing.T) {
 		if TerminalStatusState(state) {
 			t.Errorf("TerminalStatusState(%q) = true, want false", state)
 		}
+	}
+}
+
+func TestGithubStatusEventObservationTakesNoPlaceholderSenderAsItsCreator(t *testing.T) {
+	t.Parallel()
+	const sha = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
+	delivery := func(sender map[string]any) map[string]any {
+		body := map[string]any{
+			"id": float64(6805126730), "sha": sha, "name": "acme/widgets", "context": "default", "state": "success",
+			"target_url": nil, "description": nil, "created_at": "2019-05-15T15:20:55+00:00", "updated_at": "2019-05-15T15:20:55+00:00",
+			"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
+		}
+		if sender != nil {
+			body["sender"] = sender
+		}
+		return body
+	}
+	unattributed := StatusObservation{Owner: "acme", Repo: "widgets", SHA: sha, ID: "6805126730", Context: "default", State: "success", CreatedAt: "2019-05-15T15:20:55+00:00", Webhook: true}
+	attributed := unattributed
+	attributed.CreatorLogin, attributed.CreatorID = "preview-bot[bot]", "41"
+	for _, row := range []struct {
+		name   string
+		sender map[string]any
+		want   StatusObservation
+	}{
+		{"a resolved sender", map[string]any{"login": "preview-bot[bot]", "id": float64(41), "type": "Bot"}, attributed},
+		{"the ghost placeholder", map[string]any{"login": "ghost", "id": float64(10137), "type": "User"}, unattributed},
+		{"the ghost placeholder in capitals", map[string]any{"login": "Ghost", "id": float64(10137), "type": "User"}, unattributed},
+		{"no sender", nil, unattributed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got, ok := GithubStatusEventObservation(delivery(row.sender)); !ok || got != row.want {
+				t.Fatalf("observation = %+v, %v; want %+v", got, ok, row.want)
+			}
+		})
+	}
+}
+
+func TestGithubStatusEventObservationMapsEveryState(t *testing.T) {
+	t.Parallel()
+	delivery := func(context, sha, state string) map[string]any {
+		return map[string]any{
+			"id": float64(4021), "sha": sha, "context": context, "state": state, "created_at": "2026-11-17T05:00:00Z",
+			"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
+		}
+	}
+	const sha = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
+	for _, state := range []string{"pending", "PENDING", "success", "failure", "ERROR"} {
+		if got, ok := GithubStatusEventObservation(delivery("ci/build", sha, state)); !ok || got.State != strings.ToLower(state) {
+			t.Errorf("a delivery in %s = %+v, %v; want it mapped in %s", state, got, ok, strings.ToLower(state))
+		}
+	}
+	if got, ok := GithubStatusEventObservation(delivery("", sha, "success")); ok {
+		t.Errorf("a delivery with no context mapped to %+v; want none", got)
+	}
+	if got, ok := GithubStatusEventObservation(delivery("ci/build", "", "success")); ok {
+		t.Errorf("a delivery with no sha mapped to %+v; want none", got)
+	}
+}
+
+func TestAStatusDeliverySaysWhetherABranchIsAtItsCommit(t *testing.T) {
+	t.Parallel()
+	const sha = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
+	branch := func(name, head string) map[string]any {
+		return map[string]any{"name": name, "commit": map[string]any{"sha": head, "url": "https://api.github.com/repos/acme/widgets/commits/" + head}, "protected": false}
+	}
+	others := func(n int) []any {
+		var list []any
+		for i := range n {
+			list = append(list, branch(fmt.Sprintf("topic-%d", i), fmt.Sprintf("%040d", i+1)))
+		}
+		return list
+	}
+	for _, row := range []struct {
+		name     string
+		branches any
+		want     bool
+	}{
+		{"the commit is a listed branch's head", append(others(2), branch("feature", sha)), false},
+		{"the commit is a listed branch's head, in capitals", []any{branch("feature", strings.ToUpper(sha))}, false},
+		{"the one listed branch moved past the commit", others(1), true},
+		{"every listed branch moved past the commit", others(3), true},
+		{"an empty list, as for a fork's head", []any{}, false},
+		{"nine branches, none at the commit", others(9), true},
+		{"ten branches, which may leave one out", others(10), false},
+		{"no list", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := map[string]any{
+				"id": float64(6805126730), "sha": sha, "name": "acme/widgets", "context": "default", "state": "success",
+				"created_at": "2019-05-15T15:20:55+00:00", "updated_at": "2019-05-15T15:20:55+00:00",
+				"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
+			}
+			if row.branches != nil {
+				body["branches"] = row.branches
+			}
+			got, ok := GithubStatusEventObservation(body)
+			if !ok || got.NoBranchHead != row.want {
+				t.Fatalf("NoBranchHead = %t (mapped %t), want %t", got.NoBranchHead, ok, row.want)
+			}
+		})
 	}
 }
 

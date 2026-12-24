@@ -6898,7 +6898,6 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		_, _ = fmt.Fprintf(w, `{"token":"ghs_multiprocess","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		// The importer reads the repository's default branch: main, the branch the source imports.
 		_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
@@ -6913,8 +6912,6 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
-		// The importer lists .dispatch first: its architecture entry is the subtree below, and the
-		// repository holds no .dispatch/ci-checks.yaml.
 		if dir == ".dispatch" {
 			if err := json.NewEncoder(w).Encode(map[string]any{"sha": "dispatch-" + commit, "truncated": false, "tree": []map[string]any{
 				{"path": "architecture", "mode": "040000", "type": "tree", "sha": "tree-" + commit},

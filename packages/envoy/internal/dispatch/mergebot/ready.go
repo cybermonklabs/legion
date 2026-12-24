@@ -35,11 +35,6 @@ const PrivateNamesCheck = "private-names"
 // results route does.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
-// CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
-// has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
-// at a head lists none, since it reads the listener's record there, so the bot's log line counts
-// the listing that read spared. A read that fails after its read at the head answers them alone
-// with its error. No readiness rule reads it.
 // DesignGateNotOpen means a required design gate did not read open. A failed read returns an
 // error instead (Bot.readIssue).
 // StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
@@ -63,7 +58,6 @@ type IssueResults struct {
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
-	CIHeads            int
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo

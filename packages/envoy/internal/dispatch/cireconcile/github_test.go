@@ -28,13 +28,11 @@ type fakeGitHub struct {
 	t   *testing.T
 	mux *http.ServeMux
 
-	mu        sync.Mutex
-	installID int64
-	mints     int
-	repos     map[string]fakeRepository
-	pulls     map[string]string
-	// runs, suites, statuses and workflowRuns are keyed by "owner/repo@sha": workflowRuns is the
-	// GitHub Actions runs GET /repos/{owner}/{repo}/actions/runs?head_sha= lists for the commit.
+	mu              sync.Mutex
+	installID       int64
+	mints           int
+	repos           map[string]fakeRepository
+	pulls           map[string]string
 	runs            map[string][]object
 	suites          map[string][]object
 	statuses        map[string][]object
@@ -593,7 +591,6 @@ func (f *fakeGitHub) setStatuses(repository, sha string, statuses ...object) {
 	f.statuses[repository+"@"+sha] = statuses
 }
 
-// setWorkflowRuns makes the GitHub Actions runs GitHub lists at one head commit exactly these.
 func (f *fakeGitHub) setWorkflowRuns(repository, sha string, runs ...object) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

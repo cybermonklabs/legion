@@ -14,14 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rulesMapVersion is one row of ci_check_maps of rulesRepo: its id, the commit at which the import
-// first read it, and the blob id of its text ("" for a commit with no file).
 type rulesMapVersion struct {
 	id           int64
 	commit, blob string
 }
 
-// mapVersions is every row of ci_check_maps of rulesRepo, in the order of their ids.
 func (s *rulesServer) mapVersions(t *testing.T) []rulesMapVersion {
 	t.Helper()
 	rows, err := s.database.Pool.Query(t.Context(), `select id, commit_sha, blob_sha from ci_check_maps where repo = $1 order by id`, rulesRepo)
@@ -39,8 +36,6 @@ func (s *rulesServer) mapVersions(t *testing.T) []rulesMapVersion {
 	return versions
 }
 
-// mapHead is the version rulesRepo's row of ci_check_map_heads names and the commit at which the
-// import found it, or 0 and "" where the repository has no row or its row names no version.
 func (s *rulesServer) mapHead(t *testing.T) (int64, string) {
 	t.Helper()
 	var mapID int64
@@ -54,13 +49,8 @@ func (s *rulesServer) mapHead(t *testing.T) (int64, string) {
 	return mapID, commit
 }
 
-// rulesStoredVersion is a version of the map as a step expects it: the blob id of its text ("" for
-// no file) and the commit at which the import found it.
 type rulesStoredVersion struct{ blob, commit string }
 
-// requireMap fails the test unless ci_check_maps holds, for rulesRepo, the versions want in the
-// order of their ids, each first read at its commit, and ci_check_map_heads names the version head
-// at its commit.
 func (s *rulesServer) requireMap(t *testing.T, want []rulesStoredVersion, head rulesStoredVersion) {
 	t.Helper()
 	versions := s.mapVersions(t)
@@ -83,15 +73,8 @@ func (s *rulesServer) requireMap(t *testing.T, want []rulesStoredVersion, head r
 	}
 }
 
-// rulesCommit is the nth commit of rulesRepo's main in the import test.
 func rulesCommit(n int) string { return fmt.Sprintf("7388%036x", n) }
 
-// rulesMalformedMaps are files that each break one of the seven rules of .dispatch/ci-checks.yaml:
-// at most 1 MiB; no member but app_id, apps, checks, workflows and status_creator; positive App ids
-// and at most 100 names in apps; at most 1,000 old names in checks, each mapped to 1 to 100 names;
-// no empty name and no control character in one; no old name mapped to itself and no mapped name
-// that is also an old name; at most 1,000 names in workflows, each naming a workflow file of 1 to
-// 1,000 bytes with no control character.
 func rulesMalformedMaps() []struct{ rule, text string } {
 	var tooManyApps, tooManyChecks, tooManyNames, tooManyWorkflows strings.Builder
 	tooManyApps.WriteString("apps:\n")
@@ -228,8 +211,7 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 	first := "app_id: 15368\nchecks:\n  first / job:\n    - first / new\n"
 	server.github.setMain(unmoved, first)
 	server.sync(t, "RRI", unmoved)
-	// The build before this one writes no version, so a database it served holds the source
-	// synced at the head and nothing of the map.
+
 	if _, err := server.database.Pool.Exec(t.Context(), `delete from ci_check_map_heads where repo = $1`, rulesRepo); err != nil {
 		t.Fatalf("delete the head row: %v", err)
 	}

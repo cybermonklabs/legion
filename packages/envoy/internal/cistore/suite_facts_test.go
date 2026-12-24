@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// suiteRun is a finished run of recordRunsHead of the App appID in suite.
 func suiteRun(name string, id uint64, appID, suite string) contracts.CIObservation {
 	run := recordRunsCheck(name, id, "completed", "success", "2026-12-10T23:09:44Z")
 	run.AppID, run.SuiteID = appID, suite
@@ -19,7 +18,6 @@ func suiteRun(name string, id uint64, appID, suite string) contracts.CIObservati
 	return run
 }
 
-// suiteEvent is what a workflow_run delivery of suite says at recordRunsHead.
 func suiteEvent(suite string, attempt int, startedAt string) contracts.SuiteEventObservation {
 	return contracts.SuiteEventObservation{
 		Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA,

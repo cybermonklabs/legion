@@ -314,13 +314,13 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 	}
 }
 
-// TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim: #70's branch names another issue and no
+// TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode: #70's branch names another issue and no
 // link names it, so only its body claims the rig's issue (merge_bot_pull_request_claims). The gate
 // takes #70's head from that claim, reads c1's passing go-checks run from the listener's record at
 // that head, lists no check run, and lets the pull request in.
-func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
+func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode(t *testing.T) {
 	t.Parallel()
-	r := newGateRig(t, ciEachHeadVerification)
+	r := newLegacyGateRig(t, ciEachHeadVerification)
 	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue named by the branch")
 	ctx, pool := t.Context(), r.served.deps.Store.Pool
 	const url = "https://github.com/acme/widgets/pull/70"
@@ -337,14 +337,14 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 		from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
 		t.Fatal(err)
 	}
-	r.github.set(r.repo, headCommit, completedRun(81, "go-checks", "success"))
-	r.github.deliver(t, r.repo, 70, headCommit)
+	r.legacy.set(r.repo, headCommit, completedRun(81, "go-checks", "success"))
+	r.legacy.deliver(t, r.repo, 70, headCommit)
 	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 	results, ready := r.readinessAt(t, headCommit, 70)
 	if !results.Read || len(results.Failing) != 0 || !ready.Ready {
 		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)
 	}
-	if got := r.github.requests(r.repo, headCommit); got != 0 {
+	if got := r.legacy.requests(r.repo, headCommit); got != 0 {
 		t.Fatalf("the gate listed GitHub's check runs at %s %d times; want the record's run alone", headCommit, got)
 	}
 }

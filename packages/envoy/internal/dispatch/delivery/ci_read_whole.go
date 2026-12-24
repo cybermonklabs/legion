@@ -5,21 +5,6 @@ import (
 	"fmt"
 )
 
-// A whole-read request is pull_request_heads.ci_read_whole_sha: the commit of a pull request's
-// current head that Dispatch's CI reconcile is asked to read from GitHub whole, its check runs and
-// its workflow runs included, and null where none is asked. The check states settler asks where
-// the CI record of an open pull request's current head lacks the facts of a GitHub Actions suite
-// its checks need or its runs are not whole, and a writer's results read where GitHub lists a GitHub
-// Actions run whose suite has no run in the record; neither of them asks GitHub anything. The
-// reconcile takes the request up once the pull request's newest stored event is UnreadGrace old
-// (cireconcile's unreadHeadsQuery), reads the head whole even where webhooks carry its record, and
-// clears it; a settle that finds the record holding what every issue's checks need clears it
-// first. Both functions write only the row that wins across the case spellings of the pull
-// request's repository (HeadWinsItsSpellings), the row the reconcile, the settler and the results
-// read all read, so a caller needs no read to find it. Each is one conditional statement that
-// writes no row it would leave as it is, so a repeat costs no write and moves no row's version,
-// and runs on q, the pool or the caller's transaction.
-
 // CIWholeRead is one whole-read request: pull request Number of Repo, named in any case, at the
 // commit SHA.
 type CIWholeRead struct {

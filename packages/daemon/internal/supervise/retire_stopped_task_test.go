@@ -5,10 +5,13 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -252,4 +255,188 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			t.Fatalf("prompt after the return = %+v, want the return's task alone", sent)
 		}
 	})
+}
+
+func waitingParentClaim(role claim.Role) Claim {
+	c := queuedClaim()
+	c.Token, c.Role = claim.Token("legion-legion-legion-209-"+string(role)), role
+	return c
+}
+
+func childrenWaitHarness(t *testing.T, c Claim, waits, stands *atomic.Bool, paced bool) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	if paced {
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
+	}
+	h.deps.WaitsOnChildren = func(context.Context, Claim) (bool, error) { return waits.Load(), nil }
+	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands.Load(), nil }
+	h.token = c.Token
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h
+}
+
+// A claim the wait stopped is retired charged nothing, its session kept, at each recovery of an
+// ended process, and its write is marked no stop (Claim.RetireNoStop). An operator's stop of the
+// retired claim asks the store to stamp the stop's mark and releases nothing (stopRetired). The
+// next start of its role (RequestRetry, as the outbox's start of a retired claim makes it)
+// launches it again in that session, and a stop after that start is a stop again.
+//
+// The negative controls are retiresWhileChildrenWait answering false, which fails every retired
+// row; died asking retireWhileChildrenWait after chargeDeath, which fails the death row of the
+// turn on work its issue left; and runWake asking it of a death's relaunch alone, which fails the
+// retired rows of the parked end from outside the pod and the parked displacement.
+func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
+	t.Parallel()
+	ends := []struct {
+		name    string
+		paced   bool
+		decided func(t *testing.T, h *harness)
+		end     func(h *harness)
+	}{
+		{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) }},
+		{name: "an end from outside the pod", end: func(h *harness) { h.observePodEnd(runtime.Gone, runtime.PodEndNotOurs) }},
+		{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }},
+		{name: "the boot's replay of a death decided before the wait", paced: true,
+			decided: func(t *testing.T, h *harness) {
+				queueAhead(h, 1)
+				h.observe(runtime.Gone)
+				h.wantWaitingWake(WakeLaunch)
+				h.restart()
+				if c := h.claim(); !c.DeathCharged || c.Locator == nil {
+					t.Fatalf("the restored claim reads deathCharged %v over the process %+v, want the death decided over its process", c.DeathCharged, c.Locator)
+				}
+			},
+			end: func(h *harness) { h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation}) }},
+		{name: "the wake's turn of a death's relaunch parked before the wait", paced: true,
+			decided: func(t *testing.T, h *harness) {
+				queueAhead(h, 1)
+				h.observe(runtime.Gone)
+				h.wantWaitingWake(WakeLaunch)
+			},
+			end: func(h *harness) { h.advanceToTurn(h.m) }},
+		{name: "the wake's turn of an end from outside the pod parked before the wait", paced: true,
+			decided: func(t *testing.T, h *harness) {
+				queueAhead(h, 1)
+				h.observePodEnd(runtime.Gone, runtime.PodEndNotOurs)
+				if h.m.View().WakeWaiting == nil {
+					t.Fatal("the end from outside the pod parked no relaunch behind the wake ahead of it")
+				}
+			},
+			end: func(h *harness) { h.advanceToTurn(h.m) }},
+		{name: "the wake's turn of a displacement parked before the wait", paced: true,
+			decided: func(t *testing.T, h *harness) {
+				queueAhead(h, 1)
+				h.observeDisplaced(runtime.Gone)
+				if h.m.View().WakeWaiting == nil {
+					t.Fatal("the displacement parked no replacement behind the wake ahead of it")
+				}
+			},
+			end: func(h *harness) { h.advanceToTurn(h.m) }},
+	}
+	for _, end := range ends {
+		for _, tc := range []struct {
+			name          string
+			role          claim.Role
+			waiting       bool
+			working, left bool
+			retired       bool
+			work          phase.Phase
+		}{
+			{name: "a waiting issue's architect", role: claim.RoleArchitect, waiting: true},
+			{name: "a waiting issue's implementer", role: claim.RoleImplementer, waiting: true, retired: true, work: phase.Implementing},
+			{name: "a waiting issue's planner", role: claim.RolePlanner, waiting: true, retired: true, work: phase.Planning},
+			{name: "the architect of an issue that does not wait", role: claim.RoleArchitect},
+			{name: "the implementer of an issue that does not wait", role: claim.RoleImplementer},
+			{name: "the planner of an issue that does not wait", role: claim.RolePlanner},
+			{name: "a waiting issue's implementer in a turn on work its issue left", role: claim.RoleImplementer,
+				waiting: true, working: true, left: true, retired: true, work: phase.Implementing},
+			{name: "the control: a waiting issue's implementer in a turn on work its issue still holds", role: claim.RoleImplementer,
+				waiting: true, working: true},
+		} {
+			t.Run(end.name+"/"+tc.name, func(t *testing.T) {
+				var waits, stands atomic.Bool
+				stands.Store(true)
+				h := childrenWaitHarness(t, waitingParentClaim(tc.role), &waits, &stands, end.paced)
+				if tc.working {
+					h.reach(StateReady)
+					h.must(RequestDeliver{Claim: h.token, Task: "carry the implementation on", ID: "outbox:7", Row: 7,
+						Phase: phase.Implementing, Generation: 1})
+					h.must(StreamTurnStart{Claim: h.token})
+					h.wantState(StateWorking)
+				} else {
+					h.reach(StateIdle)
+				}
+				if end.decided != nil {
+					end.decided(t, h)
+				}
+				waits.Store(tc.waiting)
+				stands.Store(!tc.left)
+				starts, budgets := h.starts(h.token), h.budgets()
+
+				end.end(h)
+
+				if !tc.retired {
+					h.wantStarts(h.token, starts+1)
+					h.wantState(StateLaunching)
+					return
+				}
+				h.wantStarts(h.token, starts)
+				c := h.claim()
+				if c.State != StateRetired || c.Session != session || c.Locator != nil {
+					t.Fatalf("the claim after the end is %s over the session %q, recording the process %+v; want it retired, its session %q kept and no process recorded",
+						c.State, c.Session, c.Locator, session)
+				}
+				if c.Budgets != budgets || c.DeathCharged {
+					t.Fatalf("the claim's budgets after the end are %+v and deathCharged %v, want %+v and false: the retirement charges and decides nothing",
+						c.Budgets, c.DeathCharged, budgets)
+				}
+				if stored := h.store.load(h.token); stored.State != StateRetired || stored.Session != session || stored.Budgets != budgets || stored.DeathCharged || !stored.RetireNoStop {
+					t.Fatalf("the stored claim is %s over the session %q with budgets %+v, deathCharged %v and retireNoStop %v, want it retired over %q with %+v, false and true",
+						stored.State, stored.Session, stored.Budgets, stored.DeathCharged, stored.RetireNoStop, session, budgets)
+				}
+				if w := h.m.View().WakeWaiting; w != nil {
+					t.Fatalf("the machine's waiting wake after the end is %+v, want none: nothing relaunches the retired claim", w)
+				}
+
+				releases := len(h.calls("Release"))
+				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true})
+				h.store.mu.Lock()
+				stamped := slices.Clone(h.store.stamped)
+				h.store.mu.Unlock()
+				if !slices.Equal(stamped, []claim.Token{h.token}) || h.claim().State != StateRetired || len(h.calls("Release")) != releases {
+					t.Fatalf("after the operator's stop the store stamped %v, the claim is %s and the runtime was asked for %d releases; want %s stamped, it retired, and the %d releases before",
+						stamped, h.claim().State, len(h.calls("Release")), h.token, releases)
+				}
+				h.wantStarts(h.token, starts)
+
+				waits.Store(false)
+				stands.Store(true)
+				h.must(RequestRetry{Claim: h.token, Start: StartWork{Phase: tc.work, Generation: 1}})
+				if end.paced && h.m.View().WakeWaiting != nil {
+					h.advanceToTurn(h.m)
+				}
+				h.wantStarts(h.token, starts+1)
+				var resumes []fake.Call
+				for _, call := range h.calls("Resume") {
+					if call.Spec.Claim == h.token {
+						resumes = append(resumes, call)
+					}
+				}
+				if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFile {
+					t.Fatalf("the claim's Resume calls after the next start are %+v, want one resuming its kept session file %q", resumes, sessionFile)
+				}
+
+				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true})
+				if stored := h.store.load(h.token); stored.State != StateRetired || stored.RetireNoStop {
+					t.Fatalf("the stored claim after the stop of its relaunch is %s with retireNoStop %v, want it retired and false: that stop is a stop",
+						stored.State, stored.RetireNoStop)
+				}
+			})
+		}
+	}
 }

@@ -563,8 +563,6 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// unpaced count leaves no gap between requests (pace).
 	answer, err := r.readWhole(ctx, pull, c)
 	if err == nil {
-		// A record read that fails holds no suite's facts, so the read lists the head's workflow runs
-		// wherever GitHub answered a GitHub Actions run.
 		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
 		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
 	}

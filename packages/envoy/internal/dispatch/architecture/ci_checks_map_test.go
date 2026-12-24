@@ -68,16 +68,12 @@ func ciChecksMapRows(t *testing.T, database *store.Store) []storedCIChecksMap {
 	return out
 }
 
-// storedCIChecksMapHead is a row of ci_check_map_heads: the repository, the ci_check_maps row of
-// the version that the newest read of its file found, and the commit that read was at; 0 and ""
-// for a row the importer retired.
 type storedCIChecksMapHead struct {
 	repo      string
 	mapID     int64
 	commitSHA string
 }
 
-// ciChecksMapHeads is every row of ci_check_map_heads, by repository.
 func ciChecksMapHeads(t *testing.T, database *store.Store) []storedCIChecksMapHead {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -103,8 +99,6 @@ func ciChecksMapHeads(t *testing.T, database *store.Store) []storedCIChecksMapHe
 	return out
 }
 
-// requireCIChecksMapHead fails t unless ci_check_map_heads holds one row, repo's, naming the
-// ci_check_maps row mapID at commit.
 func requireCIChecksMapHead(t *testing.T, database *store.Store, repo string, mapID int64, commit string) {
 	t.Helper()
 	want := []storedCIChecksMapHead{{repo: repo, mapID: mapID, commitSHA: commit}}
@@ -137,12 +131,10 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
 
-	// Push 1: file added.
 	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("push 1 sync: %v", err)
 	}
 
-	// Push 2: new commit, file unchanged: no row, and the head row names v1 at commitTwo.
 	fake.commit = commitTwo
 	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("push 2 sync: %v", err)
@@ -153,14 +145,12 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	}
 	requireCIChecksMapHead(t, database, archRepo, afterPush2[0].id, commitTwo)
 
-	// Push 3: file changed.
 	fake.commit = commitThree
 	fake.ciChecks = new(v2)
 	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("push 3 sync: %v", err)
 	}
 
-	// Unmoved head after push 3: stores nothing and reads nothing.
 	treesBefore, blobsBefore := fake.reads()
 	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("unmoved head sync: %v", err)
@@ -272,10 +262,8 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 	}
 
 	cases := []struct {
-		name string
-		yaml string
-		// listedSize, where not zero, is the size the .dispatch listing names in place of
-		// the text's length.
+		name       string
+		yaml       string
 		listedSize int
 		wantReason []string
 		noBlobRead bool
@@ -398,27 +386,22 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 			if source.LastCommit == nil || *source.LastCommit != commit || source.LastError != nil {
 				t.Fatalf("source = %+v, want commit %s with no error", source, commit)
 			}
-			// The notes of the same sync still imported.
 			gotComponents := sourceComponents(t, database)
 			wantComponents := []string{archRepo + " " + noteID}
 			if !reflect.DeepEqual(gotComponents, wantComponents) {
 				t.Fatalf("components = %#v, want %#v", gotComponents, wantComponents)
 			}
-			// For rule 1, the oversized file must be refused before reading its blob
-			// (only the 1 architecture note blob was read).
 			if tc.noBlobRead {
 				if _, blobsAfter := fake.reads(); blobsAfter-blobsBefore != 1 {
 					t.Errorf("blob reads = %d, want 1 (the note only, not the oversized map blob)", blobsAfter-blobsBefore)
 				}
 			}
-			// The stored valid row stays unchanged, and the head row still names it.
 			if got := ciChecksMapRows(t, database); !reflect.DeepEqual(got, storedBefore) {
 				t.Fatalf("ci_check_maps changed to %#v, want original %#v", got, storedBefore)
 			}
 			if got := ciChecksMapHeads(t, database); !reflect.DeepEqual(got, headsBefore) {
 				t.Fatalf("ci_check_map_heads changed to %+v, want original %+v", got, headsBefore)
 			}
-			// Refusal log line was written with repo, commit and reason naming the rule.
 			var refused []map[string]any
 			for _, line := range logtest.JSONLines(t, logged.String()) {
 				if line["msg"] == "dispatch: refused the CI checks map" {
@@ -478,8 +461,7 @@ func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 	v2 := "app_id: 22222\nchecks:\n  fresh / job:\n    - fresh / new\n"
 	for _, row := range []struct {
 		name, later string
-		// stored is the version the later write stores, nil where it refuses its file.
-		stored *cichecks.Map
+		stored      *cichecks.Map
 	}{{
 		name:  "the later write stores its version",
 		later: v2,
@@ -552,7 +534,6 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	fake := &fakeSource{t: t, files: files, commit: commitOne, ciChecks: new(mapYAML)}
 	importer, database := newImporterFixture(t, fake)
 
-	// Seed the source as if it was already synced at commitOne before the CI checks map tables existed.
 	existingTreeSHA := archTreeSHA(commitOne, files, false)
 	if _, err := database.Pool.Exec(ctx, `
 		update architecture_sources
@@ -562,7 +543,6 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 		t.Fatalf("seed pre-deploy source state: %v", err)
 	}
 
-	// First sync after deploy: unmoved head, no head row yet.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("first sync at unmoved head: %v", err)
 	}
@@ -576,7 +556,6 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	}
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
 
-	// Second sync at the same head: reads nothing more and stores no second row.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("second sync at unmoved head: %v", err)
 	}
@@ -588,21 +567,18 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	}
 }
 
-// A SHA-256 repository names its default branch's head in 64 hex digits: the import stores the
-// map's version and the head row at that commit, as at a 40-digit one.
 func TestTheImportStoresTheMapAtASHA256Commit(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	commit := strings.Repeat("c4", 32)
 	mapYAML := "app_id: 15368\nchecks:\n  legacy / job:\n    - modern / job\n"
 	fake := &fakeSource{t: t, files: validFiles(), commit: commit, ciChecks: new(mapYAML)}
 	importer, database := newImporterFixture(t, fake)
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+	if _, err := importer.Sync(t.Context(), "CORE", archRepo); err != nil {
 		t.Fatalf("sync at %s: %v", commit, err)
 	}
 	rows := ciChecksMapRows(t, database)
 	if len(rows) != 1 || rows[0].commitSHA != commit || rows[0].blobSHA != ciChecksBlobSHA(mapYAML) {
-		t.Fatalf("ci_check_maps = %#v, want 1 row at %s", rows, commit)
+		t.Fatalf("ci_check_maps = %#v, want one row at %s", rows, commit)
 	}
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commit)
 }
@@ -703,7 +679,6 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne}
 	importer, database := newImporterFixture(t, fake)
 
-	// Commit 1: no file -> stores one empty row with blob_sha ''.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("sync without file: %v", err)
 	}
@@ -721,7 +696,6 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 		t.Fatalf("the version of a commit with no file stores apps %s, entries %s and workflows %s, want {} each", apps, entries, workflows)
 	}
 
-	// Commit 2: still no file -> stores no second row.
 	fake.commit = commitTwo
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("second sync without file: %v", err)
@@ -731,7 +705,6 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	}
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 
-	// Commit 3: file added, but GitHub returns 500 on its blob read -> sync fails.
 	fake.commit = commitThree
 	fake.ciChecks = new("app_id: 15368\n")
 	fake.ciChecksBlobStatus = http.StatusInternalServerError
@@ -775,7 +748,6 @@ func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
 	}
 	requireCIChecksMapHead(t, database, archRepo, rows[1].id, commitTwo)
 
-	// The branch moves back to A.
 	fake.commit, fake.ciChecks = commitOne, new(atA)
 	_, blobsBefore := fake.reads()
 	logged := &logtest.Buffer{}
@@ -805,7 +777,6 @@ func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
 	}
 }
 
-// markedIssues is each issue check_states_owed holds a mark of, read through q, once each, in order.
 func markedIssues(t *testing.T, q cichecks.Querier) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select distinct issue_key from check_states_owed order by 1`)
@@ -819,7 +790,6 @@ func markedIssues(t *testing.T, q cichecks.Querier) []string {
 	return marked
 }
 
-// takeMarks is each issue check_states_owed holds a mark of, which it then clears.
 func takeMarks(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	marked := markedIssues(t, database.Pool)
@@ -906,7 +876,6 @@ func TestAMapChangeMarksTheCheckStatesOwed(t *testing.T) {
 	}
 }
 
-// seedOPSSourceOn gives project OPS a source of archRepo on branch, beside CORE's.
 func seedOPSSourceOn(t *testing.T, database *store.Store, branch string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -918,7 +887,6 @@ func seedOPSSourceOn(t *testing.T, database *store.Store, branch string) {
 	}
 }
 
-// setOPSSourceEnabled enables or disables project OPS's source of archRepo.
 func setOPSSourceEnabled(t *testing.T, database *store.Store, enabled bool) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -927,8 +895,6 @@ func setOPSSourceEnabled(t *testing.T, database *store.Store, enabled bool) {
 	}
 }
 
-// requireMapHeadOf fails t unless archRepo's map head names the version whose text is content, at
-// commit.
 func requireMapHeadOf(t *testing.T, database *store.Store, content, commit string) {
 	t.Helper()
 	for _, row := range ciChecksMapRows(t, database) {
@@ -940,8 +906,6 @@ func requireMapHeadOf(t *testing.T, database *store.Store, content, commit strin
 	t.Fatalf("ci_check_maps holds no version of %q: %#v", content, ciChecksMapRows(t, database))
 }
 
-// headRowVersion is the row version (xmin) of archRepo's map head, which every write of the row
-// changes.
 func headRowVersion(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var version string
@@ -952,8 +916,6 @@ func headRowVersion(t *testing.T, database *store.Store) string {
 	return version
 }
 
-// seedOpenPullRequest gives CORE-1 an open pull request of archRepo, whose check states a change of
-// the repository's map head marks owed.
 func seedOpenPullRequest(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -1036,8 +998,6 @@ func TestOnlyTheDefaultBranchMovesTheHeadRow(t *testing.T) {
 	requireMapHeadOf(t, database, onRelease, commitTwo)
 }
 
-// requireRetiredMapHead fails t unless archRepo's head row names no version, so ReadHeads answers no
-// map of the repository.
 func requireRetiredMapHead(t *testing.T, database *store.Store) {
 	t.Helper()
 	if got := ciChecksMapHeads(t, database); len(got) != 1 || got[0].mapID != 0 {
@@ -1117,7 +1077,6 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 		{"head lookup", func() { branch.moveBranch("main", "") }, func() { branch.moveBranch("main", commitOne) }},
 		{".dispatch listing", func() { branch.failTrees(http.StatusInternalServerError) }, func() { branch.failTrees(0) }},
 	} {
-		// Each row starts from the head the row before left, so a failed row ends the test.
 		if !t.Run("a failed "+failing.read, func(t *testing.T) {
 			setOPSSourceEnabled(t, database, false)
 			failing.fail()
@@ -1304,10 +1263,6 @@ func TestAHeldOlderDefaultBranchReadNeverReplacesANewerOne(t *testing.T) {
 	requireMapHeadOf(t, database, onRelease, commitTwo)
 }
 
-// dispatchListingCommit is the commit of cybermonklabs/legion whose .dispatch listing
-// testdata/dispatch-tree.json holds, captured with
-// `gh api 'repos/cybermonklabs/legion/git/trees/356ddbc14ba7eba9e32677044dfd9ece1dbf700b:.dispatch'`:
-// a commit that holds .dispatch/ci-checks.yaml.
 const dispatchListingCommit = "356ddbc14ba7eba9e32677044dfd9ece1dbf700b"
 
 // GitHub's own listing of .dispatch, served as GitHub answered it, passes the importer's keep rule

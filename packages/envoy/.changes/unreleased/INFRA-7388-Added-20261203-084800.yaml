@@ -6,7 +6,7 @@ body: |-
   `status_creator`, within fixed bounds. No mapped name and no `apps` or `workflows` name may be
   `merge-window` or `merge-bot`, whose runs prove no check. A new table, `ci_check_map_heads`,
   names for each repository the version that the newest read of the file on the repository's
-  default branch found. The tables take the form of migration `20261216090339_ci_check_maps`,
+  default branch found. The tables take the form of migration `20261223064545_ci_check_maps`,
   which a later migration extends with the `entries` and `workflows` columns.
   - Only a source on the repository's default branch reads the file and moves the head row. The
     importer reads the default branch from GitHub (`GET /repos/{owner}/{repo}`) at most once an

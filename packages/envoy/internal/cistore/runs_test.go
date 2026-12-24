@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// runIDs are the ids of runs, in their order.
 func runIDs(runs []Check) []uint64 {
 	ids := make([]uint64, len(runs))
 	for i, run := range runs {
@@ -25,10 +24,6 @@ func runIDs(runs []Check) []uint64 {
 	return ids
 }
 
-// rewriteAsEarlierBuild writes recordRunsHead's record again as a listener or a Dispatch of the
-// build before writes it: encoding/json drops each member its State does not know, the runs, their
-// mark, the suites' facts and each run's suite, start and end. edit then changes it as that
-// writer's own write does.
 func rewriteAsEarlierBuild(t *testing.T, s *Store, edit func(st *State)) {
 	t.Helper()
 	st, revision := recordRunsStored(t, s)

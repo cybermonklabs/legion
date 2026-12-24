@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -228,9 +229,6 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 	return refuseHiddenResultCheck(ctx, pool, request.callerProject, request.check.IssueKey, request.input.Check)
 }
 
-// refuseMissingNegativeControl refuses a pass whose negative_control is absent, empty or
-// whitespace alone, whatever its check's when. The dry run asks it once the check resolves, and
-// the record asks it again under its locks, after the closed-issue refusal.
 func refuseMissingNegativeControl(blockID string, input checkResultInput) error {
 	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
@@ -568,6 +566,9 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
+		ctx = githubrate.WithCaller(ctx, ResultsCaller)
+	}
 	_, atCut := asof.CutFrom(ctx)
 	var artifact model.Artifact
 	var held bool
@@ -741,11 +742,6 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 	return artifact, true, nil
 }
 
-// verificationDocumentOfReadQuery is verificationDocument's statement for the one issue $1, with
-// the issue's repository columns after the document's: the walk of refs.IssueRepository over the
-// issue's parent chain and its project's default (refs.IssueRepoTerms, refs.IssueRepoColumns). For
-// a key no issue row holds the left join leaves them null and not too deep, no repository, as
-// refs.IssueRepository answers for one.
 var verificationDocumentOfReadQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
 	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
@@ -756,12 +752,6 @@ var verificationDocumentOfReadQuery = `
 	where issue_key = $1 and ` + verificationRolePredicate + `
 	limit 1`
 
-// verificationDocumentOfRead is the results read's verificationDocument of issueKey, with the
-// repository the issue resolves to as checkIssueRepository answers it (repoScan.answer), read in the
-// same statement. The read compares its checks with that repository and names it on each check
-// (comparisonReader.answer), and a read at a commit (?at=) needs it for nothing else, so a resolve
-// of its own would add a statement to that read. An issue with no Verification document has no
-// check to name it on, and answers no repository.
 func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
 	var repo repoScan
 	artifact, err := docs.ScanArtifact(s.deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)

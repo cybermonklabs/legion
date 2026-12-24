@@ -89,7 +89,6 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		// The architecture importer reads the default branch here: main, which takes the map head.
 		fmt.Fprint(w, `{"default_branch":"main"}`)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {

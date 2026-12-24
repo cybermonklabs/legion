@@ -370,14 +370,13 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	handler, database, rig, _ := resultsGitHubCI(t)
 	issue := issueInRepository(t, handler, "RESCQ", "acme/widgets", "CI line")
 	words := "logs.example-tailnet.ts.net/runs shows " + issue.Key + "'s build passing at the head."
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#c1 "+ciCheckKept+"}\n"+words+"\n:::\n")
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
-	fake.deliver(t, 7, headCommit)
+	deliverCIRuns(t, rig, "acme/widgets", headCommit, []map[string]any{completedRun(31, ciCheckRun, "success")})
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	if check.Text != words {
@@ -431,14 +430,13 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	handler, database, rig, _ := resultsGitHubCI(t)
 	issue := issueInRepository(t, handler, "RESCQ", "acme/widgets", "CI verdict line")
 	const run = "unit_tests (test_build.py, 0)"
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+run+`"`))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	fake.set(headCommit, completedRun(31, run, "success"))
-	fake.deliver(t, 7, headCommit)
+	deliverCIRuns(t, rig, "acme/widgets", headCommit, []map[string]any{completedRun(31, run, "success")})
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	if check.CI == nil {
@@ -542,7 +540,7 @@ var hostTexts = []struct{ name, text, parsed string }{
 // If this test fails because it is brittle, delete it.
 func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	handler, database, rig, _ := resultsGitHubCI(t)
 	ciIssue := issueInRepository(t, handler, "RESWC", "acme/widgets", "CI hosts")
 	var document strings.Builder
 	for index, host := range hostTexts {
@@ -550,8 +548,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	}
 	uploadDocument(t, handler, "/api/v1/issues/"+ciIssue.Key, "verification.md", document.String())
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", ciIssue.Key)
-	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
-	fake.deliver(t, 7, headCommit)
+	deliverCIRuns(t, rig, "acme/widgets", headCommit, []map[string]any{completedRun(31, ciCheckRun, "success")})
 	read := readResults(t, handler, ciIssue.Key)
 
 	issue := createInteractionIssue(t, handler, "RESW", "Hosts", "A spec\n")
