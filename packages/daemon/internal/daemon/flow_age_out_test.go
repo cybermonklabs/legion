@@ -153,34 +153,17 @@ func TestFlowAgeOutPassRetriesAfterAFailedApply(t *testing.T) {
 	r.wantDelivered("after the retried age-out")
 }
 
-// A controller tick at an age-out deadline moves the wake to the next deadline
-// before the age-out loop has handled the firing of the due one. The due age-out
-// still gets its own admission pass, whether the move stopped its late timer or
-// the timer's callback had already begun.
-func TestFlowAgeOutPassSurvivesATickThatMovesTheWake(t *testing.T) {
+// A controller tick at an age-out deadline D, before D's late timer has run its
+// callback, reports no wake, so the wake stays at D: nothing stops D's timer, its
+// callback runs, and D gets its own admission pass.
+func TestFlowAgeOutLateTimerSurvivesATickAtItsDeadline(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name  string
-		begun bool
-	}{
-		{name: "the wake move stops the timer before its callback runs"},
-		{name: "the timer's callback had begun when the wake moved", begun: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ageOutAfterATickMovesTheWake(t, c.begun)
-		})
-	}
-}
-
-func ageOutAfterATickMovesTheWake(t *testing.T, begun bool) {
-	t.Helper()
 	const project = "FP"
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.Project = project
 	cfg.Projects = map[string]config.Project{project: {FlowTargetHours: map[string]*big.Rat{liveRepo: big.NewRat(48, 1)}}}
 	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
-	late := &lateFlowClock{flowAgeTestClock: flowAgeTestClock{clock}, begun: begun}
+	late := &lateFlowClock{flowAgeTestClock: flowAgeTestClock{clock}}
 	ticks := make(chan time.Time)
 	r := &flowLive{liveProof: newLiveProofWithConfig(t, cfg, false, true), clock: late, ticks: ticks}
 	r.boot()
@@ -228,22 +211,20 @@ func ageOutAfterATickMovesTheWake(t *testing.T, begun bool) {
 		t.Fatalf("before the tick: got deadline passes %v, want none", got)
 	}
 	ticked := controllerTicks(t, r.st.Pool())
-	select {
-	case ticks <- deadline:
-	case <-testwait.Context(t).Done():
-		t.Fatal("the controller loop never received the tick at the age-out deadline")
+	for _, at := range []time.Time{deadline, deadline.Add(time.Nanosecond)} {
+		select {
+		case ticks <- at:
+		case <-testwait.Context(t).Done():
+			t.Fatalf("the controller loop never received the tick at %s", at)
+		}
 	}
-	testwait.Until(t, "the tick at the age-out deadline to commit", func() (int, bool) {
+	testwait.Until(t, "the two ticks at the age-out deadline to commit", func() (int, bool) {
 		got := controllerTicks(t, r.st.Pool())
-		return got, got > ticked
-	})
-	testwait.Until(t, "the daemon to move the wake to the second delivery's deadline", func() ([]time.Time, bool) {
-		timers := clock.Armed()
-		return timers, slices.ContainsFunc(timers, later.Equal)
+		return got, got >= ticked+2
 	})
 	late.runParked(t)
 	suffix := ":" + strconv.FormatInt(deadline.UnixNano(), 10)
-	testwait.Until(t, "one committed admission pass, for the first delivery's age-out, after the tick moved the wake", func() ([]string, bool) {
+	testwait.Until(t, "one committed admission pass, for the first delivery's age-out, after the ticks at its deadline", func() ([]string, bool) {
 		got := passes()
 		return got, len(got) == 1 && strings.HasSuffix(got[0], suffix)
 	})
@@ -267,7 +248,6 @@ func (c flowAgeTestClock) At(at time.Time, f func()) supervise.Cancel {
 
 type lateFlowClock struct {
 	flowAgeTestClock
-	begun  bool
 	mu     sync.Mutex
 	late   time.Time
 	parked *lateFlowTimer
@@ -289,7 +269,7 @@ func (c *lateFlowClock) At(at time.Time, f func()) supervise.Cancel {
 			f()
 			return
 		}
-		timer.started, c.parked = c.begun, timer
+		c.parked = timer
 		c.mu.Unlock()
 	})
 	return timer

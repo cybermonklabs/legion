@@ -3,12 +3,14 @@ package admit
 import (
 	"math/big"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -51,6 +53,38 @@ func TestFlowPassReportsNextDeliveryExpiry(t *testing.T) {
 	}
 }
 
+func TestFlowTickReportsNoAgeOutWake(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	clock := clocktest.New(fixedNow)
+	a.UseClock(clock.Now)
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 2, 2)
+	for issue, age := range map[string]time.Duration{"FLOW-1": 23 * time.Hour, "FLOW-2": 22 * time.Hour} {
+		if _, err := db.Exec(t.Context(), `update flow_runs set delivered_at=$3 where project=$1 and issue=$2`,
+			acmeProject, issue, fixedNow.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	reports := flowWakeReportsOf(a)
+	first, next := fixedNow.Add(time.Hour), fixedNow.Add(2*time.Hour)
+	clock.Set(first)
+	seedFixtureRank(t, db, a)
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(db), "controller", "tick-at-age-out", intake.ControllerTick{},
+		Handlers(record.NewStore(), acmeProject, a.engine, a)...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the tick at the first delivery's age-out: got %v with %v, want a committed fact", result.Refusal, err)
+	}
+	if got := reports.take(); len(got) != 0 {
+		t.Fatalf("after a tick at the first delivery's age-out: got flow wake reports %v, want none", got)
+	}
+	flowPass(t, db, a, "event-at-age-out")
+	if got := reports.take(); len(got) == 0 || slices.ContainsFunc(got, func(at time.Time) bool { return !at.Equal(next) }) {
+		t.Fatalf("after an event pass at the first delivery's age-out: got flow wake reports %v, want each %s, the next delivery's age-out", got, next)
+	}
+}
+
 func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 	t.Parallel()
 	const waiter = "ACME-200"
@@ -68,22 +102,45 @@ func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	reports := flowWakeReportsOf(a)
+	flowPass(t, db, a, "before-the-waiter")
+	want := fixedNow.Add(time.Hour)
+	armed := reports.take()
+	if len(armed) == 0 || slices.ContainsFunc(armed, func(at time.Time) bool { return !at.Equal(want) }) {
+		t.Fatalf("armed wake: got %v, want %s, when the oldest delivery turns 24 hours old", armed, want)
+	}
+	due := armed[len(armed)-1]
 	flowQueue(t, db, acmeProject, waiter, flowRepoA, "A")
-	reports := make(chan time.Time, 1)
-	a.UseFlowWake(func(_ uint64, due time.Time) {
-		select {
-		case reports <- due:
-		default:
-		}
-	})
 	tickThrough(t, db, a, "tick")
 	if got := flowStarts(t, db, waiter); len(got) != 0 {
 		t.Fatalf("tick with room under the flow limit: got starts %v, want none", got)
 	}
-	due := testwait.Receive(t, "the wake armed by the committed tick", reports)
-	if want := fixedNow.Add(time.Hour); !due.Equal(want) {
-		t.Fatalf("armed wake: got %s, want %s, when the oldest delivery turns 24 hours old", due, want)
+	if got := reports.take(); len(got) != 0 {
+		t.Fatalf("tick: got flow wake reports %v, want none, so the wake stays at %s", got, due)
 	}
 	clock.Set(due)
 	flowFactCommitsStart(t, db, a, intake.FlowDeadline{At: due}, waiter)
+}
+
+type flowWakeReports struct {
+	mu  sync.Mutex
+	got []time.Time
+}
+
+func flowWakeReportsOf(a *Admission) *flowWakeReports {
+	r := &flowWakeReports{}
+	a.UseFlowWake(func(_ uint64, due time.Time) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.got = append(r.got, due)
+	})
+	return r
+}
+
+func (r *flowWakeReports) take() []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	got := r.got
+	r.got = nil
+	return got
 }
