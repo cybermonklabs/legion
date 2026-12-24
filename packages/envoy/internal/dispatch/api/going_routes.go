@@ -176,6 +176,9 @@ func (s *server) startGoingRun(ctx, card context.Context, cancel context.CancelC
 	defer endAnswering()
 	finish := func(otherwise string) {
 		code := shortCardEnding(answering, otherwise)
+		if code == contracts.GoingErrorServerBusy {
+			slog.Warn("dispatch going: the card ends busy", "request", request.ID, "cause", context.Cause(answering))
+		}
 		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
 		}
@@ -194,6 +197,9 @@ func (s *server) startGoingRun(ctx, card context.Context, cancel context.CancelC
 	}
 	defer func() { <-s.shortCardSlots }()
 	if reason, err := s.shortCardStop(answering, request.ID); err != nil || reason != "" {
+		if err != nil {
+			slog.Warn("dispatch going: read whether the short card stopped", "request", request.ID, "error", err)
+		}
 		if reason != "" {
 			cancel(going.Stop{Code: reason})
 		}

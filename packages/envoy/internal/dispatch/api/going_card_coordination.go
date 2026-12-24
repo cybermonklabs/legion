@@ -61,6 +61,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 			hold, err := duty.TryHold(ctx, s.deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
 				duty.HoldOptions{TTL: 15 * time.Second, Renew: 2 * time.Second, Margin: 3 * time.Second})
 			if err != nil {
+				slog.Warn("dispatch going: hold the person's short-card slot", "request", request.ID, "error", err)
 				cancel(err)
 				return nil
 			}
@@ -68,6 +69,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 				return hold
 			}
 		case !errors.Is(err, pgx.ErrNoRows):
+			slog.Warn("dispatch going: read whether the short card stopped", "request", request.ID, "error", err)
 			cancel(err)
 			return nil
 		}
@@ -83,6 +85,7 @@ func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 	// The watcher and answerer acquire database connections concurrently.
 	ctx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
+		slog.Warn("dispatch going: watch the short card", "request", id, "error", err)
 		cancel(err)
 		return func() {}
 	}
@@ -96,6 +99,7 @@ func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 			reason, err := s.shortCardStop(watching, id)
 			if err != nil {
 				if watching.Err() == nil {
+					slog.Warn("dispatch going: read whether the short card stopped", "request", id, "error", err)
 					cancel(err)
 				}
 				return
@@ -108,6 +112,7 @@ func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 			case <-watching.Done():
 				return
 			case <-hold.Lost():
+				slog.Warn("dispatch going: the short card lost its person's slot", "request", id)
 				cancel(going.Stop{Code: contracts.GoingErrorServerBusy})
 				return
 			case <-tick.C:
