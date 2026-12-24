@@ -22,8 +22,8 @@ body: |-
   direct conditional take (`Take.Try`) or a caller's statement embedding a take runs alone under
   the bound in force.
   After a migration changes the result type of a statement that a wait prepared under its lift,
-  a connection closes at the first SQLSTATE 0A000 that the registry's tracer judges of a statement
-  of that text, so a pool hands out a fresh one; a 0A000 it judges of another text, in a batch
+  a connection closes at a SQLSTATE 0A000 that the registry's tracer takes for a statement of a
+  text so prepared, so a pool hands out another one; a 0A000 it takes for another text, in a batch
   that also holds a text so prepared too, leaves the connection open, as pgx does.
   A take behind a statement that failed answers that failure and records no wait and no hold.
   `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and

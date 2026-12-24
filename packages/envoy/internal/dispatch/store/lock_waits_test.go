@@ -593,24 +593,25 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 	})
 }
 
-// In the first rows, a statement a lock wait prepared under its lift, whose result type a migration
-// then changed, fails at most one statement on its connection (advisorystore.RefreshLiftedPrepares,
-// which PoolConfig and Connect install). The keyword spec vector restore locks the keyword fill's
-// cursor through ExecLockWaitTag, and the fill reads that cursor with the same text bare: pgx runs
-// the statement the lift prepared for both, and once a column it returns changed type, the server
-// answers each run of it SQLSTATE 0A000 (cached plan must not change result type). Each row runs
-// such a lock wait, of a statement that reads a row's varchar column, changes that column to text
-// from another session, and then sends the same text bare. On a pool of PoolConfig's with one
-// connection, the first bare read may answer 0A000, and the next bare read and the next lock wait
-// answer the row. On a connection of Connect's, a bare read that answers 0A000 leaves the
-// connection closed. Without the hook, every later statement of that text on the connection answers
-// 0A000. The last rows see a statement of another text whose plan changed answer 0A000 as pgx
-// answers it and leave the connection open, so its caller goes on: on a connection of Connect's
-// that prepared a lock wait under its lift, a read of another table whose column changed type
-// answers 0A000, and the connection stays open and answers the next read. So it does when that read
-// is bare, when it runs in a batch between the save and the restore of a bound, texts the lock wait
-// prepared under its lift, and when it runs outside pgx's queries and batches, as a statement
-// prepared and run through the PgConn, which the registry's tracer does not see.
+// In the first two subtests, a statement a lock wait prepared under its lift, whose result type a
+// migration then changed, fails at most one statement on its connection
+// (advisorystore.RefreshLiftedPrepares, which PoolConfig and Connect install). The keyword spec
+// vector restore locks the keyword fill's cursor through ExecLockWaitTag, and the fill reads that
+// cursor with the same text bare: pgx runs the statement the lift prepared for both, and once a
+// column it returns changed type, the server answers each run of it SQLSTATE 0A000 (cached plan
+// must not change result type). Those two subtests run such a lock wait, of a statement that reads
+// a row's varchar column, change that column to text from another session, and then send the same
+// text bare. On a pool of PoolConfig's with one connection, the first bare read may answer 0A000,
+// and the next bare read and the next lock wait answer the row. On a connection of Connect's, a
+// bare read that answers 0A000 leaves the connection closed. Without the hook, every later
+// statement of that text on the connection answers 0A000. The last three see a statement of another
+// text whose plan changed answer 0A000 as pgx answers it and leave the connection open, so its
+// caller goes on: on a connection of Connect's that prepared a lock wait under its lift, a read of
+// another table whose column changed type answers 0A000, and the connection stays open and answers
+// the next read. So it does when that read is bare, when it runs in a batch between the save and
+// the restore of a bound, texts the lock wait prepared under its lift, and when it runs outside
+// pgx's queries and batches, as a statement prepared and run through the PgConn, which the
+// registry's tracer does not see.
 func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChanges(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
