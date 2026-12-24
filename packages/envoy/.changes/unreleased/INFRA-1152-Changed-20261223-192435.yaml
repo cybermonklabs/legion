@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The Inbox Type filter combines comment threads, issue messages and agent conversations under Threads. Questions, decisions and approvals keep their types after an answer. The old Replies address and saved links to any of the three thread types open Threads. Mark all read and Dismiss act on Threads without touching ask threads when Threads is the only type selected.
-time: 2026-12-23T19:24:35Z
-custom:
-  Issue: INFRA-1152

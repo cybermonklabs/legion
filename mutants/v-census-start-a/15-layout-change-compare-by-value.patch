@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -255,7 +255,7 @@
+ 		_ = cleanup()
+ 		return Result{NoReading: reason}, nil
+ 	}
+-	if before.layout.ResourceVersion != after.layout.ResourceVersion {
++	if before.layout.Hold != after.layout.Hold || before.layout.Step != after.layout.Step {
+ 		_ = cleanup()
+ 		return Refused("layout_changed", "layout ConfigMap resourceVersion changed during census"), nil
+ 	}

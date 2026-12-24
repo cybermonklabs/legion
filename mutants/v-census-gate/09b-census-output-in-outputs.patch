@@ -1,0 +1,19 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -45,6 +45,7 @@
+ 	RunID     string      `pulumi:"runId,optional"`
+ 	Attempt   string      `pulumi:"attempt,optional"`
+ 	Commit    string      `pulumi:"commit,optional"`
++	CensusOutput string    `pulumi:"censusOutput,optional"`
+ }
+ 
+ type Gate struct{}
+@@ -89,7 +90,7 @@
+ func gateState(inputs GateInputs) GateState {
+ 	return GateState{
+ 		Source: inputs.Source, DropKinds: inputs.DropKinds, DropUsers: inputs.DropUsers, Live: inputs.Live,
+-		RunID: inputs.RunID, Attempt: inputs.Attempt, Commit: inputs.Commit,
++		RunID: inputs.RunID, Attempt: inputs.Attempt, Commit: inputs.Commit, CensusOutput: inputs.CensusOutput,
+ 	}
+ }
+ 

@@ -1,0 +1,20 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -202,7 +202,7 @@
+ 		return observation, reason
+ 	}
+ 	observation.hold = hold
+-	if req.HoldID != "" && layout.Hold == req.HoldID && len(layout.Gated) > 0 {
++	if req.HoldID != "" && len(layout.Gated) > 0 {
+ 		pods, err := deps.kube.CoreV1().Pods(req.HubNamespace).List(ctx, metav1.ListOptions{})
+ 		if err != nil {
+ 			return observation, &Reason{Code: "gate_changed", Message: "cannot observe own-hold gated hub pods"}
+@@ -350,7 +350,7 @@
+ 		}
+ 		observed[server.Name] = true
+ 		if server.VarzBefore == nil || server.VarzAfter == nil {
+-			if server.VarzBefore == nil && server.VarzAfter == nil && req.HoldID != "" && before.layout.Hold == req.HoldID && contains(before.layout.Gated, server.Name) && stableGate(before.gated[server.Name], after.gated[server.Name]) {
++			if server.VarzBefore == nil && server.VarzAfter == nil && req.HoldID != "" && contains(before.layout.Gated, server.Name) && stableGate(before.gated[server.Name], after.gated[server.Name]) {
+ 				exempt++
+ 				continue
+ 			}

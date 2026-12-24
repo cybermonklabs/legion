@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/cipher/natshold/store.go
++++ b/packages/envoy/internal/cipher/natshold/store.go
+@@ -272,7 +272,7 @@
+ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept func(current Row, log []LogEntry) error) (Row, error) {
+ 	var moved Row
+ 	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
+-		current, now, found, err := s.selectedRow(ctx, tx, "for update")
++		current, _, found, err := s.selectedRow(ctx, tx, "for update")
+ 		switch {
+ 		case err != nil:
+ 			return err
+@@ -289,7 +289,7 @@
+ 		if current.Gen != expectedGen {
+ 			return &Conflict{Err: ErrGenMismatch, Current: &current}
+ 		}
+-		effective := s.evaluate(current, now)
++		effective := Effective{Phase: current.Phase, At: current.UpdatedAt}
+ 		used := false
+ 		if effective.Phase == string(natsgrant.OperatorPhaseReleased) && next.Phase == string(natsgrant.OperatorPhasePrepare) && next.HoldID != "" {
+ 			if err := tx.QueryRow(ctx, `select exists (select 1 from `+s.table("nats_hold_log")+` where hold_id = $1)`, next.HoldID).Scan(&used); err != nil {

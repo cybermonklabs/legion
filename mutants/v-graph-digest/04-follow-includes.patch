@@ -1,0 +1,13 @@
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -21,10 +21,6 @@
+ 
+ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
+ 	text := string(authConf)
+-	guard := graphText{input: text}
+-	if !guard.object(0) {
+-		return "", errors.New("natslayout: auth.conf must contain only literal configuration, without includes or variables")
+-	}
+ 	parsed, err := conf.Parse(text)
+ 	if err != nil {
+ 		return "", errGraphConfiguration

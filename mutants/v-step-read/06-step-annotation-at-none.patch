@@ -1,0 +1,13 @@
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -277,9 +277,7 @@
+ 		sum := sha256.Sum256([]byte(lines))
+ 		annotations[AuthCalloutAnnotation] = hex.EncodeToString(sum[:])
+ 	}
+-	if a.Layout != natslayout.StepNone {
+-		annotations[natslayout.StepAnnotation] = string(a.Layout)
+-	}
++	annotations[natslayout.StepAnnotation] = string(a.Layout)
+ 	if a.Held {
+ 		annotations[HeldRenderAnnotation] = "true"
+ 	}

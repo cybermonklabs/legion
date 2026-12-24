@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  GET /api/v1/references accepts view=node to return the same graph node without reading its edges. Requests without view keep the full answer.
-time: 2026-12-23T19:22:06Z
-custom:
-    Issue: INFRA-5939

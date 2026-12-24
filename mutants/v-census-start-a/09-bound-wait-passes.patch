@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -112,7 +112,7 @@
+ 				lastRunning = job.Name
+ 			}
+ 		}
+-		if waiting {
++		if waiting && deps.clock.Now().Add(pollInterval).Before(deadline) {
+ 			if err := deps.clock.Sleep(ctx, pollInterval); err != nil {
+ 				continue
+ 			}

@@ -1,0 +1,21 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -410,17 +410,8 @@
+ 		return false
+ 	}
+ 	for _, pod := range []corev1.Pod{before, after} {
+-		plain := false
+-		for _, container := range pod.Spec.InitContainers {
+-			if container.Name == "start-gate" && container.RestartPolicy == nil {
+-				plain = true
+-			}
+-		}
+-		if !plain {
+-			return false
+-		}
+ 		init, nats := containerStatus(pod.Status.InitContainerStatuses, "start-gate"), containerStatus(pod.Status.ContainerStatuses, "nats")
+-		if init == nil || init.State.Running == nil || nats == nil || nats.State.Waiting == nil || nats.State.Waiting.Reason != "PodInitializing" {
++		if init == nil || init.State.Running == nil || nats == nil || nats.State.Waiting == nil {
+ 			return false
+ 		}
+ 	}

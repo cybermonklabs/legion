@@ -1,0 +1,12 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -193,9 +193,6 @@
+ 	if err := layoutstep.MatchHold(layout.Hold, req.HoldID); err != nil {
+ 		return observation, &Reason{Code: "layout_hold", Message: "layout ConfigMap names another hold"}
+ 	}
+-	if !layout.ReleasedAt.IsZero() && deps.clock.Now().Sub(layout.ReleasedAt) < time.Minute {
+-		return observation, &Reason{Code: "layout_recent_release", Message: "layout was released less than one minute before its read"}
+-	}
+ 	observation.layout = layout
+ 	hold, reason := readHold(ctx, req, deps)
+ 	if reason != nil {

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-    The Claude Code session keeper opens owner-created Oh My Pi tables without sending CREATE.
-    When OMP_SESSION_SQL_CREATE_TABLE is 0 or false, it refuses a missing session table by name
-    rather than creating it. legion sessions import can still create missing tables.
-time: 2026-11-21T02:08:25Z
-custom:
-    Issue: pr4720

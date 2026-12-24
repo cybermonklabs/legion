@@ -1,0 +1,13 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -93,8 +93,8 @@
+ 			ended, _ := terminal(job)
+ 			remove := req.HoldID != "" && ((!ended && job.Annotations[holdAnnotation] != req.HoldID) || (ended && job.Name == jobName))
+ 			if ended && job.Name == jobName && req.HoldID == "" {
+-				_, transition := terminal(job)
+-				remove = !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
++				completed := job.Status.CompletionTime
++				remove = completed != nil && !deps.clock.Now().Before(completed.Add(terminalGrace))
+ 			}
+ 			if remove {
+ 				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) {

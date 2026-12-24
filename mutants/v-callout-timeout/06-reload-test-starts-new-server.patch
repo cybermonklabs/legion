@@ -1,0 +1,28 @@
+--- a/packages/envoy/infra/core/nats_callout_timeout_live_test.go
++++ b/packages/envoy/infra/core/nats_callout_timeout_live_test.go
+@@ -14,7 +14,6 @@
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+-	"syscall"
+ 	"testing"
+ 	"time"
+ 
+@@ -94,16 +93,7 @@
+ 	var initial varz
+ 	readNATSMonitor(t, ctx, server.MonitorURL, "/varz", &initial)
+ 	require.Equal(t, 2.0, initial.AuthTimeout)
+-	var configPath string
+-	for i, arg := range server.Cmd.Args {
+-		if arg == "-c" && i+1 < len(server.Cmd.Args) {
+-			configPath = server.Cmd.Args[i+1]
+-			break
+-		}
+-	}
+-	require.NotEmpty(t, configPath)
+-	require.NoError(t, os.WriteFile(configPath, []byte(rendered), 0o600))
+-	require.NoError(t, server.Cmd.Process.Signal(syscall.SIGHUP))
++	server = startRelease(t, rendered, "")
+ 	testwait.Until(t, "the same server to reload the explicit authorization timeout", func() (time.Time, bool) {
+ 		var current varz
+ 		readNATSMonitor(t, ctx, server.MonitorURL, "/varz", &current)

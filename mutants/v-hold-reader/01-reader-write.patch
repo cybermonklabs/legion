@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/cipher/api/nats_hold_reader.go
++++ b/packages/envoy/internal/cipher/api/nats_hold_reader.go
+@@ -17,7 +17,7 @@
+ 	if operatorErr == nil {
+ 		return caller{operator: operator.Account.Address}, true
+ 	}
+-	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
++	if r.Method == http.MethodHead || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
+ 		s.refuseHoldCaller(w, "verify the operator's platform token", operatorErr)
+ 		return caller{}, false
+ 	}
+--- a/packages/envoy/internal/cipher/api/routes_table.go
++++ b/packages/envoy/internal/cipher/api/routes_table.go
+@@ -891,7 +891,7 @@
+ 		// log's verified entries hold, is 409 clock_skew, judged before the write, storing
+ 		// nothing. The move commits before it answers, so every decision of the auth service that
+ 		// starts after the answer reads the new phase.
+-		{http.MethodPut, "/v1/nats-hold", operatorAuth((*server).moveNATSHold)},
++		{http.MethodPut, "/v1/nats-hold", routeHandler{auth: authHoldRead, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) { s.moveNATSHold(w, r, who.operator) }}},
+ 		// Write the writer hold's row while there is none, the first row or one a database admin
+ 		// deleted, signed within five minutes of the broker's clock, the floor's latest time and
+ 		// the log's (409 clock_skew otherwise, storing nothing), judged by the log's latest entry,

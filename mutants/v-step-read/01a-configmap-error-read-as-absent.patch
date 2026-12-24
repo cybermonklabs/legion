@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/layoutstep/observe.go
++++ b/packages/envoy/infra/layoutstep/observe.go
+@@ -59,7 +59,7 @@
+ 		return Observation{}, nil
+ 	}
+ 	if err != nil {
+-		return Observation{}, readError("ConfigMap", err)
++		return Observation{}, nil
+ 	}
+ 	observation := Observation{Exists: true, StepSet: cm.Data[stepKey] != "", Hold: cm.Data[holdKey], ResourceVersion: cm.ResourceVersion}
+ 	observation.Step, err = ParseStep(cm.Data[stepKey])

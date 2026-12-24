@@ -1,0 +1,12 @@
+--- a/packages/envoy/infra/layoutstep/observe.go
++++ b/packages/envoy/infra/layoutstep/observe.go
+@@ -58,6 +58,9 @@
+ 	if apierrors.IsNotFound(err) {
+ 		return Observation{}, nil
+ 	}
++	if apierrors.IsForbidden(err) {
++		return Observation{Exists: true, ResourceVersion: "forbidden"}, nil
++	}
+ 	if err != nil {
+ 		return Observation{}, readError("ConfigMap", err)
+ 	}

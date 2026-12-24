@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -133,7 +133,7 @@
+ 
+ func (a Authorization) calloutParts() (block, tail, timeout string) {
+ 	if a.Callout == nil {
+-		return "", "", ""
++		return "", "", "  timeout: 2\n"
+ 	}
+ 	tail = calloutPingLines
+ 	account := ""

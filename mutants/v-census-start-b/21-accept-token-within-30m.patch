@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -25,7 +25,7 @@
+ 	if err != nil {
+ 		return refuse("token_mint", err.Error())
+ 	}
+-	if token.value == "" || token.expires.Sub(deps.clock.Now()) < 30*time.Minute {
++	if token.value == "" || token.expires.Sub(deps.clock.Now()) <= 0 {
+ 		return refuse("token_expiry", "minted broker credential expires less than thirty minutes after the read")
+ 	}
+ 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(req.BrokerURL, "/")+"/v1/nats-hold", nil)

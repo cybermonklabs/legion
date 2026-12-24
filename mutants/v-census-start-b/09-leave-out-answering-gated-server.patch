@@ -1,0 +1,13 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -349,6 +349,10 @@
+ 			return refuse(&Reason{Code: "server_missing", Message: "census server inventory differs from the declared StatefulSet"})
+ 		}
+ 		observed[server.Name] = true
++		if req.HoldID != "" && before.layout.Hold == req.HoldID && contains(before.layout.Gated, server.Name) && server.VarzBefore != nil && server.VarzAfter != nil {
++			exempt++
++			continue
++		}
+ 		if server.VarzBefore == nil || server.VarzAfter == nil {
+ 			if server.VarzBefore == nil && server.VarzAfter == nil && req.HoldID != "" && before.layout.Hold == req.HoldID && contains(before.layout.Gated, server.Name) && stableGate(before.gated[server.Name], after.gated[server.Name]) {
+ 				exempt++

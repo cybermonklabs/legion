@@ -1,0 +1,16 @@
+--- a/packages/envoy/infra/layoutstep/read.go
++++ b/packages/envoy/infra/layoutstep/read.go
+@@ -33,11 +33,11 @@
+ 		}
+ 	}
+ 	if !observation.Exists && absent {
+-		step, err := ParseStep(lastAppliedStep)
++		_, err := ParseStep(lastAppliedStep)
+ 		if err != nil {
+ 			return natslayout.StepNone, fmt.Errorf("lastAppliedStep: %w", err)
+ 		}
+-		return step, nil
++		return natslayout.StepNone, nil
+ 	}
+ 	return natslayout.StepNone, nil
+ }

@@ -1,0 +1,54 @@
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -303,41 +303,23 @@
+ 	if step == StepNone {
+ 		return
+ 	}
+-	client, ok := accounts[kind.importer].(map[string]any)
+-	if !ok {
+-		return
+-	}
+-	imports, _ := client["imports"].([]any)
+-	for name, raw := range accounts {
++	for _, raw := range accounts {
+ 		account := raw.(map[string]any)
+-		exports, _ := account["exports"].([]any)
+-		for index := 0; index < len(exports); {
+-			export := exports[index].(map[string]any)
+-			subject, stream := export["stream"].(string)
+-			destinations, restricted := export["accounts"].([]any)
+-			if !stream || len(export) != 2 || !restricted || len(destinations) != 1 || destinations[0] != kind.importer || !stackCrossingSubject(kind, step, name, subject) {
+-				index++
++		for _, key := range []string{"imports", "exports"} {
++			rows, present := account[key].([]any)
++			if !present {
+ 				continue
+ 			}
+-			paired := slices.IndexFunc(imports, func(raw any) bool {
++			account[key] = slices.DeleteFunc(rows, func(raw any) bool {
+ 				row := raw.(map[string]any)
+-				ref, stream := row["stream"].(map[string]any)
+-				return stream && len(row) == 1 && len(ref) == 2 && ref["account"] == name && ref["subject"] == subject
++				subject, _ := row["stream"].(string)
++				if ref, ok := row["stream"].(map[string]any); ok {
++					subject, _ = ref["subject"].(string)
++				}
++				return strings.HasPrefix(subject, kind.prefix)
+ 			})
+-			if paired < 0 {
+-				index++
+-				continue
+-			}
+-			exports = slices.Delete(exports, index, index+1)
+-			imports = slices.Delete(imports, paired, paired+1)
+ 		}
+-		if _, present := account["exports"]; present {
+-			account["exports"] = exports
+-		}
+ 	}
+-	if _, present := client["imports"]; present {
+-		client["imports"] = imports
+-	}
+ }
+ 
+ func stackCrossingSubject(kind perStackRowKind, step Step, account, subject string) bool {

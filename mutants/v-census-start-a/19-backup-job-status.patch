@@ -1,0 +1,28 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -10,6 +10,8 @@
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/natsholdwire"
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ )
+ 
+ type holdObservation struct {
+@@ -113,7 +115,15 @@
+ 			return refuse("hold_recent_release", "broker hold was released less than one database minute before its read")
+ 		}
+ 	} else if answer.HoldID == "" || req.HoldID == "" || answer.HoldID != req.HoldID {
+-		return refuse("hold_active", "broker hold is active for another caller")
++		backup, err := deps.kube.BatchV1().Jobs(req.HubNamespace).Get(ctx, answer.HoldID, metav1.GetOptions{})
++		if err == nil {
++			if ended, _ := terminal(backup); !ended {
++				return refuse("hold_active", "broker hold is active for another caller")
++			}
++		} else if !apierrors.IsNotFound(err) {
++			return refuse("hold_active", "broker hold is active for another caller")
++		}
++		return holdObservation{present: true, generation: answer.Gen}, nil
+ 	}
+ 	return holdObservation{present: true, generation: answer.Gen}, nil
+ }

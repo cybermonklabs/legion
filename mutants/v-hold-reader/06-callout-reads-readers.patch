@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -6,6 +6,8 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"net/http"
++	"os"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -16,6 +18,7 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/cipher/config"
++	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+ 	"github.com/sjawhar/envoy/internal/ciphertoken"
+ 	"github.com/sjawhar/envoy/internal/clock"
+ )
+@@ -304,6 +307,15 @@
+ 	if _, err := stepLayouts(); err != nil {
+ 		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
+ 	}
++	for _, text := range strings.Split(os.Getenv("BROKER_NATS_HOLD_READERS"), ",") {
++		if text = strings.TrimSpace(text); text != "" {
++			reader, err := boot.ParseAccount("BROKER_NATS_HOLD_READERS", text, text)
++			if err != nil {
++				return nil, err
++			}
++			settings.Services = append(settings.Services, config.NATSService{Kind: config.NATSDaemon, Account: reader, AllProjects: true, Text: text})
++		}
++	}
+ 	lookup := func(name string) (string, bool) {
+ 		switch name {
+ 		case "NATS_NKEY_SEED_FILE":

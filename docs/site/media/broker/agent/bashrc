@@ -1,2 +1,0 @@
-# shellcheck shell=bash
-PS1='example-host-build:\w\$ '

@@ -1,0 +1,20 @@
+--- a/packages/envoy/infra/census/evaluate.go
++++ b/packages/envoy/infra/census/evaluate.go
+@@ -59,7 +59,7 @@
+ 		if err != nil {
+ 			return refuse("census_output", fmt.Sprintf("server %s has an invalid start time", server.Name))
+ 		}
+-		load, err := utc(after.ConfigLoadTime)
++		_, err = utc(after.ConfigLoadTime)
+ 		if err != nil {
+ 			return refuse("census_output", fmt.Sprintf("server %s has an invalid reload time", server.Name))
+ 		}
+@@ -73,7 +73,7 @@
+ 			return refuse("server_recent_change", fmt.Sprintf("server %s changed identity, configuration or build during collection", server.Name))
+ 		}
+ 		cutoff := now.Add(-lookback - time.Minute)
+-		if !start.Before(cutoff) || !load.Before(cutoff) {
++		if !start.Before(cutoff) {
+ 			return refuse("server_recent_change", fmt.Sprintf("server %s started or reloaded inside the guarded interval", server.Name))
+ 		}
+ 		if before.ConfigDigest == "" || after.ConfigDigest == "" {

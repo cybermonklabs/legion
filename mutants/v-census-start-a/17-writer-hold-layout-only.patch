@@ -1,0 +1,14 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -197,11 +197,6 @@
+ 		return observation, &Reason{Code: "layout_recent_release", Message: "layout was released less than one minute before its read"}
+ 	}
+ 	observation.layout = layout
+-	hold, reason := readHold(ctx, req, deps)
+-	if reason != nil {
+-		return observation, reason
+-	}
+-	observation.hold = hold
+ 	if req.HoldID != "" && layout.Hold == req.HoldID && len(layout.Gated) > 0 {
+ 		pods, err := deps.kube.CoreV1().Pods(req.HubNamespace).List(ctx, metav1.ListOptions{})
+ 		if err != nil {

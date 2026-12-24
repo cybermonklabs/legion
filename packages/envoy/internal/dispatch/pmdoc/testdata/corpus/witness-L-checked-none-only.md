@@ -1,5 +1,0 @@
-Intro
-
-- [x] ALPHA
-
-  BRAVO

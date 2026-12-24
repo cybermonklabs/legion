@@ -1,0 +1,39 @@
+--- a/packages/envoy/infra/provider/automation_test.go
++++ b/packages/envoy/infra/provider/automation_test.go
+@@ -16,6 +16,7 @@
+ 	"testing"
+ 
+ 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
++	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
+ 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
+ 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
+ 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
+@@ -106,8 +107,27 @@
+ 		ctx.Export("referenceName", pulumi.String(referenceName))
+ 		return nil
+ 	})
+-	second, err := stack.Up(t.Context(), optup.Parallel(1))
++	updateEvents := make(chan events.EngineEvent)
++	var referenceSteps []apitype.StepEventMetadata
++	collected := make(chan struct{})
++	go func() {
++		defer close(collected)
++		for event := range updateEvents {
++			if event.ResOutputsEvent != nil && event.ResOutputsEvent.Metadata.Type == "pulumi:pulumi:StackReference" {
++				referenceSteps = append(referenceSteps, event.ResOutputsEvent.Metadata)
++			}
++		}
++	}()
++	second, err := stack.Up(t.Context(), optup.Parallel(1), optup.EventStreams(updateEvents))
+ 	require.NoError(t, err)
++	<-collected
++	require.Len(t, referenceSteps, 1, "the second update reads its own stack through one StackReference")
++	reference := referenceSteps[0]
++	require.True(t, strings.HasSuffix(reference.URN, "::"+referenceName), reference.URN)
++	require.NotNil(t, reference.New)
++	referenced, ok := reference.New.Outputs["outputs"].(map[string]any)
++	require.True(t, ok, "%v", reference.New.Outputs)
++	require.Equal(t, "containment", referenced["step"])
+ 	require.Equal(t, "containment", second.Outputs["step"].Value)
+ 	require.Equal(t, referenceName, second.Outputs["referenceName"].Value)
+ 	mutex.Lock()

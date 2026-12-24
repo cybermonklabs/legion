@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/cipher/api/nats_hold_reader.go
++++ b/packages/envoy/internal/cipher/api/nats_hold_reader.go
+@@ -7,7 +7,6 @@
+ 	"slices"
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+ 	"github.com/sjawhar/envoy/internal/oidc"
+ 	"github.com/sjawhar/envoy/natsholdwire"
+ )
+@@ -65,10 +64,6 @@
+ 			return
+ 		}
+ 		row := *snapshot.Row
+-		if reader && signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, holdRowLines(row)) != nil {
+-			writeHoldRefusal(w, http.StatusConflict, "bad_signature", "the hold row does not verify against the broker's hold signing keys", nil)
+-			return
+-		}
+ 		err = s.acceptRow(row)
+ 		if err == nil {
+ 			writeJSON(w, http.StatusOK, holdRead{

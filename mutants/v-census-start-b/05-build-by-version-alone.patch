@@ -1,0 +1,17 @@
+--- a/packages/envoy/infra/census/evaluate.go
++++ b/packages/envoy/infra/census/evaluate.go
+@@ -79,7 +79,13 @@
+ 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
+ 			return refuse("census_output", fmt.Sprintf("server %s has no configuration digest", server.Name))
+ 		}
+-		if !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
++		carried := false
++		for _, mark := range rule.Marks {
++			if mark.Build.Version == after.Version && slices.Contains(mark.Members, "fix-closed-client-teardown") {
++				carried = true
++			}
++		}
++		if !carried {
+ 			return refuse("server_build", fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
+ 		}
+ 		since, err := utc(server.ClosedWindow.Since)

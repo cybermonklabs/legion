@@ -1,0 +1,27 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -68,20 +68,16 @@
+ 
+ func (*Gate) Create(ctx context.Context, request infer.CreateRequest[GateInputs]) (infer.CreateResponse[GateState], error) {
+ 	state := gateState(request.Inputs)
+-	if !request.DryRun {
+-		if err := acceptGate(ctx, request.Inputs); err != nil {
+-			return infer.CreateResponse[GateState]{}, err
+-		}
++	if err := acceptGate(ctx, request.Inputs); err != nil {
++		return infer.CreateResponse[GateState]{}, err
+ 	}
+ 	return infer.CreateResponse[GateState]{ID: request.Name, Output: state}, nil
+ }
+ 
+ func (*Gate) Update(ctx context.Context, request infer.UpdateRequest[GateInputs, GateState]) (infer.UpdateResponse[GateState], error) {
+ 	state := gateState(request.Inputs)
+-	if !request.DryRun {
+-		if err := acceptGate(ctx, request.Inputs); err != nil {
+-			return infer.UpdateResponse[GateState]{}, err
+-		}
++	if err := acceptGate(ctx, request.Inputs); err != nil {
++		return infer.UpdateResponse[GateState]{}, err
+ 	}
+ 	return infer.UpdateResponse[GateState]{Output: state}, nil
+ }

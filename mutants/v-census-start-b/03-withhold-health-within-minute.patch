@@ -1,0 +1,16 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -325,7 +325,12 @@
+ 		return result, nil
+ 	}
+ 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
+-	refuse := func(reason *Reason) (Result, error) { return Result{NoReading: reason, Health: health}, nil }
++	refuse := func(reason *Reason) (Result, error) {
++		if reason.Code == "server_recent_change" {
++			return Result{NoReading: reason}, nil
++		}
++		return Result{NoReading: reason, Health: health}, nil
++	}
+ 	count := int32(1)
+ 	if statefulSet.Spec.Replicas != nil {
+ 		count = *statefulSet.Spec.Replicas

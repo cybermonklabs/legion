@@ -1,0 +1,31 @@
+--- a/packages/envoy/infra/census/start_test.go
++++ b/packages/envoy/infra/census/start_test.go
+@@ -192,6 +192,28 @@
+ 			require.GreaterOrEqual(t, reads, 2)
+ 		})
+ 	}
++	t.Run("scheduled run active after create releases the claim and creates again", func(t *testing.T) {
++		w := newStartWorld(t)
++		lists := 0
++		var released []string
++		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
++			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
++				lists++
++				if lists == 2 {
++					response(out, 200, batchv1.JobList{Items: []batchv1.Job{{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-29000000", UID: "scheduled"}}}})
++					return true
++				}
++			}
++			if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/jobs/nats-census-read") {
++				var options metav1.DeleteOptions
++				require.NoError(t, censusfixture.DecodeObject(r, &options))
++				released = append(released, string(*options.Preconditions.UID))
++			}
++			return false
++		}
++		require.NotNil(t, w.run(t).Reading)
++		require.Equal(t, []string{"job-1", "job-2"}, released, "the first claim must be released while the scheduled run is active, and the reading must come from a second claim")
++	})
+ 	t.Run("active job reaches overall bound", func(t *testing.T) {
+ 		w := newStartWorld(t)
+ 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {

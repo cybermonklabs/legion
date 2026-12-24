@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/api/routes_table.go
++++ b/packages/envoy/internal/cipher/api/routes_table.go
+@@ -924,7 +924,7 @@
+ 		// List one hold's records of one kind (?hold_id= and ?kind=), each with its gen, when it
+ 		// was stored and its signature; a record below its floor, or one the floor has seen that
+ 		// is now absent with no signed delete of it that verifies, is 409 below_floor.
+-		{http.MethodGet, "/v1/nats-hold/records", operatorAuth((*server).readNATSHoldRecords)},
++		{http.MethodGet, "/v1/nats-hold/records", routeHandler{auth: authHoldRead, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) { s.readNATSHoldRecords(w, r, who.operator) }}},
+ 		// Delete the cohort record of the hold the row names (?hold_id=, ?kind=cohort, ?key=,
+ 		// ?gen=, ?sig=), for hold abort from prepare, which deletes it before it writes released,
+ 		// and for hold abort on a row lost in prepare and restored released: signed over the

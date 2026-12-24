@@ -1,4 +1,0 @@
-{
-  "source": { "kind": "probe" },
-  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}"
-}

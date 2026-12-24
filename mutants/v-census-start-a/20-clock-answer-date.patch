@@ -1,0 +1,12 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -108,6 +108,9 @@
+ 			return refuse("hold_unreadable", "broker effective hold metadata is inconsistent with the stored row")
+ 		}
+ 	}
++	if date, err := http.ParseTime(response.Header.Get("Date")); err == nil {
++		now = date
++	}
+ 	if phase == "released" {
+ 		if now.Sub(at) < time.Minute {
+ 			return refuse("hold_recent_release", "broker hold was released less than one database minute before its read")

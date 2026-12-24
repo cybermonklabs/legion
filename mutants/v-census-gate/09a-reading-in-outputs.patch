@@ -1,0 +1,57 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"strings"
+@@ -45,6 +46,7 @@
+ 	RunID     string      `pulumi:"runId,optional"`
+ 	Attempt   string      `pulumi:"attempt,optional"`
+ 	Commit    string      `pulumi:"commit,optional"`
++	Reading   string      `pulumi:"reading,optional"`
+ }
+ 
+ type Gate struct{}
+@@ -69,7 +71,7 @@
+ func (*Gate) Create(ctx context.Context, request infer.CreateRequest[GateInputs]) (infer.CreateResponse[GateState], error) {
+ 	state := gateState(request.Inputs)
+ 	if !request.DryRun {
+-		if err := acceptGate(ctx, request.Inputs); err != nil {
++		if err := acceptGate(ctx, request.Inputs, &state.Reading); err != nil {
+ 			return infer.CreateResponse[GateState]{}, err
+ 		}
+ 	}
+@@ -79,7 +81,7 @@
+ func (*Gate) Update(ctx context.Context, request infer.UpdateRequest[GateInputs, GateState]) (infer.UpdateResponse[GateState], error) {
+ 	state := gateState(request.Inputs)
+ 	if !request.DryRun {
+-		if err := acceptGate(ctx, request.Inputs); err != nil {
++		if err := acceptGate(ctx, request.Inputs, &state.Reading); err != nil {
+ 			return infer.UpdateResponse[GateState]{}, err
+ 		}
+ 	}
+@@ -164,7 +166,7 @@
+ 	return nil
+ }
+ 
+-func acceptGate(ctx context.Context, inputs GateInputs) error {
++func acceptGate(ctx context.Context, inputs GateInputs, reading *string) error {
+ 	if inputs.Source != "live" && inputs.Source != "output" {
+ 		return errors.New("invalid_input: source must be live or output")
+ 	}
+@@ -233,6 +235,11 @@
+ 	if reason := Evaluate(*result.Reading, inputs.DropKinds, inputs.DropUsers); reason != nil {
+ 		return fmt.Errorf("%s: %s", reason.Code, reason.Message)
+ 	}
++	encoded, err := json.Marshal(result.Reading)
++	if err != nil {
++		return err
++	}
++	*reading = string(encoded)
+ 	return nil
+ }
+ 

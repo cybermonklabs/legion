@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -152,7 +152,7 @@
+ }
+ 
+ func (r HubRule) Carries(build HubBuild, member string) bool {
+-	if build.GitCommit == "" || member == "" || !slices.Contains(r.Patched, build) {
++	if member == "" || !slices.Contains(r.Patched, build) {
+ 		return false
+ 	}
+ 	for _, mark := range r.Marks {

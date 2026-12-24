@@ -1,0 +1,26 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -17,13 +17,20 @@
+ 	generation int64
+ }
+ 
++var stepTokens = map[Credential]mintedToken{}
++
+ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservation, *Reason) {
+ 	refuse := func(code, message string) (holdObservation, *Reason) {
+ 		return holdObservation{}, &Reason{Code: code, Message: message}
+ 	}
+-	token, err := deps.mint(ctx, req.Credential, req.Kubeconfig, deps.http)
+-	if err != nil {
+-		return refuse("token_mint", err.Error())
++	token, cached := stepTokens[req.Credential]
++	if !cached {
++		minted, err := deps.mint(ctx, req.Credential, req.Kubeconfig, deps.http)
++		if err != nil {
++			return refuse("token_mint", err.Error())
++		}
++		token = minted
++		stepTokens[req.Credential] = token
+ 	}
+ 	if token.value == "" || token.expires.Sub(deps.clock.Now()) < 30*time.Minute {
+ 		return refuse("token_expiry", "minted broker credential expires less than thirty minutes after the read")

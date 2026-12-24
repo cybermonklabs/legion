@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/cipher/api/nats_hold_reader.go
++++ b/packages/envoy/internal/cipher/api/nats_hold_reader.go
+@@ -46,7 +46,11 @@
+ 
+ var errNotHoldReader = errors.New("the caller's token is neither the operator's nor a listed hold reader's live identity token")
+ 
+-type holdRead = natsholdwire.Read
++type holdRead struct {
++	natsholdwire.Row
++	Now string `json:"database_now"`
++	natsholdwire.Effective
++}
+ type holdNoRow = natsholdwire.NoRow
+ 
+ func writeHoldNoRow(w http.ResponseWriter, status int, code, message string, holdRead bool) {

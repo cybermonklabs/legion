@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -109,7 +109,7 @@
+ 		}
+ 	}
+ 	if phase == "released" {
+-		if now.Sub(at) < time.Minute {
++		if now.Sub(updated) < time.Minute {
+ 			return refuse("hold_recent_release", "broker hold was released less than one database minute before its read")
+ 		}
+ 	} else if answer.HoldID == "" || req.HoldID == "" || answer.HoldID != req.HoldID {

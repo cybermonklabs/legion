@@ -1,0 +1,12 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -358,9 +358,6 @@
+ 		}
+ 		running = append(running, server)
+ 	}
+-	if len(observed) != len(declared) {
+-		return refuse(&Reason{Code: "server_missing", Message: "census omitted a declared StatefulSet server"})
+-	}
+ 	reading.Servers = running
+ 	if reason := evaluateServers(reading, req.DropKinds, req.DropUsers, deps.rule, exempt == len(declared)); reason != nil {
+ 		return refuse(reason)

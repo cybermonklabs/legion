@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/natshold/store.go
++++ b/packages/envoy/internal/cipher/natshold/store.go
+@@ -216,7 +216,7 @@
+ 	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
+ 		row, now, found, err := s.selectedRow(ctx, tx, "")
+ 		if err == nil && found {
+-			snapshot = Snapshot{Row: &row, Now: now, Effective: s.evaluate(row, now)}
++			snapshot = Snapshot{Row: &row, Now: now, Effective: Effective{Phase: row.Phase, At: row.UpdatedAt}}
+ 		}
+ 		return err
+ 	})

@@ -1,0 +1,22 @@
+--- a/packages/envoy/infra/layoutstep/read.go
++++ b/packages/envoy/infra/layoutstep/read.go
+@@ -11,13 +11,17 @@
+ 	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
++type previewKey struct{}
++
+ func Read(ctx context.Context, client kubernetes.Interface, namespace, statefulSetName, holdID, lastAppliedStep string) (natslayout.Step, error) {
+ 	observation, err := Observe(ctx, client, namespace)
+ 	if err != nil {
+ 		return natslayout.StepNone, err
+ 	}
+-	if err := MatchHold(observation.Hold, holdID); err != nil {
+-		return natslayout.StepNone, err
++	if preview, _ := ctx.Value(previewKey{}).(bool); preview {
++		if err := MatchHold(observation.Hold, holdID); err != nil {
++			return natslayout.StepNone, err
++		}
+ 	}
+ 	statefulSet, err := client.AppsV1().StatefulSets(namespace).Get(ctx, statefulSetName, metav1.GetOptions{})
+ 	absent := apierrors.IsNotFound(err)

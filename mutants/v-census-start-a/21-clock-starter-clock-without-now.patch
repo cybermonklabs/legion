@@ -1,0 +1,23 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -59,7 +59,10 @@
+ 	if json.Unmarshal(raw, &object) != nil {
+ 		return refuse("hold_unreadable", "broker hold answer is invalid")
+ 	}
+-	base := []string{"gen", "phase", "hold_id", "reason", "updated_at", "updated_by", "signed_at", "sig", "now"}
++	base := []string{"gen", "phase", "hold_id", "reason", "updated_at", "updated_by", "signed_at", "sig"}
++	if _, ok := object["now"]; ok {
++		base = append(base, "now")
++	}
+ 	effective := []string{"effective_phase", "effective_reason", "effective_at"}
+ 	effectiveCount := 0
+ 	for _, field := range effective {
+@@ -83,7 +86,7 @@
+ 	}
+ 	now, err := utc(answer.Now)
+ 	if err != nil {
+-		return refuse("hold_unreadable", "broker hold answer has no database transaction clock")
++		now = deps.clock.Now()
+ 	}
+ 	updated, err := utc(answer.UpdatedAt)
+ 	if err != nil || updated.After(now) {

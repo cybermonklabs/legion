@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/cipher/api/routes_table.go
++++ b/packages/envoy/internal/cipher/api/routes_table.go
+@@ -942,6 +942,6 @@
+ 		// other gen is 400 bad_signature.
+ 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
+ 		// List every family's cutover row, each with its signature.
+-		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
++		{http.MethodGet, "/v1/nats-hold/cutover", routeHandler{auth: authHoldRead, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) { s.readNATSHoldCutovers(w, r, who.operator) }}},
+ 	}
+ }

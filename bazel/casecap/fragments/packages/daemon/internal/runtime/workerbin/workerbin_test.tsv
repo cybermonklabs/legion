@@ -1,9 +1,0 @@
-["TestInstallGitWrapperSkipsItsOwnDirectory"]	300
-["TestInstallInstallsThePrivateLauncherAndTheGhWrapper"]	300
-["TestInstallScriptRenamesANewFileOverTheOldOne"]	300
-["TestInstallWritesAJJUnlessTheImagesWrapperIsNext"]	300
-["TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath"]	300
-["TestInstallWritesTheGitWrapperWhereTheImagesGitDoesNotLeadPath"]	300
-["TestPathLeadsWithTheLauncherDirectoryExactlyOnce"]	300
-["TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories"]	300
-["TestTheScriptsInstallWritesRunWhileTheProcessForks"]	300

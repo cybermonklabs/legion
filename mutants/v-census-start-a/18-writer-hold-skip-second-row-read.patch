@@ -1,0 +1,43 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -131,7 +131,7 @@
+ 		zero, limit := int32(0), int64(600)
+ 		job.Spec.BackoffLimit = &zero
+ 		job.Spec.ActiveDeadlineSeconds = &limit
+-		before, reason := observeSafety(ctx, req, deps)
++		before, reason := observeSafety(ctx, req, deps, nil)
+ 		if reason != nil {
+ 			return Result{NoReading: reason}, nil
+ 		}
+@@ -181,7 +181,7 @@
+ 		return finish(ctx, req, deps, before, created, deadline)
+ 	}
+ }
+-func observeSafety(ctx context.Context, req Request, deps dependencies) (safety, *Reason) {
++func observeSafety(ctx context.Context, req Request, deps dependencies, prior *holdObservation) (safety, *Reason) {
+ 	observation := safety{started: deps.clock.Now()}
+ 	layout, err := layoutstep.Observe(ctx, deps.kube, req.HubNamespace)
+ 	if err != nil || !layout.Exists {
+@@ -197,7 +197,12 @@
+ 		return observation, &Reason{Code: "layout_recent_release", Message: "layout was released less than one minute before its read"}
+ 	}
+ 	observation.layout = layout
+-	hold, reason := readHold(ctx, req, deps)
++	hold, reason := holdObservation{}, (*Reason)(nil)
++	if prior != nil {
++		hold = *prior
++	} else {
++		hold, reason = readHold(ctx, req, deps)
++	}
+ 	if reason != nil {
+ 		return observation, reason
+ 	}
+@@ -250,7 +255,7 @@
+ 			return Refused("job_failed", "census Job failed"), nil
+ 		}
+ 	}
+-	after, reason := observeSafety(ctx, req, deps)
++	after, reason := observeSafety(ctx, req, deps, &before.hold)
+ 	if reason != nil {
+ 		_ = cleanup()
+ 		return Result{NoReading: reason}, nil

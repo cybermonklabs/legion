@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/credential.go
++++ b/packages/envoy/infra/census/credential.go
+@@ -88,7 +88,7 @@
+ 		var answer struct {
+ 			Token string `json:"token"`
+ 		}
+-		if err := iam(ctx, client, endpoint+":generateIdToken", access.AccessToken, map[string]any{"audience": credential.audience, "includeEmail": true}, &answer); err != nil {
++		if err := iam(ctx, client, endpoint+":generateIdToken", access.AccessToken, map[string]any{"audience": credential.audience, "includeEmail": false}, &answer); err != nil {
+ 			return empty, err
+ 		}
+ 		return tokenWithExpiry(answer.Token)

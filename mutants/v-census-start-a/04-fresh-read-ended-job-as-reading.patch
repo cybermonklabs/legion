@@ -1,0 +1,16 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -91,6 +91,13 @@
+ 		for i := range jobs.Items {
+ 			job := &jobs.Items[i]
+ 			ended, _ := terminal(job)
++			if ended && job.Name == jobName {
++				before, reason := observeSafety(ctx, req, deps)
++				if reason != nil {
++					return Result{NoReading: reason}, nil
++				}
++				return finish(ctx, req, deps, before, job, deadline)
++			}
+ 			remove := req.HoldID != "" && ((!ended && job.Annotations[holdAnnotation] != req.HoldID) || (ended && job.Name == jobName))
+ 			if ended && job.Name == jobName && req.HoldID == "" {
+ 				_, transition := terminal(job)

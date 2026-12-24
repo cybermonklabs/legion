@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -218,7 +218,7 @@
+ 		for _, field := range []struct{ name, actual, expected string }{
+ 			{"runId", provenance.RunID, inputs.RunID}, {"attempt", provenance.Attempt, inputs.Attempt}, {"commit", provenance.Commit, inputs.Commit},
+ 		} {
+-			if field.actual != field.expected {
++			if field.name != "attempt" && field.actual != field.expected {
+ 				return fmt.Errorf("census_output: censusOutput %s does not match this update", field.name)
+ 			}
+ 		}

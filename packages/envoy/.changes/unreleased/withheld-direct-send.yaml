@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-    A delayed direct Send can still become a user turn when an edge socket withholds an earlier copy before it reaches the session.
-custom:
-    Issue: INFRA-6722

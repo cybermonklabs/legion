@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -44,7 +44,7 @@
+ 	}
+ 	if response.StatusCode == http.StatusNotFound {
+ 		var absent natsholdwire.NoRow
+-		if decodeStrict(raw, &absent, []string{"error", "message", "hold_read"}) != nil || absent.Error != "no_row" || absent.HoldRead == nil || *absent.HoldRead {
++		if json.Unmarshal(raw, &absent) != nil || absent.Error != "no_row" {
+ 			return refuse("hold_unreadable", "broker no_row does not explicitly disable hold reads")
+ 		}
+ 		return holdObservation{}, nil

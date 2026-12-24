@@ -1,6 +1,0 @@
-["TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome"]	300
-["TestATestTheJobsEndKilledCouldNotRun"]	300
-["TestEachCheckHasTheOutcomeOfItsTest"]	300
-["TestOnlyTheChecksOfTheJobArePlanned"]	300
-["TestPlanReportsExplainsAnUndecidedModelProperty"]	300
-["TestPlanReportsUsesModelPropertyOutcomes"]	300

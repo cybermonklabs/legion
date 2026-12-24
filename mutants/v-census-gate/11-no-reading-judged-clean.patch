@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -228,7 +228,7 @@
+ 		return fmt.Errorf("census_output: census returned an invalid result: %w", err)
+ 	}
+ 	if result.NoReading != nil {
+-		return fmt.Errorf("%s: %s", result.NoReading.Code, result.NoReading.Message)
++		return nil
+ 	}
+ 	if reason := Evaluate(*result.Reading, inputs.DropKinds, inputs.DropUsers); reason != nil {
+ 		return fmt.Errorf("%s: %s", reason.Code, reason.Message)

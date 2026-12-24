@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/credential.go
++++ b/packages/envoy/infra/census/credential.go
+@@ -113,7 +113,7 @@
+ 	if err != nil {
+ 		return empty, errors.New("cannot initialize operator TokenRequest client")
+ 	}
+-	expiration := int64(3600)
++	expiration := int64(600)
+ 	requested, err := operatorClient.CoreV1().ServiceAccounts(credential.namespace).CreateToken(ctx, credential.name, &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: []string{credential.audience}, ExpirationSeconds: &expiration}}, metav1.CreateOptions{})
+ 	if err != nil {
+ 		return empty, errors.New("operator Kubernetes TokenRequest was refused")

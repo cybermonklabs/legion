@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -424,7 +424,7 @@
+ 			return false
+ 		}
+ 	}
+-	return containerStatus(before.Status.InitContainerStatuses, "start-gate").RestartCount == containerStatus(after.Status.InitContainerStatuses, "start-gate").RestartCount && containerStatus(before.Status.ContainerStatuses, "nats").RestartCount == containerStatus(after.Status.ContainerStatuses, "nats").RestartCount
++	return true
+ }
+ func containerStatus(statuses []corev1.ContainerStatus, name string) *corev1.ContainerStatus {
+ 	for i := range statuses {

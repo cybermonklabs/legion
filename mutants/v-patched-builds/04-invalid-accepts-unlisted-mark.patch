@@ -1,0 +1,12 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -176,9 +176,6 @@
+ // since the two release together.
+ func (r HubRule) Invalid() error {
+ 	for i, mark := range r.Marks {
+-		if !slices.Contains(r.Patched, mark.Build) {
+-			return fmt.Errorf("mark names an unlisted patched build %+v", mark.Build)
+-		}
+ 		for _, previous := range r.Marks[:i] {
+ 			if previous.Build == mark.Build {
+ 				return fmt.Errorf("duplicate mark of patched build %+v", mark.Build)

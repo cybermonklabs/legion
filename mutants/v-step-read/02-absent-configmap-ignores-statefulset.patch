@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/layoutstep/read.go
++++ b/packages/envoy/infra/layoutstep/read.go
+@@ -27,7 +27,7 @@
+ 	if observation.StepSet {
+ 		return observation.Step, nil
+ 	}
+-	if !absent {
++	if !absent && observation.Exists {
+ 		if annotation := statefulSet.Spec.Template.Annotations[natslayout.StepAnnotation]; annotation != "" {
+ 			return natslayout.StepNone, fmt.Errorf("StatefulSet pod template carries layout step %q but ConfigMap/%s data.step is absent or empty", annotation, configMapName)
+ 		}

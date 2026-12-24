@@ -1,0 +1,12 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -185,9 +185,6 @@
+ 			}
+ 		}
+ 		for j, member := range mark.Members {
+-			if member == "" {
+-				return errors.New("a patched build mark names an empty member")
+-			}
+ 			if slices.Contains(mark.Members[:j], member) {
+ 				return fmt.Errorf("a patched build mark names duplicate member %q", member)
+ 			}

@@ -1,0 +1,19 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -152,15 +152,7 @@
+ }
+ 
+ func (r HubRule) Carries(build HubBuild, member string) bool {
+-	if build.GitCommit == "" || member == "" || !slices.Contains(r.Patched, build) {
+-		return false
+-	}
+-	for _, mark := range r.Marks {
+-		if mark.Build == build && slices.Contains(mark.Members, member) {
+-			return true
+-		}
+-	}
+-	return false
++	return slices.ContainsFunc(r.Patched, func(p HubBuild) bool { return p.Version == build.Version })
+ }
+ 
+ // SetFor is whether r checks the hub of service: once it names a Minimum, or lists a patched build

@@ -1,1 +1,0 @@
-performance.now = () => 0

@@ -1,0 +1,13 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -21,7 +21,9 @@
+ 	refuse := func(code, message string) (holdObservation, *Reason) {
+ 		return holdObservation{}, &Reason{Code: code, Message: message}
+ 	}
+-	token, err := deps.mint(ctx, req.Credential, req.Kubeconfig, deps.http)
++	credential := req.Credential
++	credential.operator = req.HoldID != ""
++	token, err := deps.mint(ctx, credential, req.Kubeconfig, deps.http)
+ 	if err != nil {
+ 		return refuse("token_mint", err.Error())
+ 	}

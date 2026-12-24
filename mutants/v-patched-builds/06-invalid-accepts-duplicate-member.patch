@@ -1,0 +1,17 @@
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -184,13 +184,10 @@
+ 				return fmt.Errorf("duplicate mark of patched build %+v", mark.Build)
+ 			}
+ 		}
+-		for j, member := range mark.Members {
++		for _, member := range mark.Members {
+ 			if member == "" {
+ 				return errors.New("a patched build mark names an empty member")
+ 			}
+-			if slices.Contains(mark.Members[:j], member) {
+-				return fmt.Errorf("a patched build mark names duplicate member %q", member)
+-			}
+ 		}
+ 	}
+ 	if r.General && len(r.Patched) == 0 {

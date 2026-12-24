@@ -1,0 +1,14 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -62,7 +62,10 @@
+ 	return infer.CheckResponse[GateInputs]{Inputs: inputs, Failures: failures}, nil
+ }
+ 
+-func (*Gate) Diff(context.Context, infer.DiffRequest[GateInputs, GateState]) (infer.DiffResponse, error) {
++func (*Gate) Diff(ctx context.Context, request infer.DiffRequest[GateInputs, GateState]) (infer.DiffResponse, error) {
++	if err := acceptGate(ctx, request.Inputs); err != nil {
++		return infer.DiffResponse{}, err
++	}
+ 	return infer.DiffResponse{HasChanges: true}, nil
+ }
+ 

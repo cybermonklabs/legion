@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/layoutstep/read.go
++++ b/packages/envoy/infra/layoutstep/read.go
+@@ -21,7 +21,7 @@
+ 	}
+ 	statefulSet, err := client.AppsV1().StatefulSets(namespace).Get(ctx, statefulSetName, metav1.GetOptions{})
+ 	absent := apierrors.IsNotFound(err)
+-	if err != nil && !absent {
++	if err != nil {
+ 		return natslayout.StepNone, readError("StatefulSet", err)
+ 	}
+ 	if observation.StepSet {

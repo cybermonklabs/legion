@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/cipher/api/nats_hold_reader.go
++++ b/packages/envoy/internal/cipher/api/nats_hold_reader.go
+@@ -4,7 +4,6 @@
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+-	"slices"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+@@ -30,7 +29,7 @@
+ 	defer release()
+ 	verified, err := hold.ReaderToken(oidc.WithKeysDeadline(r.Context(), keysDeadline), bearer(r))
+ 	if err == nil && (verified.IssuedAt.IsZero() || verified.Expiry.Sub(verified.IssuedAt) > longestOperatorToken ||
+-		!verified.Expiry.After(time.Now()) || !slices.Contains(hold.Readers, verified.Account)) {
++		!verified.Expiry.After(time.Now())) {
+ 		err = errNotHoldReader
+ 	}
+ 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

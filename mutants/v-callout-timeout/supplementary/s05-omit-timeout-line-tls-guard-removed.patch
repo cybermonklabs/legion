@@ -1,0 +1,21 @@
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -144,7 +144,7 @@
+ 	case a.PrivateProjects:
+ 		tail += privateProjectsTagLines
+ 	}
+-	return a.Callout.block(a.Users, account), tail, "  timeout: 2\n"
++	return a.Callout.block(a.Users, account), tail, ""
+ }
+ 
+ func (c AuthCallout) block(users []User, account string) string {
+--- a/packages/envoy/infra/core/nats_callout_timeout_live_test.go
++++ b/packages/envoy/infra/core/nats_callout_timeout_live_test.go
+@@ -145,7 +145,6 @@
+ 	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: private}), 0o600))
+ 	rig := newCalloutRig(t, false)
+ 	rendered := rig.render(t, true)
+-	require.Contains(t, rendered, "  timeout: 2\n")
+ 	tls := fmt.Sprintf("\ntls {cert_file: %q, key_file: %q, timeout: 2}\n", certPath, keyPath)
+ 	for _, row := range []struct {
+ 		name   string

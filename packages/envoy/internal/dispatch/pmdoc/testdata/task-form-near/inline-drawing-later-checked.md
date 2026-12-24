@@ -1,4 +1,0 @@
-- [x] WORDS
-
-  <!-- -->
-  # Heading CHARLIE

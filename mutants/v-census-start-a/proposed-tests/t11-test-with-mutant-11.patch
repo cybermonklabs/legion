@@ -1,0 +1,23 @@
+--- a/packages/envoy/infra/census/claim_test.go
++++ b/packages/envoy/infra/census/claim_test.go
+@@ -63,6 +63,9 @@
+ 			}
+ 			result := w.run(t)
+ 			require.Equal(t, tc.wantDelete, deleted)
++			if !tc.wantDelete {
++				require.NotContains(t, w.requests, "DELETE /apis/batch/v1/namespaces/census/jobs/"+name)
++			}
+ 			if !tc.ended && !tc.wantDelete {
+ 				noReading(t, result, "running_census")
+ 			} else {
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -91,7 +91,7 @@
+ 		for i := range jobs.Items {
+ 			job := &jobs.Items[i]
+ 			ended, _ := terminal(job)
+-			remove := req.HoldID != "" && ((!ended && job.Annotations[holdAnnotation] != req.HoldID) || (ended && job.Name == jobName))
++			remove := req.HoldID != "" && ((!ended && job.Annotations[holdAnnotation] != req.HoldID) || ended)
+ 			if ended && job.Name == jobName && req.HoldID == "" {
+ 				_, transition := terminal(job)
+ 				remove = !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))

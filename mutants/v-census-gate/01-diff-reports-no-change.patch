@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -63,7 +63,7 @@
+ }
+ 
+ func (*Gate) Diff(context.Context, infer.DiffRequest[GateInputs, GateState]) (infer.DiffResponse, error) {
+-	return infer.DiffResponse{HasChanges: true}, nil
++	return infer.DiffResponse{HasChanges: false}, nil
+ }
+ 
+ func (*Gate) Create(ctx context.Context, request infer.CreateRequest[GateInputs]) (infer.CreateResponse[GateState], error) {

@@ -1,0 +1,39 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -148,36 +148,6 @@
+ 		if created.UID == "" {
+ 			return Refused("census_output", "created census Job has no UID"), nil
+ 		}
+-		post, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=nats-census"})
+-		if err != nil {
+-			_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+-			return operationFailure(ctx, "cannot check scheduled census Jobs after claim")
+-		}
+-		overlap := ""
+-		for i := range post.Items {
+-			other := &post.Items[i]
+-			ended, _ := terminal(other)
+-			if other.UID == created.UID || ended {
+-				continue
+-			}
+-			overlap = other.Name
+-			if req.HoldID != "" && other.Annotations[holdAnnotation] != req.HoldID {
+-				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, other.Name, other.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+-					_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+-					return operationFailure(ctx, "cannot remove foreign scheduled census by UID")
+-				}
+-			}
+-		}
+-		if overlap != "" {
+-			if err := deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+-				return operationFailure(ctx, "cannot release overlapping census claim by UID")
+-			}
+-			lastRunning = overlap
+-			if err := deps.clock.Sleep(ctx, pollInterval); err != nil {
+-				continue
+-			}
+-			continue
+-		}
+ 		return finish(ctx, req, deps, before, created, deadline)
+ 	}
+ }

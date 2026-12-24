@@ -1,0 +1,10 @@
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -48,7 +48,6 @@
+ 			if err != nil {
+ 				return "", err
+ 			}
+-			delete(account, "users")
+ 			delete(account, "default_permissions")
+ 			for _, key := range []string{"imports", "exports"} {
+ 				if raw, present := account[key]; present {

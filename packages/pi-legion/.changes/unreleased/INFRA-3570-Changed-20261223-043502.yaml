@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `register_plan` explains that the built-in `implementer` must prepare a task's pull request before a `tester`, `reviewer`, or `acceptance:owner` step. Dependent tasks that use only custom pass/fail steps do not need a pull request.
-time: 2026-12-23T04:35:02Z
-custom:
-  Issue: INFRA-3570

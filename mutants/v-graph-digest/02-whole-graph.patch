@@ -1,0 +1,17 @@
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -69,13 +69,10 @@
+ 			accounts[name] = account
+ 		}
+ 	}
+-	step, err := graphStep(root["server_tags"])
++	_, err = graphStep(root["server_tags"])
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	for _, kind := range perStackRowKinds {
+-		excludeStackCrossings(accounts, step, kind)
+-	}
+ 	for _, raw := range accounts {
+ 		account := raw.(map[string]any)
+ 		for _, key := range []string{"imports", "exports"} {

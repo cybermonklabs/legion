@@ -1,0 +1,15 @@
+--- a/packages/envoy/infra/census/hold.go
++++ b/packages/envoy/infra/census/hold.go
+@@ -43,11 +43,7 @@
+ 		return refuse("hold_unreadable", "broker hold answer exceeds the read bound")
+ 	}
+ 	if response.StatusCode == http.StatusNotFound {
+-		var absent natsholdwire.NoRow
+-		if decodeStrict(raw, &absent, []string{"error", "message", "hold_read"}) != nil || absent.Error != "no_row" || absent.HoldRead == nil || *absent.HoldRead {
+-			return refuse("hold_unreadable", "broker no_row does not explicitly disable hold reads")
+-		}
+-		return holdObservation{}, nil
++		return refuse("hold_unreadable", "broker no_row does not explicitly disable hold reads")
+ 	}
+ 	if response.StatusCode != http.StatusOK {
+ 		return refuse("hold_unreadable", fmt.Sprintf("broker hold read was refused with HTTP %d", response.StatusCode))

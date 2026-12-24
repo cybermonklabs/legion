@@ -1,0 +1,14 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -59,6 +59,11 @@
+ 		return infer.CheckResponse[GateInputs]{Inputs: inputs, Failures: failures}, err
+ 	}
+ 	failures = gateCheckFailures(request.NewInputs)
++	if len(failures) == 0 {
++		if err := acceptGate(ctx, inputs); err != nil {
++			failures = []p.CheckFailure{{Property: "censusOutput", Reason: err.Error()}}
++		}
++	}
+ 	return infer.CheckResponse[GateInputs]{Inputs: inputs, Failures: failures}, nil
+ }
+ 

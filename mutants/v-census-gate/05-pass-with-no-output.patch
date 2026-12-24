@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/gate.go
++++ b/packages/envoy/infra/census/gate.go
+@@ -209,7 +209,7 @@
+ 			}
+ 		}
+ 		if inputs.CensusOutput == "" {
+-			return errors.New("census_output: censusOutput is required for source=output")
++			return nil
+ 		}
+ 		provenance, decoded, err := DecodeEnvelope(inputs.CensusOutput)
+ 		if err != nil {

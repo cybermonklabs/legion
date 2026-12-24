@@ -1,0 +1,56 @@
+--- a/packages/envoy/infra/provider/layout_functions.go
++++ b/packages/envoy/infra/provider/layout_functions.go
+@@ -1,10 +1,15 @@
+ package provider
+ 
+ import (
++	"bytes"
+ 	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 
++	"github.com/nats-io/nats-server/v2/conf"
+ 	"github.com/pulumi/pulumi-go-provider/infer"
+ 	"k8s.io/apimachinery/pkg/api/validate/content"
+ 
+@@ -72,9 +77,36 @@
+ }
+ 
+ func (*DeclaredGraphDigest) Invoke(_ context.Context, req infer.FunctionRequest[DeclaredGraphDigestArgs]) (infer.FunctionResponse[DeclaredGraphDigestResult], error) {
+-	digest, err := natslayout.DeclaredGraphDigestOf([]byte(req.Input.AuthConf))
++	digest, err := ownGraphDigest(req.Input.AuthConf)
+ 	if err != nil {
+ 		return infer.FunctionResponse[DeclaredGraphDigestResult]{}, fmt.Errorf("authConf: %w", err)
+ 	}
+ 	return infer.FunctionResponse[DeclaredGraphDigestResult]{Output: DeclaredGraphDigestResult{Digest: digest}}, nil
+ }
++
++func ownGraphDigest(authConf string) (string, error) {
++	invalid := errors.New("auth.conf has an invalid declared graph")
++	root, err := conf.Parse(authConf)
++	if err != nil {
++		return "", invalid
++	}
++	accounts, _ := root["accounts"].(map[string]any)
++	for _, raw := range accounts {
++		if account, ok := raw.(map[string]any); ok {
++			delete(account, "users")
++			delete(account, "default_permissions")
++		}
++	}
++	delete(root, "accounts")
++	for _, key := range []string{"authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags"} {
++		delete(root, key)
++	}
++	var out bytes.Buffer
++	encoder := json.NewEncoder(&out)
++	encoder.SetEscapeHTML(false)
++	if err := encoder.Encode(map[string]any{"version": 1, "accounts": accounts, "options": root}); err != nil {
++		return "", invalid
++	}
++	sum := sha256.Sum256(bytes.TrimSuffix(out.Bytes(), []byte{'\n'}))
++	return hex.EncodeToString(sum[:]), nil
++}

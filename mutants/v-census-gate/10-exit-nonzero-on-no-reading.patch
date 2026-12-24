@@ -1,0 +1,12 @@
+--- a/packages/envoy/infra/census/command.go
++++ b/packages/envoy/infra/census/command.go
+@@ -40,6 +40,9 @@
+ 		if err != nil {
+ 			fmt.Fprintf(stderr, "envoy-infra census read: could not write stdout: %v\n", err)
+ 		}
++		if result.NoReading != nil {
++			return 1
++		}
+ 		return 0
+ 	}
+ 	invalid := func(message string, help bool) int {

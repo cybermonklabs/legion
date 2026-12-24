@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -107,7 +107,7 @@
+ 					waiting = true
+ 					lastRunning = job.Name
+ 				}
+-			} else if !ended || job.Name == jobName {
++			} else if ended && job.Name == jobName {
+ 				waiting = true
+ 				lastRunning = job.Name
+ 			}

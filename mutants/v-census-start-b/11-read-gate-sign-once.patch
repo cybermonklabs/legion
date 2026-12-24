@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -409,7 +409,7 @@
+ 	if before.UID == "" || before.UID != after.UID {
+ 		return false
+ 	}
+-	for _, pod := range []corev1.Pod{before, after} {
++	for _, pod := range []corev1.Pod{before} {
+ 		plain := false
+ 		for _, container := range pod.Spec.InitContainers {
+ 			if container.Name == "start-gate" && container.RestartPolicy == nil {

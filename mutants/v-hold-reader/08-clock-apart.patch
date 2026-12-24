@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/cipher/natshold/store.go
++++ b/packages/envoy/internal/cipher/natshold/store.go
+@@ -213,10 +213,14 @@
+ 
+ func (s Store) RowSnapshot(ctx context.Context) (Snapshot, error) {
+ 	var snapshot Snapshot
++	var clock time.Time
++	if err := s.Pool.QueryRow(ctx, `select now()`).Scan(&clock); err != nil {
++		return Snapshot{}, err
++	}
+ 	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
+-		row, now, found, err := s.selectedRow(ctx, tx, "")
++		row, _, found, err := s.selectedRow(ctx, tx, "")
+ 		if err == nil && found {
+-			snapshot = Snapshot{Row: &row, Now: now, Effective: s.evaluate(row, now)}
++			snapshot = Snapshot{Row: &row, Now: clock, Effective: s.evaluate(row, clock)}
+ 		}
+ 		return err
+ 	})

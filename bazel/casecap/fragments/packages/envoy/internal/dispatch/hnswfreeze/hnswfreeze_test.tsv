@@ -1,9 +1,0 @@
-["TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory"]	300
-["TestAVacuumOutlivesADatabaseTransactionTimeout"]	300
-["TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce"]	300
-["TestAnOrphanVacuumBackendExcludesTheNextPass"]	300
-["TestAnUnchangedFreezeReportNeedsNoNewFrozenXID"]	300
-["TestFreezeQuotesIdentifiersAndCapturesTheHeapNotItsToast"]	300
-["TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable"]	300
-["TestVacuumRestoresItsTimeoutsAfterSuccessAndServerError"]	300
-["TestVacuumReturnsErrorWhenCanceledOrClosedAfterExec"]	300

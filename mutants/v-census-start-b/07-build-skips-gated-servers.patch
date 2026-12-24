@@ -1,0 +1,38 @@
+--- a/packages/envoy/infra/census/evaluate.go
++++ b/packages/envoy/infra/census/evaluate.go
+@@ -14,9 +14,9 @@
+ 	return evaluate(reading, dropKinds, dropUsers, natsversion.CurrentHubRule())
+ }
+ func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
+-	return evaluateServers(reading, dropKinds, dropUsers, rule, false)
++	return evaluateServers(reading, dropKinds, dropUsers, rule, false, nil)
+ }
+-func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule, allowEmpty bool) *Reason {
++func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule, allowEmpty bool, gated []string) *Reason {
+ 	refuse := func(code, message string) *Reason { return &Reason{Code: code, Message: message} }
+ 	started, err := utc(reading.StartedAt)
+ 	if err != nil {
+@@ -79,7 +79,7 @@
+ 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
+ 			return refuse("census_output", fmt.Sprintf("server %s has no configuration digest", server.Name))
+ 		}
+-		if !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
++		if !slices.Contains(gated, server.Name) && !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
+ 			return refuse("server_build", fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
+ 		}
+ 		since, err := utc(server.ClosedWindow.Since)
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -362,7 +362,11 @@
+ 		return refuse(&Reason{Code: "server_missing", Message: "census omitted a declared StatefulSet server"})
+ 	}
+ 	reading.Servers = running
+-	if reason := evaluateServers(reading, req.DropKinds, req.DropUsers, deps.rule, exempt == len(declared)); reason != nil {
++	var gated []string
++	if req.HoldID != "" && before.layout.Hold == req.HoldID {
++		gated = before.layout.Gated
++	}
++	if reason := evaluateServers(reading, req.DropKinds, req.DropUsers, deps.rule, exempt == len(declared), gated); reason != nil {
+ 		return refuse(reason)
+ 	}
+ 	result := Success(retainRecent(reading))

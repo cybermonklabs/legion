@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/cipher/config/config.go
++++ b/packages/envoy/internal/cipher/config/config.go
+@@ -3574,9 +3574,6 @@
+ 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {
+ 		return Config{}, err
+ 	}
+-	for _, reader := range cfg.NATSHoldReaders {
+-		callerKinds[reader.Kind] = true
+-	}
+ 	if err := natsAuthBindingRefusal("BROKER_EXCHANGE_INTROSPECTORS", cfg.Introspectors, cfg.NATS); err != nil {
+ 		return Config{}, err
+ 	}

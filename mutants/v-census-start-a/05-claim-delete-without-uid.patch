@@ -1,0 +1,11 @@
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -390,7 +390,7 @@
+ 		return errors.New("census Job has no deletion UID")
+ 	}
+ 	foreground := metav1.DeletePropagationForeground
+-	return client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}, PropagationPolicy: &foreground})
++	return client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &foreground})
+ }
+ func copyStrings(source map[string]string) map[string]string {
+ 	result := make(map[string]string, len(source))
