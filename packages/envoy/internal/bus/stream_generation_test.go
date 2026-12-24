@@ -75,7 +75,7 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 func TestPrivateWakeStaysReadableDuringThePreviousListenersRoll(t *testing.T) {
 	t.Parallel()
 	const subject = "private.INFRA.notifications.legion.infra.wake"
-	row := streamGenerations[prePrivateWakeGeneration]
+	row := prePrivateWakeStream
 	if subjectsCapture(row.subjects, subject) {
 		t.Fatalf("generation %d already carries %s and cannot serve as the refusal control", prePrivateWakeGeneration, subject)
 	}

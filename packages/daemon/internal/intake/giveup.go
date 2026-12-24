@@ -478,7 +478,6 @@ func (c *Consumers) sweepFailures(ctx context.Context) error {
 	})
 }
 
-// runFailureSweep runs one sweep per tick until ctx ends.
 func runFailureSweep(ctx context.Context, every time.Duration, pass func(context.Context)) error {
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	ticker := time.NewTicker(every)

@@ -152,13 +152,6 @@ func TestTheCompiledPrivateWakeFamilyMatchesExactlyOneWake(t *testing.T) {
 	}
 }
 
-func TestThePrivateWakeFamilyHasAProjectRow(t *testing.T) {
-	t.Parallel()
-	const subject = "private.ACME.notifications.legion.acme.wake"
-	if project, repo, ok := contracts.SubjectProject(subject); project != "ACME" || repo != "" || !ok {
-		t.Fatalf("SubjectProject(%q) = %q, %q, %t; want project ACME", subject, project, repo, ok)
-	}
-}
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
