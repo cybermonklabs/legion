@@ -16,27 +16,17 @@ import {
 
 const TMUX_CALL = "tmux display-message -p -t %3 #S:#I.#P #{pane_id}";
 
-// The bounds the changelogs promise (dispatch-cwd.ts's TMUX_PANE_LOOKUP_MS and REMOTE_LOOKUP_MS).
 const PANE_BOUND_MS = 1_000;
 const REMOTE_BOUND_MS = 5_000;
 
-// The bounded tests drive time with fake timers and check that a lookup has settled before they
-// await it: Bun's test timeout does not fire while fake timers are on, so awaiting a lookup that
-// never settles would hang the run instead of failing it.
 afterEach(() => {
   jest.useRealTimers();
 });
 
-/** Run every job already queued: a settled race reaches its caller's `.finally` within these. */
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
 }
 
-/** A tmux stand-in, run under fake timers, that answers after `answerAfterMs` or never (null).
- *  It never heeds its abort signal, as a tmux client waiting to connect to a busy server catches
- *  the SIGTERM a plain execFile timeout sends and keeps waiting. Calls are recorded, not asserted
- *  here, since the lookup swallows whatever its exec throws. Its delay is fake time and copies no
- *  production setting: the rows set it either side of TMUX_PANE_LOOKUP_MS (`PANE_BOUND_MS`). */
 function slowTmux(answerAfterMs: number | null) {
   const seen: { calls: string[]; signal?: AbortSignal; answer?: Promise<{ stdout: string }> } = {
     calls: [],
@@ -54,7 +44,6 @@ function slowTmux(answerAfterMs: number | null) {
   return { exec, seen };
 }
 
-/** Route each call by `${file} ${args.join(" ")}` to a canned stdout or a thrown error. */
 function fakeExec(script: Record<string, string>): { exec: ExecFn; calls: string[] } {
   const calls: string[] = [];
   const exec: ExecFn = async (file, args) => {
@@ -105,9 +94,6 @@ describe("parseGitHubRemoteUrl", () => {
     expect(canonicalRepo(" Owner ", " Repo.git ")).toBe("owner/repo");
   });
 
-  // Dispatch's refs.ExternalRepo trims each part with Go's `strings.TrimSpace` once the reference
-  // matches, then lowercases it and cuts one trailing .git, so canonicalRepo does too
-  // (goTrimSpace): it cuts U+0085, and it keeps U+FEFF, which `trim` cuts.
   it("trims repository components as Go's strings.TrimSpace does", () => {
     expect(canonicalRepo("\u0085Owner", "Repo.git\u0085")).toBe("owner/repo");
     expect(canonicalRepo("\uFEFFOwner", "Repo")).toBe("\uFEFFowner/repo");
@@ -300,7 +286,6 @@ describe("resolveOrigin", () => {
     const pending = resolveOrigin({ TMUX_PANE: "%3" }, exec, "/repo").finally(() => {
       settled = true;
     });
-    // One advance of the clock fires both the bound and the late answer before the test awaits.
     jest.advanceTimersByTime(PANE_BOUND_MS + 500);
     expect(await seen.answer).toEqual({ stdout: "main:3.0 %3\n" });
     await settle();
@@ -341,15 +326,8 @@ describe("defaultExec", () => {
 
   const makeDirectory = temporaryDirectories("dispatch-cwd");
 
-  // The row waits for a real child to die, which it can do only once the abort's SIGKILL reaches
-  // it. Measured in a 2-CPU pod: 0.14 s idle and, under 16 busy loops (8 x nproc), 0.31 s with this
-  // file alone; bun's unwritten 5,000 ms per-test default timed it out 1 whole-suite run of 20 under
-  // those loops. The child sleeps 120 s, past the guard of the command that runs this file, so a
-  // kill that only sends SIGTERM leaves it alive, and the wait for its death fails by name.
   it("kills a child that ignores SIGTERM when its signal aborts", async () => {
     const dir = makeDirectory();
-    // The child writes `ready` once its trap is set and holds `alive` open until it dies, so
-    // reading `alive` to its end waits for exactly its death, with no clock in the test.
     const ready = join(dir, "ready");
     const alive = join(dir, "alive");
     execFileSync("mkfifo", [ready, alive]);
@@ -364,9 +342,6 @@ describe("defaultExec", () => {
       "ready\n"
     );
     controller.abort();
-    // The call rejects as soon as it is aborted, before the child is gone; `died` is the proof.
-    // The rejection is caught inside the wait and read as a value, so the wait's own give-up
-    // error cannot stand for it: it is the abort's.
     const rejection = await settled(
       "the aborted call's rejection",
       call.then(

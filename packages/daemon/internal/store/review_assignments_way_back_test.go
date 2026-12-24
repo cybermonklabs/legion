@@ -9,18 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reviewAssignmentsVersion is the version of the migration that records review assignments, whose
-// release adds the failure cause `assigned_head_moved` (supervise.CauseAssignedHeadMoved).
 const reviewAssignmentsVersion = 20261213104702
 
-// The release before review assignments serves claims.failure_cause as it stands, and every
-// plugin of its contract reads that field with a closed list of the words before this release, so
-// one claim failed under `assigned_head_moved` makes each of those plugins refuse the whole state
-// body. So the way back (migrations.WayBack) writes `launch_refused`, the word this release serves
-// such a caller in its place (api's failureCauseStandIn), over that word, and leaves every other
-// cause as it stands; it also drops the table and the migration's version row. A rollback runs the
-// way back of 20261222193707_commit_id_formats first, which replaced the table's head check. The
-// negative control is the way back without that statement: the claim keeps the word.
 func TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

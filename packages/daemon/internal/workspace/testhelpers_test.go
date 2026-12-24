@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// testClock is the clock of a fetch, a cache stream or a fill in a test: each wait passes at once
-// and moves it on by its length and overshoot, as a timer firing late does, and as advance does for
-// the time an attempt takes. It records every wait it was asked for.
 type testClock struct {
 	now       time.Time
 	overshoot time.Duration
@@ -45,7 +42,6 @@ func writeExecutable(t *testing.T, path, body string) {
 	}
 }
 
-// writeFiles writes each file of files, by its path under dir, making its directory.
 func writeFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	for name, body := range files {
@@ -61,8 +57,6 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 
 const testInstallationToken = "test-installation-token"
 
-// fetchRequest is the repository cache's fetch request: the cache's volume and the credential
-// directory are the test's own, and its retries run on the wall clock.
 func fetchRequest(t *testing.T) FetchRequest {
 	t.Helper()
 	return FetchRequest{
@@ -72,9 +66,6 @@ func fetchRequest(t *testing.T) FetchRequest {
 	}
 }
 
-// isSharedCloneStep is whether argv is one of the shared clone's steps, which share its one
-// CloneTimeout: its read of the remote's format, a listing that names no git directory, and its
-// size-following `jj git clone` and `jj git init --colocate`.
 func isSharedCloneStep(argv []string) bool {
 	return commandWith(argv, "git", "ls-remote", "--symref") || commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
 }

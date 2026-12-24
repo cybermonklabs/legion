@@ -21,43 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// ProvisionVirtual makes the issue's workspace a virtual one in a virtual-mode Kubernetes issue
-// pod: vwsd mounts a commit of the default branch, F, at <request.WorkspaceRoot>/<owner>/<name>/<issue>
-// (LocationIn, VirtualRoot by default), and jj's vws working copy writes into that mount only what
-// the issue's commit changes from F, so a new issue writes no file and no checkout walks the tree.
-// The clone beside it is blob-less, filled from GitHub with git (`git fetch` cannot be expressed
-// through jj's command line, which takes no filter): it holds every commit of the default branches
-// and the issue's family of branches, but the trees of only the commits the workspace reads. It
-// takes its refs as an issue pod's checkout does: the default branches GitHub's HEAD and the
-// recorded default name (advertise), and the issue's branch and its tasks', each ref of the family
-// GitHub deleted taken away. It begins each step on request.Steps where it starts:
-//
-//   - vws-status: the sidecar's state (vwsclient.Client.Status);
-//   - shallow-history: the default branches' heads and the issue branch's own commits
-//     (shallowHistory);
-//   - fork-point: F (forkPoint), fetched at depth one;
-//   - issue-refs: the issue's family of branches, with no tree and pruned (fetchIssueRefs), and
-//     the default branches' local heads and origin/HEAD, before jj imports a ref;
-//   - jj-init: the clone's Jujutsu repository (initIssueJJ), or, for a clone a kept volume or an
-//     interrupted attempt left, jj-import and jj-track;
-//   - vws-mount: F's tree at the workspace (vwsclient.Client.Mount), with request.Listing;
-//   - workspace-registration: `jj workspace add --working-copy vws` (addWorkspace), with no
-//     sparse patterns, no git worktree entry and no worktree lock;
-//   - commit-history: the commits behind the depth-one fetches, with no tree (completeHistory);
-//   - configuration: Provision's, but for the worktree lock and a file monitor, which a virtual
-//     workspace runs none of.
-//
-// An issue volume that holds the issue's checkout, a sidecar that is not READY, a repository
-// whose objects are not SHA-1, a branch with no one fork point, and a mount vwsd refuses each give
-// the pod a checkout instead: it logs `virtual workspace unavailable (<reason>); checking out`,
-// runs Provision at the issue volume's workspace (Location), makes the virtual workspace's path a
-// symlink to that checkout, and logs `virtual-miss reason=<reason>`, so the pod counts as a miss.
-// A directory an earlier attempt of the same pod left at the virtual path is taken away first
-// where it is the issue's own and no mount (clearVirtualPath). A clone this provision made is
-// taken away first, so the checkout's own fill makes the clone a checkout needs. request.Source
-// must be the issue pod's on the git cache (ForIssuePodFromGitCache): vwsd reads the repository's
-// objects from it, the provision answers independence queries from its default branch's commits
-// (virtualFetch.heads), and a checkout made instead is filled from it.
 func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vwsclient.Client) (Workspace, error) {
 	workspace, err := LocationIn(cmp.Or(request.WorkspaceRoot, VirtualRoot), request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -81,11 +44,6 @@ func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 			return Workspace{}, err
 		}
 	}
-	// A volume that holds the issue's checkout keeps it: a pod that fell back, or a checkout pod
-	// before it, may have left edits there no jj command has snapshotted, which the checkout's
-	// own working copy alone holds. The checkout and the virtual workspace share the clone and the
-	// workspace's name, so going virtual would forget the checkout's workspace and leave those
-	// edits in no commit.
 	if checkout, err := Location(request.StateDir, request.Repo, request.Issue); err != nil {
 		return Workspace{}, err
 	} else if held, err := pathExists(filepath.Join(checkout.Dir, ".jj")); err != nil {
@@ -136,8 +94,6 @@ func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	return workspace, nil
 }
 
-// provisionVirtual runs ProvisionVirtual's steps after vws-status, and answers why the pod gets a
-// checkout instead where it does, having taken away a clone it made.
 func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vwsclient.Client, workspace Workspace, steps Steps) (string, error) {
 	opened, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
 	if err != nil {
@@ -154,17 +110,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		bookmark:      workspace.Bookmark,
 		gitCache:      issue.gitCache,
 		token:         issue.token,
-		// The default branch's commits, fetched once a provision where the fork point needs them
-		// (virtualFetch.heads), with no tree and no blob. opened.dir is under workspace-init's TMPDIR,
-		// a memory-backed emptyDir of the init container, so the history is held in the pod's
-		// memory for the provision: Legion's 7,464 commits of origin/main measured 8.0 MB on
-		// 2026-12-20 (git fetch --filter=tree:0 into a bare repository, then du of its pack),
-		// about 1.1 KB a commit, and the size grows with the default branch's commits alone. No
-		// bound of the fetch is exact for the fork point: a --shallow-since or a depth cuts the
-		// walk at a date or a distance, and a repository whose commit dates are out of order,
-		// which a rebase or an imported history leaves, then hides the commit the branch forked
-		// at. A repository far larger than Legion's would move this to the issue's disk.
-		history: filepath.Join(opened.dir, "default-history.git"),
+		history:       filepath.Join(opened.dir, "default-history.git"),
 	}
 	fetch.deadline = issue.clock.Now().Add(fetch.request.bound())
 
@@ -186,10 +132,6 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if err != nil {
 		return "", err
 	}
-	// The mount names its commit to vwsd in a SHA-1 commit's 20 bytes (vws-mount below), and
-	// virtualClone's staging repository is SHA-1, git's default, so a repository in another object
-	// format gets the ordinary checkout, which takes the format its listing gives, before anything
-	// fetches into the staging repository.
 	if fetch.format != commitid.SHA1 {
 		return "the repository's objects are " + fetch.format.Name() + ", and a virtual mount takes a SHA-1 commit alone", nil
 	}
@@ -214,11 +156,6 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		return "", err
 	}
 
-	// The issue's family of branches, each ref GitHub deleted taken away, and the local heads and
-	// origin/HEAD of the default branches are set before jj imports a ref of the clone and before
-	// the workspace is registered, on a clone a kept volume or an interrupted attempt left as on a
-	// fresh one, as an issue pod's checkout sets them (fetchIssuePod): what jj imports and the
-	// workspace starts at is then what GitHub holds now.
 	steps.Begin("issue-refs")
 	if err := fetchIssueRefs(ctx, run, fetch, dir); err != nil {
 		return "", err
@@ -316,10 +253,6 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 			}
 		}
 	} else {
-		// `jj workspace add` was interrupted after it wrote the workspace's .jj but before the
-		// shared clone registered it: a jj that finds a .jj there stops a fresh add, so the partial
-		// .jj is removed before the add starts from nothing. A workspace the clone still
-		// registers whose directory is gone is re-added through addWorkspace's own forget.
 		if present {
 			if err := rolefile.RemoveTree(filepath.Join(workspace.Dir, ".jj")); err != nil {
 				return "", fmt.Errorf("remove the interrupted workspace registration in %s: %w", workspace.Dir, err)
@@ -349,11 +282,6 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	return "", excludeCodegraphDirectory(workspace.Clone)
 }
 
-// virtualClone is the directory a virtual provision fills its clone in: the clone itself where it
-// holds a Jujutsu repository already (a kept volume's), else a git repository made in a temporary
-// sibling (stageBeside), which the provision renames into place once jj-init has made its
-// repository, and fresh. An incomplete clone, one with no .jj, is removed first, as
-// ensureRepoClone removes one.
 func virtualClone(ctx context.Context, run Runner, clone string, log func(string)) (dir string, fresh bool, err error) {
 	if complete, err := pathExists(filepath.Join(clone, ".jj")); err != nil || complete {
 		return clone, false, err
@@ -375,10 +303,6 @@ func virtualClone(ctx context.Context, run Runner, clone string, log func(string
 	return staging, true, nil
 }
 
-// checkOutInstead uses the checkout at the issue volume's workspace (Provision), and
-// the virtual workspace's path, virtual, a symlink to it, each logged with reason on one line.
-// clone is the issue's shared clone. The path is readied before the checkout is made
-// (clearVirtualPath), so a path the checkout cannot take leaves no checkout behind it.
 func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, clone, reason string) (Workspace, error) {
 	reason = strings.Join(strings.Fields(reason), " ")
 	checkout, err := Location(request.StateDir, request.Repo, request.Issue)
@@ -405,15 +329,6 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, 
 	return working, nil
 }
 
-// clearVirtualPath readies virtual, the issue's own virtual workspace path, for the link to its
-// checkout. Nothing there, or the link already, is left as it is. A directory is what an earlier
-// virtual provision of the same pod left, which failed after vwsd mounted it: where it is no mount
-// any more and holds nothing or the issue's own workspace of clone (its .jj naming the shared
-// clone), it is taken away, as no role runs in a workspace before its init succeeds and a role's
-// writes through vwsd's mount land in vwsd's upper layer, not in the directory beneath it. A
-// directory that is still a mount, or one that cannot be read, is vwsd's to take away, and is
-// refused before any checkout is made: the next attempt, once vwsd answers, finds its mount and
-// goes virtual. Anything else at the path is refused and left as it is.
 func clearVirtualPath(virtual, clone, checkout string) error {
 	info, err := os.Lstat(virtual)
 	switch {
@@ -451,8 +366,6 @@ func clearVirtualPath(virtual, clone, checkout string) error {
 	return nil
 }
 
-// deviceOf is the device a file is on, which differs from its parent's where the file is the root
-// of a mount (vwsd's FUSE mount among them); -1 where the platform does not say.
 func deviceOf(info fs.FileInfo) int64 {
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
 		return int64(stat.Dev)

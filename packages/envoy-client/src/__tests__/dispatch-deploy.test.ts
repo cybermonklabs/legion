@@ -8,7 +8,6 @@ import { runDispatchCli } from "../dispatch-cli";
 
 const directory = temporaryDirectories("dispatch-deploy");
 const commit = "1111111111111111111111111111111111111111";
-/** A build of a SHA-256 repository, whose commit id has 64 digits. */
 const commit64 = "b7bd55c11b781b0ccc43aa6e57f9dadf0660e9d1d4e27e0979ee43a407d454ae";
 const deploy = {
   id: 7,
@@ -47,8 +46,6 @@ async function cli(argv: readonly string[]) {
       readText: () => {
         throw new Error("this call reads no file");
       },
-      // The deploy write is keyed, so the stand-in answers behind Dispatch's keyed layer, which
-      // names the write's key back on each 2xx, as Dispatch's own answers do.
       fetchImpl: Object.assign(
         keyedLayer(
           async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -74,6 +71,7 @@ async function cli(argv: readonly string[]) {
   return { code, output, requests, ledger: join(root, "sessions", "deploy-cli", "results.jsonl") };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a valid deploy dry-run writes nothing and an invalid one journals its refusal", async () => {
   for (const built of [commit, commit64]) {
     const result = await cli([...record.slice(0, -1), built, "--dry-run"]);

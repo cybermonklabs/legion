@@ -5,12 +5,6 @@ import (
 	"time"
 )
 
-// A report counts only when it was read at or after the caller's moment (ReadSessionWork): a
-// session with no report, and one whose newest report was read before its last turn, has said
-// nothing about that turn, whatever background work the old report named. A report read at the
-// same instant as the turn counts, and a session with no turn the caller knows of counts every
-// report it sent. Each row runs with and without background work, which decides only between
-// the two values a counted report reads as.
 func TestSessionWorkReadsAReportOnlyAtOrAfterTheLastTurn(t *testing.T) {
 	lastTurn := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	rows := []struct {

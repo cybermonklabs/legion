@@ -108,8 +108,6 @@ func TestZeroIsNoCommitInEitherFormat(t *testing.T) {
 	}
 }
 
-// The empty trees are git's own answers to `git hash-object -t tree /dev/null` in a repository of
-// each format, so a format whose Hash is another algorithm's digests the empty tree to another id.
 func TestEveryFormatHasItsHash(t *testing.T) {
 	t.Parallel()
 	emptyTrees := map[string]string{

@@ -1,13 +1,10 @@
 kind: Added
 body: >-
   The daemon clones and works a SHA-256 Git repository as it does a SHA-1 one, taking each
-  repository's object format from the commit ids its remote lists: the issue pod's clone, the tmux
-  runtime's `jj git clone` (`--object-hash` for a format other than SHA-1), the repository cache's
-  first fill, which replaces a cache in the other format as a foreign one, and the review store,
-  which reads the format of the head it is given. An issue pod reads its remote's format as it
-  reads its other refs from GitHub, retrying a transient failure on a renewed token, within the
-  bound of the GitHub delta it shares. The workspace's bookmark, merged-head and
-  root-commit reads and the leak guard take a 64-digit commit id, and a push from a SHA-256 clone
+  repository's object format from the commit ids its remote lists: the tmux runtime's
+  `jj git clone` (`--object-hash` for a format other than SHA-1) and the review store, which reads
+  the format of the head it is given. The workspace's merged-head reads and the leak guard take a
+  64-digit commit id, and a push from a SHA-256 clone
   with no public fork parent no longer warns that the parent was not read. `StreamCache` refuses a
   git directory that is not there rather than making a SHA-1 one. The read of origin's branches and
   tags reads origin's capability advertisement first and sends its `ls-refs` request in the object

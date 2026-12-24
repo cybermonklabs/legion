@@ -12,17 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// ReviewDiff is a verified diff of the recorded head and the commit it starts from.
 type ReviewDiff struct {
 	Patch []byte
-	// From is the verified commit the diff starts from: the previous head for an incremental
-	// diff, else the merge base of the base tip and the head.
-	From string
-	// Full is why the diff is the full pull request diff, "" for an incremental one.
-	Full string
+	From  string
+	Full  string
 }
 
-// Decision says which diff Patch is, and why when it is the full one.
 func (d ReviewDiff) Decision() string {
 	if d.Full == "" {
 		return "incremental diff from the previous head " + d.From
@@ -30,11 +25,6 @@ func (d ReviewDiff) Decision() string {
 	return fmt.Sprintf("full pull request diff from the merge base %s: %s", d.From, d.Full)
 }
 
-// ReadReviewPullDiff diffs the recorded head against previous when previous is a verified ancestor
-// of head, else against the verified merge base of base and head. No previous head, one the shared
-// store does not hold, or one verified not to be an ancestor gives the full diff and says why
-// (ReviewDiff.Full). A previous head whose object or ancestry cannot be read refuses the read. Each
-// Git starts with start (reviewReaderRunner), in head's object format (reviewFormat).
 func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
 	format, err := reviewFormat(base, head)
 	if err != nil {
@@ -81,8 +71,6 @@ func (store *reviewObjectStore) pullDiff(ctx context.Context, base, head, previo
 	return diff, err
 }
 
-// fullDiffReason is "" when previous is a verified ancestor of head, else why the diff is the
-// full pull request diff. An object or an ancestry it cannot read is an error, never a full diff.
 func (store *reviewObjectStore) fullDiffReason(ctx context.Context, head, previous string) (string, error) {
 	if previous == "" {
 		return "no previous head was given", nil
@@ -103,15 +91,10 @@ func (store *reviewObjectStore) fullDiffReason(ctx context.Context, head, previo
 	return "", nil
 }
 
-// reviewPair is two trees a diff compares at path.
 type reviewPair struct {
 	before, after, path string
 }
 
-// importChanges verifies, into the read's own object store, every object Git's diff of the trees
-// before and after reads: both trees of each pair that differ, a level at a time, and both
-// versions of each file whose entry changed. A pair is walked once wherever it repeats, so a tree
-// that a commit holds many times costs one walk; the rendered diff still prints every path.
 func (store *reviewObjectStore) importChanges(ctx context.Context, before, after string) error {
 	if before == after {
 		return nil
@@ -157,7 +140,6 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 			for _, file := range [2]reviewEntry{a, b} {
 				switch {
 				case file.mode == "" || file.mode == "160000":
-					// No file, or a submodule commit, which Git prints by its ID.
 				case isReviewFileMode(file.mode):
 					if _, queued := paths[file.oid]; !queued && !store.verified[file.oid] {
 						paths[file.oid] = path
@@ -197,7 +179,6 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 	return nil
 }
 
-// parseTree is the entries of the verified tree oid, counted against the read's bound.
 func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]reviewEntry, error) {
 	entries := make(map[string]reviewEntry)
 	for len(tree) != 0 {
@@ -218,12 +199,6 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 	return entries, nil
 }
 
-// render has Git write the diff of the trees before and after from the read's own object store,
-// which holds only the objects importChanges verified, to a private stdout buffer that stops the
-// process at reviewLimits.patchBytes. Git reads no workspace configuration or attributes there,
-// runs no external diff or text conversion, detects no renames, names a path with a byte outside
-// ASCII by its own bytes (core.quotePath off), as ReadReviewPaths lists it, and prints a file
-// larger than reviewLimits.textBytes as binary.
 func (store *reviewObjectStore) render(ctx context.Context, before, after string) ([]byte, error) {
 	if before == after {
 		return nil, nil

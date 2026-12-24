@@ -14,8 +14,7 @@ const (
 	trClaim2  = "LEG-7/critic-2"
 	trHeadOne = "1111111111111111111111111111111111111111"
 	trHeadTwo = "2222222222222222222222222222222222222222"
-	// trHead64 is a head of a SHA-256 repository, 64 digits.
-	trHead64 = "6464646464646464646464646464646464646464646464646464646464646464"
+	trHead64  = "6464646464646464646464646464646464646464646464646464646464646464"
 )
 
 func TestStepTechread(t *testing.T) {
@@ -42,13 +41,10 @@ func TestStepTechread(t *testing.T) {
 	}
 }
 
-// trPullRequest is task a's open pull request, whose head h2 the record holds as a confirmed conflict.
 func trPullRequest() PullRequest {
 	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, ConflictingHead: "h2"}
 }
 
-// trConflicting is task a at reviewing with no decision on the reviewer's row, at a confirmed
-// conflict, the reviewer's task of its first entry still owed.
 func trConflicting() State {
 	return with(atReviewing("", ""), func(s *State) {
 		s.PullRequest = trPullRequest()
@@ -57,7 +53,6 @@ func trConflicting() State {
 	})
 }
 
-// trReviewed is trConflicting once the reviewer's completion at 200 is taken and its wait closed.
 func trReviewed(start State, last core.EffectID) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
@@ -76,9 +71,7 @@ func trRead(id core.EffectID) Effect {
 	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
 }
 
-// trReviewStep is task r of LEG-7 at its second place, a step of role critic whose run kept the type
-// review, the critic's first entry given there.
-func trReviewStep(plan bool) State {
+func trReviewStep() State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks = []Task{{ID: "r", At: 2, State: TaskRunning, Line: []LineStep{
 			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
@@ -88,9 +81,6 @@ func trReviewStep(plan bool) State {
 		s.Runs = []Run{{Task: "r", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true},
 			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 1, Given: true, ReviewType: true}}
 		s.Rows = []Row{{Task: "r", Place: 1, Role: Implementer, Claim: cImplementer, Commit: "h2", Completed: 100}}
-		if plan {
-			s.PlanRoles = []string{trCritic}
-		}
 	})
 }
 
@@ -103,8 +93,6 @@ func trCriticRow(commit string) Row {
 	return Row{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Commit: commit, Verdict: VerdictPass, Summary: "reviewed", Completed: 200}
 }
 
-// trMovedOn is start once the critic's pass at 200 is taken with row as the critic's row: task r
-// moved on to its testing step, the tester's first entry owed, the critic's step ended.
 func trMovedOn(start State, r Report, row Row) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: r.Key}}
@@ -117,8 +105,6 @@ func trMovedOn(start State, r Report, row Row) State {
 	})
 }
 
-// trTesterOwed is the tester's task of task r owed after the critic's pass at commit, carrying its
-// report, then the owner told the critic's step finished and the critic's run of entry ended.
 func trTesterOwed(commit string, entry int64) []Effect {
 	return []Effect{
 		{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "r", Place: 3, Phase: Testing, Entry: 1,
@@ -151,11 +137,9 @@ func techreadSequences() []sequence {
 	})
 	unserved := trCriticReport("c0ffee")
 	unserved.Entry = 0
-	emptied := with(trReviewStep(false), func(s *State) { s.Runs[1].Given = false })
-	untyped := with(trReviewStep(false), func(s *State) { s.Runs[1].ReviewType = false })
-	// secondAgent is task r at the critic's second entry, on another agent's claim than the first's: the
-	// entry gave the row the entering agent's own newest review for its commit, and it has none.
-	secondAgent := with(trReviewStep(true), func(s *State) {
+	emptied := with(trReviewStep(), func(s *State) { s.Runs[1].Given = false })
+	untyped := with(trReviewStep(), func(s *State) { s.Runs[1].ReviewType = false })
+	secondAgent := with(trReviewStep(), func(s *State) {
 		s.Runs = []Run{s.Runs[0], {Task: "r", Place: 2, Role: trCritic, Claim: trClaim2, Entry: 1, Given: true, ReviewType: true},
 			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 2, Given: true, ReviewType: true}}
 		s.Rows = append(s.Rows, Row{Task: "r", Place: 2, Role: trCritic, Claim: trClaim2,
@@ -166,8 +150,6 @@ func techreadSequences() []sequence {
 	secondRow := trCriticRow(trHeadTwo)
 	secondRow.ReviewedHead = trHeadTwo
 	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
-	keptOne := trCriticRow("c0ffee")
-	keptOne.ReviewedHead = "c0ffee"
 	sha256Row := trCriticRow(trHead64)
 	sha256Row.ReviewedHead = trHead64
 	sha256Row.Reviews = []ReviewRead{{Claim: trClaim, Head: trHead64, Entry: 1}}
@@ -231,20 +213,20 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name:    "a review step of a role the deployment defines keeps its commit, of any spelling, before the task moves on",
-			control: "the review step's commit is not kept; and the deployment role's commit is held to a head's spelling",
-			start:   trReviewStep(false),
+			name:    "a review step keeps no commit that is not spelled as a head",
+			control: "a custom role's commit is not held to a head's spelling",
+			start:   trReviewStep(),
 			steps: []step{
-				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(false), trCriticReport("c0ffee"), keptOne),
+				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(), trCriticReport("c0ffee"), trCriticRow("c0ffee")),
 					trTesterOwed("c0ffee", 1)},
 			},
 		},
 		{
 			name:    "a review step's completion of no entry keeps no commit",
 			control: "the completion's entry is not compared with the run's",
-			start:   trReviewStep(false),
+			start:   trReviewStep(),
 			steps: []step{
-				{NewReport(200, unserved), trMovedOn(trReviewStep(false), unserved, trCriticRow("c0ffee")), trTesterOwed("c0ffee", 1)},
+				{NewReport(200, unserved), trMovedOn(trReviewStep(), unserved, trCriticRow("c0ffee")), trTesterOwed("c0ffee", 1)},
 			},
 		},
 		{
@@ -266,30 +248,20 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name: "a review step of a role the plan defines keeps each agent's newest review under the run's claim and entry",
-			control: "the plan role's review replaces the row's history; and a role the plan defines keeps one commit as a " +
-				"deployment's role does",
-			start: secondAgent,
+			name:    "a review step keeps each agent's newest review under the run's claim and entry",
+			control: "the new review replaces the row's history or the row keeps only one commit",
+			start:   secondAgent,
 			steps: []step{
 				{NewReport(200, secondReport), trMovedOn(secondAgent, secondReport, secondRow), trTesterOwed(trHeadTwo, 2)},
 			},
 		},
 		{
-			name:    "a review step of a role the plan defines keeps a SHA-256 repository's head of 64 digits",
-			control: "the plan role's head is held to the 40 digits of a SHA-1 head",
-			start:   trReviewStep(true),
+			name:    "a review step keeps a SHA-256 repository's head of 64 digits",
+			control: "the head is held to the 40 digits of a SHA-1 head",
+			start:   trReviewStep(),
 			steps: []step{
-				{NewReport(200, trCriticReport(trHead64)), trMovedOn(trReviewStep(true), trCriticReport(trHead64), sha256Row),
+				{NewReport(200, trCriticReport(trHead64)), trMovedOn(trReviewStep(), trCriticReport(trHead64), sha256Row),
 					trTesterOwed(trHead64, 1)},
-			},
-		},
-		{
-			name:    "a review step of a role the plan defines keeps no commit that is not spelled as a head",
-			control: "the plan role's commit is not held to a head's spelling",
-			start:   trReviewStep(true),
-			steps: []step{
-				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(true), trCriticReport("c0ffee"), trCriticRow("c0ffee")),
-					trTesterOwed("c0ffee", 1)},
 			},
 		},
 	}

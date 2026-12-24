@@ -31,22 +31,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// gitFailure is a failed transfer from GitHub as git reports it, with how transferWithRetries reads
-// it: transient, whether the transfer is run again (transientCloneFailure), and outside, whether
-// the cause is outside the issue's volume (outsideVolumeFailure), which makes `workspace-init
-// provision` exit 3 rather than 1.
 type gitFailure struct {
 	name               string
 	result             Result
 	transient, outside bool
 }
 
-// gitFailures are the failures two tests read. The texts are git's and curl's own. The first three
-// are as a production fetch printed them. The statuses and the cut transfer are as git printed
-// them against a local git http-backend over TLS. The rest are curl's error strings, the TLS ones
-// both GnuTLS's (whose libcurl Debian's git links) and OpenSSL's. Curl 23 has the two texts
-// libcurl holds for it. The bad object is what git 2.47.3's fetch printed from a remote that lacks
-// an object a ref of the repository it fetched into names.
 var gitFailures = func() []gitFailure {
 	const access = "fatal: unable to access 'https://github.com/acme/widgets/': "
 	return []gitFailure{
@@ -90,9 +80,6 @@ var gitFailures = func() []gitFailure {
 	}
 }()
 
-// Which transfer failures are retried: git's fatal exit with a cause naming a connection that
-// failed or broke, or a status a server may not answer again. A curl error is told the same way
-// whichever request met it.
 func TestATransientCloneFailureIsToldFromAPermanentOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range gitFailures {
@@ -104,14 +91,6 @@ func TestATransientCloneFailureIsToldFromAPermanentOne(t *testing.T) {
 	}
 }
 
-// Which failures from GitHub have a cause outside the issue's volume, so that a new volume does
-// not cure them and `workspace-init provision` exits 3, which keeps a kept volume: an attempt that
-// ran out of its time, or git's fatal exit with a cause line that names any HTTP status or a
-// connection that failed or broke, a pack stream cut with no cause line, a credential GitHub
-// refused, or a repository GitHub did not find. Every other cause line (curl 23, a write to the
-// volume that failed, and curl 60), a credential git could not read, and a bad object in the clone
-// are not, and exit 1, which replaces the volume. The two tests read one set of git's lines
-// (gitFailures).
 func TestAFailureOutsideTheVolumeIsReadFromGitsOutput(t *testing.T) {
 	t.Parallel()
 	for _, tc := range gitFailures {
@@ -123,13 +102,8 @@ func TestAFailureOutsideTheVolumeIsReadFromGitsOutput(t *testing.T) {
 	}
 }
 
-// fatal is a transfer git ended with its fatal status, 128, printing stderr.
 func fatal(stderr string) Result { return Result{ExitCode: 128, Stderr: stderr} }
 
-// failingFetch is the local runner whose every fetch from GitHub — the repository cache's first
-// fill's transfer into a volume that holds no cache yet, whose read of GitHub's HEAD before it runs
-// as the local runner has it — takes took of clock's time and then fails with result, or, given
-// less time than that, runs to its timeout and is killed there.
 type failingFetch struct {
 	*recordingRunner
 	clock  *testClock
@@ -139,13 +113,11 @@ type failingFetch struct {
 	attempts []fetchAttempt
 }
 
-// fetchAttempt is one fetch failingFetch ran: when it started, by the clock, and its timeout.
 type fetchAttempt struct {
 	at      time.Time
 	timeout time.Duration
 }
 
-// newFailingFetch is failingFetch on clock, failing every fetch with result.
 func newFailingFetch(t *testing.T, clock *testClock, took time.Duration, result Result) *failingFetch {
 	t.Helper()
 	return &failingFetch{recordingRunner: newLocalRunner(t), clock: clock, took: took, result: result}
@@ -164,8 +136,6 @@ func (r *failingFetch) Run(ctx context.Context, command Command) (Result, error)
 	return r.result, nil
 }
 
-// fetchesUnderTheBound fails the test unless each of run's fetches was given what remained of
-// FetchTimeout from the first one's start, and returns how long the fetch ran by clock.
 func fetchesUnderTheBound(t *testing.T, run *failingFetch, clock *testClock) time.Duration {
 	t.Helper()
 	start := run.attempts[0].at
@@ -181,10 +151,6 @@ func fetchesUnderTheBound(t *testing.T, run *failingFetch, clock *testClock) tim
 	return elapsed
 }
 
-// A fetch that keeps failing quickly, as one does through a GitHub outage, is retried once after
-// each backoff wait and no more: the fifth transient failure ends the fetch, 1 min 50 s in, naming
-// the failure and the retry limit, rather than holding the cache for the whole FetchTimeout. The
-// failure is outside the volume. transferWithRetries holds an issue pod's fill to the same rule.
 func TestFetchStopsAfterItsLastRetry(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -213,10 +179,6 @@ func TestFetchStopsAfterItsLastRetry(t *testing.T) {
 	}
 }
 
-// A fetch whose every attempt runs ten minutes before it breaks, as a slow transfer GitHub cuts
-// does, is given what remains of FetchTimeout each time, and the third, started 20 min 20 s in
-// with less than ten minutes left, is killed at the bound itself: Fetch never runs past
-// FetchTimeout, and an attempt that ran out of its time is a cause outside the volume.
 func TestFetchKillsTheAttemptThatReachesItsBound(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -239,8 +201,6 @@ func TestFetchKillsTheAttemptThatReachesItsBound(t *testing.T) {
 	}
 }
 
-// A retry whose wait would end past FetchTimeout is not made: Fetch fails naming the failure and
-// the bound.
 func TestFetchMakesNoRetryThatWouldStartPastItsBound(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -259,8 +219,6 @@ func TestFetchMakesNoRetryThatWouldStartPastItsBound(t *testing.T) {
 	}
 }
 
-// A wait that ends past the bound — its timer fired late — starts no further attempt, which would
-// have no time at all: Fetch fails naming the last attempt's failure and the bound.
 func TestFetchStartsNoAttemptOnceAWaitEndsPastItsBound(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -280,8 +238,6 @@ func TestFetchStartsNoAttemptOnceAWaitEndsPastItsBound(t *testing.T) {
 	}
 }
 
-// A permanent failure is Fetch's answer at once: one fetch, no wait, no retry logged. GitHub not
-// finding the repository is outside the volume.
 func TestFetchFailsAPermanentFetchFailureAtOnce(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -303,8 +259,6 @@ func TestFetchFailsAPermanentFetchFailureAtOnce(t *testing.T) {
 	}
 }
 
-// A fetch whose context ends during a backoff wait — its process stopped — ends with it, running
-// no further attempt.
 func TestFetchEndsWithItsContextDuringAWait(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -323,10 +277,6 @@ func TestFetchEndsWithItsContextDuringAWait(t *testing.T) {
 	}
 }
 
-// The first fill's retry starts from the empty repository the first attempt found: what a failed
-// attempt left in the temporary sibling — a partial pack a transfer cut mid-pack leaves under a
-// temporary name, a lock — is removed and logged before the next attempt, as a clone's retry once
-// started from an empty directory, and the cache holds none of it.
 func TestAFirstFillsRetryStartsWithoutWhatTheFailedAttemptLeft(t *testing.T) {
 	t.Parallel()
 	clock := newTestClock()
@@ -360,9 +310,6 @@ func TestAFirstFillsRetryStartsWithoutWhatTheFailedAttemptLeft(t *testing.T) {
 	}
 }
 
-// leavesPartial fails the first fetch from GitHub as a transfer cut mid-pack does, a 502 after
-// writing a partial pack and a lock into the repository it fetches into, and runs every other
-// command, the retry included, as the local runner does.
 type leavesPartial struct {
 	*recordingRunner
 	left []string
@@ -384,8 +331,6 @@ func (r *leavesPartial) Run(ctx context.Context, command Command) (Result, error
 	return fatal("error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nfatal: expected flush after ref listing\n"), nil
 }
 
-// A fetch request names the log its retries are told to and the clock they wait on; one without
-// either is refused before Fetch runs anything or touches the cache's volume.
 func TestFetchRefusesARequestWithNoLogOrClock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -417,19 +362,11 @@ func TestFetchRefusesARequestWithNoLogOrClock(t *testing.T) {
 	}
 }
 
-// gitHubRunner is the production runner, with testTools' git and jj, whose git reaches github, the
-// GitHub stand-in (fixturegit.GitHubStandIn).
 func gitHubRunner(t *testing.T, github *fixturegit.GitHubStandIn) Runner {
 	t.Helper()
 	return NewRunnerIn(procgroup.NoReaper, merge(merge(os.Environ(), testIdentity), github.Env), testTimeout, testTools(t))
 }
 
-// gitHubTransfers are the two fills from GitHub that transferWithRetries runs a real git for: the
-// repository cache's first fill (Fetch), and an issue pod's fetch into the clone it fills
-// (fetchIssuePod), whose failure decides `workspace-init provision`'s exit. Each runs against GitHub
-// on the supplied runner, token, clock and log, and answers the git directory
-// it filled. before is how many transfers each makes ahead of the one that fetches the pack: its
-// read of GitHub's refs.
 var gitHubTransfers = []struct {
 	name     string
 	before   int
@@ -448,11 +385,6 @@ var gitHubTransfers = []struct {
 	}},
 }
 
-// issuePodRemote is the remote a Kubernetes issue pod's provision opens (ForIssuePod) for
-// WIDGETS-42 of acme/widgets, whose recorded default branch is main: token reads its provisioning
-// token, cacheURL is the repository cache it streams first, with testCacheToken (none when empty),
-// and clock and log are its fill's, whose bound is FetchTimeout's (zero). Its one-shot credential
-// is gone when the test ends.
 func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string, clock Clock, log func(string)) remote {
 	t.Helper()
 	cacheToken := ""
@@ -471,8 +403,6 @@ func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string,
 	return opened
 }
 
-// fillIssueClone fills an issue pod's clone of acme/widgets, as its provision does
-// (ensureRepoClone), from source on run, and answers the clone's directory.
 func fillIssueClone(t *testing.T, run Runner, clock Clock, source remote) (string, error) {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
@@ -569,11 +499,6 @@ printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$path" | GIT_TERMINAL_PRO
 	return routes
 }
 
-// Against a real git and curl reaching the stand-in as github.com, the failures a production
-// transfer met on the pack request — a 408, a transfer cut short, an HTTP/2 stream reset mid-pack —
-// are each told transient from what git prints, and the attempt after them fills the repository.
-// Every attempt presents the provisioning token. Both the cache's first fill and an issue pod's fill
-// hold to it.
 func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 	t.Parallel()
 	for _, how := range gitHubTransfers {
@@ -633,9 +558,6 @@ func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 	}
 }
 
-// Against the same real git, a 403 on the pack request and a token GitHub refuses each fail the
-// transfer on its first attempt: no wait, no retry logged. Each is outside the volume, so an issue
-// pod's provision exits 3 for it.
 func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, how := range gitHubTransfers {
@@ -643,9 +565,7 @@ func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 			name, accepts string
 			failures      []fixturegit.PackFailure
 			says          string
-			// refs is whether the failure meets the fill's read of GitHub's refs, which presents
-			// the token before the transfer of the pack does.
-			refs bool
+			refs          bool
 		}{
 			{name: "a 403 on the pack request", failures: []fixturegit.PackFailure{http.StatusForbidden, http.StatusForbidden}, says: "error: RPC failed; HTTP 403 curl 22"},
 			{name: "the token refused", accepts: "ghs_another", says: "fatal: Authentication failed for 'https://github.com/acme/widgets/'", refs: true},
@@ -679,15 +599,6 @@ func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 	}
 }
 
-// The provisioning token is read as its file stands before every transfer from GitHub, never kept
-// from the start: the daemon keeps every live issue pod's provisioning Secret fresh, whatever that
-// pod's fill has already done, and the kubelet rewrites the file projected from it in place. Against
-// a real git reaching the stand-in as github.com: a token file rewritten while an issue pod's fill
-// waits on the repository cache is the one its fetch presents, every transfer after the wait
-// presenting it alone, where the fill's read of the object format before the wait presented the
-// token as it stood then; and one rewritten during a retry's backoff is the one the retry presents.
-// A read that fails, the first one or a renewal, fails the fetch for a cause outside the issue's
-// volume.
 func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *testing.T) {
 	t.Parallel()
 	t.Run("rewritten during the fill's wait on the repository cache", func(t *testing.T) {
@@ -732,8 +643,6 @@ func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *tes
 			t.Fatalf("git presented %q over %d transfers, want the stale token on the read of GitHub's HEAD and the first attempt, then the rewritten one alone", presented, github.AttemptCount())
 		}
 	})
-	// A read of the token that fails is a cause outside the issue's volume (ErrOutsideVolume):
-	// Fetch's own first read, and a renewal before a retry, of a file removed during the backoff.
 	t.Run("unreadable when the fetch starts", func(t *testing.T) {
 		run := newFailingFetch(t, newTestClock(), 0, Result{})
 		req := fetchRequest(t)
@@ -765,7 +674,6 @@ func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *tes
 	})
 }
 
-// tokenFile is a provisioning token file holding token, as a pod mounts one.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "LEGION_PROVISION_TOKEN")
@@ -775,7 +683,6 @@ func tokenFile(t *testing.T, token string) string {
 	return file
 }
 
-// tokenFrom is a provisioning token reader that reads file each time it is called.
 func tokenFrom(file string) func() (string, error) {
 	return func() (string, error) {
 		contents, err := os.ReadFile(file)
@@ -783,8 +690,6 @@ func tokenFrom(file string) func() (string, error) {
 	}
 }
 
-// rewritingClock is the test clock that, at its first wait, rewrites file to hold token: what the
-// daemon's refresh and the kubelet do to a pod's token file while a transfer waits.
 type rewritingClock struct {
 	*testClock
 	file, token string
@@ -801,8 +706,6 @@ func (c *rewritingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return c.testClock.Sleep(ctx, d)
 }
 
-// removingClock is the test clock that removes file at its first wait: a token file that is gone
-// while the fetch waits to retry.
 type removingClock struct {
 	*testClock
 	file    string
@@ -819,14 +722,6 @@ func (c *removingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return c.testClock.Sleep(ctx, d)
 }
 
-// An issue pod's read of its origin's object format, the fill's first transfer from GitHub, is run
-// as every transfer from GitHub is (transferWithRetries). A listing GitHub fails with a 502 is run
-// again after the first backoff, the failure logged, on the provisioning token as its file stands
-// then, and the clone is made in the origin's format. A listing that keeps failing ends the fill
-// after the last retry, as a failure outside the issue's volume, so `workspace-init provision`
-// exits 3, and leaves no clone. The read and the GitHub delta share one bound: a read that took all
-// but two seconds of it leaves the delta those two, so the delta's listing GitHub fails once is not
-// run again, its retry being due past the bound.
 func TestAnIssuePodsFormatReadIsRetriedAsATransferFromGitHub(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -890,11 +785,6 @@ func TestAnIssuePodsFormatReadIsRetriedAsATransferFromGitHub(t *testing.T) {
 	})
 }
 
-// failsListings is the recording runner that runs its first after listings (`git ls-remote`), each
-// taking took on clock, then fails each of the next failures as git does when GitHub answers one
-// with a 502, and runs every other command, the listings after those included, as the recording
-// runner does. presented is the provisioning token each listing's one-shot credential held as the
-// listing started.
 type failsListings struct {
 	*recordingRunner
 	after     int
@@ -922,16 +812,7 @@ func (r *failsListings) Run(ctx context.Context, command Command) (Result, error
 	return fatal("fatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 502\n"), nil
 }
 
-// The repository cache's first fill makes an empty bare repository in a temporary sibling of the
-// cache and fetches GitHub's default branch alone into it, with the one-shot credential under
-// FetchTimeout and no tag, then points HEAD at that branch. It reads no git configuration but its
-// own: not the system's, not the image user's, and not what git's `-c` (GIT_CONFIG_PARAMETERS)
-// names in its environment — here each names a template directory, which would plant a file in
-// every repository git creates, and the system's and the user's also rewrite every file:// URL,
-// the tests' GitHub, to one that names nothing, so a transfer that read them fails. Its credential
-// is gone once it returns.
 func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
-	// Not parallel: plants git configuration in the process environment with t.Setenv.
 	run := newLocalRunner(t)
 	pushRemoteBranch(t, run.remote, "release/v7.1", "other.txt")
 	template := t.TempDir()
@@ -944,10 +825,8 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	t.Setenv("GIT_CONFIG_SYSTEM", config)
-	// git reads GIT_CONFIG_PARAMETERS with the shell's single-quote rules.
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'init.templatedir'="+shellprefix.Literal(template))
 	req := fetchRequest(t)
-	// The clock stands still, so the fetch is given the whole bound it shares with the read before.
 	req.Clock = newTestClock()
 
 	if err := Fetch(context.Background(), run, req); err != nil {
@@ -984,12 +863,6 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	}
 }
 
-// The repository cache holds the default branch's history and no tag object, so no pod's /tar
-// streams one. A bare clone sends include-tag even with --no-tags, and GitHub's pack then carries
-// every annotated tag that points into the default branch with no ref naming it. The cache's first
-// fill and each refresh fetch the default branch alone with --no-tags, which sends no include-tag:
-// here an annotated tag on main before the first fill, and another on main's next commit before a
-// refresh, reach the cache in neither.
 func TestFetchBringsNoTagObjectIntoTheCache(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1015,15 +888,10 @@ func TestFetchBringsNoTagObjectIntoTheCache(t *testing.T) {
 	}
 }
 
-// A repository cache that holds the repository — the cache's clone at each refresh, or after a
-// restart on its volume — is fetched into, not filled again: the default branch GitHub's HEAD
-// names, moved, reaches it through the one-shot credential, bounded as the first fill is, without
-// tags, and no other branch does. The credential is gone once Fetch returns.
 func TestFetchIntoACacheThatHoldsTheRepositoryFetchesItsDefaultBranch(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := fetchRequest(t)
-	// The clock stands still, so the fetch is given the whole bound it shares with the read before.
 	req.Clock = newTestClock()
 	if err := Fetch(context.Background(), run, req); err != nil {
 		t.Fatalf("the first Fetch: %v", err)
@@ -1058,10 +926,6 @@ func TestFetchIntoACacheThatHoldsTheRepositoryFetchesItsDefaultBranch(t *testing
 	}
 }
 
-// A fetch into a cache that holds the repository points its HEAD at the branch GitHub's HEAD names
-// now, read under the same credential and bound as the fetch: GitHub renaming the default branch
-// would otherwise leave the cache's HEAD naming a branch the cache's narrowing removes, and the
-// cache could publish no head. The move is logged; a fetch with nothing renamed moves nothing.
 func TestFetchPointsTheCachesHeadAtGitHubsDefaultBranch(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1100,8 +964,6 @@ func TestFetchPointsTheCachesHeadAtGitHubsDefaultBranch(t *testing.T) {
 		t.Errorf("Fetch read GitHub's HEAD with %q, want %q", read.Argv, want)
 	}
 	assertCredentialedEnvironmentBounded(t, read, read.Timeout)
-	// read.Timeout against itself checks nothing, so the bound is checked here: the read gets what
-	// remains of the request's one FetchTimeout, which its own transfers have not spent much of.
 	if read.Timeout > FetchTimeout || read.Timeout < FetchTimeout-time.Minute {
 		t.Errorf("the read of GitHub's HEAD was given %s, want what remained of one %s FetchTimeout", read.Timeout, FetchTimeout)
 	}
@@ -1110,10 +972,6 @@ func TestFetchPointsTheCachesHeadAtGitHubsDefaultBranch(t *testing.T) {
 	}
 }
 
-// GitHub renaming its default branch between a fetch and that fetch's read of GitHub's HEAD names a
-// branch the fetch did not bring. HEAD stays where it was, and the fetch says so, rather than naming
-// nothing: a cache whose HEAD named nothing could publish no head, and a restart while GitHub is
-// unreachable would end Serve. The next fetch brings the branch and moves HEAD to it.
 func TestFetchLeavesHeadUntilAFetchBringsGitHubsDefaultBranch(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1127,8 +985,6 @@ func TestFetchLeavesHeadUntilAFetchBringsGitHubsDefaultBranch(t *testing.T) {
 	head := func() string {
 		return strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "symbolic-ref", "HEAD"))
 	}
-	// A fetch into the cache reads GitHub's HEAD twice: before its fetch, for the branch to fetch,
-	// and after it, to follow HEAD. GitHub renames its branch between the two.
 	reads := 0
 	run.beforeLsRemote = func() {
 		if reads++; reads == 2 {
@@ -1155,11 +1011,6 @@ func TestFetchLeavesHeadUntilAFetchBringsGitHubsDefaultBranch(t *testing.T) {
 	}
 }
 
-// A cache repository Fetch did not write is not taken as its own. It could carry a hook,
-// configuration or link the token-holding fetch would run or follow, so Fetch runs no git in it:
-// it removes it without following a link, says why, and fills the cache afresh in its place. No
-// planted hook runs, what a planted link named is left as it was, and the cache Fetch leaves is one
-// it wrote.
 func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 	t.Parallel()
 	for name, plant := range map[string]func(t *testing.T, cache, marker string) (kept string){
@@ -1221,9 +1072,6 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 			}
 			return filepath.Join(elsewhere, filepath.Base(cache))
 		},
-		// git reads a key written on its section header's line, `[section]key=value`, and ends an
-		// unquoted value at `;`, so each of these sets what it names. `git config` never writes
-		// this form; whoever wrote the file by hand could.
 		"a hooks path on a section header's line": func(t *testing.T, cache, marker string) string {
 			hooks := filepath.Join(filepath.Dir(cache), "h")
 			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+shellprefix.Literal(marker)+"\n")
@@ -1269,8 +1117,6 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 			}) {
 				t.Errorf("Fetch logged %q, want the planted cache removed and why", logged)
 			}
-			// The first fill reads GitHub's listing in its temporary sibling, which is not yet a
-			// repository, and then makes the fresh cache there.
 			calls := run.Calls()[before:]
 			if len(calls) < 2 || !commandWith(calls[1].Argv, "git", "init", "--bare") || !strings.HasPrefix(calls[1].Argv[len(calls[1].Argv)-1], cache+cloneSuffix) ||
 				!commandWith(calls[0].Argv, "git", "--git-dir="+calls[1].Argv[len(calls[1].Argv)-1], "ls-remote") {
@@ -1291,10 +1137,6 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 	}
 }
 
-// A cache clone in the other object format than its remote's is replaced as a foreign one is:
-// a fetch into it would stop at git's refusal, so Fetch removes it, says why, and fills the cache
-// afresh in the remote's format from the one listing of GitHub it read, fetching nothing into the
-// old clone. The next Fetch keeps the cache it filled, in the remote's format.
 func TestACacheInTheOtherFormatIsReplaced(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ was, now string }{{"sha1", "sha256"}, {"sha256", "sha1"}} {
@@ -1352,10 +1194,6 @@ func TestACacheInTheOtherFormatIsReplaced(t *testing.T) {
 	}
 }
 
-// A remote's listing names the branch its HEAD names, the commit on its HEAD line and its other
-// refs, and its object format is its HEAD's, or any ref's where it names no HEAD: a repository's
-// ids are all of its format. A listing with no id, an empty repository's, has no format, and a git
-// init and a jj git clone of it name none. An id of no format Legion works is refused, naming it.
 func TestARemoteListingNamesItsHeadAndFormat(t *testing.T) {
 	t.Parallel()
 	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
@@ -1394,10 +1232,6 @@ func TestARemoteListingNamesItsHeadAndFormat(t *testing.T) {
 	}
 }
 
-// git's update-server-info, which every `git repack` runs (the cache's due repack among them),
-// writes info/refs and objects/info/packs through a temporary sibling named <file>_XXXXXX and
-// renames it into place; a repack killed in between leaves that file. git never reads it, so a
-// cache holding one is still one a fetch wrote: kept, never removed and filled again whole.
 func TestFetchKeepsACacheHoldingAKilledRepacksServerInfoFiles(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1432,10 +1266,6 @@ func TestFetchKeepsACacheHoldingAKilledRepacksServerInfoFiles(t *testing.T) {
 	}
 }
 
-// A cache can be garbage-collected between fetches. A completed gc and one killed while its repack
-// is running leave only files git owns, so the next fetch keeps the cache instead of replacing it.
-// A gc killed earlier, while it packs refs, also leaves packed-refs.lock: a lock makes no cache
-// foreign, and Fetch removes it once it takes the cache, so it keeps that cache too.
 func TestFetchKeepsACacheAfterGitGC(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1447,8 +1277,6 @@ func TestFetchKeepsACacheAfterGitGC(t *testing.T) {
 		}},
 		{name: "killed during repack", gc: killGitGC},
 		{name: "killed during pack-refs", gc: func(t *testing.T, cache string) {
-			// git gc writes gc.pid, then packs refs under packed-refs.lock before it repacks; a
-			// process that ends there leaves both behind.
 			if err := os.WriteFile(filepath.Join(cache, "gc.pid"), []byte("4242 killed-pod"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -1491,13 +1319,6 @@ func TestFetchKeepsACacheAfterGitGC(t *testing.T) {
 	}
 }
 
-// A git killed while it wrote the cache's packed-refs leaves packed-refs.new at the top of the bare
-// repository, and a fetch's prune of a packed ref writes packed-refs. git only creates and renames
-// that file and reads nothing of it, so it is a lock: OwnCacheRepository keeps a cache holding one
-// as a file, removes the file with a stale lock's line, and keeps the ref refs/heads/packed-refs.new,
-// which is a ref; a Fetch takes such a cache and fills nothing afresh. A packed-refs.new that is a
-// directory or a symlink is no file git writes there, so the cache is removed as one Fetch did not
-// write, and what the symlink names is left as it was.
 func TestOwnCacheRepositoryKeepsACacheHoldingALeftPackedRefsNew(t *testing.T) {
 	t.Parallel()
 	filled := func(t *testing.T) (run *recordingRunner, req FetchRequest, cache string) {
@@ -1615,14 +1436,6 @@ func TestOwnCacheRepositoryKeepsACacheHoldingALeftPackedRefsNew(t *testing.T) {
 	})
 }
 
-// killGitGC runs a large, real repack and kills its process group once the repack is writing its
-// pack, a tmp_pack_* entry under objects/pack. The kill is deliberate: a process can end at this
-// point, leaving gc.pid and the partial pack. git gc writes gc.pid before it packs refs and expires
-// the reflog, both of which come before the repack, so a kill at gc.pid could land in pack-refs
-// instead; that kill is the "killed during pack-refs" case. The gc runs under the fixture's
-// environment, so no git configuration of the process running the tests reaches the repack, and
-// the helper returns only once the kill, and not a failure of git's own, ended that gc with its
-// pack half written.
 func killGitGC(t *testing.T, cache string) {
 	t.Helper()
 	slowGitGC(t, cache)
@@ -1671,10 +1484,6 @@ func killGitGC(t *testing.T, cache string) {
 	}
 }
 
-// writingAPack answers whether the cache's repack is writing its pack, a tmp_pack_* entry under
-// objects/pack: the file pack-objects streams a pack into before it renames it into place, which
-// stays behind when the repack is killed. It answers what that directory holds either way, so a
-// wait that ends in neither state says what it saw instead.
 func writingAPack(t *testing.T, cache string) (bool, []string) {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(cache, "objects", "pack"))
@@ -1688,12 +1497,6 @@ func writingAPack(t *testing.T, cache string) (bool, []string) {
 	return slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, "tmp_pack_") }), names
 }
 
-// slowGitGC gives the cache a large incompressible object the repack must write into its pack, so
-// that the pack write lasts about a second and the wait above meets it. A ref holds the object:
-// `git gc --prune=now` repacks what the cache's refs reach and prunes the rest, so an object no ref
-// reaches never enters the pack at all. Without one, the repack wrote the whole pack, 194 bytes, in
-// 11 milliseconds: a window a wait polling every millisecond held only by luck, and lost on a
-// loaded runner, where the whole repack ran between two polls of a starved test.
 func slowGitGC(t *testing.T, cache string) {
 	t.Helper()
 	blob, err := os.Create(filepath.Join(t.TempDir(), "large-blob"))
@@ -1711,7 +1514,6 @@ func slowGitGC(t *testing.T, cache string) {
 	runSetup(t, cache, "git", "--git-dir="+cache, "update-ref", "refs/large-blob", object)
 }
 
-// appendConfig appends text to the bare repository gitDir's configuration file as it stands.
 func appendConfig(t *testing.T, gitDir, text string) {
 	t.Helper()
 	config, err := os.OpenFile(filepath.Join(gitDir, "config"), os.O_APPEND|os.O_WRONLY, 0)
@@ -1724,11 +1526,6 @@ func appendConfig(t *testing.T, gitDir, text string) {
 	}
 }
 
-// A fetch killed mid-update leaves git's lock files in the cache, which outlives it on the cache's
-// volume, and a transfer killed mid-pack leaves the pack it was receiving under a temporary name:
-// the next Fetch, the cache's only writer, removes each and logs it with its age before it fetches,
-// so the cache is never blocked for good and carries no pack that never arrived, and every object
-// it already held is kept.
 func TestFetchRemovesTheLocksAnInterruptedFetchLeftInTheCache(t *testing.T) {
 	t.Parallel()
 	for _, tc := range literalRootCases {
@@ -1787,8 +1584,6 @@ func TestFetchRemovesTheLocksAnInterruptedFetchLeftInTheCache(t *testing.T) {
 				t.Errorf("the partial pack's removal was not logged: %q", logged)
 			}
 			for _, object := range objects {
-				// The probe reads the cache the fetch left, under the package's fixture environment, so
-				// the home it reads is the one the code under test and every other fixture read.
 				held := exec.Command("git", "--git-dir="+cache, "cat-file", "-e", object)
 				held.Dir = cache
 				held.Env = setupEnvironment()
@@ -1805,12 +1600,6 @@ func TestFetchRemovesTheLocksAnInterruptedFetchLeftInTheCache(t *testing.T) {
 	}
 }
 
-// A first fill that dies mid-transfer leaves nothing at the cache's repository: the fill runs in a
-// temporary sibling renamed into place once git finished, so a volume that outlives the process
-// never holds a half-filled repository the next Fetch would take for a whole one and fetch into. A
-// sibling a Fetch killed outright left (no defer ran) is removed by the next one, which fills the
-// cache whole and leaves every other name beside it. An issue pod's fill stages its clone the same
-// way (stageBeside).
 func TestFetchLeavesNoHalfFilledRepositoryAtTheCache(t *testing.T) {
 	t.Parallel()
 	for _, tc := range literalRootCases {
@@ -1846,8 +1635,6 @@ func TestFetchLeavesNoHalfFilledRepositoryAtTheCache(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(stale, "objects"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// Beside it, another repository's staging directory and a name with no separator after
-			// the staging suffix: neither is a clone this cache's fetch left.
 			others := []string{filepath.Join(filepath.Dir(cache), "gadgets.git"+cloneSuffix+"777"), cache + ".clone"}
 			for _, other := range others {
 				writeFiles(t, other, map[string]string{"keep": "not this cache's\n"})
@@ -1880,9 +1667,6 @@ func TestFetchLeavesNoHalfFilledRepositoryAtTheCache(t *testing.T) {
 	}
 }
 
-// killedFetch runs every command through Runner but a fetch from GitHub, which it fails as a fetch
-// the kernel killed mid-transfer would leave it: a partial pack in the repository it fetched into,
-// status 137.
 type killedFetch struct {
 	Runner
 	gitDir string
@@ -1899,7 +1683,6 @@ func (r *killedFetch) Run(ctx context.Context, command Command) (Result, error) 
 	return Result{ExitCode: 137, Stderr: "killed mid-transfer"}, nil
 }
 
-// gitDirOf is the repository a git command line names with --git-dir.
 func gitDirOf(argv []string) string {
 	for _, arg := range argv {
 		if gitDir, ok := strings.CutPrefix(arg, "--git-dir="); ok {
@@ -1909,13 +1692,6 @@ func gitDirOf(argv []string) string {
 	return ""
 }
 
-// A transfer a signal ended after git printed the provisioning token, as a `fatal: unable to
-// access` line naming the URL with its credential does, returns that line with the token scrubbed:
-// what a killed run printed goes under its error only in checkedResult, after the transfer has
-// scrubbed the Result's stderr, never inside the runner, whose error transferWithRetries does not
-// scrub. The stand-in git prints the token it was handed and kills itself on a transfer from
-// GitHub (the one command that names the credential's file), and runs the real git for every other
-// command.
 func TestFetchScrubsTheTokenFromATransferASignalEnded(t *testing.T) {
 	t.Parallel()
 	realGit, err := exec.LookPath("git")
@@ -1944,9 +1720,6 @@ func TestFetchScrubsTheTokenFromATransferASignalEnded(t *testing.T) {
 	}
 }
 
-// The cache's configuration keeps automatic maintenance from competing with its fetch and repack,
-// and keeps each fetched object in a pack for the cache to stream: a fetch into it leaves no loose
-// object.
 func TestFetchTurnsTheCachesGarbageCollectionOffAndKeepsPacks(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1970,10 +1743,6 @@ func TestFetchTurnsTheCachesGarbageCollectionOffAndKeepsPacks(t *testing.T) {
 	}
 }
 
-// What of a bare repository the cache streams and an issue pod's clone takes: its refs, its packs
-// and the index git reads each pack through, nothing the clone rebuilds itself from them (a
-// reverse index, a bitmap, a commit-graph), no loose object, nothing of its own, nothing that would
-// point it at objects elsewhere, and nothing git is still writing.
 func TestCacheEntryIsTheRepositorysRefsAndPacksAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2023,8 +1792,6 @@ func TestCacheEntryIsTheRepositorysRefsAndPacksAlone(t *testing.T) {
 	}
 }
 
-// cacheOf is the repository cache's clone of remote as the cache keeps it: bare, holding the
-// default branch alone in one pack, as a clone over git's transport keeps it.
 func cacheOf(t *testing.T, remote string) string {
 	t.Helper()
 	cache := filepath.Join(t.TempDir(), "acme", "widgets.git")
@@ -2032,7 +1799,6 @@ func cacheOf(t *testing.T, remote string) string {
 	return cache
 }
 
-// packOf is the one pack of the bare repository dir.
 func packOf(t *testing.T, dir string) string {
 	t.Helper()
 	packDir := filepath.Join(dir, "objects", "pack")
@@ -2052,8 +1818,6 @@ func packOf(t *testing.T, dir string) string {
 	return packs[0]
 }
 
-// corruptCacheOf is cacheOf with one byte of its pack flipped, inside an object's compressed data:
-// a disk or a transfer that damaged the cache's history.
 func corruptCacheOf(t *testing.T, remote string) string {
 	t.Helper()
 	cache := cacheOf(t, remote)
@@ -2067,8 +1831,6 @@ func corruptCacheOf(t *testing.T, remote string) string {
 	return cache
 }
 
-// damagedIndexOf is cacheOf with one byte of its pack's index flipped: an index a disk or a
-// transfer damaged, which git would read the pack's objects through.
 func damagedIndexOf(t *testing.T, remote string) string {
 	t.Helper()
 	cache := cacheOf(t, remote)
@@ -2082,8 +1844,6 @@ func damagedIndexOf(t *testing.T, remote string) string {
 	return cache
 }
 
-// foreignIndexOf is cacheOf whose pack carries another repository's index, whole in itself and of
-// another pack: what a cache that mixed two repositories' files would stream.
 func foreignIndexOf(t *testing.T, remote string) string {
 	t.Helper()
 	cache := cacheOf(t, remote)
@@ -2096,7 +1856,6 @@ func foreignIndexOf(t *testing.T, remote string) string {
 	return cache
 }
 
-// writeIndex replaces the pack file or pack index at path, which git wrote read-only.
 func writeIndex(t *testing.T, path string, body []byte) {
 	t.Helper()
 	if err := os.Chmod(path, 0o600); err != nil {
@@ -2107,8 +1866,6 @@ func writeIndex(t *testing.T, path string, body []byte) {
 	}
 }
 
-// incompleteCacheOf is cacheOf whose pack lacks one blob its history reaches: a cache that lost an
-// object.
 func incompleteCacheOf(t *testing.T, remote string) string {
 	t.Helper()
 	cache := cacheOf(t, remote)
@@ -2127,8 +1884,6 @@ func incompleteCacheOf(t *testing.T, remote string) string {
 		t.Fatal("the remote's history holds no blob to drop")
 	}
 	old := packOf(t, cache)
-	// The repack runs in the cache it rewrites, under the package's fixture environment, as every
-	// other git of these fixtures does.
 	command := exec.Command("git", "--git-dir="+cache, "pack-objects", "--quiet", filepath.Join(cache, "objects", "pack", "pack"))
 	command.Dir = cache
 	command.Env = setupEnvironment()
@@ -2144,8 +1899,6 @@ func incompleteCacheOf(t *testing.T, remote string) string {
 	return cache
 }
 
-// cacheTar is what the repository cache's /tar streams of the bare repository at dir: its history
-// and refs (CacheEntry), each a directory or a regular file.
 func cacheTar(t *testing.T, dir string) []byte {
 	t.Helper()
 	var stream bytes.Buffer
@@ -2197,8 +1950,6 @@ func cacheTar(t *testing.T, dir string) []byte {
 	return stream.Bytes()
 }
 
-// tarOf is a tar stream of entries, each a name and, for a regular file, its body; a name ending
-// in / is a directory, and one ending in @ a symbolic link to HEAD.
 func tarOf(t *testing.T, entries ...[2]string) []byte {
 	t.Helper()
 	var stream bytes.Buffer
@@ -2226,16 +1977,8 @@ func tarOf(t *testing.T, entries ...[2]string) []byte {
 	return stream.Bytes()
 }
 
-// testCacheToken is the bearer the fake cache takes and a test's cache stream presents.
 const testCacheToken = "cache-token-of-acme-widgets"
 
-// fakeCache stands in for the repository cache's server: GET /tar must carry the bearer
-// testCacheToken, or it is answered 401; GET /healthz answers any request: 503 for its first
-// notReady polls, then 200 ready without defaultBranchOnly for wide more, as a cache of an earlier
-// release that serves every branch does, and then 200 ready with defaultBranchOnly, recording the
-// Authorization each carried. An answered request names the cache's repository, acme/widgets
-// unless repo or tarRepo says otherwise, in CacheRepositoryHeader. A /tar answer names verified in
-// VerifiedHistoryHeader where it is set. It counts each.
 type fakeCache struct {
 	body           []byte
 	notReady, wide int
@@ -2285,7 +2028,6 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serve starts c and returns its address, closed when the test ends.
 func (c *fakeCache) serve(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(c)
@@ -2293,14 +2035,10 @@ func (c *fakeCache) serve(t *testing.T) string {
 	return server.URL
 }
 
-// cacheStream is an issue pod's stream of acme/widgets from the repository cache at url, with
-// testCacheToken, on clock and log.
 func cacheStream(url string, clock Clock, log func(string)) CacheStream {
 	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, Log: log, Clock: clock}
 }
 
-// bareGitDirLike makes the bare repository gitDir in the object format of the repository remote,
-// as StreamCache's caller makes the git directory a cache stream fills, and answers gitDir.
 func bareGitDirLike(t *testing.T, gitDir, remote string) string {
 	t.Helper()
 	format := strings.TrimSpace(runSetup(t, filepath.Dir(gitDir), "git", "--git-dir="+remote, "rev-parse", "--show-object-format"))
@@ -2308,7 +2046,6 @@ func bareGitDirLike(t *testing.T, gitDir, remote string) string {
 	return gitDir
 }
 
-// assertNoGitHubTransfer fails when run reached GitHub: a clone, a fetch or a read of GitHub's refs.
 func assertNoGitHubTransfer(t *testing.T, run *recordingRunner) {
 	t.Helper()
 	for _, call := range run.Calls() {
@@ -2318,12 +2055,6 @@ func assertNoGitHubTransfer(t *testing.T, run *recordingRunner) {
 	}
 }
 
-// While the repository cache is not ready, or answers ready without saying it serves the default
-// branch alone (an earlier release's cache, which serves every branch), an issue pod's stream waits
-// on it, asking its /healthz every CachePoll and logging what it answered whenever that changes,
-// then streams it once it is ready and narrowed. Nothing reaches GitHub meanwhile. The health polls
-// carry no credential: the cache's token goes with the tar alone. The index the cache streamed with
-// its pack is the one the clone reads it through: no pack is indexed again.
 func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -2362,9 +2093,6 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	}
 }
 
-// The git directory a stream fills is its caller's, made in the format of the repository it
-// clones: a gitDir that is not there is refused, naming it, and nothing is made there, since no
-// git directory StreamCache made would know that format.
 func TestStreamCacheRefusesAGitDirThatIsNotThere(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -2382,11 +2110,6 @@ func TestStreamCacheRefusesAGitDirThatIsNotThere(t *testing.T) {
 	}
 }
 
-// A cache that never becomes ready within CacheWaitTimeout — answering not ready, answering ready
-// but never narrowed to the default branch, or not answering at all — fails the stream, naming the
-// cache and what it last answered: there is no full fetch from GitHub instead, so a cache that is
-// down never costs each new issue a full download. The wait's failure is outside the issue's
-// volume, and nothing is written there.
 func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2420,15 +2143,6 @@ func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 	}
 }
 
-// A cache whose tar holds an entry a clone does not take — one whose name leaves the clone's git
-// directory, one that is not a regular file or directory, the cache's own configuration, an
-// alternates file, a loose object — or whose history does not verify — a pack with a damaged
-// object, a pack index damaged or belonging to another pack, a history missing an object it
-// reaches — fails an issue pod's fill, naming the cache and the entry or the check: nothing is
-// fetched from GitHub, and nothing is left where the clone or its temporary sibling would be. None
-// of these failures is a failed write: each is an entry unpackEntry refuses by its name or its
-// type, or a failure of verifyCache, so none reads as a failure outside the issue's volume, and the
-// provision exits 1.
 func TestStreamCacheRefusesARepositoryCacheItCannotUse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2473,8 +2187,6 @@ func TestStreamCacheRefusesARepositoryCacheItCannotUse(t *testing.T) {
 			if errors.Is(err, ErrOutsideVolume) {
 				t.Errorf("the fill = %v, want a failure of what the cache streamed, not one outside the volume (ErrOutsideVolume)", err)
 			}
-			// The one read of GitHub is the listing the clone's object format comes from, before
-			// the cache: nothing is fetched from GitHub.
 			var reached [][]string
 			for _, call := range run.Calls() {
 				if slices.Contains(call.Argv, GitHubURL(ghrepo.MustParse("acme/widgets"))) {
@@ -2491,12 +2203,6 @@ func TestStreamCacheRefusesARepositoryCacheItCannotUse(t *testing.T) {
 	}
 }
 
-// A stream asks only its own repository's cache, which it proves twice: it takes nothing from a
-// cache whose answer names another repository — its /healthz, or the /tar itself, read before any
-// of the tar's content — and it presents that cache's token for the tar, which another
-// repository's cache refuses with 401. Each is refused at once, without waiting, and nothing is
-// unpacked. A cache named without its token is refused before anything is asked. Each refusal is
-// outside the issue's volume, and names the cache.
 func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2557,8 +2263,6 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	}
 }
 
-// Stream verification checks the packs in the directory it was given, not a sibling
-// that the directory's spelling would match as a pattern.
 func TestStreamCacheChecksPacksUnderLiteralRoots(t *testing.T) {
 	t.Parallel()
 	for _, rootCase := range literalRootCases {
@@ -2594,8 +2298,6 @@ func TestStreamCacheChecksPacksUnderLiteralRoots(t *testing.T) {
 	}
 }
 
-// A pack the cache streamed without its index — a cache on a release that never streamed one — is
-// indexed in the pod, as every pack was before, and the history is whole.
 func TestAPackWithoutItsIndexIsIndexedInThePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range literalRootCases {
@@ -2628,37 +2330,18 @@ func TestAPackWithoutItsIndexIsIndexedInThePod(t *testing.T) {
 	}
 }
 
-// An issue pod's fill gives the verification of what the cache streamed one FetchTimeout, counted
-// from the stream's end, the delta from GitHub one of its own, and the Jujutsu steps after it one
-// CloneTimeout of their own, so its waits and its clocked stages before the Jujutsu steps end
-// within FetchBudget however long it waited; the stream between them holds the low-speed bound and
-// no clock at all (CacheStreamLowSpeedBytes). A cache ready 35 minutes in, whose history takes 25
-// minutes to check, gives the delta its whole bound, and the clone is filled. So does a cache ready
-// on the wait's last ask, 129 min 50 s in, whose history takes that whole bound: before the delta
-// had a bound of its own, a fill died there and its replacement streamed the cache again
-// (sjawhar/legion#2235). A delta that takes its whole bound leaves the Jujutsu import its own. A pack
-// whose indexing takes the whole verification bound fails the fill before GitHub is reached, and a
-// Jujutsu import that outlives CloneTimeout is killed there. Neither leaves a clone. The cache's
-// bucket has a bound of its own too: a cache ready on the wait's last ask whose bucket's history
-// takes past the bucket attempt's whole BucketFetchTimeout to check, which ends it there, leaves
-// /tar's verification its whole FetchTimeout, which it takes, and the delta its whole own bound;
-// the clone comes from /tar, the fill saying the bucket's check failed. Each other row's cache
-// serves no /packs, which costs no clock time, and the fill says so.
 func TestTheFillGivesTheCachesVerificationAndTheDeltaTheirOwnBounds(t *testing.T) {
 	t.Parallel()
 	polls := func(d time.Duration) int { return int(d / CachePoll) }
 	for _, tc := range []struct {
 		name     string
 		notReady int
-		// bucket has the cache serve its packs from a bucket (packsCache), whose attempt's history
-		// check is the step "bucket fsck" (bucketFirst).
 		bucket   bool
 		took     map[string]time.Duration
 		timeouts map[string][]time.Duration
 		fails    string
 		elapsed  time.Duration
-		// reason is how the reason of the fill's source line begins, for a fill that succeeds.
-		reason string
+		reason   string
 	}{
 		{
 			name: "a cache ready 35 minutes in", notReady: polls(35 * time.Minute),
@@ -2751,10 +2434,6 @@ func TestTheFillGivesTheCachesVerificationAndTheDeltaTheirOwnBounds(t *testing.T
 	}
 }
 
-// slowSteps is the local runner with the clock time each step a test names takes: step names the
-// command's step, "" for one that takes no clock time; each named step records the timeout it was
-// given, then takes took of the clock's time — or, given less than that, runs to its timeout and is
-// killed there — before it runs.
 type slowSteps struct {
 	*recordingRunner
 	clock    *testClock
@@ -2778,9 +2457,6 @@ func (r *slowSteps) Run(ctx context.Context, command Command) (Result, error) {
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// bucketFirst is step with the first `git fsck` it names called "bucket fsck": a fill from a cache
-// whose packs are in a bucket checks the bucket's history first, and /tar's only after that
-// attempt failed.
 func bucketFirst(step func(argv []string) string) func(argv []string) string {
 	checked := false
 	return func(argv []string) string {
@@ -2793,9 +2469,6 @@ func bucketFirst(step func(argv []string) string) func(argv []string) string {
 	}
 }
 
-// fillStep names the steps of an issue pod's fill whose duration follows the repository's size:
-// each pack's indexing, the check of the history the cache streamed, the delta from GitHub, and
-// jj's import of every commit.
 func fillStep(argv []string) string {
 	switch {
 	case slices.Contains(argv, "index-pack"):
@@ -2810,29 +2483,12 @@ func fillStep(argv []string) string {
 	return ""
 }
 
-// Every git an issue pod's fill starts on its clone's objects, every git the repository cache's
-// Fetch starts, and every git the repository cache runs on its clone through CacheGit and
-// CacheGitWithin, maps packs in small windows from its own command line: it reads no system file,
-// its runner removes the role environment's pairs, and the cache's configuration may hold none of
-// the four settings. A recording git first on PATH, the git the runner resolves as boot does, reads
-// what each of those commands sees of the four with `git config --show-scope --get-regexp` under
-// that command's `-c` pairs, its repository and its environment, then runs the real git. Each reads
-// core.packedGitWindowSize 32m, core.packedGitLimit 256m, pack.windowMemory 64m and
-// core.deltaBaseCacheLimit 64m, every line of them from the command scope: a fill from a repository
-// cache whose pack came without its index, so it indexes, checks, reads GitHub's refs, fetches the
-// delta and sets the clone's refs; the cache's first Fetch, which fills it; and the cache's read of
-// its head and its repack. The fill's `git init` and its `git config` writes of origin open no
-// pack, and are not held to it. The repack here is given `-c` pairs of a caller's own, which come
-// after the four and win for its command: 64m windows, a 512m limit and 256m of window memory.
-// Every git the runner started is recorded.
 func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 	t.Parallel()
 	windows := map[string]string{}
 	for _, setting := range packWindows {
 		windows[strings.ToLower(setting[0])] = setting[1]
 	}
-	// callerPairs are a caller's own `-c` pairs, as a caller hands them to CacheGitWithin, and
-	// callerWins what its command reads of the four with them.
 	callerPairs := []string{
 		"-c", "pack.threads=1", "-c", "pack.windowMemory=256m", "-c", "pack.deltaCacheSize=64m",
 		"-c", "core.deltaBaseCacheLimit=64m", "-c", "core.packedGitLimit=512m", "-c", "core.packedGitWindowSize=64m",
@@ -2840,8 +2496,7 @@ func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 	}
 	callerWins := map[string]string{"core.packedgitwindowsize": "64m", "core.packedgitlimit": "512m", "pack.windowmemory": "256m", "core.deltabasecachelimit": "64m"}
 	for _, tc := range []struct {
-		name string
-		// prepare makes what the subtest's gits run on, and answers what runs them.
+		name    string
 		prepare func(t *testing.T, run *recordingRunner) func() error
 	}{
 		{"the fill from the repository cache", func(t *testing.T, run *recordingRunner) func() error {
@@ -2895,7 +2550,6 @@ func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 				if subcommand == "repack" {
 					want = callerWins
 				}
-				// git takes a key's last line, which got keeps.
 				got := map[string]string{}
 				for read := range strings.SplitSeq(reads, ";") {
 					if read == "" {
@@ -2925,9 +2579,6 @@ func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 	}
 }
 
-// recordPackWindows gives run a recording git through its tools, without changing PATH.
-// Each line records the arguments for display, the subcommand and the four pack settings with their scopes.
-// Fixture commands continue to run the real git.
 func recordPackWindows(t *testing.T, run *recordingRunner) string {
 	t.Helper()
 	realGit, err := exec.LookPath("git")

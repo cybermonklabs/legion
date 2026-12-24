@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 )
 
-// connectName runs a server that speaks NATS's handshake alone, and answers the name the CONNECT
-// of the one client that dials it carries: the name the server sees.
 func connectName(t *testing.T) (url string, name <-chan string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -51,12 +49,6 @@ func connectName(t *testing.T) (url string, name <-chan string) {
 	return "nats://" + listener.Addr().String(), names
 }
 
-// TestTheDaemonsConnectionNameTheServerSeesEndsWithItsBuild holds the daemon's connection to its
-// build after its name: legion@<revision>, for a revision of either format. legacy-subjects-gate.sh's
-// fact (a2) reads a 40-digit one alone from the end of the name the hub's census of connections
-// lists, and every Legion build stamps one, since Legion's own commits have 40 digits.
-// A build nothing stamped names none, and neither does a revision one digit short of a format or
-// one past it.
 func TestTheDaemonsConnectionNameTheServerSeesEndsWithItsBuild(t *testing.T) {
 	for _, revision := range []string{"0123456789abcdef0123456789abcdef01234567", strings.Repeat("0123456789abcdef", 4)} {
 		url, names := connectName(t)

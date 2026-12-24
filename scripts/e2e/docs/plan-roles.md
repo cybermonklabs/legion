@@ -1,13 +1,11 @@
 # plan-roles.sh
 
-- `plan-roles.sh`
-
-  a role an owner's plan defines with a role block runs a step of that plan, with the plan's prompt on the plan's model, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, no role of the deployment and the listed model `prober-model`, over a PostgreSQL the caller names and a `nats-server` of the run's own, with three issues whose owners give their plans:
-  at this build Dispatch reads `plan_role` from block schema version 13 and creates it, so the first check holds the schema it serves to one that creates the type, and the owner then writes the role block through the real CLI;
-  the owner writes `plan.md` with the role block `prober` (type `testing`, model `prober-model`) through the real `dispatch artifact` command, and the version read with its blocks lists it;
-  `register_plan` takes `implementer prober`, the prober launches with the plan's model and a prompt holding the plan's, and `dispatch steps --issue <KEY>`, run as a person with their personal token, prints step 2 `prober` of type `testing` with the model `prober-model`;
-  the control, the same task with no role block, is refused `409 PLAN_REFUSED` naming `prober`, and the role on the model `other-model`, which the deployment does not list, is refused naming `other-model`.
-  No GitHub, no cluster
+The proof runs `prober`, a role the issue's owner defines with a `plan_role` block, with the prompt and model from that block.
+It uses the real Dispatch server and daemon, the listed model `prober-model`, a caller-supplied PostgreSQL server and a `nats-server` of its own.
+The first check requires Dispatch's live schema to support creating `plan_role`.
+The owner writes `plan.md` through `dispatch artifact`, then gives the plan to Legion through `register_plan`.
+`dispatch steps --issue <KEY>` prints step 2 as `prober` of type `testing` with model `prober-model`.
+The daemon refuses that plan without the role block or with a model the deployment does not list.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -32,7 +30,7 @@ before them the script refuses a host with no `bun` or no `node_modules`, and ex
 
 Nothing of a role's path is stood in for.
 The driver starts Dispatch as `handoff-records.sh`'s driver does (`startHandoffDispatch`), so the role block of each version is read by Dispatch's own parser, creates a project of the run's own (`OS<6 hex>`), maps `acme/widgets` to it, and creates three issues, each with a spec, in progress with the `legion` label.
-It seeds each issue in the daemon's store at `admitted` with no design gate and no pull request, and boots the whole daemon through `run`, the function `legion start` calls, with `dispatch_url` at that server, no role of the deployment and `models: [prober-model]`, so `register_plan` reads each version and its blocks with the daemon's own client and judges a role's model against that list.
+It seeds each issue in the daemon's store at `admitted` with no design gate and no pull request, and boots the whole daemon through `run`, the function `legion start` calls, with `dispatch_url` at that server and `models: [prober-model]`, so `register_plan` reads each version and its blocks with the daemon's own client and judges a role's model against that list.
 The issues walk as the package's whole-daemon test of a role a plan defines walks them (`walkImplementerProber`, `internal/daemon/plan_roles_test.go`):
 the owner gives its plan before a person approves the spec and the architect registers the gate;
 each role over the daemon's worker stream and its own routes, each answer a `message_end` frame naming the model its launch's spec named;
@@ -44,7 +42,7 @@ The owner writes with the real `dispatch` CLI (`bun packages/envoy-client/bin/di
 | `plan-role-creatable` | `GET /api/v1/schema/blocks` as a person | it serves `plan_role` with a `creatable_since` at or below its version, so a build or a store that stages the type fails here and not on a write |
 | `role-block-stored` | `dispatch artifact --issue <KEY> --name plan.md` as the owner's session, with the block `:::plan_role{#prober type="testing" model="prober-model"}` (body `# Prober` and `Probe the change.`) and the block `:::plan_task{#a steps="implementer prober"}` | the reference `dispatch://<KEY>/artifact/plan-md`; version 1 read with `?blocks=true` lists exactly `plan_role` `prober` with `type=testing`, `model=prober-model` and that body, and `plan_task` `a` |
 | `plan-role-runs` | `POST /legion/v1/plans/register` of that version under the architect's grant, before the gate opens; the gate opened; the implementer's completion; the prober's pass with a commit and no handoff record; the retro beside the merge; GitHub's merge | `200` with one task `a` naming `implementer` and `prober`; the issue at `implementing`, then `step`, `merging` and `done`; the prober's spawn spec names `prober-model` and its prompt, composed, holds the plan's prompt, and its role prompt paths open with the part `prompts.Composer.ComposeStep` puts before a role's prompt (`roles/pod.md`) and end with the part it puts after it (`roles/core/common.md`); its task names the issue, the task's text and ` Step 1 (implementer) reported:`; `dispatch steps --issue <KEY>` as the person prints exactly step 1 `implementer` of type `implementation`, step 2 `prober` of type `testing` with the model `prober-model`, the retro and the merge, each with an agent and ended `passed` |
-| `control-no-role-block` | the second issue given `implementer prober` with no role block | `409 PLAN_REFUSED` with `step 2 of task a names the role prober, which neither the deployment nor the plan defines.`, and no row of the issue in `issue_plans` or `plan_roles`; given to the first issue in place of its plan, the same input makes `plan-role-runs` print `FAIL plan-role-runs` |
+| `control-no-role-block` | the second issue given `implementer prober` with no role block | `409 PLAN_REFUSED` with `step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines.`, and no row of the issue in `issue_plans` or `plan_roles`; given to the first issue in place of its plan, the same input makes `plan-role-runs` print `FAIL plan-role-runs` |
 | `model-not-listed` | the third issue given the role block `prober` on the model `other-model` | `409 PLAN_REFUSED` with `step 2 of task a names the role prober, whose model other-model the deployment does not list; it lists prober-model.`, and no plan rows |
 
 What the proof stands in for lies outside the role:
@@ -52,3 +50,6 @@ the broker is a native `nats-server`; GitHub's REST API is the driver's stand-in
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions its own workspace, and played by the driver over its pane's connection.
 `PLAN_ROLES_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
+
+For roles defined in `.legion/roles`, [`repository_role_steps_test.go`](../../../packages/daemon/internal/daemon/repository_role_steps_test.go)
+drives the whole daemon through plan registration and step completion, with a stand-in for GitHub.

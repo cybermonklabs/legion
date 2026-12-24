@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// objectFormats are the object formats a repository Legion works can be in, one subtest each.
-// Legion is told neither: each step reads it from the repository.
 var objectFormats = []string{"sha1", "sha256"}
 
-// formatOrigin is a bare repository in one object format standing in for GitHub: remote, whose
-// default branch, main, holds head, one commit pushed from work, a work tree of the same format.
 type formatOrigin struct {
 	t      *testing.T
 	format string
@@ -26,7 +22,6 @@ type formatOrigin struct {
 	head   string
 }
 
-// newFormatOrigin makes a formatOrigin of format, its one commit adding README.md.
 func newFormatOrigin(t *testing.T, format string) *formatOrigin {
 	t.Helper()
 	root := t.TempDir()
@@ -39,8 +34,6 @@ func newFormatOrigin(t *testing.T, format string) *formatOrigin {
 	return o
 }
 
-// commit writes content to file in the work tree, commits it on main and pushes main to the
-// remote, and answers the commit's id.
 func (o *formatOrigin) commit(file, content string) string {
 	o.t.Helper()
 	setup := fixturegit.Runner{TB: o.t, Env: setupEnvironment()}
@@ -53,14 +46,11 @@ func (o *formatOrigin) commit(file, content string) string {
 	return setup.Run(o.work, "git", "rev-parse", "HEAD")
 }
 
-// runner is a recordingRunner whose GitHub is the origin.
 func (o *formatOrigin) runner() *recordingRunner {
 	o.t.Helper()
 	return &recordingRunner{t: o.t, remote: o.remote, timeout: testTimeout, tools: testTools(o.t)}
 }
 
-// requireCloneOf fails unless the shared clone is in the origin's object format, holds origin's
-// main at the origin's head, and jj names that head as main@origin.
 func (o *formatOrigin) requireCloneOf(clone string) {
 	o.t.Helper()
 	if format := runSetup(o.t, clone, "git", "rev-parse", "--show-object-format"); strings.TrimSpace(format) != o.format {
@@ -74,16 +64,12 @@ func (o *formatOrigin) requireCloneOf(clone string) {
 	}
 }
 
-// reviewRun is the runner and the git a review read starts: the compiled git, under the fixtures'
-// environment.
 func reviewRun(t *testing.T) (Runner, string) {
 	t.Helper()
 	git := fixturegit.CompiledGit(t)
 	return NewRunnerIn(procgroup.NoReaper, setupEnvironment(), CommandTimeout, map[string]string{"git": git}), git
 }
 
-// An issue pod's clone, filled from GitHub with no repository cache, is in its origin's object
-// format: it holds the origin's head, and jj names it.
 func TestAnIssuePodCloneTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -101,9 +87,6 @@ func TestAnIssuePodCloneTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
-// The tmux runtime's clone (`jj git clone`) is in its origin's object format: it holds the
-// origin's head, and jj names it. The jj that clones is the one on PATH, whose version the test
-// logs.
 func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	t.Logf("jj --version: %s", runSetup(t, t.TempDir(), "jj", "--version"))
@@ -120,8 +103,6 @@ func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
-// The repository cache's first fill is in its origin's object format, and an issue pod's clone
-// fills from what the cache streams, verified in that format, and is in it too.
 func TestTheCacheTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -155,8 +136,6 @@ func TestTheCacheTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
-// The review object store reads a clone of either format: a launch's preparation fetches the head
-// the clone lacks into the shared store, and the head's file reads from there.
 func TestTheReviewStoreReadsACloneOfEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -281,41 +260,47 @@ func TestAWorkspaceReadTakesTheMergedHeadsInEitherFormat(t *testing.T) {
 	}
 }
 
-// A workspace of a clone of either format whose working copy has no real parent commit, its @-
-// the root commit whose id is all zeros in the clone's format, restores its lost git worktree
-// entry with jj's own unborn ref and an empty index.
+// A workspace of the tmux runtime's clone or an issue pod's, in either format, whose working copy
+// has no real parent commit, its @- the root commit whose id is all zeros in the clone's format,
+// restores its lost git worktree entry with jj's own unborn ref and an empty index.
 func TestProvisionRestoresAWorkspaceWithNoRealParentCommitInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
-		t.Run(format, func(t *testing.T) {
-			t.Parallel()
-			origin := newFormatOrigin(t, format)
-			working, err := Provision(context.Background(), origin.runner(), provisionRequest(t))
-			if err != nil {
-				t.Fatalf("the provision from a %s origin: %v", format, err)
-			}
-			other := filepath.Join(t.TempDir(), "other")
-			runSetup(t, working.Clone, "jj", "workspace", "add", "--name", "other", "-r", "root()", other, "-R", working.Clone)
-			admin := gitWorktreeAdmin(t, other)
-			if err := os.RemoveAll(admin); err != nil {
-				t.Fatal(err)
-			}
-			var logged []string
-			err = restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), Workspace{Dir: other, Clone: working.Clone}, func(line string) {
-				logged = append(logged, line)
+		for _, path := range []string{"tmux", "issue pod"} {
+			t.Run(format+" "+path, func(t *testing.T) {
+				t.Parallel()
+				origin := newFormatOrigin(t, format)
+				req := provisionRequest(t)
+				if path == "issue pod" {
+					req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+				}
+				working, err := Provision(context.Background(), origin.runner(), req)
+				if err != nil {
+					t.Fatalf("the %s provision from a %s origin: %v", path, format, err)
+				}
+				other := filepath.Join(t.TempDir(), "other")
+				runSetup(t, working.Clone, "jj", "workspace", "add", "--name", "other", "-r", "root()", other, "-R", working.Clone)
+				admin := gitWorktreeAdmin(t, other)
+				if err := os.RemoveAll(admin); err != nil {
+					t.Fatal(err)
+				}
+				var logged []string
+				err = restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), Workspace{Dir: other, Clone: working.Clone}, func(line string) {
+					logged = append(logged, line)
+				})
+				if err != nil {
+					t.Fatalf("restore a workspace with no real parent commit: %v", err)
+				}
+				if head, err := os.ReadFile(filepath.Join(admin, "HEAD")); err != nil || strings.TrimSpace(string(head)) != rootHeadRef {
+					t.Errorf("HEAD = %q (%v), want %q", head, err, rootHeadRef)
+				}
+				if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
+					t.Errorf("git status in the restored workspace = %q, want empty", got)
+				}
+				if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
+					t.Errorf("provisioning logged no fresh restoration: %q", logged)
+				}
 			})
-			if err != nil {
-				t.Fatalf("restore a workspace with no real parent commit: %v", err)
-			}
-			if head, err := os.ReadFile(filepath.Join(admin, "HEAD")); err != nil || strings.TrimSpace(string(head)) != rootHeadRef {
-				t.Errorf("HEAD = %q (%v), want %q", head, err, rootHeadRef)
-			}
-			if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
-				t.Errorf("git status in the restored workspace = %q, want empty", got)
-			}
-			if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
-				t.Errorf("provisioning logged no fresh restoration: %q", logged)
-			}
-		})
+		}
 	}
 }

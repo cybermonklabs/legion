@@ -67,8 +67,6 @@ func TestTheConflictWorkerJudgesASHA256Repository(t *testing.T) {
 	}
 }
 
-// formatOrigin is a bare repository o/r of one object format under url, which serves a filter and
-// any commit by its id, as GitHub does, and the commits pushed to it.
 type formatOrigin struct {
 	url                                 string
 	base, protected, conflicting, clean string
@@ -113,8 +111,6 @@ func newFormatOrigin(t *testing.T, format string, digits int) formatOrigin {
 	return o
 }
 
-// gitOutput runs git in dir with no configuration but the fixture's identity, and answers its
-// trimmed output, failing t on an error.
 func gitOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)

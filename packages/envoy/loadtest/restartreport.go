@@ -13,42 +13,14 @@ import (
 	"strings"
 )
 
-// The listener-restart report (`loadgen restart-report`): what one restart run (restart-step.sh)
-// measured. It reads the run's relay-frames.csv, the restart's own times (restart.json) and the
-// backlog run's summary (backlog.json), and answers two questions:
-//
-//   - How long after the restarted listener's exec did every session have its whole backlog?
-//   - Did any frame reach a session twice in a way the real plugin would write twice?
-//
-// The duplicate rules are the plugin's (packages/envoy-client/src/consumer-delivery.ts, and the
-// ledger pi-envoy and claude-envoy persist):
-//
-//   - A frame of a stream sequence the session already received, whose earlier copy the session
-//     answered `done`, is one the plugin had written and recorded in its ledger. The ledger answers
-//     the copy done without showing it (`alreadyWritten`), as long as the frame carries a dedupe
-//     identity (`parseIdentity`: the envelope's event_id, else its dedupe_key).
-//   - A copy whose earlier one was not answered done is a redelivery of a frame the plugin had not
-//     written. It is not shown twice either: a copy that arrives while the first is still held is
-//     attached to it by its `<stream id>:<stream sequence>` claim, and a copy that arrives after it
-//     was given up on is the first write of that frame.
-//   - A copy of a done-answered frame that carries no dedupe identity would be handed to the
-//     session again: nothing in the ledger can recognise it. That is a defect, and the report
-//     names the run and fails.
-
-// restartTimes is restart.json: when restart-step.sh killed the listener and when the start that
-// stayed up ran, in Unix ns.
 type restartTimes struct {
-	OldPID int `json:"old_pid"`
-	NewPID int `json:"new_pid"`
-	// KillNs is the SIGKILL, FirstStartNs the first start attempt, RestartNs the exec of the start
-	// that stayed up and AnsweredNs when it first answered /v1/sessions.
+	OldPID       int   `json:"old_pid"`
+	NewPID       int   `json:"new_pid"`
 	KillNs       int64 `json:"kill_ns"`
 	FirstStartNs int64 `json:"first_start_ns"`
 	RestartNs    int64 `json:"restart_ns"`
 	AnsweredNs   int64 `json:"answered_ns"`
-	// Starts counts the start attempts, one more for each that exited at once (on gVisor the
-	// killed listener's port can still be held: "bind: address already in use").
-	Starts int `json:"starts"`
+	Starts       int   `json:"starts"`
 }
 
 func (t restartTimes) validate() error {
@@ -66,7 +38,6 @@ func (t restartTimes) validate() error {
 	return nil
 }
 
-// relayFrameRow is one row of relay-frames.csv (relaySessions.writeFrames).
 type relayFrameRow struct {
 	Session   string
 	Subject   string
@@ -79,38 +50,24 @@ type relayFrameRow struct {
 	Done      bool
 }
 
-// duplicateFrame is one relay frame whose stream sequence its session had already received.
 type duplicateFrame struct {
-	Session   string `json:"session"`
-	EventID   int64  `json:"event_id"`
-	StreamSeq uint64 `json:"stream_seq"`
-	Subject   string `json:"subject"`
-	// When is "before the kill" or "after the kill", by the copy's own receipt time.
-	When   string `json:"when"`
-	RecvNs int64  `json:"recv_ns"`
-	// EarlierDone is set when the session had answered the earlier copy `done`, so the plugin had
-	// written that frame and its ledger holds the identity.
-	EarlierDone bool `json:"earlier_copy_done_answered"`
-	// Identity is the frame's dedupe identity; empty means the plugin's ledger cannot know it.
-	Identity string `json:"identity"`
-	// Verdict is what the real plugin would do with this copy: verdictLedgerDedupe,
-	// verdictUnwrittenRedelivery or verdictShownTwice.
-	Verdict string `json:"verdict"`
+	Session     string `json:"session"`
+	EventID     int64  `json:"event_id"`
+	StreamSeq   uint64 `json:"stream_seq"`
+	Subject     string `json:"subject"`
+	When        string `json:"when"`
+	RecvNs      int64  `json:"recv_ns"`
+	EarlierDone bool   `json:"earlier_copy_done_answered"`
+	Identity    string `json:"identity"`
+	Verdict     string `json:"verdict"`
 }
 
 const (
-	// verdictLedgerDedupe: the earlier copy was written, so the ledger answers this one done
-	// without showing it.
-	verdictLedgerDedupe = "ledger_dedupe"
-	// verdictUnwrittenRedelivery: the earlier copy was never written, so this one is held by the
-	// stream-sequence claim or is the frame's first write; the transcript holds it once.
+	verdictLedgerDedupe        = "ledger_dedupe"
 	verdictUnwrittenRedelivery = "unwritten_redelivery"
-	// verdictShownTwice: the earlier copy was written but the frame carries no dedupe identity, so
-	// nothing would stop a second write. A defect.
-	verdictShownTwice = "shown_twice"
+	verdictShownTwice          = "shown_twice"
 )
 
-// duplicateCounts counts the duplicates by verdict.
 type duplicateCounts struct {
 	Total               int `json:"total"`
 	BeforeKill          int `json:"before_the_kill"`
@@ -120,45 +77,28 @@ type duplicateCounts struct {
 	ShownTwice          int `json:"shown_twice"`
 }
 
-// restartReport is what one restart run measured.
 type restartReport struct {
-	Run string `json:"run"`
-	// ListenerDownS is from the SIGKILL to the exec of the start that stayed up; Starts counts the
-	// start attempts; FirstStartToRestartMs is from the first attempt to that exec (above 0 when a
-	// start exited at once and was tried again); RestartToFirstAnswerMs is from that exec to the
-	// listener's first answer.
-	ListenerDownS          float64 `json:"listener_down_s"`
-	Starts                 int     `json:"starts"`
-	FirstStartToRestartMs  float64 `json:"first_start_to_restart_ms"`
-	RestartToFirstAnswerMs float64 `json:"restart_to_first_answer_ms"`
-	// Frames counts every relay frame in the run.
-	Frames int `json:"frames"`
-	// A session's backlog is every first frame whose message the stream stored while the listener
-	// was down (stored between the kill and the restarted listener's first answer), and every one
-	// stored before the kill but received after it (in flight at the kill).
-	SessionsWithBacklog           int     `json:"sessions_with_backlog"`
-	BacklogFrames                 int     `json:"backlog_frames"`
-	BacklogFramesPerSessionMedian float64 `json:"backlog_frames_per_session_median"`
-	// BacklogMsAfterRestart is each session's last backlog frame, in ms after the exec of the
-	// listener that stayed up. Its max is the run's "every session has its backlog" time.
-	BacklogMsAfterRestart stat `json:"backlog_ms_after_restart"`
-	// BacklogMsAfterFirstAnswerMax is the same maximum counted from the listener's first answer.
-	BacklogMsAfterFirstAnswerMax float64 `json:"backlog_ms_after_first_answer_max"`
-	// The backlog run's own counts, and what reached the sessions: each published envelope should
-	// reach its session exactly once.
-	BacklogPublished     int     `json:"backlog_published"`
-	BacklogPublishErrors int     `json:"backlog_publish_errors"`
-	BacklogReceivedOnce  int     `json:"backlog_envelopes_received_once"`
-	BacklogReceivedTwice int     `json:"backlog_envelopes_received_more_than_once"`
-	BacklogMissing       int     `json:"backlog_envelopes_missing"`
-	BacklogMissingIDs    []int64 `json:"backlog_envelopes_missing_ids,omitempty"`
-	// Duplicates lists every frame of a stream sequence its session already had, with the plugin's
-	// verdict on it.
-	DuplicateCounts duplicateCounts  `json:"duplicate_counts"`
-	Duplicates      []duplicateFrame `json:"duplicates"`
+	Run                           string           `json:"run"`
+	ListenerDownS                 float64          `json:"listener_down_s"`
+	Starts                        int              `json:"starts"`
+	FirstStartToRestartMs         float64          `json:"first_start_to_restart_ms"`
+	RestartToFirstAnswerMs        float64          `json:"restart_to_first_answer_ms"`
+	Frames                        int              `json:"frames"`
+	SessionsWithBacklog           int              `json:"sessions_with_backlog"`
+	BacklogFrames                 int              `json:"backlog_frames"`
+	BacklogFramesPerSessionMedian float64          `json:"backlog_frames_per_session_median"`
+	BacklogMsAfterRestart         stat             `json:"backlog_ms_after_restart"`
+	BacklogMsAfterFirstAnswerMax  float64          `json:"backlog_ms_after_first_answer_max"`
+	BacklogPublished              int              `json:"backlog_published"`
+	BacklogPublishErrors          int              `json:"backlog_publish_errors"`
+	BacklogReceivedOnce           int              `json:"backlog_envelopes_received_once"`
+	BacklogReceivedTwice          int              `json:"backlog_envelopes_received_more_than_once"`
+	BacklogMissing                int              `json:"backlog_envelopes_missing"`
+	BacklogMissingIDs             []int64          `json:"backlog_envelopes_missing_ids,omitempty"`
+	DuplicateCounts               duplicateCounts  `json:"duplicate_counts"`
+	Duplicates                    []duplicateFrame `json:"duplicates"`
 }
 
-// shownTwice is every duplicate the real plugin would write twice.
 func (r restartReport) shownTwice() []duplicateFrame {
 	var out []duplicateFrame
 	for _, d := range r.Duplicates {
@@ -169,12 +109,8 @@ func (r restartReport) shownTwice() []duplicateFrame {
 	return out
 }
 
-// maxDuplicatesListed bounds the duplicates the report lists one by one; the counts cover them
-// all. A run whose duplicates are all of one shape needs no thousand rows to show it.
 const maxDuplicatesListed = 500
 
-// buildRestartReport is the whole analysis of one run: frames in arrival order, the restart's
-// times, and the backlog run's summary.
 func buildRestartReport(frames []relayFrameRow, times restartTimes, backlog backlogSummary) restartReport {
 	out := restartReport{
 		ListenerDownS:          float64(times.RestartNs-times.KillNs) / 1e9,
@@ -191,9 +127,9 @@ func buildRestartReport(frames []relayFrameRow, times restartTimes, backlog back
 		seq     uint64
 	}
 	first := map[key]relayFrameRow{}
-	last := map[string]int64{}  // session to its last backlog frame's receipt
-	count := map[string]int{}   // session to its backlog frames
-	received := map[int64]int{} // backlog event id to the sessions that got it, first copies only
+	last := map[string]int64{}
+	count := map[string]int{}
+	received := map[int64]int{}
 	for _, f := range frames {
 		k := key{f.Session, f.Seq}
 		if earlier, ok := first[k]; ok {
@@ -228,7 +164,6 @@ func buildRestartReport(frames []relayFrameRow, times restartTimes, backlog back
 		}
 	}
 	if len(out.Duplicates) > maxDuplicatesListed {
-		// Keep every defect, and the first of the rest.
 		kept := out.shownTwice()
 		for _, d := range out.Duplicates {
 			if len(kept) >= maxDuplicatesListed {
@@ -277,7 +212,6 @@ const (
 	whenAfterKill  = "after the kill"
 )
 
-// classifyDuplicate is the plugin's verdict on a copy of a frame the session already received.
 func classifyDuplicate(copied, earlier relayFrameRow, killNs int64) duplicateFrame {
 	d := duplicateFrame{
 		Session: copied.Session, EventID: copied.EventID, StreamSeq: copied.Seq, Subject: copied.Subject,
@@ -297,9 +231,6 @@ func classifyDuplicate(copied, earlier relayFrameRow, killNs int64) duplicateFra
 	return d
 }
 
-// readRelayFrames reads relay-frames.csv. The columns are read by name, so a file written by
-// another build's column order is read the same way; a file without the columns this report needs
-// is refused.
 func readRelayFrames(path string) ([]relayFrameRow, error) {
 	f, err := os.Open(path)
 	if err != nil {

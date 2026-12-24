@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// ReadReviewFile returns the verified blob at name in commit, the recorded review head or its base
-// tip, read from the shared object store of the workspace dir with the Git executable git, each Git
-// started with start (reviewReaderRunner), in commit's object format.
 func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, commit, name string) ([]byte, error) {
 	format, ok := commitid.FormatOf(commit)
 	if !ok {
@@ -58,14 +55,6 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 	}
 }
 
-// ReadReviewPaths lists every path of the tree of commit, the recorded review head or its base tip,
-// one a line, as `git ls-tree -r --name-only` prints them with core.quotePath off: each file, and
-// each submodule by its path, a path with a byte outside ASCII as its own bytes, which `legion
-// review-read file` takes back as it is (Git still quotes one that holds a control character, `"`
-// or `\`). Each tree is verified into the read's own object store (importTree), and Git lists them
-// from there, its output stopped at reviewLimits.patchBytes. It reads the shared object store of
-// the workspace dir with the Git executable git, each Git started with start (reviewReaderRunner),
-// in commit's object format.
 func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, commit string) ([]byte, error) {
 	format, ok := commitid.FormatOf(commit)
 	if !ok {
@@ -94,9 +83,6 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	return result.stdoutBytes, nil
 }
 
-// importTree verifies, into the read's own object store, the tree root and every tree under it, a
-// level at a time, each tree once wherever it repeats; their entries count against the bound a
-// diff's do (parseTree).
 func (store *reviewObjectStore) importTree(ctx context.Context, root string) error {
 	level, walked := []string{root}, map[string]bool{root: true}
 	for len(level) != 0 {
@@ -135,11 +121,8 @@ type reviewEntry struct {
 	mode, oid string
 }
 
-// reviewTreeMode is the Git tree entry mode of a directory.
 const reviewTreeMode = "40000"
 
-// isReviewFileMode is whether a Git tree entry of mode is a file the reader reads as a blob: a
-// regular or executable file, or a symbolic link.
 func isReviewFileMode(mode string) bool {
 	switch mode {
 	case "100644", "100755", "120000":
@@ -148,8 +131,6 @@ func isReviewFileMode(mode string) bool {
 	return false
 }
 
-// nextReviewEntry is the first entry of tree, a tree object of format, and the entries after it:
-// `<mode> <path>\0` and the entry's object ID, as many bytes as an ID of format holds.
 func nextReviewEntry(format commitid.Format, tree []byte) (path, mode, oid, rest []byte, err error) {
 	idBytes := format.Size()
 	header, rest, ok := bytes.Cut(tree, []byte{0})

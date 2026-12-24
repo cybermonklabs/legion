@@ -19,26 +19,16 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// planted and planted2 are the option-like values a row plants on a git call. Where git reads one
-// as an option, --upload-pack names a program git runs and --output a file git writes.
 const (
 	planted  = "--upload-pack=touch"
 	planted2 = "--output=x"
 )
 
-// TestGitArgvGuardsEveryOutsideValue plants an option-like value on each git call whose argv
-// carries a value from outside the worker, and reads the argv git was given: the value stands
-// after -- or --end-of-options, or is attached to an option that takes a value, so git never reads
-// it as an option. Where the value is a request's field, a request whose field is option-like is
-// refused before any git runs. Each row fails where its call's guard is undone. The last row runs
-// whole requests with valid commits and refs under the same stand-in git.
-//
 //nolint:paralleltest // t.Setenv puts the stand-in git first on the test process's PATH, where execute's exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
 func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	git := newStandInGit(t)
 	sha := strings.Repeat("a", 40)
 	other := strings.Repeat("b", 40)
-	// atBase answers a request of each route at base in repo, each of its other fields valid.
 	atBase := func(repo, base string) []refusal {
 		return []refusal{
 			{path: "/v1/conflicts", body: Request{Repo: repo, Base: base, Questions: []Question{{Head: sha, Protected: sha}}}},
@@ -58,21 +48,16 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	to := paired(ForwardMergePair{From: sha, To: planted})
 	commits := append(atBase("o/r", planted), head, protected, below, from, to)
 
-	// A call whose argv holds constants alone, its outside values reaching git on stdin, has no row.
-	// Each git error a planted call answers is expected: a row reads the argv git was given, not
-	// git's answer.
 	rows := []struct {
 		name string
 		run  func(t *testing.T)
 	}{
 		{"gitrepo.go/execute/-c remote.origin.url", func(t *testing.T) {
-			// Every run hands git -c remote.origin.url=<origin>/<repo>.git.
 			git.refusedBeforeGit(t, slices.Concat(atBase(planted+"/r", sha), atBase("o/"+planted, sha))...)
 		}},
 		{"gitrepo.go/fetchMissing/cat-file -e", func(t *testing.T) {
 			git.refusedBeforeGit(t, commits...)
 			r := argvClone(t)
-			// The batch probe fails, so each commit is probed on its own.
 			git.plant(t, plantedAnswer{pattern: "--batch-check=%(objecttype)", code: 1})
 			_, _ = r.fetchMissing(t.Context(), remote{}, []string{planted})
 			afterMarker(t, git.calls(t), "cat-file", planted)
@@ -80,7 +65,6 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		{"gitrepo.go/fetchMissing/fetch", func(t *testing.T) {
 			git.refusedBeforeGit(t, commits...)
 			r := argvClone(t)
-			// The batch probe answers the planted commit missing, so its refspec is fetched.
 			git.plant(t)
 			_, _ = r.fetchMissing(t.Context(), remote{}, []string{planted})
 			afterMarker(t, git.calls(t), "fetch", planted)
@@ -94,8 +78,6 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		{"gitrepo.go/forwardMergeOnly/rev-list --no-commit-header", func(t *testing.T) {
 			git.refusedBeforeGit(t, append(atBase("o/r", planted), from, to)...)
 			r := argvClone(t)
-			// From reads as an ancestor of To, so the rev-list of the range runs, at an option-like
-			// base.
 			git.plant(t, plantedAnswer{pattern: "merge-base\x1f--is-ancestor"})
 			_, _ = r.forwardMergeOnly(t.Context(), remote{}, planted2, ForwardMergePair{From: planted, To: other})
 			afterMarker(t, git.calls(t), "rev-list", planted, planted2)
@@ -103,23 +85,16 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		{"gitrepo.go/forwardMergeOnly/rev-list of what To adds", func(t *testing.T) {
 			git.refusedBeforeGit(t, append(atBase("o/r", planted), to)...)
 			r := argvClone(t)
-			// The range reads as one two-parent merge, so the rev-list of what To adds to the base
-			// runs, at an option-like base.
 			git.plant(t,
 				plantedAnswer{pattern: "merge-base\x1f--is-ancestor"},
 				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + sha + " " + other + "\n"},
 			)
 			_, _ = r.forwardMergeOnly(t.Context(), remote{}, planted2, ForwardMergePair{From: sha, To: planted})
-			// The range's rev-list carries To and the base too, and has a row of its own.
 			calls := slices.DeleteFunc(git.calls(t), func(args []string) bool { return slices.Contains(args, "--no-commit-header") })
 			afterMarker(t, calls, "rev-list", planted, planted2)
 		}},
 		{"gitrepo.go/forwardMergeOnly/merge-tree --write-tree", func(t *testing.T) {
-			// Its outside values are the parents of a merge that the range's rev-list names, which
-			// no request carries.
 			r := argvClone(t)
-			// The range reads as one merge whose two parents are option-like, and To adds neither, so
-			// the base holds them and the merge's parents are merged again.
 			git.plant(t,
 				plantedAnswer{pattern: "merge-base\x1f--is-ancestor"},
 				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + planted + " " + planted2 + "\n"},
@@ -130,8 +105,6 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		}},
 		{"gitrepo.go/writeRollUp/pack-objects", func(t *testing.T) {
 			r := argvClone(t)
-			// trashes, relative to the working directory, is option-like, and so is the path of the
-			// pack git writes in a directory of it.
 			t.Chdir(t.TempDir())
 			if err := os.Mkdir(planted, 0o700); err != nil {
 				t.Fatal(err)
@@ -152,7 +125,6 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		}},
 		{"gitrepo.go/initBare/init --bare", func(t *testing.T) {
 			r := argvClone(t)
-			// The runner's directory, relative to the working directory, is option-like.
 			t.Chdir(t.TempDir())
 			if err := os.Mkdir(planted, 0o700); err != nil {
 				t.Fatal(err)
@@ -163,14 +135,11 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		}},
 		{"method.go/merge/update-ref", func(t *testing.T) {
 			r := argvClone(t)
-			// Each update-ref reads as done, so the second runs too.
 			git.plant(t, plantedAnswer{pattern: "\x1frefs/heads/"})
 			_, _ = (&gitRunner{repo: r, dir: r.dir, unchanged: true}).merge(t.Context(), nil, "change", planted, "priority", planted2)
 			afterMarker(t, git.calls(t), "update-ref", planted, planted2)
 		}},
 		{"method.go/merge/merge-tree --write-tree", func(t *testing.T) {
-			// Its one outside value is --merge-base=<below>, attached; the names it merges are the
-			// worker's own. A below that is no commit is refused before any git runs.
 			git.refusedBeforeGit(t, below)
 		}},
 		{"method.go/squash/commit-tree", func(t *testing.T) {
@@ -244,15 +213,11 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			return b.String()
 		}
 		root := o.commit(t, "root", map[string]string{"argv.txt": text(nil)}, nil)
-		// The base and a stale protected head edit a5 apart, so steps 1 and 2 conflict; the head
-		// edits a2 too, two lines apart from a5, so step 3 lands it cleanly and compares. upper is
-		// a layer on the head.
 		base := o.commit(t, "base edits a5", map[string]string{"argv.txt": text(map[int]string{5: "a5 base"})}, []string{root})
 		protected := o.commit(t, "protected edits a5", map[string]string{"argv.txt": text(map[int]string{5: "a5 protected"})}, []string{root})
 		edited := text(map[int]string{2: "a2 head", 5: "a5 base"})
 		head := o.commit(t, "head edits a2", map[string]string{"argv.txt": edited}, []string{base})
 		upper := o.commit(t, "upper adds a file", map[string]string{"argv.txt": edited, "upper.txt": "upper\n"}, []string{head})
-		// to merges the base into from, from first.
 		from := o.commit(t, "from adds a file", map[string]string{"argv.txt": text(nil), "from.txt": "from\n"}, []string{root})
 		to := o.commit(t, "to merges base into from", map[string]string{"argv.txt": text(map[int]string{5: "a5 base"}), "from.txt": "from\n"}, []string{from, base})
 		ids := []string{base, protected, head, upper, from, to}
@@ -310,21 +275,15 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	})
 }
 
-// standInGit is a git first on the test process's PATH, at script. It logs each call's arguments
-// to log, then answers the call itself where one of its planted answers matches it, and otherwise
-// runs real, the git that was first on PATH before it.
 type standInGit struct {
 	script, log, real string
 }
 
-// plantedAnswer is the stand-in's answer to each call whose arguments, each followed by the byte
-// \x1f, hold pattern: stdout on its standard output, and exit code code.
 type plantedAnswer struct {
 	pattern, stdout string
 	code            int
 }
 
-// newStandInGit puts a stand-in git first on PATH until t ends, with no planted answer.
 func newStandInGit(t *testing.T) *standInGit {
 	t.Helper()
 	real, err := exec.LookPath("git")
@@ -338,9 +297,6 @@ func newStandInGit(t *testing.T) *standInGit {
 	return g
 }
 
-// plant writes the stand-in with answers and empties its log. The script uses shell builtins
-// alone, since execute gives git an environment with no PATH, and writes each call's line in one
-// write, so the lines of calls that run at once stay apart.
 func (g *standInGit) plant(t *testing.T, answers ...plantedAnswer) {
 	t.Helper()
 	script := "#!/bin/sh\n" +
@@ -366,7 +322,6 @@ func (g *standInGit) plant(t *testing.T, answers ...plantedAnswer) {
 	}
 }
 
-// calls answers each call the stand-in logged since it was last planted, its arguments in order.
 func (g *standInGit) calls(t *testing.T) [][]string {
 	t.Helper()
 	data, err := os.ReadFile(g.log)
@@ -380,14 +335,11 @@ func (g *standInGit) calls(t *testing.T) [][]string {
 	return calls
 }
 
-// refusal is a request the worker must refuse before any git runs: its route and its body.
 type refusal struct {
 	path string
 	body any
 }
 
-// refusedBeforeGit requires that a worker whose origin is unreadable answers each of requests 400,
-// and that no git ran meanwhile.
 func (g *standInGit) refusedBeforeGit(t *testing.T, requests ...refusal) {
 	t.Helper()
 	g.plant(t)
@@ -402,8 +354,6 @@ func (g *standInGit) refusedBeforeGit(t *testing.T, requests ...refusal) {
 	}
 }
 
-// afterMarker requires that a call of subcommand carries each of values, and that every call that
-// carries one carries it after its first -- or --end-of-options, where git reads no option.
 func afterMarker(t *testing.T, calls [][]string, subcommand string, values ...string) {
 	t.Helper()
 	for _, value := range values {
@@ -424,8 +374,6 @@ func afterMarker(t *testing.T, calls [][]string, subcommand string, values ...st
 	}
 }
 
-// follows requires that a call of subcommand carries value as the argument right after option,
-// which takes it as its value.
 func follows(t *testing.T, calls [][]string, subcommand, option, value string) {
 	t.Helper()
 	for _, args := range calls {
@@ -438,8 +386,6 @@ func follows(t *testing.T, calls [][]string, subcommand, option, value string) {
 
 func isMarker(arg string) bool { return arg == "--" || arg == "--end-of-options" }
 
-// withoutConfig answers args past execute's leading -c pairs, for a failure's text and for
-// gitSubcommand, which would take a -c pair's value for the subcommand.
 func withoutConfig(args []string) []string {
 	for len(args) >= 2 && args[0] == "-c" {
 		args = args[2:]
@@ -447,7 +393,6 @@ func withoutConfig(args []string) []string {
 	return args
 }
 
-// shown answers each of calls past its leading -c pairs, for a failure's text.
 func shown(calls [][]string) [][]string {
 	out := make([][]string, len(calls))
 	for i, args := range calls {
@@ -456,8 +401,6 @@ func shown(calls [][]string) [][]string {
 	return out
 }
 
-// argvClone answers the repository o/r of a worker whose origin is unreadable, its clone made in
-// the format of a SHA-1 commit id.
 func argvClone(t *testing.T) *repository {
 	t.Helper()
 	r, err := newHandler(t.TempDir(), "file:///unreadable", 1, false).repository("o/r")
@@ -470,7 +413,6 @@ func argvClone(t *testing.T) *repository {
 	return r
 }
 
-// postJSON posts body, as JSON, to path of h and answers what h wrote.
 func postJSON(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -482,7 +424,6 @@ func postJSON(t *testing.T, h http.Handler, path string, body any) *httptest.Res
 	return rec
 }
 
-// answered posts body to path of h and reads its 200 answer into answer.
 func answered(t *testing.T, h http.Handler, path string, body, answer any) {
 	t.Helper()
 	rec := postJSON(t, h, path, body)
@@ -494,10 +435,6 @@ func answered(t *testing.T, h http.Handler, path string, body, answer any) {
 	}
 }
 
-// argvOrigin is repo o/r's bare repository under a file:// root, which serves a filter and any
-// commit by its id, as GitHub does. The real git writes its commits with git's plumbing, so the
-// stand-in logs none of them. (mergewindowtest's origin is out of reach here: that package imports
-// this one.)
 type argvOrigin struct {
 	root, real string
 	env        []string
@@ -521,11 +458,8 @@ func newArgvOrigin(t *testing.T, real string) *argvOrigin {
 
 func (o *argvOrigin) dir() string { return filepath.Join(o.root, "o", "r.git") }
 
-// url is the origin a worker fetches o/r from.
 func (o *argvOrigin) url() string { return "file://" + o.root }
 
-// commit writes a commit of files, each name with its content, on parents, refs it under
-// refs/fixture/, and answers its id.
 func (o *argvOrigin) commit(t *testing.T, message string, files map[string]string, parents []string) string {
 	t.Helper()
 	var tree strings.Builder
@@ -541,7 +475,6 @@ func (o *argvOrigin) commit(t *testing.T, message string, files map[string]strin
 	return commit
 }
 
-// git runs the real git in the origin with stdin, and answers its trimmed output.
 func (o *argvOrigin) git(t *testing.T, stdin string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), o.real, args...)

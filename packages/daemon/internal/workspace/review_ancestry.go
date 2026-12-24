@@ -6,8 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -23,8 +23,6 @@ const (
 
 var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
 
-// mergeBase returns a verified best common ancestor. When there are several, prefer the
-// newest committer date, as Git does, without walking outside the verified set to sort it.
 func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right string) (string, error) {
 	best, err := store.bestCommonAncestors(ctx, left, right)
 	if err != nil {
@@ -36,19 +34,97 @@ func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right strin
 	case 1:
 		return best[0], nil
 	}
-	args := slices.Concat([]string{"rev-list", "--no-walk=sorted", "--max-count=1"}, best, []string{"--"})
-	result, err := store.gitOK(ctx, store.objects, "", args...)
-	chosen := strings.TrimSpace(result.Stdout)
-	if err != nil || !slices.Contains(best, chosen) {
+	var newest uint64
+	for _, id := range best {
+		newest = max(newest, store.commits[id].date)
+	}
+	chosen, found := store.firstReached(left, right, func(id string) bool {
+		return store.commits[id].date == newest && slices.Contains(best, id)
+	})
+	if !found {
 		return "", fmt.Errorf("cannot select a verified merge base of %s and %s", left, right)
 	}
 	return chosen, nil
 }
 
-// isAncestor is whether ancestor is head or one of head's verified ancestors. The walk's common
-// ancestors of the two (commonAncestors) hold ancestor exactly then: each of them is a verified
-// ancestor of both, and they hold every best common ancestor, which ancestor is when it is one of
-// head's.
+func (store *reviewObjectStore) firstReached(left, right string, wanted func(string) bool) (string, bool) {
+	marks := make(map[string]uint8)
+	var queue reviewWalkQueue
+	put := func(id string, ancestry uint8) {
+		marks[id] |= ancestry
+		queue.put(id, store.commits[id].date)
+	}
+	put(left, reviewLeft)
+	put(right, reviewRight)
+	for len(queue.entries) != 0 {
+		id := queue.get()
+		ancestry := marks[id]
+		if ancestry == reviewLeft|reviewRight {
+			if wanted(id) {
+				return id, true
+			}
+			ancestry |= reviewDominated
+		}
+		for _, parent := range store.commits[id].parents {
+			if _, verified := store.commits[parent]; verified && marks[parent]&ancestry != ancestry {
+				put(parent, ancestry)
+			}
+		}
+	}
+	return "", false
+}
+
+type reviewWalkQueue struct {
+	entries []reviewQueuedCommit
+	puts    int
+}
+
+type reviewQueuedCommit struct {
+	id   string
+	date uint64
+	put  int
+}
+
+func (queue *reviewWalkQueue) before(i, j int) bool {
+	a, b := &queue.entries[i], &queue.entries[j]
+	return a.date > b.date || a.date == b.date && a.put < b.put
+}
+
+func (queue *reviewWalkQueue) put(id string, date uint64) {
+	queue.entries = append(queue.entries, reviewQueuedCommit{id, date, queue.puts})
+	queue.puts++
+	for i := len(queue.entries) - 1; i > 0; {
+		parent := (i - 1) / 2
+		if !queue.before(i, parent) {
+			break
+		}
+		queue.entries[i], queue.entries[parent] = queue.entries[parent], queue.entries[i]
+		i = parent
+	}
+}
+
+func (queue *reviewWalkQueue) get() string {
+	first := queue.entries[0].id
+	last := len(queue.entries) - 1
+	queue.entries[0] = queue.entries[last]
+	queue.entries = queue.entries[:last]
+	for i := 0; ; {
+		child := 2*i + 1
+		if child >= last {
+			break
+		}
+		if child+1 < last && queue.before(child+1, child) {
+			child++
+		}
+		if !queue.before(child, i) {
+			break
+		}
+		queue.entries[i], queue.entries[child] = queue.entries[child], queue.entries[i]
+		i = child
+	}
+	return first
+}
+
 func (store *reviewObjectStore) isAncestor(ctx context.Context, ancestor, head string) (bool, error) {
 	common, err := store.commonAncestors(ctx, ancestor, head)
 	if err != nil {
@@ -57,8 +133,6 @@ func (store *reviewObjectStore) isAncestor(ctx context.Context, ancestor, head s
 	return slices.Contains(common, ancestor), nil
 }
 
-// A commit can be reached by a shorter path than one to a common descendant. Discard any
-// common ancestor that the verified edges show to be an ancestor of another.
 func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, right string) ([]string, error) {
 	common, err := store.commonAncestors(ctx, left, right)
 	if err != nil || len(common) < 2 {
@@ -70,8 +144,6 @@ func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, r
 			if redundant[j] {
 				continue
 			}
-			// The common ancestors of two commits hold one of them exactly when it is an ancestor
-			// of the other (isAncestor).
 			shared, err := store.commonAncestors(ctx, common[i], common[j])
 			if err != nil {
 				return nil, err
@@ -86,11 +158,6 @@ func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, r
 		}
 	}
 	return best, nil
-}
-
-type reviewCommit struct {
-	parents []string
-	date    uint64
 }
 
 type reviewPaintEntry struct {
@@ -134,8 +201,6 @@ func (q reviewPaintDepthQueue) Less(i, j int) bool {
 	return a.before(b)
 }
 
-// Date-order discovery need not find a live entry by its shortest route.
-// Compute the repair boundary using only parents the walk already verified.
 func (store *reviewObjectStore) reviewLiveDepth(tips [2]string, entries map[string]*reviewPaintEntry, limit int) int {
 	frontier := tips[:]
 	var next []string
@@ -161,11 +226,6 @@ func (store *reviewObjectStore) reviewLiveDepth(tips [2]string, entries map[stri
 	return limit
 }
 
-// commonAncestors paints both tips down to common ancestors. Both sides take
-// breadth-first steps until they meet, so a backdated tip can reach the first
-// common ancestor before the other side reads behind it. Then, as in Git's
-// paint_down_to_common, the walk gives newer work priority until only stale
-// work remains. Dates order the walk but only verified parent edges can prune it.
 func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
 	if !store.isID(left) || !store.isID(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
@@ -263,13 +323,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		prune()
 		return err
 	}
-	// A backdated live path must advance even if the stale queue holds newer dates.
-	// Bound the extra reads by the work left on live paths, not the width of old merges.
 	const staleBurst = 32
 	credit := staleBurst
 	staleLookahead := 0
-	// Wider batches may spend at most one eighth of the remaining object budget.
-	// After that, both stale allowances grow only with live work.
 	wideStaleCredit := (reviewLimits.readObjects - store.readObjects) / 8
 	var probe []string
 	resolveLiveHoles := func(incomplete *reviewIncompleteObjects) error {
@@ -284,8 +340,6 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			for _, id := range needed {
 				horizon = max(horizon, entries[id].depth)
 			}
-			// A date group can encounter a live hole before a shallower stale
-			// path proves the hole irrelevant. Dates are not evidence for repair.
 			staleOrder = reviewPaintDepthQueue{&stale}
 			heap.Init(staleOrder)
 			defer func() {
@@ -325,14 +379,11 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	liveBatchesSinceStale := liveBatchesPerStaleProbe
 	skippedStaleProbe := ""
 	hasLive := func() bool {
-		// Promotion leaves an entry in the live heap until it reaches the front.
 		for len(live) != 0 && live[0].marks&reviewDominated != 0 {
 			heap.Pop(&live)
 		}
 		return len(live) != 0
 	}
-	// A later date must not cause repair or refusal before the earlier
-	// work has propagated its verified edges.
 	restoreLaterDates := func(queue *reviewPaintQueue, incomplete *reviewIncompleteObjects) {
 		date := visit[0].date
 		split := slices.IndexFunc(visit, func(entry *reviewPaintEntry) bool { return entry.date != date })
@@ -341,7 +392,6 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 		for _, entry := range visit[split:] {
 			if queue == &stale {
-				// readStale already propagated the verified entries.
 				if _, verified := store.commits[entry.id]; verified {
 					continue
 				}
@@ -382,7 +432,6 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			byDate = true
 		}
 		if !hasLive() {
-			// Save the pairwise pass for candidates whose order is still unknown.
 			return slices.DeleteFunc(common, func(id string) bool { return entries[id].marks&reviewShadowed != 0 }), nil
 		}
 		if pendingRepair != nil && repairWaves == 0 {
@@ -411,15 +460,11 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 					advanceStale = true
 					other = live[0]
 				} else if credit != 0 && liveBatchesSinceStale >= liveBatchesPerStaleProbe && other.id != skippedStaleProbe {
-					// Dates can hide the stale proof that would stop the live
-					// walk. Probe once, then let live work advance twice.
 					queue, limit = &stale, 1
 					advanceStale, staleProbe = true, true
 					other = live[0]
 				}
 			}
-			// Batch across dates, but leave the other queue's higher-priority
-			// work a chance to expose new edges before reading farther.
 			date := (*queue)[0].date
 			visit = visit[:0]
 			for len(*queue) != 0 && len(visit) < limit {
@@ -445,8 +490,6 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		unread = unread[:0]
 		if advanceStale {
 			liveBatchesSinceStale = 0
-			// Work from later dates cannot spend the slots reserved for the
-			// next stale entry in priority order, even when every read succeeds.
 			credit -= firstDateStale
 			laterDates := len(visit) - firstDateStale
 			staleLookahead -= laterDates
@@ -464,7 +507,6 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 					}
 					var refused *reviewObjectError
 					if incomplete || (errors.As(err, &refused) && refused.oid == visit[0].id) {
-						// The ordinary walk still checks this object if needed.
 						skippedStaleProbe = visit[0].id
 						heap.Push(&stale, visit[0])
 						pendingRepair = nil
@@ -483,15 +525,11 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				for _, id := range pendingRepair.ids {
 					deepestHole = max(deepestHole, entries[id].depth)
 				}
-				// A speculative stale probe can outrun several live date groups.
-				// Let the live paths catch up before requesting a repair.
 				repairWaves = deepestHole - store.reviewLiveDepth(tips, entries, deepestHole) + 1
 			}
 			continue
 		}
 
-		// A readable common commit may prove another commit in the batch
-		// irrelevant before the walk has to treat it as missing.
 		for _, entry := range visit {
 			if _, verified := store.commits[entry.id]; !verified && entry.marks&^reviewQueued == reviewLeft|reviewRight {
 				unread = append(unread, entry.id)
@@ -552,36 +590,15 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	}
 }
 
-// An absent or malformed date gets no priority rather than making its edges
-// unreadable. A timestamp from the message is not a commit header.
-func reviewCommitDate(body []byte) uint64 {
-	before, committer, ok := bytes.Cut(body, []byte("\ncommitter "))
-	if !ok || bytes.Contains(before, []byte("\n\n")) {
-		return 0
-	}
-	committer, _, _ = bytes.Cut(committer, []byte("\n"))
-	zone := bytes.LastIndexByte(committer, ' ')
-	if zone == -1 {
-		return 0
-	}
-	withoutZone := committer[:zone]
-	sep := bytes.LastIndexByte(withoutZone, ' ')
-	date, err := strconv.ParseUint(string(withoutZone[sep+1:]), 10, 64)
-	if err != nil {
-		return 0
-	}
-	return date
-}
-
 func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []string) error {
 	read := func(ids []string) error {
 		return store.readEach(ctx, "commit", ids, false, func(i int, body []byte) error {
 			id := ids[i]
-			parents, err := reviewCommitParents(store.format, id, body)
+			commit, err := parseReviewCommit(store.format, id, body)
 			if err != nil {
 				return &reviewObjectError{"commit", id, err}
 			}
-			store.commits[id] = reviewCommit{parents, reviewCommitDate(body)}
+			store.commits[id] = commit
 			return nil
 		})
 	}
@@ -589,8 +606,6 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 	if !errors.Is(err, errReviewObjectMissing) {
 		return err
 	}
-	// readEach stopped at the first missing header. Identify all missing
-	// entries and read the rest so their verified parents are available.
 	result, checkErr := store.gitOK(ctx, store.objects, strings.Join(ids, "\n")+"\n", "cat-file", "--batch-check=%(objectname)")
 	if checkErr != nil {
 		return checkErr
@@ -622,12 +637,61 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 	return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
 }
 
-// reviewCommitParents is the parents of the verified commit oid, an object of format, as Git reads
-// them from its object (parse_commit_buffer in Git's commit.c): the "parent <id>" lines that
-// directly follow its first line, "tree <id>", each id a full one of format. Git takes no "parent"
-// header that follows another header, and nor does this. A commit Git refuses to parse, whose first
-// line is no tree or whose parent line names no full ID or ends the commit, is refused. Git reads an
-// ID's hex digits in either case, and each parent is answered in lower case.
+type reviewCommit struct {
+	parents []string
+	date    uint64
+}
+
+func parseReviewCommit(format commitid.Format, oid string, body []byte) (reviewCommit, error) {
+	parents, err := reviewCommitParents(format, oid, body)
+	if err != nil {
+		return reviewCommit{}, err
+	}
+	headers := body
+	for range 1 + len(parents) {
+		_, headers, _ = bytes.Cut(headers, []byte("\n"))
+	}
+	return reviewCommit{parents, reviewCommitDate(headers)}, nil
+}
+
+func reviewCommitDate(headers []byte) uint64 {
+	if len(headers) <= len("author") || !bytes.HasPrefix(headers, []byte("author")) {
+		return 0
+	}
+	_, committer, _ := bytes.Cut(headers, []byte("\n"))
+	if len(committer) <= len("committer") || !bytes.HasPrefix(committer, []byte("committer")) {
+		return 0
+	}
+	line, _, ended := bytes.Cut(committer, []byte("\n"))
+	email := bytes.LastIndexByte(line, '>')
+	if !ended || email < 0 {
+		return 0
+	}
+	date := bytes.TrimLeft(line[email+1:], "\t\r ")
+	if len(date) == 0 || date[0] != '-' && (date[0] < '0' || date[0] > '9') {
+		return 0
+	}
+	negative := date[0] == '-'
+	if negative {
+		date = date[1:]
+	}
+	var n uint64
+	for _, c := range date {
+		if c < '0' || c > '9' {
+			break
+		}
+		digit := uint64(c - '0')
+		if n > (math.MaxUint64-digit)/10 {
+			return math.MaxUint64
+		}
+		n = n*10 + digit
+	}
+	if negative {
+		return -n
+	}
+	return n
+}
+
 func reviewCommitParents(format commitid.Format, oid string, body []byte) ([]string, error) {
 	treeLine, parentLine := len("tree ")+format.HexLength()+1, len("parent ")+format.HexLength()+1
 	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(body[len("tree "):treeLine-1]) {
@@ -645,7 +709,6 @@ func reviewCommitParents(format commitid.Format, oid string, body []byte) ([]str
 	return parents, nil
 }
 
-// reviewHexID is whether digits are some hex digits, of either case.
 func reviewHexID(digits []byte) bool {
 	for _, digit := range digits {
 		if !('0' <= digit && digit <= '9' || 'a' <= digit && digit <= 'f' || 'A' <= digit && digit <= 'F') {
