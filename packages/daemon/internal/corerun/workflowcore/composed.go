@@ -89,11 +89,11 @@ func (composedCore) At(event composed.WorkflowEvent, at core.Time) (composed.Wor
 func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event composed.WorkflowEvent,
 	kept corerun.Kept[composed.WorkflowEffect],
 ) (composed.WorkflowState, error) {
-	project, err := c.project(ctx, tx, subject)
+	issue, err := c.Core.issue(ctx, tx, subject)
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
-	state, err := c.readProject(ctx, tx, project)
+	state, err := c.readProject(ctx, tx, issue.Project)
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
@@ -114,6 +114,7 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
+	issueState.A2 = issue.A2()
 	state.Issues = []workflow.State{issueState}
 	return state, nil
 }
@@ -126,14 +127,8 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	default:
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
-	if event.Part == composed.PartWorkflow {
-		issue, err := c.Core.issue(ctx, tx, event.Issue)
-		if err != nil {
-			return composed.WorkflowState{}, nil, err
-		}
-		if issue.A2() {
-			return state, nil, nil
-		}
+	if event.Part == composed.PartWorkflow && slices.ContainsFunc(state.Issues, func(s workflow.State) bool { return s.Issue == event.Issue && s.A2 }) {
+		return state, nil, nil
 	}
 	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
 		var site workflow.ReportSite

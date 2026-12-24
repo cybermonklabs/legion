@@ -76,6 +76,7 @@ type State struct {
 	LastEffect  core.EffectID
 
 	OutOfWorkflow bool
+	A2            bool
 
 	OwnArchitect     string
 	ChildrenWait     ChildrenWait
