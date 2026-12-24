@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"sequence and the query. For a limited member the server recomputes the filtered page and tags the response bytes. " +
 			"If-None-Match answers 304 on a match. An event's actor carries proven: true when the write's " +
 			"credential proved it (a browser's person, a broker-issued token's session), and no proven when the request " +
-			"only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist." + limitedEventAudience,
+			"only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist." + limitedEventAudience + childEventFeedDescription,
 		Handler:  s.listIssueEventsV2,
 		Resource: "events", Kind: kindLog, Position: seqPosition,
 		Query:    ownerEventsV2Query{},

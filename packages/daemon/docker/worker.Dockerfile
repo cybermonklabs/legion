@@ -3,13 +3,13 @@ ARG BUN_VERSION=1.4.4
 ARG MISE_VERSION=v2026.8.12
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261221-085801
+ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 ARG OMP_SHA256=1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
 
-ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
+ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 
@@ -80,7 +80,14 @@ COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
 COPY scripts/package.json scripts/package.json
-RUN bun install --frozen-lockfile --ignore-scripts
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 540 ]; }; then \
+        echo "worker image, root workspace install: bun install did not finish within its 540 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
@@ -89,11 +96,25 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 120s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 120 ]; }; then \
+        echo "worker image, Oh My Pi plugins install: bun install did not finish within its 120 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
 RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+    && start=$(date +%s) \
+    && { BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 480s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 480 ]; }; then \
+        echo "worker image, CodeGraph CLI install: bun install did not finish within its 480 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }; } \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
@@ -312,11 +333,12 @@ ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
+ARG LEGION_GO_TAGS=
 RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
-    && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
+    && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
@@ -1107,6 +1129,7 @@ RUN if printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; then \
       done; \
     fi
 USER 1000:1000
+ARG JJ_TOOL
 RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
     --mount=type=bind,source=packages/pi-legion/package.json,target=/tmp/source/pi-legion.json \
     --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
@@ -1149,7 +1172,9 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       key="${setting%%=*}"; value="$(/usr/bin/git config --system --get "$key" || true)"; \
       echo "gitconfig: $key=$value"; test "$key=$value" = "$setting"; \
     done; \
-    jj="$(command -v jj)"; echo "jj: $jj"; test "$jj" = /opt/legion/bin/jj; /usr/local/bin/jj --version; \
+    jj_path="$(command -v jj)"; echo "jj: $jj_path"; test "$jj_path" = /opt/legion/bin/jj; \
+    jj_version="$(jj --version)"; echo "jj --version: $jj_version"; \
+    case "$jj_version" in "jj ${JJ_TOOL##*@}-"*) ;; *) exit 1 ;; esac; \
     watchman="$(command -v watchman)"; watchman_file="$(stat -c '%u:%g %a' /usr/local/bin/watchman)"; \
     echo "watchman: $watchman $watchman_file"; test "$watchman" = /usr/local/bin/watchman; test "$watchman_file" = "0:0 755"; \
     watchman_version="$(/usr/local/bin/watchman --version)"; echo "watchman --version: $watchman_version"; \
