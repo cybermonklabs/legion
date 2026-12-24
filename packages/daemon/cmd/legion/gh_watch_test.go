@@ -55,6 +55,7 @@ func TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 	}{
 		{"pr checks read once", []string{"pr", "checks", "1", "-R", "acme/widgets"}, "<pr>\n<checks>\n<1>\n<-R>\n<acme/widgets>\n"},
 		{"pr checks --watch=false", []string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=false"}, "<pr>\n<checks>\n<1>\n<-R>\n<acme/widgets>\n<--watch=false>\n"},
+		{"pr checks --watch --web", []string{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "--web"}, "<pr>\n<checks>\n<1>\n<-R>\n<acme/widgets>\n<--watch>\n<--web>\n"},
 		{"run view", []string{"run", "view", "42", "-R", "acme/widgets", "--json", "jobs"}, "<run>\n<view>\n<42>\n<-R>\n<acme/widgets>\n<--json>\n<jobs>\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
