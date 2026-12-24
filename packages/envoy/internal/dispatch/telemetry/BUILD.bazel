@@ -21,7 +21,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/pgmigrate",
     ],
@@ -81,10 +81,12 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_check_attempts_test": [
         "TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit",
+        "TestAResultStoredBeforeCheckAttemptsReachesNoPublicView",
         "TestTimelineCheckAttempts",
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+        "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
     "telemetry_containers_timeline_unknown_test": [
         "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",
@@ -94,6 +96,12 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_dispatch_reads_test": [
         "TestDispatchReads",
+    ],
+    "telemetry_containers_issue_lives_starting_state_test": [
+        "TestAStatusFirstSeenOnALaterWriteIsNoMove",
+    ],
+    "telemetry_containers_issue_lives_starting_state_migration_test": [
+        "TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates",
     ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
@@ -248,6 +256,8 @@ CONTAINER_PARTS = {
 _PART_BUDGETS = {
     "telemetry_containers_50_test": ("medium", 150),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
+    "telemetry_containers_issue_lives_starting_state_migration_test": ("small", 60),
+    "telemetry_containers_issue_lives_starting_state_test": ("small", 60),
     "telemetry_containers_issue_prs_test": ("medium", 120),
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
@@ -258,6 +268,7 @@ _PART_BUDGETS = {
 _MEDIUM_BUDGET = ("medium", 300)
 
 _TIMEOUT_FOR_SIZE = {
+    "small": "short",
     "medium": "moderate",
     "large": "long",
 }
@@ -280,6 +291,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_github_rate_contract_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_use_volume_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
+    "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
@@ -335,6 +348,7 @@ go_test(
         "github_use_instant_test.go",
         "github_use_test.go",
         "issue_facts_body_test.go",
+        "issue_lives_starting_state_test.go",
         "linear_views_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
@@ -367,6 +381,7 @@ go_test(
         "-test.skip",
         anchored(CONTAINERS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_test.tsv",
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
     # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
     # TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes the daemon's worker-events golden and the
@@ -382,8 +397,9 @@ go_test(
     ],  # keep
     embed = [":telemetry"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -414,6 +430,29 @@ filegroup(
     ],
 )
 
+_PART_CASE_CAPS = {
+    "telemetry_containers_%s_test" % part: "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_%s_test.tsv" % part
+    for part in [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "7",
+        "49",
+        "acceptance_edges",
+        "issue_prs",
+        "no_loss_controls",
+        "no_loss",
+        "one_record",
+        "project_deploys",
+        "timeline_refresh",
+        "timeline_volume",
+        "two_replicas",
+        "versions_blockers",
+    ]
+}
+
 # Each part runs a ClickHouse and a JetStream service. Tests run the pinned reader
 # binary after their migrations, and stop or restart it where the case requires it.
 # Each part holds REFERENCE.md, which TestTheReferencePageListsEveryColumn reads.
@@ -439,6 +478,7 @@ filegroup(
             "-test.run",
             anchored(cases),
         ],
+        case_caps = _PART_CASE_CAPS.get(name),
         data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
             "telemetry_containers_github_use_volume_test",
             "telemetry_containers_1_test",
@@ -484,6 +524,7 @@ filegroup(
             "-test.run",
             anchored(cases),
         ],
+        case_caps = _PART_CASE_CAPS.get(name),
         data = ["REFERENCE.md"],
         deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
         services = [

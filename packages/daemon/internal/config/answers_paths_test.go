@@ -7,25 +7,43 @@ import (
 	"testing"
 )
 
-func TestAnswersPathsAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
-	t.Chdir(t.TempDir())
-	wd, err := os.Getwd()
+func relativeConfigFixture(t *testing.T) (dir, name string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("legion.yaml", []byte(minimalFile+answersBlock(anthropicByFile, opusPrice, "")), 0o600); err != nil {
+	cwd, err := os.Getwd()
+	if err != nil {
 		t.Fatal(err)
 	}
-	writeRoutesFile(t, "models.yml", routesYAML)
-	if err := os.Mkdir("keys", 0o700); err != nil {
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join("keys", "anthropic"), []byte("sk-fixture\n"), 0o600); err != nil {
+	rel, err := filepath.Rel(cwd, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, filepath.Join(rel, "legion.yaml")
+}
+
+func TestAnswersPathsAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
+	t.Parallel()
+	dir, file := relativeConfigFixture(t)
+	if err := os.WriteFile(file, []byte(minimalFile+answersBlock(anthropicByFile, opusPrice, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRoutesFile(t, filepath.Join(dir, "models.yml"), routesYAML)
+	if err := os.Mkdir(filepath.Join(dir, "keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "keys", "anthropic"), []byte("sk-fixture\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
-		cfg, err := load("legion.yaml", noEnv)
+		cfg, err := load(file, noEnv)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -33,8 +51,8 @@ func TestAnswersPathsAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 			t.Fatalf("%s: Answers = nil, want the block settled", name)
 		}
 		for _, path := range []struct{ field, got, want string }{
-			{"Answers.RoutesFile", cfg.Answers.RoutesFile, filepath.Join(wd, "models.yml")},
-			{"the anthropic provider's Credential.File", cfg.Answers.Providers[AnswerAnthropic].Credential.File, filepath.Join(wd, "keys", "anthropic")},
+			{"Answers.RoutesFile", cfg.Answers.RoutesFile, filepath.Join(dir, "models.yml")},
+			{"the anthropic provider's Credential.File", cfg.Answers.Providers[AnswerAnthropic].Credential.File, filepath.Join(dir, "keys", "anthropic")},
 		} {
 			if !filepath.IsAbs(path.got) || path.got != path.want {
 				t.Errorf("%s: %s = %q, want the absolute path %q", name, path.field, path.got, path.want)
@@ -44,12 +62,9 @@ func TestAnswersPathsAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 }
 
 func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
-	t.Chdir(t.TempDir())
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeRoutesFile(t, "models.yml", routesYAML)
+	t.Parallel()
+	dir, file := relativeConfigFixture(t)
+	writeRoutesFile(t, filepath.Join(dir, "models.yml"), routesYAML)
 	kubernetes := kubernetesWith(
 		"  implement: { app_id: \"1\", private_key_command: \"exit 1\" }\n  review: { app_id: \"2\", private_key_command: \"exit 1\" }\n",
 		"  implement: { app_id: \"1\", private_key: implement-test-key }\n  review: { app_id: \"2\", private_key: review-test-key }\n")
@@ -79,12 +94,12 @@ func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *tes
 			dsnFile: "session-dsn",
 		},
 	} {
-		if err := os.WriteFile("legion.yaml", []byte(tc.body), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(tc.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		want := filepath.Join(wd, tc.dsnFile)
+		want := filepath.Join(dir, tc.dsnFile)
 		for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
-			cfg, err := load("legion.yaml", noEnv)
+			cfg, err := load(file, noEnv)
 			if err != nil {
 				t.Fatalf("%s, %s: %v", tc.name, name, err)
 			}
@@ -101,21 +116,18 @@ func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *tes
 }
 
 func TestTmuxOverlaysAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
-	t.Chdir(t.TempDir())
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	dir, file := relativeConfigFixture(t)
 	body := minimalFile + `runtime:
   tmux:
     pi_config_files: [overlay.yml, /etc/legion-operator/project.yml, overlay.yml]
 `
-	if err := os.WriteFile("legion.yaml", []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{filepath.Join(wd, "overlay.yml"), "/etc/legion-operator/project.yml"}
+	want := []string{filepath.Join(dir, "overlay.yml"), "/etc/legion-operator/project.yml"}
 	for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
-		cfg, err := load("legion.yaml", noEnv)
+		cfg, err := load(file, noEnv)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

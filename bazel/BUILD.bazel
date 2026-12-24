@@ -10,6 +10,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["size_ratchet.py"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//bazel/casecap:__pkg__",
+    ],
+)
+
 exports_files([
     "archives.MODULE.bazel",
     "chromium-runtime.lock.json",

@@ -29,6 +29,9 @@ type AgentConversation struct {
 	StartedAt  time.Time
 	Source     ConversationSource
 	RecordedAt time.Time
+	// StartEstimated marks a start the boot's restore estimated, which the session's next
+	// registration replaces. Only ScanConversations writes it; no read returns it.
+	StartEstimated bool
 }
 
 const conversationColumns = `session, project, issue, role, token, harness, location, started_at, source, recorded_at`
@@ -40,8 +43,9 @@ func (s *Store) RegisterConversation(ctx context.Context, c AgentConversation) (
 			values ($1, $2, $3, $4, $5, $6, $7, $8, 'register', $9)
 			on conflict (session) do update set project = excluded.project, issue = excluded.issue,
 				role = excluded.role, token = excluded.token, harness = excluded.harness, location = excluded.location,
-				started_at = case when agent_conversations.source = 'register' then agent_conversations.started_at else excluded.started_at end,
-				source = 'register', recorded_at = excluded.recorded_at
+				started_at = case when agent_conversations.source = 'register' and not agent_conversations.start_estimated
+					then agent_conversations.started_at else excluded.started_at end,
+				source = 'register', start_estimated = false, recorded_at = excluded.recorded_at
 			returning `+conversationColumns,
 			c.Session, c.Project, c.Issue, string(c.Role), string(c.Token), string(c.Harness), c.Location, c.StartedAt, c.RecordedAt)
 		if err != nil {
@@ -59,16 +63,36 @@ func (s *Store) RegisterConversation(ctx context.Context, c AgentConversation) (
 	return written[0], nil
 }
 
-func (s *Store) ScanConversation(ctx context.Context, c AgentConversation) (recorded bool, err error) {
+func (s *Store) ScanConversations(ctx context.Context, cs []AgentConversation) (recorded int, err error) {
+	if len(cs) == 0 {
+		return 0, nil
+	}
+	var sessions, projects, issues, roles, tokens, harnesses, locations, sources []string
+	var started, recordedAt []time.Time
+	var estimated []bool
+	for _, c := range cs {
+		sessions, projects, issues = append(sessions, c.Session), append(projects, c.Project), append(issues, c.Issue)
+		roles, tokens, harnesses = append(roles, string(c.Role)), append(tokens, string(c.Token)), append(harnesses, string(c.Harness))
+		locations, started, recordedAt = append(locations, c.Location), append(started, c.StartedAt), append(recordedAt, c.RecordedAt)
+		source := ConversationScanned
+		if c.Source == ConversationRegistered {
+			source = ConversationRegistered
+		}
+		sources, estimated = append(sources, string(source)), append(estimated, c.StartEstimated)
+	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into agent_conversations (`+conversationColumns+`)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, 'scan', $9) on conflict (session) do nothing`,
-			c.Session, c.Project, c.Issue, string(c.Role), string(c.Token), string(c.Harness), c.Location, c.StartedAt, c.RecordedAt)
-		recorded = tag.RowsAffected() == 1
+		tag, err := tx.Exec(ctx, `insert into agent_conversations (`+conversationColumns+`, start_estimated)
+			select session, project, issue, role, token, harness, location, started_at, source, recorded_at, start_estimated
+			from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::text[], $11::boolean[])
+				with ordinality as c(session, project, issue, role, token, harness, location, started_at, recorded_at, source, start_estimated, n)
+			order by n
+			on conflict (session) do nothing`,
+			sessions, projects, issues, roles, tokens, harnesses, locations, started, recordedAt, sources, estimated)
+		recorded = int(tag.RowsAffected())
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("record the scanned conversation %s of %s: %w", c.Session, c.Token, err)
+		return 0, fmt.Errorf("record %d scanned conversations: %w", len(cs), err)
 	}
 	return recorded, nil
 }
