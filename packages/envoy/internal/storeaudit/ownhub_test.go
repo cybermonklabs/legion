@@ -79,148 +79,16 @@ func ownHubRuns(list storesites.List, p storesites.Process) []ownHubRun {
 	return runs
 }
 
-// ownHubUnit is one of a process's own-hub runs under one grant: what a part takes.
-type ownHubUnit struct {
-	run   ownHubRun
-	grant string
-}
-
-// ownHubUnits are p's own-hub runs, each under each grant, in this order: ownHubRuns's order, each
-// under the release's grant and then the reduced one.
-func ownHubUnits(list storesites.List, p storesites.Process) []ownHubUnit {
-	var units []ownHubUnit
-	for _, hr := range ownHubRuns(list, p) {
-		for _, grant := range grants {
-			units = append(units, ownHubUnit{run: hr, grant: grant})
-		}
+// servesOnItsOwnHub runs, in build b under grant, the process's own-hub run named runName, one of
+// ownHubRuns, on a cluster of the test's own.
+func servesOnItsOwnHub(t *testing.T, name, runName, grant string, b build) {
+	list, p, c := soleRun(t, name)
+	runs := ownHubRuns(list, p)
+	i := slices.IndexFunc(runs, func(hr ownHubRun) bool { return hr.name == runName })
+	if i < 0 {
+		t.Fatalf("%s has no own-hub run %s", name, runName)
 	}
-	return units
-}
-
-// ownHubParts is how many top-level tests split each process's own-hub runs, since the
-// repository's shards split a target by top-level test. One unit, a run under one grant in both
-// builds with a restart in each, measured 200 to 230 s for a listener and up to 330 s for Dispatch
-// in a builds Job, so two in one part would pass the 450 s a shard may take: each part takes one.
-var ownHubParts = map[string]int{
-	storesites.WebhookListener:  8,
-	storesites.DispatchListener: 2,
-	storesites.Dispatch:         2,
-}
-
-// ownHubPart are the units of part k, from 1 to parts, of units: those whose index falls to k
-// modulo parts.
-func ownHubPart(units []ownHubUnit, k, parts int) []ownHubUnit {
-	var part []ownHubUnit
-	for i, u := range units {
-		if i%parts == k-1 {
-			part = append(part, u)
-		}
-	}
-	return part
-}
-
-// The parts below, and the partition test after them, are in the shard deal's order (audit_test.go):
-// the partition test shares its shard with audit_test.go's first test.
-
-func TestTheWebhookListenerServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 1)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 2)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart3(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 3)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart4(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 4)
-}
-
-func TestDispatchServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.Dispatch, 1)
-}
-
-func TestDispatchServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.Dispatch, 2)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 1)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 2)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart5(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 5)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart6(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 6)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart7(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 7)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart8(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 8)
-}
-
-// TestEachOwnHubRunFallsInOnePart holds the split, without a hub: each own-hub run of each serving
-// process under each grant falls in exactly one of its process's parts, and no part is empty, so
-// each Part test makes a run.
-func TestEachOwnHubRunFallsInOnePart(t *testing.T) {
-	list := register(t)
-	for _, name := range []string{storesites.WebhookListener, storesites.DispatchListener, storesites.Dispatch} {
-		parts := ownHubParts[name]
-		units := ownHubUnits(list, processNamed(t, list, name))
-		for _, u := range units {
-			in := 0
-			for k := 1; k <= parts; k++ {
-				if slices.ContainsFunc(ownHubPart(units, k, parts), func(v ownHubUnit) bool { return v.run.name == u.run.name && v.grant == u.grant }) {
-					in++
-				}
-			}
-			if in != 1 {
-				t.Errorf("%s's own-hub run %s/%s falls in %d of its %d parts", name, u.run.name, u.grant, in, parts)
-			}
-		}
-		for k := 1; k <= parts; k++ {
-			if len(ownHubPart(units, k, parts)) == 0 {
-				t.Errorf("%s's own-hub part %d of %d holds no run", name, k, parts)
-			}
-		}
-	}
-}
-
-// servesOnItsOwnHub runs each unit of part k of the process's own-hub runs as a subtest
-// <setting>=<value>/<grant>, in each build, on a cluster of the test's own, and fails t when a
-// filter left it no run.
-func servesOnItsOwnHub(t *testing.T, name string, k int) {
-	list := register(t)
-	p := processNamed(t, list, name)
-	part := ownHubPart(ownHubUnits(list, p), k, ownHubParts[name])
-	c := startCluster(t, len(part)*len(builds))
-	made := 0
-	for _, u := range part {
-		t.Run(u.run.name, func(t *testing.T) {
-			t.Run(u.grant, func(t *testing.T) {
-				for _, b := range builds {
-					t.Run(string(b), func(t *testing.T) {
-						made++
-						c.runOnOwnHub(t, list, p, u.run, u.grant, b)
-					})
-				}
-			})
-		})
-	}
-	if made == 0 {
-		t.Error("no subtest of this test made a run: a filter that selects none tests nothing")
-	}
+	c.runOnOwnHub(t, list, p, runs[i], grant, b)
 }
 
 // runOnOwnHub runs p under hr's settings and grant in build b on a fresh account filled as its own
@@ -246,7 +114,6 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
 	judgeOwnHub(t, list, release, p, hr.settings, held, res, w)
-	c.clearAccount(t, acc)
 }
 
 // fillOwnHub fills acc as p's own hub under run: R's start set for the run, each store made by its
@@ -417,7 +284,10 @@ type ownHubWatch struct {
 	// pulled are the durables a pull subscriber's request waited on at a sample of the current
 	// start's window.
 	pulled map[string]bool
-	starts []watchedStart
+	// sessionOf is the session of each durable read that is a session's consumer of the
+	// notification stream (consumerSession).
+	sessionOf map[string]string
+	starts    []watchedStart
 }
 
 // watchedStart is one start as the watch saw it, at the end of its window.
@@ -430,7 +300,7 @@ type watchedStart struct {
 // watch answers the watch of acc, whose stores held are, whose sample and during the run calls.
 func (c *cluster) watch(t *testing.T, acc *runAccount, held []string) *ownHubWatch {
 	t.Helper()
-	return &ownHubWatch{acc: acc, held: held, conn: c.admin(t, acc, 0), pulled: map[string]bool{}}
+	return &ownHubWatch{acc: acc, held: held, conn: c.admin(t, acc, 0), pulled: map[string]bool{}, sessionOf: map[string]string{}}
 }
 
 // sampleEvery is how often a watch reads, through a start's window, the durables a pull
@@ -468,9 +338,10 @@ func (w *ownHubWatch) during(t *testing.T, _ int, s *started) {
 	w.starts = append(w.starts, watchedStart{began: s.began, bound: slices.Sorted(maps.Keys(bound)), output: s.Output.String()})
 }
 
-// durables lists each durable consumer of each store the hub holds, by "<stream>/<name>". A
-// cluster's consumer list names as missing each consumer whose leader did not answer the server in
-// time, such as one being made or deleted, so a store's list is made again until it names none.
+// durables lists each durable consumer of each store the hub holds, by "<stream>/<name>", and keeps
+// the session of each that is a session's (sessionOf). A cluster's consumer list names as missing
+// each consumer whose leader did not answer the server in time, such as one being made or deleted,
+// so a store's list is made again until it names none.
 func (w *ownHubWatch) durables(t *testing.T) map[string]nats.ConsumerInfo {
 	t.Helper()
 	durables := map[string]nats.ConsumerInfo{}
@@ -482,12 +353,30 @@ func (w *ownHubWatch) durables(t *testing.T) map[string]nats.ConsumerInfo {
 			return missing, len(missing) == 0
 		})
 		for _, info := range infos {
-			if info.Config.Durable != "" {
-				durables[stream+"/"+info.Name] = info
+			if info.Config.Durable == "" {
+				continue
+			}
+			durables[stream+"/"+info.Name] = info
+			if session := consumerSession(info.Name, info.Config.Metadata); stream == bus.Stream && session != "" {
+				w.sessionOf[stream+"/"+info.Name] = session
 			}
 		}
 	}
 	return durables
+}
+
+// sessionsBound splits bound, durables a start bound by "<stream>/<name>", into the consumers of the
+// sessions driven, which the run's events registered, by sessionOf, and the rest: a driven session's
+// consumer is the session's, and the register's binds are the process's own.
+func sessionsBound(bound []string, sessionOf map[string]string, driven []string) (rest, sessions []string) {
+	for _, name := range bound {
+		if session := sessionOf[name]; session != "" && slices.Contains(driven, session) {
+			sessions = append(sessions, name)
+		} else {
+			rest = append(rest, name)
+		}
+	}
+	return rest, sessions
 }
 
 // servedAt is when start i of res served its point, or false where it served none.
@@ -502,17 +391,21 @@ func (w *ownHubWatch) servedAt(res *result, i int) (time.Time, bool) {
 	return w.starts[i].began.Add(after), true
 }
 
-// report is the watch's line beside the run's report line: the durables bound in each start.
+// report is the watch's line beside the run's report line: the durables bound in each start, and
+// those of them that judgeOwnHub leaves out as the consumers of the sessions the run drove.
 func (w *ownHubWatch) report(res *result) string {
 	line := struct {
-		Process string     `json:"process"`
-		Build   build      `json:"build"`
-		Account string     `json:"account"`
-		Grant   string     `json:"grant"`
-		Bound   [][]string `json:"bound_each_start"`
+		Process  string     `json:"process"`
+		Build    build      `json:"build"`
+		Account  string     `json:"account"`
+		Grant    string     `json:"grant"`
+		Bound    [][]string `json:"bound_each_start"`
+		Sessions [][]string `json:"driven_sessions_bound_each_start"`
 	}{Process: res.Process, Build: res.Build, Account: res.Account, Grant: res.Grant}
 	for _, s := range w.starts {
+		_, sessions := sessionsBound(s.bound, w.sessionOf, res.Sessions)
 		line.Bound = append(line.Bound, s.bound)
+		line.Sessions = append(line.Sessions, sessions)
 	}
 	raw, err := json.Marshal(line)
 	if err != nil {
@@ -574,7 +467,8 @@ func bindMatches(bind, bound string) bool {
 // start's output, with its maker's message where it has one (missingMessages), else as missing or
 // waited for (waitWords); each bind under run is bound in each start, and Dispatch's outbox
 // publishes an issue event after its serving point; no durable or publisher the register does not
-// record. judgeRun judges the readiness reads and the stores requested.
+// record, but the consumers of the sessions the run's events registered (sessionsBound), which the
+// watch's report line names. judgeRun judges the readiness reads and the stores requested.
 func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
 	t.Helper()
 	at := fmt.Sprintf("%s %s %s on %s", p.Name, res.Build, res.Grant, res.Account)
@@ -625,12 +519,13 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 		binds = append(binds, bindName(t, bind, id))
 	}
 	for i, s := range w.starts {
+		own, _ := sessionsBound(s.bound, w.sessionOf, res.Sessions)
 		for _, bind := range binds {
-			if !slices.ContainsFunc(s.bound, func(bound string) bool { return bindMatches(bind, bound) }) {
+			if !slices.ContainsFunc(own, func(bound string) bool { return bindMatches(bind, bound) }) {
 				t.Errorf("%s bound no subscriber to %s at start %d (bound: %v)", at, bind, i+1, s.bound)
 			}
 		}
-		for _, bound := range s.bound {
+		for _, bound := range own {
 			if !slices.ContainsFunc(binds, func(bind string) bool { return bindMatches(bind, bound) }) {
 				t.Errorf("%s bound %s at start %d, a durable the register records no bind of", at, bound, i+1)
 			}

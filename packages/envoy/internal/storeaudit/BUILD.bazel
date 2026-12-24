@@ -69,10 +69,12 @@ go_test(
         "launch_added_test.go",
         "launch_test.go",
         "ownhub_test.go",
+        "reconnect_test.go",
         "retries_test.go",
         "run_test.go",
         "sites_test.go",
         "stores_missing_test.go",
+        "toplevel_test.go",
         "trace_test.go",
         "verdicts_test.go",
     ],
@@ -89,9 +91,12 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
     # Dispatch's runs take databases of the Postgres server the target's services start.
     services = ["postgres"],  # keep
-    # 42 shards, each one top-level test, or one of the first nine with one of the last nine
-    # (audit_test.go's order deals them), each measured under 450 s.
-    shards = 42,  # keep
+    # 14 shards. A shard takes the tests whose position in the binary's list, file by file in name
+    # order and each file in source order, falls to it modulo 14: audit_test.go's 2, which start no
+    # hub, toplevel_test.go's 144, each one run, and verdicts_test.go's 1, which starts no hub. Each
+    # shard takes 340 to 390 s by estimate, not yet measured. The added-settings tests run two hubs at
+    # once (launch_added_test.go), whose memory no Job has measured yet.
+    shards = 14,  # keep
     # Each shard's builds Job peaked at 8.20 to 9.32 GiB (the test container, its Bazel build and the
     # test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
     # --local_resources=memory=9600), so each shard reserves the whole of it and runs alone in its leg.

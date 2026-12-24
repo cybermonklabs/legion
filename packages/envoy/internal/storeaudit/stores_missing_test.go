@@ -14,125 +14,76 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// missingAloneParts is how many top-level tests split each process's runs of a store missing alone,
-// since the repository's shards split a target by top-level test: part k takes the stores whose
-// index in name order falls to k modulo the process's parts.
-var missingAloneParts = map[string]int{
-	storesites.WebhookListener:  2,
-	storesites.DispatchListener: 2,
-	storesites.Dispatch:         2,
-	storesites.ReachBack:        1,
+// missingAloneStores are the stores the process name needs under its production settings that have
+// a missing store's message (missingMessages), in the register's order: each the store of a run of
+// it missing alone.
+func missingAloneStores(t *testing.T, list storesites.List, name string) []string {
+	t.Helper()
+	settings := productionRun(processNamed(t, list, name), appliedHub, untagged, true).settings
+	messages := missingMessages(t, list, name, settings)
+	var stores []string
+	for _, store := range neededStores(list, name, settings) {
+		if _, ok := messages[store]; ok {
+			stores = append(stores, store)
+		}
+	}
+	return stores
 }
 
-// The tests below are the last of the shard deal's order (audit_test.go), each sharing its shard
-// with one of audit_test.go's short tests, the longest parts first.
-
-func TestEachNeededStoreMissingAloneIsNamedInTheWebhookListenerPart1(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.WebhookListener, 1)
-}
-
-func TestEachNeededStoreMissingAloneIsNamedInTheWebhookListenerPart2(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.WebhookListener, 2)
-}
-
-func TestEachNeededStoreMissingAloneIsNamedInDispatchPart1(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.Dispatch, 1)
-}
-
-func TestEachNeededStoreMissingAloneIsNamedInDispatchPart2(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.Dispatch, 2)
-}
-
-func TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchPart1(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.DispatchListener, 1)
-}
-
-func TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchPart2(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.DispatchListener, 2)
-}
-
-func TestEachNeededStoreMissingAloneIsNamedInTheReachBackJob(t *testing.T) {
-	eachNeededStoreMissingAloneIsNamed(t, storesites.ReachBack, 1)
-}
-
-// eachNeededStoreMissingAloneIsNamed runs part k of the stores the process needs under its
-// production settings that have a missing store's message (missingMessages). For each one, in each
-// build, a run on an account of its own that the applied hub's makers filled and from which the
-// admin then deleted that one store, started and restarted: the process with the variable writes no
-// store; in the untagged pass it requests the store and writes a line in its own output that names
-// the store with the message of its maker's repair; in the storeaudit pass it reaches a site of the
-// store. Each start runs on for holdAfterNaming once that line is there, and the run's stores are
-// deleted at its end. The run drives only the events that reach the store where no open of it comes
-// at the start, under the release's grant alone.
-func eachNeededStoreMissingAloneIsNamed(t *testing.T, name string, k int) {
+// eachNeededStoreMissingAloneIsNamed runs, in build b, the process's run of store missing alone,
+// one of missingAloneStores: a run on an account of its own that the applied hub's makers filled
+// and from which the admin then deleted that one store, started and restarted. The process with
+// the variable writes no store; in the untagged pass it requests the store and writes a line in its
+// own output that names the store with the message of its maker's repair; in the storeaudit pass it
+// reaches a site of the store. Each start runs on for holdAfterNaming once that line is there. The
+// run drives only the events that reach the store where no open of it comes at the start, under the
+// release's grant alone.
+func eachNeededStoreMissingAloneIsNamed(t *testing.T, name, store string, b build) {
 	list := register(t)
+	if !slices.Contains(missingAloneStores(t, list, name), store) {
+		t.Fatalf("%s is no store %s needs under its production settings with a missing store's message", store, name)
+	}
 	p := processNamed(t, list, name)
 	settings := productionRun(p, appliedHub, untagged, true).settings
-	messages := missingMessages(t, list, name, settings)
-	var part []string
-	i := 0
-	for _, store := range neededStores(list, name, settings) {
-		if _, ok := messages[store]; !ok {
-			continue
-		}
-		if i%missingAloneParts[name] == k-1 {
-			part = append(part, store)
-		}
-		i++
+	only := map[string]missingMessage{store: missingMessages(t, list, name, settings)[store]}
+	named := func(out string) bool {
+		return slices.ContainsFunc(namingLines(out, namesOf(store)), func(line string) bool { return namesMissing(line, only) })
 	}
-	c := startCluster(t, len(part)*len(builds))
-	runs := 0
-	for _, store := range part {
-		only := map[string]missingMessage{store: messages[store]}
-		named := func(out string) bool {
-			return slices.ContainsFunc(namingLines(out, namesOf(store)), func(line string) bool { return namesMissing(line, only) })
-		}
-		events := eventsReaching(list, name, settings, store)
-		hold, why := holdAfterNaming(t, list, p, settings, store)
-		t.Run(store, func(t *testing.T) {
-			for _, b := range builds {
-				t.Run(string(b), func(t *testing.T) {
-					runs++
-					acc := c.account(t)
-					fill := append(c.fillApplied(t, list, acc), c.removeStore(t, acc, store))
-					r := productionRun(p, appliedHub+" less "+store, b, true)
-					r.serving = r.window(t)
-					r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
-					r.until, r.untilHold = named, hold
-					r.unread = true
-					r.retryStore, r.retryEvents = store, repeatedEventsReaching(list, name, settings, store)
-					r.retryNames = func(line string) bool { return namesMissing(line, only) }
-					r.drives = func(event string) bool { return events[event] }
-					r.notes = []string{
-						fmt.Sprintf("each start runs on %s after the line that names %s: %s", hold, store, why),
-						"no readiness read: a run on a hub that lacks a store the process needs judges none",
-					}
-					if len(r.retryEvents) > 0 {
-						r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(t))
-					}
-					res := c.execute(t, list, acc, r, fill)
-					judgeRun(t, res)
-					judgeNoWrites(t, res)
-					c.clearAccount(t, acc)
-					if b == storeaudit {
-						if !slices.ContainsFunc(slices.Collect(maps.Keys(res.reached)), func(site storesites.SiteKey) bool { return site.Store == store }) {
-							t.Errorf("%s %s on the hub that lacks %s reached no site of it; the records on it:\n%s", name, b, store, recordsOn(res.records, store))
-						}
-						return
-					}
-					if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
-						t.Errorf("%s %s on the hub that lacks %s requested nothing on it, so it never reached the store", name, b, store)
-					}
-					if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, only) }) {
-						t.Errorf("%s %s on the hub that lacks %s wrote no line that names it with the message of its maker's repair %q; its lines that name a store:\n%s",
-							name, b, store, only[store], strings.Join(res.Waited, "\n"))
-					}
-				})
-			}
-		})
+	events := eventsReaching(list, name, settings, store)
+	hold, why := holdAfterNaming(t, list, p, settings, store)
+	c := startCluster(t, 1)
+	acc := c.account(t)
+	fill := append(c.fillApplied(t, list, acc), c.removeStore(t, acc, store))
+	r := productionRun(p, appliedHub+" less "+store, b, true)
+	r.serving = r.window(list)
+	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
+	r.until, r.untilHold = named, hold
+	r.unread = true
+	r.retryStore, r.retryEvents = store, repeatedEventsReaching(t, list, name, settings, store)
+	r.retryNames = func(line string) bool { return namesMissing(line, only) }
+	r.drives = func(event string) bool { return events[event] }
+	r.notes = []string{
+		fmt.Sprintf("each start runs on %s after the line that names %s: %s", hold, store, why),
+		"no readiness read: a run on a hub that lacks a store the process needs judges none",
 	}
-	if runs == 0 {
-		t.Error("no subtest of this test made a run: a filter that selects none tests nothing")
+	if len(r.retryEvents) > 0 {
+		r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(list))
+	}
+	res := c.execute(t, list, acc, r, fill)
+	judgeRun(t, res)
+	judgeNoWrites(t, res)
+	if b == storeaudit {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(res.reached)), func(site storesites.SiteKey) bool { return site.Store == store }) {
+			t.Errorf("%s %s on the hub that lacks %s reached no site of it; the records on it:\n%s", name, b, store, recordsOn(res.records, store))
+		}
+		return
+	}
+	if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
+		t.Errorf("%s %s on the hub that lacks %s requested nothing on it, so it never reached the store", name, b, store)
+	}
+	if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, only) }) {
+		t.Errorf("%s %s on the hub that lacks %s wrote no line that names it with the message of its maker's repair %q; its lines that name a store:\n%s",
+			name, b, store, only[store], strings.Join(res.Waited, "\n"))
 	}
 }
 
@@ -142,7 +93,7 @@ func eachNeededStoreMissingAloneIsNamed(t *testing.T, name string, k int) {
 const startRetry = 2 * time.Second
 
 // loopRetry is how often each periodic task that opens a store opens it again, under the rig's
-// settings, after a try that found it missing.
+// settings and its timing setting, after a try that found it missing.
 var loopRetry = map[string]time.Duration{
 	// Each waits 1 s after its first failed try and twice as long after each next one, so its first
 	// two retries come 1 s and 2 s apart (cmd/listener's mergeStateReadiness, Dispatch's recordWatch).
@@ -150,12 +101,12 @@ var loopRetry = map[string]time.Duration{
 	"intake-takeover":  2 * time.Second,
 	// internal/dispatch/delivery's durableBindInterval, between the CI lanes' bind tries.
 	"ci-intake-bind": 2 * time.Second,
-	// mergestate.PassInterval, cireconcile.VerifyInterval and privateprojects.Interval.
-	"merge-state-reader":      5 * time.Second,
-	"ci-verify":               5 * time.Second,
-	"private-projects-writer": 5 * time.Second,
+	// mergestate.PassInterval, cireconcile.VerifyInterval and privateprojects.Interval, each 5 s.
+	"merge-state-reader":      min(5*time.Second, periodCap),
+	"ci-verify":               min(5*time.Second, periodCap),
+	"private-projects-writer": min(5*time.Second, periodCap),
 	// The rig's DISPATCH_TEST_REDELIVERY_INTERVAL.
-	"redelivery-sweep": 10 * time.Second,
+	"redelivery-sweep": min(10*time.Second, periodCap),
 }
 
 // holdAfterNaming is how long a start of p under run on a hub that lacks store runs on after it names
@@ -170,7 +121,6 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 	t.Helper()
 	var interval time.Duration
 	periods := map[string]time.Duration{}
-	var repeated []string
 	for _, site := range list.Sites {
 		if site.Store != store {
 			continue
@@ -181,7 +131,6 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 			}
 			var period time.Duration
 			task, loop := strings.CutPrefix(reach.By, storesites.ByLoop)
-			event, eventReach := strings.CutPrefix(reach.By, storesites.ByEvent)
 			switch {
 			case reach.By == storesites.ByStart && p.Command[0] == "envoy-listener":
 				period = startRetry
@@ -190,15 +139,6 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 				if period, known = loopRetry[task]; !known {
 					t.Fatalf("the register names the periodic task %s of %s, which opens %s, and the rig knows no period of it", task, p.Name, store)
 				}
-			case eventReach:
-				retries, known := eventRetries[event]
-				if !known {
-					t.Fatalf("the rig knows no retry behavior of event %s of %s", event, p.Name)
-				}
-				if retries != noRetry && !slices.Contains(repeated, event) {
-					repeated = append(repeated, event)
-				}
-				continue
 			default:
 				continue
 			}
@@ -206,7 +146,7 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 			interval = max(interval, period)
 		}
 	}
-	if len(repeated) > 0 {
+	if repeated := repeatedEventsReaching(t, list, p.Name, run, store); len(repeated) > 0 {
 		var why []string
 		for _, event := range repeated {
 			why = append(why, retryDescription(event))

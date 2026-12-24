@@ -1,11 +1,18 @@
 package storeaudit_test
 
 import (
+	"bytes"
+	"flag"
 	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,35 +52,12 @@ func register(t *testing.T) storesites.List {
 // build, which records each request's site.
 var builds = []build{untagged, storeaudit}
 
-// releaseOnly and lessAbsentOnly are the grants of a test that runs one of a run's two grants
-// (grants): a run that takes no reduced-grant run, or a run's second grant in a test of its own.
-var (
-	releaseOnly    = []string{grantRelease}
-	lessAbsentOnly = []string{grantLessAbsent}
-)
-
-// eachRun runs one process's run in each build under each of grants as a subtest <grant>/<build>,
-// each on an account of its own on a cluster of the test's own, and fails t when a filter left it
-// no run: a filter that selects none tests nothing.
-func eachRun(t *testing.T, name string, grants []string, run func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string)) {
+// soleRun answers the register, its process named name and a cluster of the test's own with one
+// run account: each top-level test of the audit makes one run (toplevel_test.go).
+func soleRun(t *testing.T, name string) (storesites.List, storesites.Process, *cluster) {
 	t.Helper()
 	list := register(t)
-	p := processNamed(t, list, name)
-	c := startCluster(t, len(grants)*len(builds))
-	runs := 0
-	for _, grant := range grants {
-		t.Run(grant, func(t *testing.T) {
-			for _, b := range builds {
-				t.Run(string(b), func(t *testing.T) {
-					runs++
-					run(t, c, list, p, b, grant)
-				})
-			}
-		})
-	}
-	if runs == 0 {
-		t.Error("no subtest of this test made a run: a filter that selects none tests nothing")
-	}
+	return list, processNamed(t, list, name), startCluster(t, 1)
 }
 
 // withGrant gives r, a run on acc, its grant, and answers it with fill and the line of what the
@@ -182,16 +166,189 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 	return keys
 }
 
-// The repository's shards split a target by top-level test, so each test of the audit is one
-// process's, and a process's own-hub runs and its runs of a store missing alone are split over parts
-// (ownHubParts, missingAloneParts). rules_go's test main gives shard k of the target's 42 the tests
-// whose place in the binary's list, file by file in name order and each file in source order, is k
-// modulo 42: this file's 23 tests, then launch_added_test.go's 7, ownhub_test.go's 13,
-// stores_missing_test.go's 7 and verdicts_test.go's 1, 51 in all. So the first eight below, each a
-// short test, share their shards with the eight tests before verdicts_test.go's, the ninth shares
-// its shard with verdicts_test.go's, which starts no hub, and every other test has a shard of its own.
-// Each shard's measured time stays under 450 s; a test added, moved or removed moves every later
-// test to another shard, and verdicts_test.go comes last in name order so that its test moves none.
+// topLevelFile is the file of the audit's top-level tests, which TestEachRunHasATopLevelTestOfItsOwn
+// holds to the register and writes under -update.
+const topLevelFile = "toplevel_test.go"
+
+var update = flag.Bool("update", false, "write "+topLevelFile+", the audit's top-level tests, from the register")
+
+// topLevel is one top-level test of the audit, by its name after Test and its body, the call of its
+// scenario's helper: one run of one scenario in one build.
+type topLevel struct{ name, call string }
+
+// processWords are how a top-level test's name and its call name each switched process.
+var processWords = map[string]struct{ name, ident string }{
+	storesites.WebhookListener:  {"TheWebhookListener", "storesites.WebhookListener"},
+	storesites.DispatchListener: {"TheListenerBesideDispatch", "storesites.DispatchListener"},
+	storesites.Dispatch:         {"Dispatch", "storesites.Dispatch"},
+	storesites.ReachBack:        {"TheReachBackJob", "storesites.ReachBack"},
+}
+
+// grantWords are how a top-level test's name and its call name each grant.
+var grantWords = map[string]struct{ name, ident string }{
+	grantRelease:    {"UnderTheReleasesGrant", "grantRelease"},
+	grantLessAbsent: {"UnderTheReducedGrant", "grantLessAbsent"},
+}
+
+// buildWords are how a top-level test's name names each build; its call names it by its constant.
+var buildWords = map[build]string{untagged: "Untagged", storeaudit: "Storeaudit"}
+
+// topLevels are the audit's top-level tests, one for each run in each build: each switched
+// process's run on the first hub, the empty hub and the applied hub under each grant, and its
+// controls (controlGrants); its pair with and without its added settings, the untagged pass's and
+// the storeaudit pass's; each serving process's own-hub runs (ownHubRuns) under each grant; and its
+// run of each store missing alone (missingAloneStores). A case cap holds each top-level test to
+// 60 s, so none makes two runs. They are in the order toplevel_test.go holds them, which deals them
+// over the target's shards (BUILD.bazel).
+func topLevels(t *testing.T, list storesites.List) []topLevel {
+	t.Helper()
+	var tests []topLevel
+	add := func(name, helper string, args ...string) {
+		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")"})
+	}
+	everyGrant := func(string) []string { return grants }
+	for _, scenario := range []struct {
+		claim, helper string
+		grants        func(name string) []string
+	}{
+		{"NoSwitchedProcessWritesOnTheFirstHub", "noSwitchedProcessWritesOnTheFirstHub", everyGrant},
+		{"EachSwitchedProcessNamesAStoreOnTheEmptyHub", "eachSwitchedProcessNamesAStoreOnTheEmptyHub", everyGrant},
+		{"TheMakersMakeEveryNeededStore", "theMakersMakeEveryNeededStore", everyGrant},
+		{"TheControlsSeeEachGatedWrite", "theControlsSeeEachGatedWrite", controlGrants},
+	} {
+		for _, name := range switched {
+			for _, grant := range scenario.grants(name) {
+				for _, b := range builds {
+					add(scenario.claim+"In"+processWords[name].name+grantWords[grant].name+buildWords[b],
+						scenario.helper, processWords[name].ident, grantWords[grant].ident, string(b))
+				}
+			}
+		}
+	}
+	for _, name := range switched {
+		add("AddedSettingsHideNoStoreIn"+processWords[name].name+buildWords[untagged], "addedSettingsHideNoStore", processWords[name].ident)
+		add("AddedSettingsRecordIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecord", processWords[name].ident)
+	}
+	for _, name := range switched {
+		p := processNamed(t, list, name)
+		if p.ServingPoint == "" {
+			continue
+		}
+		for i, hr := range ownHubRuns(list, p) {
+			for _, grant := range grants {
+				for _, b := range builds {
+					add(fmt.Sprintf("ServesOnItsOwnHubIn%sRun%d%s%s", processWords[name].name, i+1, grantWords[grant].name, buildWords[b]),
+						"servesOnItsOwnHub", processWords[name].ident, strconv.Quote(hr.name), grantWords[grant].ident, string(b))
+				}
+			}
+		}
+	}
+	for _, name := range switched {
+		for i, store := range missingAloneStores(t, list, name) {
+			for _, b := range builds {
+				add(fmt.Sprintf("EachNeededStoreMissingAloneIsNamedIn%sStore%d%s", processWords[name].name, i+1, buildWords[b]),
+					"eachNeededStoreMissingAloneIsNamed", processWords[name].ident, strconv.Quote(store), string(b))
+			}
+		}
+	}
+	return tests
+}
+
+// renderTopLevels is toplevel_test.go holding tests.
+func renderTopLevels(t *testing.T, tests []topLevel) []byte {
+	t.Helper()
+	var src bytes.Buffer
+	src.WriteString("// Code generated by TestEachRunHasATopLevelTestOfItsOwn with -update. DO NOT EDIT.\n\n")
+	src.WriteString("package storeaudit_test\n\nimport (\n\t\"testing\"\n\n\t\"github.com/sjawhar/envoy/internal/storesites\"\n)\n")
+	for _, test := range tests {
+		fmt.Fprintf(&src, "\nfunc Test%s(t *testing.T) {\n\t%s\n}\n", test.name, test.call)
+	}
+	formatted, err := format.Source(src.Bytes())
+	if err != nil {
+		t.Fatalf("format %s: %v", topLevelFile, err)
+	}
+	return formatted
+}
+
+// fileTests are the top-level tests of src, a test file, each name after Test with each statement
+// of its body.
+func fileTests(t *testing.T, src []byte) map[string][]string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, topLevelFile, src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := map[string][]string{}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || !strings.HasPrefix(fn.Name.Name, "Test") {
+			continue
+		}
+		var body []string
+		for _, stmt := range fn.Body.List {
+			var statement strings.Builder
+			if err := format.Node(&statement, fset, stmt); err != nil {
+				t.Fatal(err)
+			}
+			body = append(body, statement.String())
+		}
+		tests[strings.TrimPrefix(fn.Name.Name, "Test")] = body
+	}
+	return tests
+}
+
+// TestEachRunHasATopLevelTestOfItsOwn holds toplevel_test.go to the register, without a hub: each
+// run of topLevels falls in exactly one of its top-level tests, under the name topLevels gives it,
+// and each of its tests makes one run of topLevels, so that a test fits its case cap, and the file
+// is what renderTopLevels writes. Under -update it writes the file.
+func TestEachRunHasATopLevelTestOfItsOwn(t *testing.T) {
+	want := topLevels(t, register(t))
+	rendered := renderTopLevels(t, want)
+	if *update {
+		if err := os.WriteFile(topLevelFile, rendered, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	got, err := os.ReadFile(topLevelFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := map[string]string{}
+	for _, test := range want {
+		if runs[test.call] != "" {
+			t.Errorf("Test%s and Test%s make one run, %s", runs[test.call], test.name, test.call)
+		}
+		runs[test.call] = test.name
+	}
+	have := fileTests(t, got)
+	made := map[string][]string{}
+	for _, name := range slices.Sorted(maps.Keys(have)) {
+		if len(have[name]) != 1 {
+			t.Errorf("Test%s makes %d runs, where a top-level test makes one: %q", name, len(have[name]), have[name])
+		}
+		for _, call := range have[name] {
+			made[call] = append(made[call], name)
+			if runs[call] == "" {
+				t.Errorf("Test%s makes %s, which is no run of the register", name, call)
+			}
+		}
+	}
+	for _, test := range want {
+		switch tests := made[test.call]; {
+		case len(tests) == 0:
+			t.Errorf("the run %s falls in no top-level test", test.call)
+		case len(tests) > 1:
+			t.Errorf("the run %s falls in %d top-level tests: %v", test.call, len(tests), tests)
+		case tests[0] != test.name:
+			t.Errorf("the run %s falls in Test%s, which topLevels names Test%s", test.call, tests[0], test.name)
+		}
+	}
+	if !bytes.Equal(got, rendered) {
+		t.Errorf("%s is not the file the register gives: go test -run '^TestEachRunHasATopLevelTestOfItsOwn$' ./internal/storeaudit/ -update writes it", topLevelFile)
+	}
+}
 
 // TestNoProcessMaySubscribeOnTheTargetsInboxes holds targetInbox to the release, without a hub: the
 // grant it renders for each process the variable switches allows no subscription that a reply
@@ -213,185 +370,88 @@ func TestNoProcessMaySubscribeOnTheTargetsInboxes(t *testing.T) {
 	}
 }
 
-func TestNoSwitchedProcessWritesOnTheFirstHubInTheReachBackJob(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.ReachBack, grants)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheReachBackJob(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.ReachBack)
-}
-
-func TestTheMakersMakeEveryNeededStoreInTheReachBackJob(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.ReachBack, grants)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheReachBackJob(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.ReachBack, grants)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatch(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheWebhookListener(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.WebhookListener)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheListenerBesideDispatch(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.DispatchListener)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheWebhookListener(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.WebhookListener, releaseOnly)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatch(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.DispatchListener, releaseOnly)
-}
-
-func TestNoSwitchedProcessWritesOnTheFirstHubInTheWebhookListener(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.WebhookListener, releaseOnly)
-}
-
-func TestNoSwitchedProcessWritesOnTheFirstHubInTheListenerBesideDispatch(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.DispatchListener, releaseOnly)
-}
-
-func TestNoSwitchedProcessWritesOnTheFirstHubInDispatch(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.Dispatch, releaseOnly)
-}
-
-func TestTheMakersMakeEveryNeededStoreInTheWebhookListener(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.WebhookListener, releaseOnly)
-}
-
-func TestTheMakersMakeEveryNeededStoreInTheListenerBesideDispatch(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.DispatchListener, releaseOnly)
-}
-
-func TestTheMakersMakeEveryNeededStoreInDispatch(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.Dispatch, releaseOnly)
-}
-
-func TestTheControlsSeeEachGatedWriteInDispatch(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.Dispatch, releaseOnly)
-}
-
-// A serving process's run on the first hub or the applied hub under the reduced grant takes as long
-// as its run under the release's grant, so it is a test of its own.
-
-func TestNoSwitchedProcessWritesOnTheFirstHubUnderTheReducedGrantInTheWebhookListener(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.WebhookListener, lessAbsentOnly)
-}
-
-func TestNoSwitchedProcessWritesOnTheFirstHubUnderTheReducedGrantInTheListenerBesideDispatch(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.DispatchListener, lessAbsentOnly)
-}
-
-func TestNoSwitchedProcessWritesOnTheFirstHubUnderTheReducedGrantInDispatch(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.Dispatch, lessAbsentOnly)
-}
-
-func TestTheMakersMakeEveryNeededStoreUnderTheReducedGrantInTheWebhookListener(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.WebhookListener, lessAbsentOnly)
-}
-
-func TestTheMakersMakeEveryNeededStoreUnderTheReducedGrantInTheListenerBesideDispatch(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.DispatchListener, lessAbsentOnly)
-}
-
-func TestTheMakersMakeEveryNeededStoreUnderTheReducedGrantInDispatch(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.Dispatch, lessAbsentOnly)
-}
-
 // noSwitchedProcessWritesOnTheFirstHub: on a hub whose stores the owning code made with the
 // variable unset, with the settings an owning process writes back changed by the hub's admin, the
 // process with the variable writes no store, from any of the three sources, and reaches each open
-// site of a store it needs under production's settings, under each of grants.
-func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name string, grants []string) {
-	eachRun(t, name, grants, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string) {
-		acc := c.account(t)
-		r, fill := c.withGrant(t, list, acc, productionRun(p, firstHub, b, true), grant, c.fillFirst(t, list, acc))
-		res := c.execute(t, list, acc, r, fill)
-		judgeRun(t, res)
-		judgeNoWrites(t, res)
-		if b == storeaudit {
-			for _, site := range opensOf(list, name, r.settings) {
-				if !res.reached[site] {
-					t.Errorf("%s on the first hub reached no open site %s; the records on %s:\n%s", name, site, site.Store, recordsOn(res.records, site.Store))
-				}
+// site of a store it needs under production's settings, under grant, in build b.
+func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name, grant string, b build) {
+	list, p, c := soleRun(t, name)
+	acc := c.account(t)
+	r, fill := c.withGrant(t, list, acc, productionRun(p, firstHub, b, true), grant, c.fillFirst(t, list, acc))
+	res := c.execute(t, list, acc, r, fill)
+	judgeRun(t, res)
+	judgeNoWrites(t, res)
+	if b == storeaudit {
+		for _, site := range opensOf(list, name, r.settings) {
+			if !res.reached[site] {
+				t.Errorf("%s on the first hub reached no open site %s; the records on %s:\n%s", name, site, site.Store, recordsOn(res.records, site.Store))
 			}
 		}
-		c.clearAccount(t, acc)
-	})
+	}
 }
 
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
 // variable writes no store, and in the untagged pass it stops or waits and a line of its output
 // names a store it needs with the message of that store's maker's repair (missingMessages), under
-// each grant.
-func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
-	eachRun(t, name, grants, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string) {
-		acc := c.account(t)
-		r, fill := c.withGrant(t, list, acc, productionRun(p, emptyHub, b, true), grant, nil)
-		r.serving = r.window(t)
-		res := c.execute(t, list, acc, r, fill)
-		judgeRun(t, res)
-		judgeNoWrites(t, res)
-		c.clearAccount(t, acc)
-		if b != untagged {
-			return
+// grant, in build b.
+func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name, grant string, b build) {
+	list, p, c := soleRun(t, name)
+	acc := c.account(t)
+	r, fill := c.withGrant(t, list, acc, productionRun(p, emptyHub, b, true), grant, nil)
+	r.serving = r.window(list)
+	res := c.execute(t, list, acc, r, fill)
+	judgeRun(t, res)
+	judgeNoWrites(t, res)
+	if b != untagged {
+		return
+	}
+	for i, start := range res.Starts {
+		if start.ServedAfter != "" {
+			t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
 		}
-		for i, start := range res.Starts {
-			if start.ServedAfter != "" {
-				t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
-			}
-		}
-		messages := missingMessages(t, list, name, r.settings)
-		if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, messages) }) {
-			t.Errorf("%s %s on the empty hub named no store it needs with the message of its maker's repair %q; its lines that name a store:\n%s",
-				name, b, messages, strings.Join(res.Waited, "\n"))
-		}
-	})
+	}
+	messages := missingMessages(t, list, name, r.settings)
+	if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, messages) }) {
+		t.Errorf("%s %s on the empty hub named no store it needs with the message of its maker's repair %q; its lines that name a store:\n%s",
+			name, b, messages, strings.Join(res.Waited, "\n"))
+	}
 }
 
 // theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
 // the session listener filled with the variable unset, the process with the variable writes no
-// store, and in the untagged pass it opens each store it needs and waits for none, under each of
-// grants: no line of its output names a store it needs as missing or waited for, but, in the first
+// store, and in the untagged pass it opens each store it needs and waits for none, under grant, in
+// build b: no line of its output names a store it needs as missing or waited for, but, in the first
 // start, a store one of its events deleted and made again (the ci-state-recreated event's).
-func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
-	eachRun(t, name, grants, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string) {
-		acc := c.account(t)
-		r, fill := c.withGrant(t, list, acc, productionRun(p, appliedHub, b, true), grant, c.fillApplied(t, list, acc))
-		res := c.execute(t, list, acc, r, fill)
-		judgeRun(t, res)
-		judgeNoWrites(t, res)
-		c.clearAccount(t, acc)
-		if b != untagged {
-			return
+func theMakersMakeEveryNeededStore(t *testing.T, name, grant string, b build) {
+	list, p, c := soleRun(t, name)
+	acc := c.account(t)
+	r, fill := c.withGrant(t, list, acc, productionRun(p, appliedHub, b, true), grant, c.fillApplied(t, list, acc))
+	res := c.execute(t, list, acc, r, fill)
+	judgeRun(t, res)
+	judgeNoWrites(t, res)
+	if b != untagged {
+		return
+	}
+	for i, start := range res.Starts {
+		if p.ServingPoint != "" && start.ServedAfter == "" {
+			t.Errorf("%s %s on the applied hub reached no serving point at start %d: it waits for a store", name, b, i+1)
 		}
-		for i, start := range res.Starts {
-			if p.ServingPoint != "" && start.ServedAfter == "" {
-				t.Errorf("%s %s on the applied hub reached no serving point at start %d: it waits for a store", name, b, i+1)
-			}
+	}
+	needed := neededStores(list, name, r.settings)
+	for _, store := range needed {
+		if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
+			t.Errorf("%s %s on the applied hub never requested %s, a store it needs", name, b, store)
 		}
-		needed := neededStores(list, name, r.settings)
-		for _, store := range needed {
-			if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
-				t.Errorf("%s %s on the applied hub never requested %s, a store it needs", name, b, store)
-			}
+	}
+	for i, lines := range res.waitedEach {
+		stores := needed
+		if i == 0 {
+			stores = slices.DeleteFunc(slices.Clone(needed), func(store string) bool { return slices.Contains(res.remade, store) })
 		}
-		for i, lines := range res.waitedEach {
-			stores := needed
-			if i == 0 {
-				stores = slices.DeleteFunc(slices.Clone(needed), func(store string) bool { return slices.Contains(res.remade, store) })
-			}
-			for _, line := range waitedLines(lines, stores) {
-				t.Errorf("%s %s on the applied hub named a store it needs as missing or waited for at start %d: %s", name, b, i+1, line)
-			}
+		for _, line := range waitedLines(lines, stores) {
+			t.Errorf("%s %s on the applied hub named a store it needs as missing or waited for at start %d: %s", name, b, i+1, line)
 		}
-	})
+	}
 }
 
 // missingMessages are the messages p with the variable gives each store it needs under run that is
@@ -515,29 +575,37 @@ func writesOf(list storesites.List, p string, run storesites.Settings) bool {
 
 // theControlsSeeEachGatedWrite: the process alone with the variable unset, on an account holding
 // each store it needs at which the register names no create site of it, sends at least one
-// create or update, which the three sources see, under each of grants; a process whose register
-// names no create or update site is skipped by name. A control run under the release's grant alone
-// says so in its grant.
-func theControlsSeeEachGatedWrite(t *testing.T, name string, grants []string) {
+// create or update, which the three sources see, under grant, one of controlGrants, in build b; a
+// process whose register names no create or update site is skipped by name. A control run under the
+// release's grant alone says so in its grant.
+func theControlsSeeEachGatedWrite(t *testing.T, name, grant string, b build) {
 	list := register(t)
-	if production := productionRun(processNamed(t, list, name), controlHub, untagged, false); !writesOf(list, name, production.settings) {
+	p := processNamed(t, list, name)
+	if production := productionRun(p, controlHub, untagged, false); !writesOf(list, name, production.settings) {
 		t.Skipf("%s: the register names no create or update site of it under its production settings, so it has no control to see", name)
 	}
-	eachRun(t, name, grants, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string) {
-		r := productionRun(p, controlHub, b, false)
-		r.serving = r.window(t)
-		acc := c.account(t)
-		fill := c.fillControl(t, list, acc, name, r.settings)
-		if slices.Equal(grants, releaseOnly) {
-			r.grant = grantRelease + ", alone: a control with the variable unset takes no reduced-grant run"
-		} else {
-			r, fill = c.withGrant(t, list, acc, r, grant, fill)
-		}
-		res := c.execute(t, list, acc, r, fill)
-		judgeRun(t, res)
-		if res.writes() == 0 {
-			t.Errorf("%s %s with the variable unset sent no create or update the three sources saw", name, b)
-		}
-		c.clearAccount(t, acc)
-	})
+	c := startCluster(t, 1)
+	r := productionRun(p, controlHub, b, false)
+	r.serving = r.window(list)
+	acc := c.account(t)
+	fill := c.fillControl(t, list, acc, name, r.settings)
+	if slices.Equal(controlGrants(name), []string{grantRelease}) {
+		r.grant = grantRelease + ", alone: a control with the variable unset takes no reduced-grant run"
+	} else {
+		r, fill = c.withGrant(t, list, acc, r, grant, fill)
+	}
+	res := c.execute(t, list, acc, r, fill)
+	judgeRun(t, res)
+	if res.writes() == 0 {
+		t.Errorf("%s %s with the variable unset sent no create or update the three sources saw", name, b)
+	}
+}
+
+// controlGrants are the grants of the process name's control runs: the reach-back Job's runs under
+// each grant; a serving process's under the release's alone.
+func controlGrants(name string) []string {
+	if name == storesites.ReachBack {
+		return grants
+	}
+	return []string{grantRelease}
 }

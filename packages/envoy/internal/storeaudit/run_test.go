@@ -2,6 +2,7 @@ package storeaudit_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -12,12 +13,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -97,26 +100,23 @@ func productionRun(p storesites.Process, hub string, b build, switched bool) run
 	return run{process: p, settings: settings, hub: hub, build: b, serving: 90 * time.Second}
 }
 
-// window is how long a start runs after its serving point, or after the start where it has none:
-// at least the readiness probe's period times its failure threshold, and a pass of the listeners'
-// keeper and bucket monitor (keeperPass), with a margin for the last pass to answer. Each store
-// wait retries every 2 s (cmd/listener's bucketWaitInterval), so it covers two of its retries.
-func (r run) window(t *testing.T) time.Duration {
-	t.Helper()
-	window := keeperPass
-	if probe := r.process.Readiness; probe != nil {
-		period, err := time.ParseDuration(probe.Period)
-		if err != nil {
-			t.Fatalf("the register's readiness period of %s, %q: %v", r.process.Name, probe.Period, err)
-		}
-		window = max(window, period*time.Duration(probe.FailureThreshold))
+// window is how long a start runs after its serving point and its events, or after the start where
+// it has none. Under the rig's timing setting each periodic loop runs at least every periodCap, so
+// where a loop of the register (storesites.ByLoop) reaches the process's sites under the run, a
+// window of periodCap holds a pass of each, and passMargin gives the last pass time to answer. So
+// each loop that can change the readiness probe's answer, the keeper and the bucket monitor among
+// them, passes inside the window; and the rig reads the probe every 100 ms through the whole window
+// and fails the run on any one failed read, so the window waits out no failure threshold of
+// production's probe.
+func (r run) window(list storesites.List) time.Duration {
+	if len(periodicTasks(list, r.process.Name, r.settings, untagged, nil)) == 0 {
+		return passMargin
 	}
-	return window + 10*time.Second
+	return periodCap + passMargin
 }
 
-// keeperPass is the interval of the listeners' keeper (internal/bus defaultKeepInterval) and
-// bucket monitor's log (cmd/listener missingBucketLogInterval).
-const keeperPass = 30 * time.Second
+// passMargin is how long a periodic pass that began before a window's end has to answer.
+const passMargin = 3 * time.Second
 
 // result is what a run showed, its report line's fields.
 type result struct {
@@ -130,6 +130,12 @@ type result struct {
 	Grant       string            `json:"grant"`
 	Starts      []startReport     `json:"starts"`
 	Events      []string          `json:"events"`
+	// Timing is the rig's timing setting the launch held (timingSettings), which Settings leaves out:
+	// it changes when a loop runs, never which store it touches.
+	Timing map[string]string `json:"rig_timing"`
+	// Sessions are the sessions the run's events registered with the process (drive), whose
+	// consumers are the sessions', not the process's own binds.
+	Sessions []string `json:"sessions_driven,omitempty"`
 	// Tasks are the periodic tasks the register names for the run's sites, which the run drives by
 	// running through their periods, each with, in the storeaudit pass, whether a site of it was
 	// reached.
@@ -163,9 +169,11 @@ type result struct {
 	ObservationProblems []string `json:"observation_problems,omitempty"`
 	// RecorderLimit names the one case the recorder may confirm a request the server never saw.
 	RecorderLimit string `json:"recorder_accepted_limit,omitempty"`
-	// records are the storeaudit pass's confirmed records, nil in the untagged pass.
-	records []siteRecord
-	outbox  []watchedEvent
+	// records are the storeaudit pass's confirmed records, nil in the untagged pass, and
+	// recordFiles each start's record file, line by line.
+	records     []siteRecord
+	recordFiles [][]siteRecord
+	outbox      []watchedEvent
 	// waitedEach are each start's lines that name a store, and remade the stores the first start's
 	// events deleted and made again.
 	waitedEach [][]string
@@ -248,17 +256,9 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		conn.github = githubStandIn(t)
 	}
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
-	var retries retryWatch
-	var outbox *retryObserver
-	if len(r.retryEvents) > 0 {
-		if slices.ContainsFunc(r.retryEvents, func(event string) bool { return eventRetries[event] == redeliveryRetry }) {
-			admin := c.admin(t, acc, 0)
-			defer admin.Close()
-			retries = newRedeliveryObserver(t, admin, r.retryStore, r.retryNames)
-		} else {
-			outbox = newRetryObserver(t, conn.database, r.retryStore, r.retryNames, r.retryEvents)
-			retries = outbox
-		}
+	res.Timing = l.timing
+	retries := c.watchRetries(t, acc, r, conn.database)
+	if retries != nil {
 		defer retries.close()
 	}
 	began := time.Now()
@@ -298,8 +298,8 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			report.ReadinessRead = r.process.Readiness != nil
 		}
 		if i == 0 && !served.IsZero() {
-			driven, remade := c.drive(t, list, acc, r, l, s, outbox, recordPath)
-			res.Events, res.remade = append(res.Events, driven...), remade
+			driven, remade, sessions := c.drive(t, list, acc, r, l, s, retries, recordPath)
+			res.Events, res.remade, res.Sessions = append(res.Events, driven...), remade, sessions
 		}
 		if r.process.ServingPoint == "" {
 			select {
@@ -307,14 +307,14 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			case <-time.After(3 * time.Minute):
 			}
 		} else {
-			end := time.Now().Add(r.window(t))
+			end := time.Now().Add(r.window(list))
 			if !served.IsZero() && r.hold > 0 {
 				end = served.Add(r.hold)
 			}
 			if served.IsZero() {
 				// A start that served no point within r.serving has run since it began: it runs on
 				// to one window from its start, and no further.
-				end = s.began.Add(r.window(t))
+				end = s.began.Add(r.window(list))
 			}
 			wait := time.NewTimer(time.Until(end))
 			samples := time.NewTicker(sampleEvery)
@@ -353,29 +353,15 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 					if r.sample != nil && !s.exited() {
 						r.sample(t)
 					}
-					if retries != nil && namedAt.IsZero() {
-						// Before its naming line a restart names the store only at the outbox's next
-						// attempt, which the first start's attempts may have put past the window.
-						if due, ok := retries.nextAttemptDue(t); ok {
-							if until := due.Add(retryMargin); until.After(end) {
-								end = until
-								wait.Reset(time.Until(end))
-							}
-						}
-					}
-					if retries == nil || namedAt.IsZero() {
+					if retries == nil {
 						continue
 					}
-					if pollRetries() && time.Since(namedAt) >= r.untilHold {
+					if !namedAt.IsZero() && pollRetries() && time.Since(namedAt) >= r.untilHold {
 						break window
 					}
-					// The driven event's next two retries come on a backoff from its naming attempt,
-					// which a restart inherits, so the start runs until they are due.
-					if len(proof) == 1 && proof[0].Initial > 0 {
-						if due := retries.due(proof[0], namedAt); due.After(end) {
-							end = due
-							wait.Reset(time.Until(end))
-						}
+					if until, ok := retries.holdUntil(t, proof, namedAt); ok && until.After(end) {
+						end = until
+						wait.Reset(time.Until(end))
 					}
 				case <-checks:
 					if !until() {
@@ -432,7 +418,9 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			report.ExitCode = state.ExitCode()
 		}
 		if r.build == storeaudit {
-			records, problems := resolveRecords(readRecords(t, recordPath))
+			lines := readRecords(t, recordPath)
+			res.recordFiles = append(res.recordFiles, lines)
+			records, problems := resolveRecords(lines)
 			res.records = append(res.records, records...)
 			res.Unrecorded = append(res.Unrecorded, problems...)
 		}
@@ -443,11 +431,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
 	}
 	c.StopCallout(t)
-	// The answers to the last requests are on their way to the admin.
-	if err := listening.conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(2 * time.Second)
+	c.drained(t, listening, acc)
 	c.readAccount(t, res, acc, id, began, startedAt)
 	res.requested = map[storeVerb]bool{}
 	c.readWrites(t, res, listening, marks, acc)
@@ -468,7 +452,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		res.Outbox = append(res.Outbox, fmt.Sprintf("%s at %s", e.subject, e.at.Format(time.RFC3339Nano)))
 	}
 	if r.build == storeaudit {
-		res.Unrecorded = append(res.Unrecorded, unrecorded(res.sent, res.records, c.memberPorts(t))...)
+		res.Unrecorded = append(res.Unrecorded, unrecorded(res.sent, res.records, res.recordFiles, c.memberPorts(t))...)
 		res.reached, res.Unlisted = attribute(t, list, r.process, res.records)
 		for key := range res.reached {
 			res.Sites = append(res.Sites, key.String())
@@ -663,10 +647,10 @@ func namingLines(out string, stores []string) []string {
 }
 
 // drive drives each event of the register that r's process's sites name and r drives, once its
-// first start serves, and answers each it drove, and each store an event deleted and made again,
-// which the process may then name as missing in that start: a failure names an event the rig has
-// no driver for.
-func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries *retryObserver, recordPath string) (driven, remade []string) {
+// first start serves, and answers each it drove; each store an event deleted and made again, which
+// the process may then name as missing in that start; and each session an event registered with the
+// process: a failure names an event the rig has no driver for.
+func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries retryWatch, recordPath string) (driven, remade, sessions []string) {
 	t.Helper()
 	for _, event := range list.Events {
 		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
@@ -674,31 +658,15 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 		}
 		switch event.Name {
 		case "reconnect":
-			if r.build != storeaudit {
-				n := c.kick(t, acc.name, l.id.user())
-				time.Sleep(10 * time.Second)
-				driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
-				continue
-			}
-			var n int
-			var reconnected bool
-			open := gatedKick(t, recordPath, kickSettle, func() {
-				seen := len(s.Output.String())
-				n = c.kick(t, acc.name, l.id.user())
-				reconnected = awaitReconnects(s, seen, n, kickSettle)
-			})
-			if len(open) > 0 {
-				t.Errorf("%s %s on %s: %d candidates had no terminal line %s after the recorder's gate closed, so the rig did not kick: %s",
-					r.process.Name, r.build, acc.name, len(open), kickSettle, describeCandidates(open))
-				driven = append(driven, "reconnect: not driven, candidates open at the bound")
-				continue
-			}
-			time.Sleep(10 * time.Second)
-			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped once every candidate had ended; each reconnected before the gate opened: %t", n, reconnected))
+			driven = append(driven, "reconnect: "+c.reconnect(t, acc, r, l, s, recordPath))
 		case "ci-copy-reference":
-			driven = append(driven, "ci-copy-reference: "+c.ciCopyReference(t, acc, l, s))
+			line, registered := c.ciCopyReference(t, acc, l, s)
+			driven = append(driven, "ci-copy-reference: "+line)
+			if registered {
+				sessions = append(sessions, ciFollower)
+			}
 		case "role-routed-outbox":
-			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s, retries))
+			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s, l.env["DATABASE_URL"], retries))
 		case "ci-verification-read":
 			driven = append(driven, "ci-verification-read: "+ciVerificationRead(t, s))
 		case "ci-state-recreated":
@@ -708,78 +676,25 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 			t.Errorf("the register names the event %s of %s, which the rig has no driver for", event.Name, event.Process)
 		}
 	}
-	return driven, remade
+	return driven, remade, sessions
 }
 
-// kickSettle bounds a storeaudit run's wait, before its kick, for every candidate of the process to
-// end, and then for its connections to come back: a candidate ends within the recorder's fence
-// timeout, and the bound stays well inside a shard's deadline.
-const kickSettle = 30 * time.Second
-
-// gatedKick runs kick once every candidate the record file at path holds has its terminal line, so
-// the kick cuts off no store request: it makes the gate file the recorder holds each new request at
-// (siterecord's gated), takes the recorder's lock exclusively, so that each request that found no
-// gate has its candidate line, waits up to bound for the open candidates to end, kicks, and removes
-// the gate. At the bound it removes the gate without kicking and answers the candidates still open.
-func gatedKick(t *testing.T, path string, bound time.Duration, kick func()) []siteRecord {
-	t.Helper()
-	gate := path + ".gate"
-	if err := os.WriteFile(gate, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := os.Remove(gate); err != nil {
-			t.Errorf("remove the recorder's gate: %v", err)
-		}
-	}()
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	if err := lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	end := time.Now().Add(bound)
-	for {
-		open := openCandidates(t, path)
-		if len(open) == 0 {
-			kick()
-			return nil
-		}
-		if !time.Now().Before(end) {
-			return open
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// awaitReconnects waits up to bound for s's output after its first seen bytes to log n
-// reconnects, one for each connection a kick dropped, and answers whether it did.
-func awaitReconnects(s *started, seen, n int, bound time.Duration) bool {
-	end := time.Now().Add(bound)
-	for time.Now().Before(end) {
-		if strings.Count(s.Output.String()[seen:], "envoy nats reconnected") >= n {
-			return true
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return false
-}
+// ciFollower is the session the ci-copy-reference event registers with the listener.
+const ciFollower = "storeaudit-ci-follower"
 
 // ciCopyReference registers, through l's API with the rig's bearer, a session that follows a CI
-// subject, and publishes as acc's admin one copy reference on that subject, which l's relay for the
-// session resolves by reading the copy from ENVOY_CI_COPIES (cmd/listener's resolveCICopy). The
-// reference names a copy no hub of the rig holds: a hub with the stream answers that it lacks the
-// message, and the relay withholds the frame; a hub without it answers that the stream is missing.
+// subject, waits for a durable consumer of the notification stream to follow that subject, and
+// then publishes as acc's admin one copy reference on it, which l's relay for the session resolves
+// by reading the copy from ENVOY_CI_COPIES (cmd/listener's resolveCICopy). The reference names a
+// copy no hub of the rig holds: a hub with the stream answers that it lacks the message, and the
+// relay withholds the frame; a hub without it answers that the stream is missing, and the consumer
+// redelivers the reference, so each later read of the stream is a redelivery of this one reference.
 // Either way the relay logs a line with the reference's subject. A reference published before the
-// session's consumer exists reaches no relay, so it publishes again, up to three times, until l's
-// output shows that line. It answers each step, for the report.
-func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *started) string {
+// consumer follows its subject reaches no relay, so it publishes none until then. It answers each
+// step, for the report, and whether the listener took the session's registration.
+func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *started) (string, bool) {
 	t.Helper()
-	const session, owner, repo = "storeaudit-ci-follower", "storeaudit", "audit"
+	const session, owner, repo = ciFollower, "storeaudit", "audit"
 	registration, err := json.Marshal(listenerwire.SubscribeRequest{
 		SessionID:      session,
 		SelfSubscribed: true,
@@ -792,7 +707,7 @@ func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *s
 	status, answer := s.call(t, http.MethodPost, "/v1/interests/subscribe", string(registration), map[string]string{"Authorization": "Bearer " + l.apiToken})
 	out := []string{fmt.Sprintf("subscribe %d", status)}
 	if status != http.StatusOK {
-		return out[0] + ": " + answer
+		return out[0] + ": " + answer, false
 	}
 	const raw = `{"action":"completed","repository":{"full_name":"` + owner + "/" + repo + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "storeaudit-delivery", EventID: "raw", TraceID: "storeaudit"}
@@ -815,27 +730,63 @@ func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *s
 	}
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
-	logged := `"subject":"` + reference.Topic + `"`
-	for range 3 {
-		seen := len(s.Output.String())
-		if err := conn.Publish(reference.Topic, data); err != nil {
-			return strings.Join(append(out, "publish: "+err.Error()), ", ")
-		}
-		if err := conn.Flush(); err != nil {
-			return strings.Join(append(out, "flush: "+err.Error()), ", ")
-		}
-		end := time.Now().Add(10 * time.Second)
-		for time.Now().Before(end) {
-			for line := range strings.Lines(s.Output.String()[seen:]) {
-				if strings.Contains(line, logged) {
-					return strings.Join(append(out, "published "+reference.Topic, "resolved: "+strings.TrimSpace(line)), ", ")
-				}
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		out = append(out, "published "+reference.Topic+": no resolve within 10 s")
+	if !testwait.Holds(eventSettle, 200*time.Millisecond, func() bool { return followed(t, conn, session, reference.Topic) }) {
+		return strings.Join(append(out, fmt.Sprintf("no durable of the session %s followed %s within %s, so no reference was published", session, reference.Topic, eventSettle)), ", "), true
 	}
-	return strings.Join(out, ", ")
+	out = append(out, "a durable of the session "+session+" follows "+reference.Topic)
+	seen := len(s.Output.String())
+	if err := conn.Publish(reference.Topic, data); err != nil {
+		return strings.Join(append(out, "publish: "+err.Error()), ", "), true
+	}
+	if err := conn.Flush(); err != nil {
+		return strings.Join(append(out, "flush: "+err.Error()), ", "), true
+	}
+	out = append(out, "published "+reference.Topic)
+	logged := `"subject":"` + reference.Topic + `"`
+	var resolved string
+	if !testwait.Holds(eventSettle, 200*time.Millisecond, func() bool {
+		for line := range strings.Lines(s.Output.String()[seen:]) {
+			if strings.Contains(line, logged) {
+				resolved = strings.TrimSpace(line)
+				return true
+			}
+		}
+		return false
+	}) {
+		return strings.Join(append(out, fmt.Sprintf("no resolve within %s", eventSettle)), ", "), true
+	}
+	return strings.Join(append(out, "resolved: "+resolved), ", "), true
+}
+
+// eventSettle bounds the rig's wait for what an event's driver waits on: a session's consumer, the
+// relay's line, the outbox's first attempt. Each comes within seconds.
+const eventSettle = 30 * time.Second
+
+// followed is whether the durable consumer of the notification stream of session (consumerSession),
+// as conn, an admin's connection, lists it, follows subject.
+func followed(t *testing.T, conn *nats.Conn, session, subject string) bool {
+	t.Helper()
+	infos, _ := listAll[nats.ConsumerInfo](t, conn, "$JS.API.CONSUMER.LIST."+bus.Stream, 10*time.Second)
+	return slices.ContainsFunc(infos, func(info nats.ConsumerInfo) bool {
+		filters := append([]string{info.Config.FilterSubject}, info.Config.FilterSubjects...)
+		return info.Config.Durable != "" && consumerSession(info.Name, info.Config.Metadata) == session &&
+			slices.ContainsFunc(filters, func(filter string) bool { return filter != "" && server.SubjectsCollide(filter, subject) })
+	})
+}
+
+// consumerSession is the session whose consumer of the notification stream the durable name, with
+// its consumer's metadata, is, or "" where it is no session's: under fixed names the session's
+// name is its consumer's (bus.SessionConsumerName), which carries no metadata of it; under fresh
+// names its consumer carries consumernames.SessionIDMetadataKey.
+func consumerSession(name string, metadata map[string]string) string {
+	if session := metadata[consumernames.SessionIDMetadataKey]; session != "" {
+		return session
+	}
+	session, fixed := strings.CutPrefix(name, consumernames.SessionFixedPrefix)
+	if named, ok := bus.SessionConsumerName(session); !fixed || !ok || named != name {
+		return ""
+	}
+	return session
 }
 
 // auditRole is the role the driven comment mentions.
@@ -859,8 +810,10 @@ func (c *cluster) claimRole(t *testing.T, acc *runAccount) string {
 
 // roleRoutedComment posts, through Dispatch's API as a person, an issue's comment that mentions a
 // role, which Dispatch's outbox routes by the role's claim (outbox.resolveRole): its first read of
-// the role and session buckets.
-func roleRoutedComment(t *testing.T, s *started, retries *retryObserver) string {
+// the role and session buckets. Where retries watch the outbox's retries, they track the comment's
+// event; else it waits for the outbox's first attempt of that event in database (outboxAttempted),
+// in which it routes the mention.
+func roleRoutedComment(t *testing.T, s *started, database string, retries retryWatch) string {
 	t.Helper()
 	key, out := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
 	if key == "" {
@@ -870,13 +823,42 @@ func roleRoutedComment(t *testing.T, s *started, retries *retryObserver) string 
 	out = append(out, fmt.Sprintf("comment %d", status))
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Errorf("post the role-routed comment: %d %s", status, body)
+		return strings.Join(out, ", ")
 	}
-	if retries != nil {
-		retries.track(t, key)
-	} else {
-		time.Sleep(5 * time.Second)
+	if outbox, ok := retries.(*retryObserver); ok {
+		outbox.track(t, key)
+		return strings.Join(out, ", ")
 	}
-	return strings.Join(out, ", ")
+	return strings.Join(append(out, outboxAttempted(t, database, key)), ", ")
+}
+
+// outboxAttempted waits up to eventSettle for Dispatch's outbox, on database, to publish the comment
+// event of issue or count a failed attempt of it, and answers which, for the report.
+func outboxAttempted(t *testing.T, database, issue string) string {
+	t.Helper()
+	conn, err := pgx.Connect(testwait.Context(t), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = conn.Close(ctx)
+	}()
+	var published bool
+	var attempts int
+	if !testwait.Holds(eventSettle, 200*time.Millisecond, func() bool {
+		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count from events where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts); err != nil {
+			t.Fatalf("read the outbox's attempts of %s's comment event: %v", issue, err)
+		}
+		return published || attempts > 0
+	}) {
+		return fmt.Sprintf("the outbox made no attempt of the comment event within %s", eventSettle)
+	}
+	if published {
+		return "the outbox published the comment event"
+	}
+	return fmt.Sprintf("the outbox's attempts of the comment event: %d", attempts)
 }
 
 // The repository and pull request of the head the CI verification read asks about, of which the CI

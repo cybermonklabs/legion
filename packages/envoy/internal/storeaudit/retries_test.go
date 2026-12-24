@@ -18,25 +18,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// retryProgress is what a start that lacks its store showed of the retries after its naming line:
+// the outbox's attempts of the driven event (EventID), or the relay's reads of the copy reference
+// at a stream sequence of the notification stream (StreamSeq).
 type retryProgress struct {
-	EventID  int64  `json:"event_id"`
-	Initial  int    `json:"initial_attempts"`
-	Final    int    `json:"final_attempts"`
-	Failures int    `json:"missing_store_retries"`
-	NamedAt  string `json:"naming_line_at"`
-	Ordinals []int  `json:"retry_attempt_ordinals"`
+	EventID   int64  `json:"event_id,omitempty"`
+	StreamSeq int64  `json:"reference_stream_seq,omitempty"`
+	Initial   int    `json:"initial_attempts"`
+	Final     int    `json:"final_attempts"`
+	Failures  int    `json:"missing_store_retries"`
+	NamedAt   string `json:"naming_line_at"`
+	Ordinals  []int  `json:"retry_attempt_ordinals"`
 }
 
 func (p retryProgress) complete() bool {
-	return p.EventID != 0 && p.Initial > 0 && p.Final >= p.Initial+2 && p.Failures >= 2
+	return (p.EventID != 0 || p.StreamSeq != 0) && p.Initial > 0 && p.Final >= p.Initial+2 && p.Failures >= 2
 }
 
 // retryWindow is how long after its naming attempt, attempt number initial, the driven event's
 // next two retries are due at the latest: the outbox's delays after that attempt and after the next
-// (retry.Delay), and retryMargin for its publisher's pass. A restart inherits the event's attempts,
-// so a later start waits out the longer delays of later attempts.
+// (retry.Delay, at most periodCap under the rig's timing setting), and retryMargin for its
+// publisher's pass. A restart inherits the event's attempts, so a later start waits out the delays
+// of later attempts.
 func retryWindow(initial int) time.Duration {
-	return retry.Delay(initial) + retry.Delay(initial+1) + retryMargin
+	return min(retry.Delay(initial), periodCap) + min(retry.Delay(initial+1), periodCap) + retryMargin
 }
 
 const retryMargin = 10 * time.Second
@@ -85,13 +90,8 @@ type retryObserver struct {
 	startedAt time.Time
 }
 
-func newRetryObserver(t *testing.T, database, store string, names func(line string) bool, events []string) *retryObserver {
+func newRetryObserver(t *testing.T, database, store string, names func(line string) bool) *retryObserver {
 	t.Helper()
-	for _, event := range events {
-		if event != "role-routed-outbox" {
-			t.Fatalf("no persisted retry observer for event %s", event)
-		}
-	}
 	conn, err := pgx.Connect(testwait.Context(t), database)
 	if err != nil {
 		t.Fatal(err)
@@ -136,10 +136,18 @@ func (o *retryObserver) track(t *testing.T, issue string) {
 	}
 }
 
-// nextAttemptDue is when the outbox's next attempt of the driven event is due, on the database's
-// clock, where the event is known and has one due.
-func (o *retryObserver) nextAttemptDue(t *testing.T) (time.Time, bool) {
+// holdUntil is, before the naming line, when the outbox's next attempt of the driven event is due,
+// on the database's clock, and retryMargin: a restart names the store only at that attempt, which
+// the first start's attempts may have put past the window. After it, it is when the next two retries
+// after the naming attempt are due at the latest (retryWindow), which a restart inherits.
+func (o *retryObserver) holdUntil(t *testing.T, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
 	t.Helper()
+	if !namedAt.IsZero() {
+		if len(proof) == 1 && proof[0].Initial > 0 {
+			return namedAt.Add(retryWindow(proof[0].Initial)), true
+		}
+		return time.Time{}, false
+	}
 	if o.eventID == 0 {
 		return time.Time{}, false
 	}
@@ -150,7 +158,7 @@ func (o *retryObserver) nextAttemptDue(t *testing.T) (time.Time, bool) {
 	if due == nil {
 		return time.Time{}, false
 	}
-	return *due, true
+	return due.Add(retryMargin), true
 }
 
 func (o *retryObserver) baseline(t *testing.T, output string) []retryProgress {
@@ -221,7 +229,11 @@ var eventRetries = map[string]retryKind{
 	"reconnect":            noRetry,
 }
 
-func repeatedEventsReaching(list storesites.List, process string, settings storesites.Settings, store string) []string {
+// repeatedEventsReaching are the events that reach process's open of store under settings and that
+// it retries (eventRetries), sorted: the retries a run that lacks store waits for. It fails t on an
+// event the rig knows no retry behavior of.
+func repeatedEventsReaching(t *testing.T, list storesites.List, process string, settings storesites.Settings, store string) []string {
+	t.Helper()
 	var repeated []string
 	for _, site := range list.Sites {
 		if site.Store != store {
@@ -229,7 +241,14 @@ func repeatedEventsReaching(list storesites.List, process string, settings store
 		}
 		for _, reach := range reachesOf(site, process, settings) {
 			event, isEvent := strings.CutPrefix(reach.By, storesites.ByEvent)
-			if reach.Use == storesites.UseOpen && isEvent && eventRetries[event] != noRetry && !slices.Contains(repeated, event) {
+			if reach.Use != storesites.UseOpen || !isEvent {
+				continue
+			}
+			kind, known := eventRetries[event]
+			if !known {
+				t.Fatalf("the rig knows no retry behavior of event %s of %s", event, process)
+			}
+			if kind != noRetry && !slices.Contains(repeated, event) {
 				repeated = append(repeated, event)
 			}
 		}
@@ -252,26 +271,46 @@ type retryWatch interface {
 	beginStart(t *testing.T)
 	baseline(t *testing.T, output string) []retryProgress
 	read(t *testing.T, proof []retryProgress, output string) []retryProgress
-	// nextAttemptDue is when the event's next retry is due before the naming line, where known.
-	nextAttemptDue(t *testing.T) (time.Time, bool)
-	// due is when p's next two retries after the naming line at namedAt are due at the latest.
-	due(p retryProgress, namedAt time.Time) time.Time
+	// holdUntil is how long the start must run for the retries the run waits for: before the naming
+	// line (namedAt zero), for the retry that names the store; after it, for the next two retries
+	// after the naming attempt of proof. It answers false where it knows of none.
+	holdUntil(t *testing.T, proof []retryProgress, namedAt time.Time) (time.Time, bool)
 	close()
 }
 
-func (o *retryObserver) due(p retryProgress, namedAt time.Time) time.Time {
-	return namedAt.Add(retryWindow(p.Initial))
+// watchRetries is the watch of the retries of r's retryEvents, by the one kind they retry in
+// (eventRetries), on acc or on database, Dispatch's: nil where r names none.
+func (c *cluster) watchRetries(t *testing.T, acc *runAccount, r run, database string) retryWatch {
+	t.Helper()
+	if len(r.retryEvents) == 0 {
+		return nil
+	}
+	kind := eventRetries[r.retryEvents[0]]
+	for _, event := range r.retryEvents[1:] {
+		if eventRetries[event] != kind {
+			t.Fatalf("the events %v that open %s again retry in more than one way", r.retryEvents, r.retryStore)
+		}
+	}
+	switch kind {
+	case outboxRetry:
+		return newRetryObserver(t, database, r.retryStore, r.retryNames)
+	case redeliveryRetry:
+		return newRedeliveryObserver(t, c.admin(t, acc, 0), r.retryStore, r.retryNames)
+	}
+	t.Fatalf("the events %v that open %s again do not retry", r.retryEvents, r.retryStore)
+	return nil
 }
 
 // relayRedeliveryMax is the longest delay before the relay's next redelivery of a reference it could
-// not resolve (cmd/listener's relayNakDelayMax).
-const relayRedeliveryMax = 30 * time.Second
+// not resolve: cmd/listener's relayNakDelayMax, 30 s, at most periodCap under the rig's timing
+// setting.
+const relayRedeliveryMax = min(30*time.Second, periodCap)
 
 // redeliveryObserver keeps the time of each MSG.GET of store the hub sees, as acc's admin
 // subscribed to the request's subject, so a hold after the naming line counts the relay's
 // redeliveries of a copy reference it could not resolve, each of which reads store again.
 type redeliveryObserver struct {
-	sub       *nats.Subscription
+	conn      *nats.Conn
 	names     func(line string) bool
 	mu        sync.Mutex
 	gets      []time.Time
@@ -280,23 +319,21 @@ type redeliveryObserver struct {
 
 func newRedeliveryObserver(t *testing.T, conn *nats.Conn, store string, names func(line string) bool) *redeliveryObserver {
 	t.Helper()
-	o := &redeliveryObserver{names: names}
-	sub, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+store, func(*nats.Msg) {
+	o := &redeliveryObserver{conn: conn, names: names}
+	if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+store, func(*nats.Msg) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.gets = append(o.gets, time.Now())
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	o.sub = sub
 	return o
 }
 
-func (o *redeliveryObserver) close() { _ = o.sub.Unsubscribe() }
+func (o *redeliveryObserver) close() { o.conn.Close() }
 
 func (o *redeliveryObserver) beginStart(*testing.T) {
 	o.mu.Lock()
@@ -304,10 +341,14 @@ func (o *redeliveryObserver) beginStart(*testing.T) {
 	o.startedAt = time.Now()
 }
 
-func (o *redeliveryObserver) nextAttemptDue(*testing.T) (time.Time, bool) { return time.Time{}, false }
-
-func (o *redeliveryObserver) due(_ retryProgress, namedAt time.Time) time.Time {
-	return namedAt.Add(2*relayRedeliveryMax + retryMargin)
+// holdUntil is, after the naming line, when the relay's next two redeliveries are due at the
+// latest. Before it, it knows no time: the session's consumer, which the rig does not read, holds
+// when the reference comes again.
+func (o *redeliveryObserver) holdUntil(_ *testing.T, proof []retryProgress, namedAt time.Time) (time.Time, bool) {
+	if namedAt.IsZero() || len(proof) != 1 || proof[0].Initial == 0 {
+		return time.Time{}, false
+	}
+	return namedAt.Add(2*relayRedeliveryMax + retryMargin), true
 }
 
 func (o *redeliveryObserver) baseline(t *testing.T, output string) []retryProgress {
@@ -372,16 +413,16 @@ func relayNamingLines(output string, names func(line string) bool) ([]relayNamin
 
 // countRedeliveries sets p from the MSG.GETs of the store the hub saw in this start and the relay's
 // naming lines. The naming attempt (Initial) is the last GET at or before the first naming line, whose
-// failure that line names, and the reference's stream sequence identifies the event (EventID); each
-// later GET is a redelivery that read the store again (Failures). A start whose GETs come with no
-// naming line names nothing and counts none.
+// failure that line names, and the reference's stream sequence identifies it (StreamSeq); each
+// later GET is a redelivery of that reference, the run's one (ciCopyReference), that read the store
+// again (Failures). A start whose GETs come with no naming line names nothing and counts none.
 func (p *retryProgress) countRedeliveries(gets []time.Time, named []relayNamingLine) {
-	p.EventID, p.Initial, p.Failures, p.Ordinals = 0, 0, 0, nil
+	p.StreamSeq, p.Initial, p.Failures, p.Ordinals = 0, 0, 0, nil
 	p.Final = len(gets)
 	if len(named) == 0 {
 		return
 	}
-	p.EventID = named[0].seq
+	p.StreamSeq = named[0].seq
 	for i, at := range gets {
 		switch {
 		case !at.After(named[0].at):

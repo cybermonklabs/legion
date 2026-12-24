@@ -23,7 +23,7 @@ import (
 // runfiles' copy of it, which //packages/envoy:go_tree fills, under Bazel.
 var moduleRoot = filepath.Join("..", "..")
 
-// The accounts of a shard's cluster beside $G: the callout service's, the cluster's own admin's
+// The accounts of a test's cluster beside $G: the callout service's, the cluster's own admin's
 // (for the hub's wait on its members), the system account, whose user drives a reconnect, and one
 // JetStream account for each run.
 const (
@@ -32,7 +32,7 @@ const (
 	sysAccount  = "$SYS"
 )
 
-// cluster is a shard's one three-server cluster (processhub), with one JetStream account for each
+// cluster is a test's three-server cluster (processhub), with one JetStream account for each
 // run it holds: each with a static admin of its own, who fills the account and subscribes its audit
 // events and stream requests, and nothing else of any other run.
 type cluster struct {
@@ -48,7 +48,7 @@ type runAccount struct {
 	used               bool
 }
 
-// startCluster starts the shard's cluster with runs accounts.
+// startCluster starts a cluster of the test's own with runs accounts.
 func startCluster(t *testing.T, runs int) *cluster {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -279,13 +279,67 @@ func (c *cluster) outputMarks() []int {
 }
 
 // listening is the admin's subscriptions of a run: the account's audit events and its stream
-// requests, each message as it came, and the messages of Dispatch's outbox subjects, each with the
-// time it came.
+// requests, each message as it came, the messages of Dispatch's outbox subjects, each with the time
+// it came, and the sentinels of the run's drain (cluster.drained).
 type listening struct {
 	conn     *nats.Conn
 	events   *capture
 	requests *capture
 	outbox   *outboxCapture
+	drains   chan *nats.Msg
+}
+
+// drainSubject is the subject under which acc's admin sends a run's drain sentinels, one for each
+// member: "<drainSubject>.n<member>".
+func drainSubject(acc *runAccount) string { return "storeaudit.drained." + acc.name }
+
+// drained waits until what each member took before the run's end has reached l's subscriptions
+// and the members' output: as acc's admin on each member it publishes a sentinel, which that member
+// traces and routes to l's connection after all it took before it, and waits for each in l's
+// channel, into which the connection puts each message in the order it came, and in that member's
+// output; then for the outbox's handler to have taken each message before them (nats.Conn.Barrier).
+// It waits for no audit event: a server sends one only after it answers a request, and the request
+// subscriber holds each request as its member took it.
+func (c *cluster) drained(t *testing.T, l *listening, acc *runAccount) {
+	t.Helper()
+	marks := c.outputMarks()
+	for i := range c.Members {
+		conn := c.admin(t, acc, i)
+		if err := conn.Publish(fmt.Sprintf("%s.n%d", drainSubject(acc), i+1), nil); err != nil {
+			t.Fatalf("publish the drain's sentinel on n%d: %v", i+1, err)
+		}
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}
+	received := map[string]bool{}
+	testwait.Until(t, "the drain sentinels of "+acc.name+" in the admin's channel and each member's output", func() ([]string, bool) {
+		for taken := false; !taken; {
+			select {
+			case msg := <-l.drains:
+				received[msg.Subject] = true
+			default:
+				taken = true
+			}
+		}
+		var waiting []string
+		for i, member := range c.Members {
+			subject := fmt.Sprintf("%s.n%d", drainSubject(acc), i+1)
+			if !received[subject] {
+				waiting = append(waiting, subject+" in the admin's channel")
+			}
+			if out := member.Output.String(); marks[i] > len(out) || !strings.Contains(out[marks[i]:], "[PUB "+subject+" ") {
+				waiting = append(waiting, fmt.Sprintf("%s in n%d's output", subject, i+1))
+			}
+		}
+		return waiting, len(waiting) == 0
+	})
+	handled := make(chan struct{})
+	if err := l.conn.Barrier(func() { close(handled) }); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the outbox handler's barrier on "+acc.name, handled)
 }
 
 // capture keeps the messages of one subscription.
@@ -334,16 +388,18 @@ func (o *outboxCapture) all() []watchedEvent {
 	return slices.Clone(o.events)
 }
 
-// listen subscribes acc's admin to its audit events, its stream requests and the outbox's subjects,
-// and returns once the first two are present on each member: a server sends no audit event while it
-// has no subscriber, and a member a process reaches holds the subscription or a route's interest in
-// it.
+// listen subscribes acc's admin to its audit events, its stream requests, the outbox's subjects and
+// its drain sentinels, and returns once all but the outbox's are present on each member: a server
+// sends no audit event while it has no subscriber, and a member a process reaches holds the
+// subscription or a route's interest in it.
 func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
-	l := &listening{conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)}, outbox: &outboxCapture{}}
-	for subject, into := range map[string]*capture{"$JS.EVENT.ADVISORY.API": l.events, "$JS.API.STREAM.>": l.requests} {
-		if _, err := conn.ChanSubscribe(subject, into.messages); err != nil {
+	l := &listening{conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)},
+		outbox: &outboxCapture{}, drains: make(chan *nats.Msg, len(c.Members))}
+	drains := drainSubject(acc) + ".*"
+	for subject, into := range map[string]chan *nats.Msg{"$JS.EVENT.ADVISORY.API": l.events.messages, "$JS.API.STREAM.>": l.requests.messages, drains: l.drains} {
+		if _, err := conn.ChanSubscribe(subject, into); err != nil {
 			t.Fatalf("subscribe %s in %s: %v", subject, acc.name, err)
 		}
 	}
@@ -353,10 +409,10 @@ func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the admin's two subscriptions of "+acc.name+" on each member", func() (string, bool) {
+	testwait.Until(t, "the admin's subscriptions of "+acc.name+" on each member", func() (string, bool) {
 		for i := range c.Monitors {
 			if i == 0 {
-				for _, subject := range []string{"$JS.EVENT.ADVISORY.API", "$JS.API.STREAM.INFO.X"} {
+				for _, subject := range []string{"$JS.EVENT.ADVISORY.API", "$JS.API.STREAM.INFO.X", drainSubject(acc) + ".n1"} {
 					var info struct {
 						Total int `json:"total"`
 					}
@@ -367,30 +423,13 @@ func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 				continue
 			}
 			routed, err := c.RoutedIn(i, acc.name)
-			if err != nil || !routed["$JS.EVENT.ADVISORY.API"] || !routed["$JS.API.STREAM.>"] {
+			if err != nil || !routed["$JS.EVENT.ADVISORY.API"] || !routed["$JS.API.STREAM.>"] || !routed[drains] {
 				return fmt.Sprintf("n%d's routed interest in %s: %v, %v", i+1, acc.name, slices.Sorted(maps.Keys(routed)), err), false
 			}
 		}
 		return "", true
 	})
 	return l
-}
-
-// clearAccount deletes each stream of acc, so the servers' file-store reserve holds only the runs
-// a shard keeps.
-func (c *cluster) clearAccount(t *testing.T, acc *runAccount) {
-	t.Helper()
-	conn := c.admin(t, acc, 0)
-	defer conn.Close()
-	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range listNames(t, conn, "$JS.API.STREAM.NAMES", 30*time.Second) {
-		if err := js.DeleteStream(name); err != nil {
-			t.Errorf("delete %s's stream %s: %v", acc.name, name, err)
-		}
-	}
 }
 
 // streamsOf is each stream of acc with its configuration, as its admin reads them. A stream just
