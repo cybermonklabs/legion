@@ -1336,6 +1336,46 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 	}
 }
 
+// settleEventCounters writes every event counter when each of its updates runs past the role's
+// default statement_timeout, as each one does over the events of a seed at --scale 1: a trigger
+// before each update of issues, artifacts and projects holds the statement past a short role
+// default, and the counters the test zeroes first must match the events again.
+//
+//nolint:paralleltest // it gives its database's role a 200 ms default statement_timeout (storetest.SetRoleDefault with LockWaitRoleDefault), a wall-clock bound parallel tests' load could push the settle's own short statements past.
+func TestTheEventCountersSettlePastTheRolesDefault(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	run, err := seed(ctx, database, newSizes(minScale), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := []string{
+		`update issues set last_seq = 0`,
+		`update artifacts set last_seq = 0`,
+		`update projects set last_seq = 0, next_number = 1`,
+		fmt.Sprintf(`create function seed_test_past_the_default() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%g);
+			return null;
+		end $$`, storetest.LockWaitPastTheDefault.Seconds()),
+	}
+	for _, table := range []string{"issues", "artifacts", "projects"} {
+		statements = append(statements, `create trigger seed_test_past_the_default before update on `+table+
+			` for each statement execute function seed_test_past_the_default()`)
+	}
+	for _, statement := range statements {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("unsettle the counters and hold each update past the role's default: %v", err)
+		}
+	}
+	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	run.database = storetest.SingleConnection(t, database)
+	if err := run.settleEventCounters(ctx); err != nil {
+		t.Fatalf("settle the event counters with each update past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	assertEventCountersMatch(t, database)
+}
+
 func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

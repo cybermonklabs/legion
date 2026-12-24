@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `dispatch-seed` settles its event counters (each issue's, document's and project's `last_seq`, and
+  each project's `next_number`) in one transaction that sets `statement_timeout` to 0 for itself
+  (`set local`), as the seed's closing `vacuum (analyze)` does on its own connection. Before, at
+  `--scale 1`, the four updates over about 1.25 million events ran past the 30 s default
+  `statement_timeout` that migration `20261224031500_role_statement_timeout` gives the role that
+  migrates the database, and the seed failed with `canceling statement due to statement timeout`.
+time: 2026-12-24T05:37:49Z
+custom:
+    Issue: INFRA-8087
