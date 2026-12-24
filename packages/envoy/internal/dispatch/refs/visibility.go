@@ -12,51 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Every read of the graph answers only the nodes the acting person may see. A node carries that
-// in `graph_nodes.visibility`: `project`, which everyone who may read the project reads and which
-// every node of most kinds holds, or `author`, which reserves the node for whoever wrote it and
-// which the store takes only for a kind the registry flags (nodeKind.authorOnly). A node
-// reserved for its author is absent from the list of its kind, from the edges of every other
-// node, from the backlink counts, from search, and from a read of its own `dispatch://` address,
-// which answers exactly what an address nobody holds answers.
-//
-// The predicate of each standing kind - a lens, a finding of a lens, a risk, a constraint - also
-// holds its node to not stale (StaleSQL): a lens whose recorded row no longer stands at its
-// document's address, and every node whose part_of walk reaches one, is answered as a gone node
-// is, absent from every list, chain and count and 404 NOT_FOUND by its own address. It rides in
-// the kind's predicate rather than beside each read's test of `state <> 'gone'`, so no read of
-// those kinds can leave it out. A predicate over a node whose kind is a column binds it only where
-// that column can hold a standing kind (NodeKinds), since the planner charges it to every row the
-// predicate filters, whatever that row's kind.
-//
-// The test is bound into the SQL of each read and never applied in Go, so a count and the list
-// behind it cannot disagree: a row the count includes is a row the list shows.
-//
-// nodeRegistry (below) collects one entry per node kind from declarations beside the loaders.
-// Each entry carries the kind's predicate and loader, and every read binds its predicate through
-// VisibleKind, VisibleEnd, VisibleNode, VisibleRow or VisibleKindRow rather than writing a test of
-// its own. Every kind answers the same rule - the store's row for the node says whether the
-// acting person may see it (visibleWhere) - and an entry states only what its kind's rule
-// compares and the kind the store keys its nodes under (nodeVisibility). The loader and the
-// predicate live in one value so a kind cannot be registered with a loader and no predicate: every
-// constructor states one, and an entry written as a literal past the constructors is refused at
-// init, where the kind is named (the three lines nodeKind states). Beside its rule, an artifact
-// differs in how the from side of an edge spells it, which VisibleEnd rewrites
-// (artifactStoreAddress).
-// TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
-// store resolves, in both directions, and holds every read's own SQL to predicates this file
-// rendered.
-
-// nodeLoader loads the nodes of one kind whose ids are ids into nodes, for the person or
-// session who the read acts for: a loader binds its kind's visibility predicate into its own
-// SQL, so a node reserved for another author is one the read never answers. Artifact ids are
-// uuids on the from side of an edge and ref_keys on the to side; byRefKey says which the ids
-// are. scopes says which documents of the nodes' texts the read names (nodeScopes).
-//
-// The block, ask, comment and message loaders join issues, artifacts and artifact_versions by
-// lateral probes by key that each stop at their first row, so however many ids a read passes, the
-// planner cannot hash-join a sequential read of a whole table, as it did for a plain join to
-// issues from about 80 ids with 12,000 issues. Each of those loaders names its probes.
 type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeKind is one node kind's entry in the registry below: the loader that reads the kind's
@@ -86,14 +41,6 @@ type nodeKind struct {
 	load nodeLoader
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
-	// authorOnly says every read of the kind binds its predicate, so the kind may hold a node
-	// reserved for its author: init hands every kind flagged so to the store, which refuses such
-	// a node of any other kind (graphstore.AdmitAuthorOnly). It is set by authoredKind and
-	// credentialAuthoredKind alone, the constructors of the kinds that take `author` -
-	// interaction, lens, lens_block, risk and constraint - each declared beside its loader; a
-	// lens_kind is always project-visible and takes neither.
-	// The reads that leave a predicate out for a kind that can hold no such node read the store's
-	// list back (authorOnlyGate).
 	authorOnly bool
 	// stated is true of an entry one of the constructors made, which is every entry whose
 	// predicate someone stated: the zero value of nodeVisibility is a predicate in its own
@@ -142,19 +89,6 @@ func declareNodeKind(kind string, entry nodeKind) bool {
 	return true
 }
 
-// nodeRegistry is every node kind this build knows: how each one resolves, and the visibility
-// predicate every read of it binds. These are node kinds, the ends of an edge, not edge kinds:
-// a node kind a newer build adds to the graph is addressable, listed and counted only once it
-// has an entry here. The keys are the kinds graph_edges stores; an ask's, a comment's or a
-// message's block is stored as ask_block, comment_block or message_block and resolves to a
-// node of kind block, as a document's block does. A finding of a lens is stored there as
-// lens_block and resolves to a node of that kind, since no document and no item holds it; the
-// store keys it as a block (nodeVisibility.storedKind).
-//
-// Each kind is declared beside its loader with var _ = declareNodeKind(...); the two kinds
-// without loaders are declared below. The declarations fill declaredNodeKinds, and init assigns
-// the completed map here after every package-level variable has been initialized. Keeping this
-// variable nil until init preserves registered's pre-init panic.
 var nodeRegistry map[string]nodeKind
 
 // nodeKinds is every node kind nodeRegistry resolves, sorted, as the reads that filter
