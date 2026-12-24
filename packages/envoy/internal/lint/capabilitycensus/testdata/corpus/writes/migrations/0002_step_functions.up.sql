@@ -1,4 +1,4 @@
--- The writes tree's functions (TestCorpus reads them as the census reads the store's).
+-- The writes tree's functions (TestCorpusWrites reads them as the census reads the store's).
 --
 -- step_label only reads: writes/admitted-migration-function-read.
 create function step_label(p_key text) returns text language sql stable as $$

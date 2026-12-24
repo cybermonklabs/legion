@@ -220,7 +220,7 @@ func (tree *corpusTree) in(place corpusPlace) []corpusDiagnostic {
 }
 
 func TestCorpus(t *testing.T) {
-	trees := map[string]*corpusTree{}
+	trees := map[string]bool{}
 	named := map[string]bool{}
 	for _, row := range corpusRows {
 		key := row.kind + "/" + row.form
@@ -228,25 +228,44 @@ func TestCorpus(t *testing.T) {
 			t.Errorf("corpusRows holds %s twice", key)
 		}
 		named[key] = true
-		if trees[row.treeName()] == nil {
-			trees[row.treeName()] = &corpusTree{}
-		}
+		trees[row.treeName()] = true
 	}
 	dirs, err := os.ReadDir(filepath.Join(analysistest.TestData(), "corpus"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		if dir.IsDir() && trees[dir.Name()] == nil {
+		if dir.IsDir() && !trees[dir.Name()] {
 			t.Errorf("the corpus tree %s has no row in corpusRows, so nothing would read it", dir.Name())
 		}
 	}
 	for name := range corpusTables {
-		if trees[name] == nil {
+		if !trees[name] {
 			t.Errorf("corpusTables holds a table for %s, which no row names as its tree", name)
 		}
 	}
+	runCorpus(t, func(kind string) bool { return kind != "writes" && kind != "sink" })
+}
+
+func TestCorpusWrites(t *testing.T) {
+	runCorpus(t, func(kind string) bool { return kind == "writes" })
+}
+
+func TestCorpusSink(t *testing.T) {
+	runCorpus(t, func(kind string) bool { return kind == "sink" })
+}
+
+func runCorpus(t *testing.T, ofKind func(string) bool) {
+	trees := map[string]*corpusTree{}
 	for _, row := range corpusRows {
+		if ofKind(row.kind) && trees[row.treeName()] == nil {
+			trees[row.treeName()] = &corpusTree{}
+		}
+	}
+	for _, row := range corpusRows {
+		if !ofKind(row.kind) {
+			continue
+		}
 		t.Run(row.kind+"/"+row.form, func(t *testing.T) {
 			tree := trees[row.treeName()]
 			tree.read(t, row.treeName())

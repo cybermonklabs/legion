@@ -107,7 +107,7 @@ go_analysis_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestCorpus"] + _HEAVY),
+        anchored(["TestCorpus", "TestCorpusWrites", "TestCorpusSink"] + _HEAVY),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/postgres:extensions.bzl",
@@ -151,7 +151,7 @@ go_test_part(
     of = "capabilitycensus_test",
     args = [
         "-test.run",
-        "^TestCorpus$$/^writes$$",
+        anchored(["TestCorpusWrites"]),
     ],
     deadline = 60,
     shared = True,
@@ -164,7 +164,7 @@ go_test_part(
     of = "capabilitycensus_test",
     args = [
         "-test.run",
-        "^TestCorpus$$/^sink$$",
+        anchored(["TestCorpusSink"]),
     ],
     deadline = 60,
     shared = True,
@@ -178,8 +178,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestCorpus"]),
-        "-test.skip",
-        "^TestCorpus$$/^(writes|sink)$$",
     ],
     deadline = 60,
     shared = True,

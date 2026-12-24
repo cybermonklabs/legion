@@ -1,4 +1,4 @@
--- The writes tree's views (TestCorpus reads them as the census reads the store's).
+-- The writes tree's views (TestCorpusWrites reads them as the census reads the store's).
 --
 -- step_samples calls setseed, which a read of the view runs: writes/view-calls-setseed.
 create view step_samples (key, seeded) as
