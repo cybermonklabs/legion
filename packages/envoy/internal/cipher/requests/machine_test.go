@@ -128,14 +128,16 @@ func insertEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, ope
 		t.Fatalf("thumbprint: %v", err)
 	}
 	credentialID := uuid.New()
-	if _, err := st.Pool.Exec(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
-		values ($1,$2,$3,'devbox-test',$4,'{}'::jsonb, now() + interval '30 days')`, credentialID, operator, service, uuid.NewString()); err != nil {
-		t.Fatalf("insert launcher_credentials: %v", err)
-	}
 	id := uuid.NewString()
-	if _, err := st.Pool.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at)
-		values ($1,$2,$3,$4,$5,$6,$7, now() + interval '1 hour')`, id, kind, runtimeID, operator, thumbprint, subject, credentialID); err != nil {
-		t.Fatalf("insert enrollments: %v", err)
+	if _, err := st.Pool.Exec(ctx, `with launcher as (
+		insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
+		values ($1,$2,$3,'devbox-test',$4,'{}'::jsonb, now() + interval '30 days')
+		returning id
+	)
+	insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at)
+	select $5,$6,$7,$2,$8,$9,id, now() + interval '1 hour' from launcher`,
+		credentialID, operator, service, uuid.NewString(), id, kind, runtimeID, thumbprint, subject); err != nil {
+		t.Fatalf("insert enrollment and launcher credential: %v", err)
 	}
 	return id, key
 }
@@ -388,9 +390,13 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	for name, sessionID := range map[string]string{
-		"too long":          strings.Repeat("a", maxSessionIDLength+1),
-		"whitespace":        "sess with space",
-		"control character": "sess\twith\ttab",
+		"too long":               strings.Repeat("a", maxSessionIDLength+1),
+		"whitespace":             "sess with space",
+		"control character":      "sess\twith\ttab",
+		"right-to-left override": "sess\u202ewith-override",
+		"zero-width space":       "sess\u200bwith-zwsp",
+		"wildcard":               "sess-*",
+		"person-pod prefix":      "pod/sess",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), sessionID); !errors.Is(err, ErrSessionIDInvalid) {
@@ -400,6 +406,49 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	}
 	if _, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), strings.Repeat("a", maxSessionIDLength)); err != nil {
 		t.Fatalf("Create(session_id at the exact limit) = %v, want no error", err)
+	}
+}
+
+// A cancel and a revoke must match IDs stored under the old rule, even if a new request could
+// not write them. The earlier rule allowed wildcard and format characters, the pod/ prefix,
+// and printable IDs longer than 200 bytes where the rune count stayed within the cap.
+// A different caller's session must still be refused.
+func TestACancelAndARevokeStillMatchALegacySavedSessionID(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	ctx := context.Background()
+	saveAs := func(t *testing.T, requestID, sessionID string) {
+		t.Helper()
+		if _, err := m.Store.Pool.Exec(ctx, `update requests set session_id = $1 where id = $2`, sessionID, requestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := "another-session"
+	for _, legacy := range []string{"legacy*", "pod/legacy", strings.Repeat("é", 110), "legacy\u200b"} {
+		t.Run(legacy, func(t *testing.T) {
+			pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+			if err != nil || pending.State != "pending" {
+				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", pending, err)
+			}
+			saveAs(t, pending.ID, legacy)
+			if err := m.Cancel(ctx, pending.ID, enr, &other); !errors.Is(err, ErrNotYours) {
+				t.Fatalf("Cancel naming %q of a request saved as %q = %v, want ErrNotYours", other, legacy, err)
+			}
+			if err := m.Cancel(ctx, pending.ID, enr, &legacy); err != nil {
+				t.Fatalf("Cancel naming the saved %q = %v, want it cancelled", legacy, err)
+			}
+			granted, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+			if err != nil || granted.GrantID == nil {
+				t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", granted, err)
+			}
+			saveAs(t, granted.ID, legacy)
+			if err := m.RevokeGrant(ctx, *granted.GrantID, enr, &other); !errors.Is(err, ErrNotYours) {
+				t.Fatalf("RevokeGrant naming %q of a grant saved as %q = %v, want ErrNotYours", other, legacy, err)
+			}
+			if err := m.RevokeGrant(ctx, *granted.GrantID, enr, &legacy); err != nil {
+				t.Fatalf("RevokeGrant naming the saved %q = %v, want it revoked", legacy, err)
+			}
+		})
 	}
 }
 

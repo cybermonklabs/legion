@@ -11,6 +11,10 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": 4,
