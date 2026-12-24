@@ -574,8 +574,12 @@ func answersFromEntry(entry session.SessionEntry) bool {
 	return entry.UpdatedAt != 0
 }
 
+func weighsEntry(entry session.SessionEntry) bool {
+	return entry.MachineID != "" || answersFromEntry(entry)
+}
+
 func stoppedScopes(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded bool) (scopes []sessionScope, held bool, err error) {
-	hasEntry := answersFromEntry(entry)
+	hasEntry := weighsEntry(entry)
 	if !recorded && !known.Opened() && !known.BucketMissing() {
 		return nil, false, fmt.Errorf("read the known-session record of session %s: %w", sessionID, session.ErrKnownSessionsUnavailable)
 	}

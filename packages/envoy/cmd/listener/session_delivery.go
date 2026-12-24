@@ -1403,7 +1403,7 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 		Title:        entry.Title,
 		Capabilities: entry.Capabilities,
 		Topics:       topics,
-	}, sent)
+	}, entry, sent)
 }
 
 type sessionLocks struct {

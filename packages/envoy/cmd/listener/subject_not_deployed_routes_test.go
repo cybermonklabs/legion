@@ -635,9 +635,7 @@ func TestAKeyedSendWhoseLookupLaneIsUncapturedFallsBackAndWarnsOncePerLane(t *te
 	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-210", "implementer"), handoffRegistryOptions(t)...)
 	rig.deps.handoff.clock = heldToTheGiveUp(t)
 	rig.deps.lookupLaneWarnings = &lookupLaneWarnings{}
-	lane := bus.ExceptionTopicPrefix + contracts.LegacyAgentSubject(agent)
-	bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, lane) })
-	awaitDeployedCapture(t, rig.harness.client, lane, false)
+	lane := narrowAwayLookupLane(t, rig.harness.client, contracts.LegacyAgentSubject(agent))
 	key := map[string]any{"idempotency_key": "keyed-uncaptured-lookup-lane"}
 	for i, attempt := range []string{"the first send", "its repeat"} {
 		handed := rig.sendFrom(t, "ses_keyed_lookup_lane_sender", agent, key)

@@ -120,7 +120,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 		t.Fatal(err)
 	}
 	topics := counterReapTopics(chunked)
-	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}, nil); err != nil {
+	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}, registrationNaming(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if chunked {
@@ -215,7 +215,7 @@ func TestAnUnfencedCandidateGetsTheJudgedEntrysHeartbeat(t *testing.T) {
 	}
 	r.stamp.Advance(25 * time.Minute)
 	candidates := r.registry.goneCandidates(r.stamp.Now())
-	if len(candidates) != 1 || candidates[0].revision != 0 || judged-candidates[0].lastSeen <= (10*time.Minute).Milliseconds() {
+	if len(candidates) != 1 || candidates[0].revision != 0 || judged-candidates[0].entry.UpdatedAt <= (10*time.Minute).Milliseconds() {
 		t.Fatalf("unfenced candidates = %+v, judged heartbeat %d; want an unfenced candidate more than 10 minutes older", candidates, judged)
 	}
 	if got := r.reap(t); got != 1 {
@@ -246,6 +246,102 @@ func TestAKnownRecordWithALaterLastSeenIsNotWritten(t *testing.T) {
 	}
 	if got := counterValue(t, r.met, "envoy_known_session_reap_writes_total"); got != 0 {
 		t.Errorf("reap known counter = %d, want 0", got)
+	}
+}
+
+func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistration(t *testing.T) {
+	t.Parallel()
+	changed := []string{"notifications.team.changed"}
+	writers := []struct {
+		name  string
+		write func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error
+	}{
+		{"reap", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
+		}},
+		{"interest_change", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+			return known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, registration, nil)
+		}},
+		{"clean_stop", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+			return known.TouchWithin(ctx, sessionID, registration, nil)
+		}},
+	}
+	for _, row := range []struct {
+		name        string
+		recordScope []string
+		projects    []string
+		credential  bool
+		written     bool
+	}{
+		{"a record naming PUB under a registration naming PRIV", []string{"PUB"}, []string{"PRIV"}, true, false},
+		{"a record naming PUB under a registration of unknown scope", []string{"PUB"}, nil, false, false},
+		{"a record naming no project under a registration naming PRIV", []string{}, []string{"PRIV"}, true, false},
+		{"a record naming PUB under a registration naming PRIV and PUB (control)", []string{"PUB"}, []string{"PRIV", "PUB"}, true, true},
+		{"a record naming PUB under a registration naming no project (control)", []string{"PUB"}, nil, true, true},
+		{"a record of unknown scope under a registration naming PRIV (control)", nil, []string{"PRIV"}, true, true},
+	} {
+		for _, writer := range writers {
+			t.Run(writer.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				client := setupNATS(t)
+				stamp := clocktest.New(time.Now().Truncate(time.Millisecond))
+				known := openKnownOn(t, client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())),
+					WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
+				record := KnownSession{
+					SessionID: "ses_heartbeat_scope", Title: "scoped record", Topics: []string{"notifications.team.scope"},
+					LastSeen: stamp.Now().Add(-time.Hour).UnixMilli(), Principal: "owner@example.com", PrincipalRecorded: true,
+				}
+				if row.recordScope != nil {
+					record.Scope = NewKnownScope(record.Principal, row.recordScope)
+				}
+				value, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := rawKnown(t, client.Conn)
+				before, err := rows.Put(record.SessionID, value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the known-session copy to hold the record", func() bool {
+					held, found := known.Get(record.SessionID)
+					return found && held.LastSeen == record.LastSeen
+				})
+				registration := SessionEntry{MachineID: "test-machine", UpdatedAt: stamp.Now().UnixMilli(), Projects: row.projects}
+				if row.credential {
+					registration.BrokerToken, registration.CredentialAt = true, registration.UpdatedAt
+				}
+				if err := writer.write(testwait.Context(t), known, record.SessionID, registration); err != nil {
+					t.Fatal(err)
+				}
+				got, found, err := known.Read(testwait.Context(t), record.SessionID)
+				if err != nil || !found {
+					t.Fatalf("read the record after the write: %+v, %t, %v", got, found, err)
+				}
+				want := record.LastSeen
+				if row.written {
+					want = registration.UpdatedAt
+				}
+				if got.LastSeen != want {
+					t.Errorf("the record's last_seen = %d; want %d (the record's own %d, the registration's time %d)", got.LastSeen, want, record.LastSeen, registration.UpdatedAt)
+				}
+				if row.recordScope != nil && (!got.ScopeRecorded() || !slices.Equal(got.ScopeProjects(), row.recordScope)) {
+					t.Errorf("the record's scope = %v (recorded %t); want %v kept", got.ScopeProjects(), got.ScopeRecorded(), row.recordScope)
+				}
+				if writer.name == "interest_change" && row.written && !slices.Equal(got.Topics, changed) {
+					t.Errorf("the record's topics = %v; want the interest change's %v", got.Topics, changed)
+				}
+				if row.written {
+					return
+				}
+				if !slices.Equal(got.Topics, record.Topics) || got.Title != record.Title {
+					t.Errorf("the record reads title %q, topics %v; want its own %q, %v, nothing of the registration", got.Title, got.Topics, record.Title, record.Topics)
+				}
+				if head, err := rows.Get(record.SessionID); err != nil || head.Revision() != before {
+					t.Errorf("the record's revision after the write = %v, %v; want %d, no write", head, err, before)
+				}
+			})
+		}
 	}
 }
 

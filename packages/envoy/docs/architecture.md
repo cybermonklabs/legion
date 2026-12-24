@@ -225,9 +225,11 @@ the send attempts of that key choose no second destination: a retry is answered 
 hand-off an earlier attempt stored. The durable can still hand off a copy stored for the session,
 as it hands off any copy for a session it finds stopped. A copy a role's kept lane holds keeps its
 own id (`bus.KeptMsgID`). The lookup is a publish of the id, with a `Nats-Rollup` value no server
-takes, on that exception lane, which no core subscriber reads, so no host that reads the session's
-messages over core NATS sees it; the server answers it as a duplicate, naming the stored message's
-sequence, or refuses it, storing nothing and recording no id. A lookup failure answers the existing
+takes, on that exception lane, a subject apart from the agent subject: a refused stream publish
+still reaches the core subscribers of its subject, so a host that reads the session's messages over
+core NATS does not receive the lookup, though a core subscriber of the lane does; the server
+answers it as a duplicate, naming the stored message's sequence, or refuses it, storing nothing
+and recording no id. A lookup failure answers the existing
 not-sent `503`, with `Retry-After: 1` and no `maybe_stored` code, because no message publish
 occurred; a denied lookup keeps its `403`. Each keyed send makes one lookup publish, which the
 server refuses for an id with nothing stored and answers with a duplicate acknowledgement for a
@@ -244,13 +246,19 @@ hand-off, for that agent. While the deployed stream does not capture a send's lo
 send makes neither lookup and logs one WARN per lane, since no stream would answer it, and its
 hand-off is stored under the earlier build's id, so the key is deduplicated as an earlier build
 deduplicates it: a hand-off retried on the same subject as an earlier build's stores nothing new,
-and the key can store both a copy for the session and a hand-off. The one transition in which a
-retry stores a second hand-off on the same subject is a narrowing of the deployed stream, after an
-attempt of this build handed the key off, that takes the lookup lane and leaves the hand-off
-subject: the first hand-off is stored under the key's id and the retry's under the earlier build's
-id, and no lookup tells them apart. Only an operator's change to the deployed stream makes that
-transition; no release does. Every duplicate sequence, whether found by either
-lookup or returned by a later message publish, goes through the same checked read of the stored
+and the key can store both a copy for the session and a hand-off. A retry stores a second hand-off
+on the same subject in two cases, in each because the first hand-off is stored under the key's id
+and the retry's under the earlier build's id, which no lookup tells apart. One is a retry that an
+earlier build serves after this build handed the key off, during the rollout that first brings
+this build or a rollback below it; the other order, a first attempt at an earlier build and its
+retry at this one, finds that build's hand-off and stores none. The other is a narrowing of the
+deployed stream, after an attempt of this build handed the key off, that takes the lookup lane and
+leaves the hand-off subject. A rollout between two builds that both carry this rule stores no
+second hand-off on a subject. Every reader of a hand-off subject acts on a hand-off once for its
+dedupe key, as the daemon's answer loop does (`ReceiveQuestion` in `packages/daemon/internal/store`
+at the repository root), so a second stored hand-off delivers once. Every duplicate sequence,
+whether found by either lookup or returned by a later message publish, goes through the same
+checked read of the stored
 destination; none resumes keep, hand-off or refusal selection. A stored hand-off whose recipient
 differs from the addressed target names that recipient only where the edge and private-project
 rules show it, and otherwise answers `recipient` as `""`. The stream's duplicate window is its

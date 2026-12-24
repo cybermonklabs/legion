@@ -244,11 +244,11 @@ func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 			if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_lagging"}, nil); err != nil {
+			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_lagging"}, session.SessionEntry{}, nil); err != nil {
 				t.Fatal(err)
 			}
 			clock.advance(time.Hour)
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_kept"}, nil); err != nil {
+			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_kept"}, session.SessionEntry{}, nil); err != nil {
 				t.Fatal(err)
 			}
 			caughtUp(t, known)

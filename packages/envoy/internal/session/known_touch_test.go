@@ -30,7 +30,8 @@ func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
 	return func() []ListedSession {
 		listed := make([]ListedSession, 0, len(ids))
 		for _, id := range ids {
-			listed = append(listed, ListedSession{SessionID: id, UpdatedAt: clk.Now().UnixMilli()})
+			now := clk.Now().UnixMilli()
+			listed = append(listed, ListedSession{SessionID: id, Entry: SessionEntry{UpdatedAt: now, CredentialAt: now}})
 		}
 		return listed
 	}
@@ -43,9 +44,14 @@ func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 
 func newKnownTouchRigOn(t *testing.T, conn *nats.Conn, ids ...string) knownTouchRig {
 	t.Helper()
+	return newKnownTouchRigListing(t, conn, func(clk *knownClock) func() []ListedSession { return heartbeatingAt(clk, ids...) })
+}
+
+func newKnownTouchRigListing(t *testing.T, conn *nats.Conn, listing func(clk *knownClock) func() []ListedSession) knownTouchRig {
+	t.Helper()
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
-	touches := KnownSessionTouches{Sessions: heartbeatingAt(clk, ids...), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	touches := KnownSessionTouches{Sessions: listing(clk), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
 	return knownTouchRig{known, clk, timers, rawKnown(t, conn)}
@@ -144,7 +150,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}, nil); err != nil {
+	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}, registrationNaming(), nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -205,7 +211,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}, nil); err != nil {
+	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}, registrationNaming(), nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -384,6 +390,45 @@ func TestARecordTheLeaderHoldsYoungerThanADayGetsNoTouch(t *testing.T) {
 	}
 	if got := r.read(t, young.SessionID); !reflect.DeepEqual(got, young) {
 		t.Fatalf("young leader record = %+v; want %+v", got, young)
+	}
+}
+
+func TestATouchMovesTheLastSeenOfARecordOnlyWhereTheRecordsScopeCoversTheRegistration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		projects []string
+		touched  bool
+	}{
+		{"a registration naming PRIV under a record naming PUB", []string{"PRIV"}, false},
+		{"a registration naming PUB under a record naming PUB (control)", []string{"PUB"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const id = "ses_touch_scope"
+			r := newKnownTouchRigListing(t, setupHeldNATS(t).Conn, func(clk *knownClock) func() []ListedSession {
+				return func() []ListedSession {
+					now := clk.Now().UnixMilli()
+					return []ListedSession{{SessionID: id, Entry: SessionEntry{UpdatedAt: now, Projects: row.projects, BrokerToken: true, CredentialAt: now}}}
+				}
+			})
+			record := KnownSession{
+				SessionID: id, Topics: []string{"notifications.team.scope"}, LastSeen: r.clock.Now().Add(-25 * time.Hour).UnixMilli(),
+				Principal: "owner@example.com", PrincipalRecorded: true, Scope: NewKnownScope("owner@example.com", []string{"PUB"}),
+			}
+			revision := r.put(t, record)
+			r.pass(t)
+			if row.touched {
+				r.requireTouched(t, id, revision)
+				return
+			}
+			if entry, err := r.kv.Get(id); err != nil || entry.Revision() != revision {
+				t.Errorf("the record's revision moved: %v, %v; want %d kept", entry, err, revision)
+			}
+			if got := r.read(t, id); got.LastSeen != record.LastSeen {
+				t.Errorf("the record's last_seen = %d; want %d kept, not the heartbeat of a registration naming PRIV", got.LastSeen, record.LastSeen)
+			}
+		})
 	}
 }
 

@@ -66,6 +66,14 @@ func keyedBoundaryStoredOn(t *testing.T, client *bus.Client, subject string) uin
 	return info.State.Subjects[subject]
 }
 
+func narrowAwayLookupLane(t *testing.T, client *bus.Client, agentSubject string) string {
+	t.Helper()
+	lane := bus.ExceptionTopicPrefix + agentSubject
+	bustest.NarrowStream(t, client.JS(), func(captured string) bool { return !bus.SubjectContains(captured, lane) })
+	bustest.AwaitDeployedCapture(t, client, lane, false)
+	return lane
+}
+
 func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 	for _, row := range []struct {
 		name         string
@@ -393,9 +401,7 @@ func TestAKeyedRetryKeepsAHandoffStoredUnderTheOldID(t *testing.T) {
 					decodeHandoff(t, data)
 					subject := "notifications.legion.infra.agents.ses_keyed_upgrade_target"
 					if row.undeployed {
-						lane := bus.ExceptionTopicPrefix + original.Topic
-						bustest.NarrowStream(t, rig.harness.client.JS(), func(captured string) bool { return !bus.SubjectContains(captured, lane) })
-						bustest.AwaitDeployedCapture(t, rig.harness.client, lane, false)
+						narrowAwayLookupLane(t, rig.harness.client, original.Topic)
 						if !rig.harness.client.DeployedStreamCaptures(subject) || !rig.harness.client.DeployedStreamCaptures(original.Topic) {
 							t.Fatalf("the narrowed stream does not capture %s and %s, so neither the hand-off nor a copy could be stored", subject, original.Topic)
 						}
@@ -462,9 +468,7 @@ func TestAKeyedRetryAfterANarrowingTookTheLookupLaneStoresASecondHandoff(t *test
 			if count, _ := handoffs(t, rig.harness.client, target); count != 1 {
 				t.Fatalf("the first send stored %d hand-offs; want 1", count)
 			}
-			lane := bus.ExceptionTopicPrefix + contracts.LegacyAgentSubject(target)
-			bustest.NarrowStream(t, rig.harness.client.JS(), func(captured string) bool { return !bus.SubjectContains(captured, lane) })
-			bustest.AwaitDeployedCapture(t, rig.harness.client, lane, false)
+			narrowAwayLookupLane(t, rig.harness.client, contracts.LegacyAgentSubject(target))
 			if handoff := listenerwire.LegionHandoffSubject("infra", target); !rig.harness.client.DeployedStreamCaptures(handoff) {
 				t.Fatalf("the narrowed stream does not capture %s, so the retry's hand-off would be refused", handoff)
 			}
@@ -475,6 +479,51 @@ func TestAKeyedRetryAfterANarrowingTookTheLookupLaneStoresASecondHandoff(t *test
 			}
 			if count, _ := handoffs(t, rig.harness.client, target); count != 2 {
 				t.Errorf("the retry left %d hand-offs; today it stores a second one under the earlier build's id, want 2", count)
+			}
+		})
+	}
+}
+
+func TestAKeyedRetryThatAnEarlierBuildServesAfterThisBuildHandedTheKeyOffStoresASecondHandoff(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name   string
+		marked bool
+	}{
+		{"session_route", false},
+		{"marked_role_route", true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKnownSessionRig(t)
+			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+			const target = "ses_keyed_rollback_target"
+			entry := legionAgentEntry(target, "INFRA-206", "reviewer")
+			withLegionAgent(t, rig.deps, entry, handoffRegistryOptions(t)...)
+			role := ""
+			if route.marked {
+				role = entry.RoleToken
+			}
+			first := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), target, role, "this-build-then-earlier:steer", ""))
+			requireStatus(t, first, http.StatusOK, "the first keyed send, at this build")
+			count, data := handoffs(t, rig.harness.client, target)
+			if count != 1 {
+				t.Fatalf("the first send stored %d hand-offs; want 1", count)
+			}
+			var stored listenerwire.LegionHandoff
+			if err := json.Unmarshal(data, &stored); err != nil {
+				t.Fatalf("decode the stored hand-off: %v", err)
+			}
+			subject := listenerwire.LegionHandoffSubject("infra", target)
+			earlier, err := rig.harness.client.PublishRetained(testwait.Context(t), subject, data, "legion.handoff."+stored.Envelope.DedupeKey+":"+subject)
+			if err != nil {
+				t.Fatalf("publish the retry's hand-off as an earlier build does, under its subject-specific id with no lookup: %v", err)
+			}
+			if earlier.Duplicate {
+				t.Errorf("the earlier build's retry was answered as a duplicate; during a rollout or a rollback it stores a second hand-off on %s", subject)
+			}
+			if count, _ := handoffs(t, rig.harness.client, target); count != 2 {
+				t.Errorf("the earlier build's retry left %d hand-offs on %s; during a rollout or a rollback it stores a second one, want 2", count, subject)
 			}
 		})
 	}

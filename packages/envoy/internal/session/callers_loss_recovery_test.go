@@ -80,7 +80,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 					}
 				}
 				record.Topics = []string{"notifications.next"}
-				call := func() error { return known.writeWithin(r.ctx, record, false, nil, nil) }
+				call := func() error { return known.writeWithin(r.ctx, record, false, nil, registrationNaming(), nil) }
 				switch name {
 				case "clearPrincipal":
 					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); return err }
@@ -89,11 +89,11 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 					if err != nil {
 						t.Fatal(err)
 					}
-					call = func() error { return known.writeWithin(r.ctx, record, false, &admission, nil) }
+					call = func() error { return known.writeWithin(r.ctx, record, false, &admission, SessionEntry{}, nil) }
 				case "touch":
 					touchedAt := time.Now().Add(knownSessionTouchAge + time.Minute)
 					call = func() error {
-						return known.touch(r.ctx, known.watch(), ListedSession{SessionID: sessionID, UpdatedAt: touchedAt.UnixMilli()}, touchedAt)
+						return known.touch(r.ctx, known.watch(), ListedSession{SessionID: sessionID, Entry: SessionEntry{UpdatedAt: touchedAt.UnixMilli(), CredentialAt: touchedAt.UnixMilli()}}, touchedAt)
 					}
 					if err := r.lose(t, "$KV."+bus.KnownSessionBucket+"."+sessionID, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 						t.Fatalf("touch answered %v, want the loss", err)
@@ -125,7 +125,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 						t.Fatalf("lost write did not land: %+v", got)
 					}
 					record.Topics = []string{"notifications.after"}
-					if err := known.RecordWithin(r.ctx, record, nil); err != nil {
+					if err := known.RecordWithin(r.ctx, record, registrationNaming(), nil); err != nil {
 						t.Fatalf("next caller's write: %v", err)
 					}
 				}

@@ -65,6 +65,33 @@ func putSnapshotRecord(t *testing.T, rig *privateRig, record session.KnownSessio
 	})
 }
 
+func putSnapshotEntry(t *testing.T, rig *privateRig, target string, entry session.SessionEntry) {
+	t.Helper()
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	if _, err := kv.Put(target, encoded); err != nil {
+		t.Fatalf("write the entry of %s: %v", target, err)
+	}
+	testwait.Eventually(t, "the session copy to hold the entry of "+target, func() bool {
+		held, _ := rig.deps.sessions.Lookup(target)
+		return held.Title == entry.Title && held.MachineID == entry.MachineID && held.UpdatedAt == entry.UpdatedAt
+	})
+}
+
+func legacySnapshotEntry(heartbeat int64, projects []string) session.SessionEntry {
+	legacy := session.SessionEntry{SelfSubscribed: true, Title: "legacy registration", UpdatedAt: heartbeat, Projects: projects}
+	if projects != nil {
+		legacy.BrokerToken, legacy.CredentialAt = true, heartbeat
+	}
+	return legacy
+}
+
 func newSnapshotRig(t *testing.T, namesPRIV bool) (*privateRig, string) {
 	t.Helper()
 	rig := newPrivateRig(t)
@@ -378,25 +405,7 @@ func TestARecordBuiltAnswerShowsALegacyEntrysHeartbeatOnlyWhereThePrivateRuleSho
 					rig, token := newSnapshotRig(t, namesPRIV)
 					startSessionStandIn(t, rig.url, target, answerDone)
 					heartbeat := rig.harness.sessionClock.Now().UnixMilli()
-					legacy := session.SessionEntry{SelfSubscribed: true, Title: "legacy registration", UpdatedAt: heartbeat, Projects: scope.projects}
-					if scope.projects != nil {
-						legacy.BrokerToken, legacy.CredentialAt = true, heartbeat
-					}
-					encoded, err := json.Marshal(legacy)
-					if err != nil {
-						t.Fatal(err)
-					}
-					kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
-					if err != nil {
-						t.Fatalf("open the session bucket: %v", err)
-					}
-					if _, err := kv.Put(target, encoded); err != nil {
-						t.Fatalf("write the legacy entry: %v", err)
-					}
-					testwait.Eventually(t, "the session copy to hold the legacy entry", func() bool {
-						entry, _ := rig.deps.sessions.Lookup(target)
-						return entry.UpdatedAt == heartbeat
-					})
+					putSnapshotEntry(t, rig, target, legacySnapshotEntry(heartbeat, scope.projects))
 					rig.harness.sessionClock.Advance(session.GoneHorizon + time.Minute)
 					if entry, state := rig.deps.sessions.Lookup(target); state != session.Gone || entry.UpdatedAt != heartbeat || entry.MachineID != "" {
 						t.Fatalf("the session copy answers %s with %+v for %s, want the legacy entry, past the gone horizon and still held", state, entry, target)
@@ -422,6 +431,201 @@ func TestARecordBuiltAnswerShowsALegacyEntrysHeartbeatOnlyWhereThePrivateRuleSho
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestAReapedEntrysHeartbeatReachesAKnownRecordOnlyWhereTheRecordsScopeCoversIt(t *testing.T) {
+	t.Parallel()
+	const target = "ses_snapshot_reaped_entry"
+	for _, view := range []struct{ name, path string }{
+		{"list", "/v1/sessions?include=unresponsive&ids=" + target},
+		{"registry", "/v1/registry/" + target + "?include=unresponsive"},
+		{"registry_not_found", "/v1/registry/" + target},
+	} {
+		for _, scope := range []struct {
+			name     string
+			projects []string
+			covered  bool
+		}{
+			{"private_legacy_entry", []string{"PRIV"}, false},
+			{"unknown_scope_legacy_entry", nil, false},
+			{"control_public_entry", []string{"PUB"}, true},
+		} {
+			for _, namesPRIV := range []bool{false, true} {
+				reader := "token_without_PRIV"
+				if namesPRIV {
+					reader = "token_names_PRIV"
+				}
+				t.Run(view.name+"/"+scope.name+"/"+reader, func(t *testing.T) {
+					t.Parallel()
+					rig, token := newSnapshotRig(t, namesPRIV)
+					startSessionStandIn(t, rig.url, target, answerDone)
+					heartbeat := rig.harness.sessionClock.Now().UnixMilli()
+					public := publicSnapshot(target, heartbeat-(5*time.Minute).Milliseconds())
+					putSnapshotRecord(t, rig, public)
+					putSnapshotEntry(t, rig, target, legacySnapshotEntry(heartbeat, scope.projects))
+					rig.harness.sessionClock.Advance(session.GoneHorizon + time.Minute)
+					rig.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
+						Known:          rig.deps.known,
+						KnownWrites:    rig.deps.checkCounters.KnownSessionReapWrites,
+						DeleteConsumer: func(context.Context, string) {},
+					})
+					if entry, _ := rig.deps.sessions.Lookup(target); entry.UpdatedAt != 0 {
+						t.Fatalf("the reaper left the entry of %s: %+v", target, entry)
+					}
+					got := rig.call(t, http.MethodGet, token, view.path, "")
+					var lastSeen int64
+					want := public.LastSeen
+					if scope.covered {
+						want = heartbeat
+					}
+					switch view.name {
+					case "list":
+						info, shown := listed(t, got)[target]
+						if !shown {
+							t.Fatalf("GET %s omitted %s, whose public record it authorizes and whose plugin answers: %s", view.path, target, got.Body.String())
+						}
+						lastSeen = info.LastSeen
+					case "registry":
+						requireStatus(t, got, http.StatusOK, "GET "+view.path)
+						var info listenerwire.StoppedSessionInfo
+						if err := json.Unmarshal(got.Body.Bytes(), &info); err != nil {
+							t.Fatal(err)
+						}
+						lastSeen = info.LastSeen
+					default:
+						requireStatus(t, got, http.StatusNotFound, "GET "+view.path)
+						var refusal listenerwire.NoLiveSessionRefusal
+						if err := json.Unmarshal(got.Body.Bytes(), &refusal); err != nil {
+							t.Fatal(err)
+						}
+						lastSeen, want = refusal.LastSeen, 0
+						if scope.covered || namesPRIV {
+							want = heartbeat
+						}
+					}
+					if lastSeen != want {
+						t.Errorf("GET %s answered last_seen %d; want %d (the reaped entry's heartbeat %d, the public record's last_seen %d): %s",
+							view.path, lastSeen, want, heartbeat, public.LastSeen, got.Body.String())
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAMachineEntryWithNoRegistrationTimeHidesItsSessionLikeAnyEntry(t *testing.T) {
+	t.Parallel()
+	const target = "ses_snapshot_machine_entry"
+	send := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"is this session there?"}`, target, privIntruder)
+	for _, view := range []struct{ name, method, path, body string }{
+		{"list", http.MethodGet, "/v1/sessions?include=unresponsive&ids=" + target, ""},
+		{"registry", http.MethodGet, "/v1/registry/" + target + "?include=unresponsive", ""},
+		{"send", http.MethodPost, sendRoute, send},
+	} {
+		for _, present := range []bool{true, false} {
+			row := "private_machine_entry_without_time"
+			if !present {
+				row = "control_absent_entry"
+			}
+			t.Run(view.name+"/"+row, func(t *testing.T) {
+				t.Parallel()
+				rig, token := newSnapshotRig(t, false)
+				startSessionStandIn(t, rig.url, target, answerDone)
+				putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+				if present {
+					putSnapshotEntry(t, rig, target, session.SessionEntry{
+						MachineID: "other-machine", Title: "machine entry without a registration time", SelfSubscribed: true,
+						Projects: []string{"PRIV"}, BrokerToken: true,
+					})
+				}
+				got := rig.call(t, view.method, token, view.path, view.body)
+				var shown bool
+				if view.name == "list" {
+					_, shown = listed(t, got)[target]
+				} else if shown = got.Code == http.StatusOK; !shown {
+					requireStatus(t, got, http.StatusNotFound, view.method+" "+view.path)
+				}
+				if shown == present {
+					t.Errorf("%s %s answered %d, shown %t; want shown %t: %s", view.method, view.path, got.Code, shown, !present, got.Body.String())
+				}
+			})
+		}
+	}
+}
+
+func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t *testing.T) {
+	t.Parallel()
+	const target = "ses_snapshot_interest_change"
+	const kept, dropped = "notifications.team.interest-kept", "notifications.team.interest-dropped"
+	for _, view := range []struct{ name, path string }{
+		{"list", "/v1/sessions?include=unresponsive&ids=" + target},
+		{"registry", "/v1/registry/" + target + "?include=unresponsive"},
+	} {
+		for _, registration := range []struct {
+			name, project string
+			covered       bool
+		}{
+			{"private_registration", "PRIV", false},
+			{"control_public_registration", "PUB", true},
+		} {
+			t.Run(view.name+"/"+registration.name, func(t *testing.T) {
+				t.Parallel()
+				rig, token := newSnapshotRig(t, false)
+				startSessionStandIn(t, rig.url, target, answerDone)
+				registered := rig.namedToken(target, registration.project)
+				title := "registration under " + registration.project
+				subscribe := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"title":%q,"capabilities":["steer"],"topics":[%q,%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, target, title, kept, dropped)
+				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/subscribe", subscribe), http.StatusOK, "the registration of "+target+" under "+registration.project)
+				public := publicSnapshot(target, rig.harness.sessionClock.Now().Add(-20*time.Minute).UnixMilli())
+				putSnapshotRecord(t, rig, public)
+				unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, dropped)
+				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the interest change of "+target)
+				changed, found := rig.deps.known.Get(target)
+				if !found {
+					t.Fatalf("the known-session copy lost the record of %s at its interest change", target)
+				}
+				kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+				if err != nil {
+					t.Fatalf("open the session bucket: %v", err)
+				}
+				if err := kv.Delete(target); err != nil {
+					t.Fatalf("delete the entry of %s: %v", target, err)
+				}
+				testwait.Eventually(t, "the session copy to drop the entry of "+target, func() bool {
+					entry, _ := rig.deps.sessions.Lookup(target)
+					return entry.UpdatedAt == 0
+				})
+				got := rig.call(t, http.MethodGet, token, view.path, "")
+				var shown listenerwire.StoppedSessionInfo
+				if view.name == "list" {
+					info, present := listed(t, got)[target]
+					if !present {
+						t.Fatalf("GET %s omitted %s, whose public record it authorizes and whose plugin answers: %s", view.path, target, got.Body.String())
+					}
+					shown = listenerwire.StoppedSessionInfo{Title: info.Title, Capabilities: info.Capabilities, Topics: info.Topics, LastSeen: info.LastSeen}
+				} else {
+					requireStatus(t, got, http.StatusOK, "GET "+view.path)
+					if err := json.Unmarshal(got.Body.Bytes(), &shown); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !registration.covered {
+					if shown.Title != public.Title || !slices.Equal(shown.Capabilities, public.Capabilities) || !slices.Equal(shown.Topics, public.Topics) || shown.LastSeen != public.LastSeen {
+						t.Errorf("GET %s answered title %q, capabilities %v, topics %v, last_seen %d; want the public record's %q, %v, %v, %d, nothing of the registration under PRIV: %s",
+							view.path, shown.Title, shown.Capabilities, shown.Topics, shown.LastSeen, public.Title, public.Capabilities, public.Topics, public.LastSeen, got.Body.String())
+					}
+					return
+				}
+				if changed.LastSeen <= public.LastSeen {
+					t.Fatalf("the interest change of a registration under PUB left the record's last_seen at %d; want it moved past %d", changed.LastSeen, public.LastSeen)
+				}
+				if shown.Title != title || !slices.Equal(shown.Capabilities, []string{"steer"}) || !slices.Contains(shown.Topics, kept) || slices.Contains(shown.Topics, dropped) || shown.LastSeen != changed.LastSeen {
+					t.Errorf("GET %s answered title %q, capabilities %v, topics %v, last_seen %d; want the registration's %q, [steer], topics with %s and without %s, and the interest change's %d: %s",
+						view.path, shown.Title, shown.Capabilities, shown.Topics, shown.LastSeen, title, kept, dropped, changed.LastSeen, got.Body.String())
+				}
+			})
 		}
 	}
 }

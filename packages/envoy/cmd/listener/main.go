@@ -159,7 +159,7 @@ func knownTouchSessions(sessions *session.SessionRegistry, machineID string) ses
 			var listed []session.ListedSession
 			for _, entry := range entries {
 				if entry.MachineID == machineID {
-					listed = append(listed, session.ListedSession{SessionID: entry.SessionID, UpdatedAt: entry.UpdatedAt})
+					listed = append(listed, session.ListedSession{SessionID: entry.SessionID, Entry: entry.SessionEntry})
 				}
 			}
 			return listed

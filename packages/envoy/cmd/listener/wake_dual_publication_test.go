@@ -126,7 +126,7 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 		return opened, opened
 	})
 	for _, sessionID := range []string{dualProjectSession, dualUnknownSession} {
-		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}, nil); err != nil {
+		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}, session.SessionEntry{}, nil); err != nil {
 			t.Fatalf("record %s as a known session: %v", sessionID, err)
 		}
 		testwait.Until(t, "the known-session store to hold the record of "+sessionID, func() (bool, bool) {

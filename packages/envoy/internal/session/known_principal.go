@@ -51,7 +51,7 @@ func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission 
 		return ErrKnownSessionsUnavailable
 	}
 	record.markRegistration()
-	err := s.writeWithin(ctx, record, true, &admission, sent)
+	err := s.writeWithin(ctx, record, true, &admission, SessionEntry{}, sent)
 	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) || errors.Is(err, ErrKnownSessionsUnavailable) {
 		return err
 	}
@@ -63,7 +63,7 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 		return ErrKnownSessionsUnavailable
 	}
 	record.markRegistration()
-	err := s.writeWithin(writeCtx, record, true, &admission, sent)
+	err := s.writeWithin(writeCtx, record, true, &admission, SessionEntry{}, sent)
 	switch {
 	case err == nil || errors.Is(err, ErrKnownSessionsUnavailable):
 		return err
@@ -173,7 +173,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	held := leaderRegistration(stored)
+	held := leaderKnownSession(stored)
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
 		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
@@ -274,12 +274,10 @@ func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, 
 	return err == nil && stored.Revision == revision
 }
 
-func leaderRegistration(stored bus.LeaderEntry) KnownSession {
+func leaderKnownSession(stored bus.LeaderEntry) KnownSession {
 	var record KnownSession
 	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
 		return KnownSession{}
 	}
-	var registration KnownSession
-	registration.keepRegistration(record)
-	return registration
+	return record
 }

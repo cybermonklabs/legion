@@ -447,7 +447,7 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 	if !recorded(registered, "the registration's record") {
 		t.Errorf("control: a registration of this build left its scope unrecorded")
 	}
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: registered, Topics: []string{"notifications.team.changed"}}, nil); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: registered, Topics: []string{"notifications.team.changed"}}, registrationNaming("INFRA"), nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	if !recorded(registered, "the interest change's record") || !slices.Equal(storedProjects(t, known, registered), []string{"INFRA"}) {
@@ -503,7 +503,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	}
 	requireScope("control: the registration", read("the registration's record"), []string{"PUB"})
 	clock.Advance(time.Second)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.changed"}}, nil); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.changed"}}, registrationNaming("PUB"), nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	requireScope("an interest change", read("the interest change's record"), []string{"PUB"})
@@ -521,7 +521,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 		t.Errorf("the claim's write left principal %q (recorded %t), want the registration's %q", claimed.Principal, claimed.PrincipalRecorded, person)
 	}
 	clock.Advance(time.Second)
-	if err := known.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+	if err := known.TouchWithin(testwait.Context(t), sessionID, registrationNaming("PRIV"), nil); err != nil {
 		t.Fatalf("touch the record for a clean stop: %v", err)
 	}
 	requireScope("a clean stop after the claim", read("the stop's record"), []string{"PRIV"})
@@ -698,7 +698,7 @@ func TestAStopCopiesTheLiveEntrysScopeOntoTheKnownRecord(t *testing.T) {
 			if err := known.RecordStopScopeWithin(testwait.Context(t), sessionID, standing(row.entry, row.found), nil); err != nil {
 				t.Fatalf("copy the live entry's scope: %v", err)
 			}
-			if err := known.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+			if err := known.TouchWithin(testwait.Context(t), sessionID, row.entry, nil); err != nil {
 				t.Fatalf("touch the record for the clean stop: %v", err)
 			}
 			stored, found, err := known.Read(testwait.Context(t), sessionID)

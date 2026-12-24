@@ -40,6 +40,10 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	return known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil)
 }
 
+func registrationNaming(projects ...string) SessionEntry {
+	return SessionEntry{UpdatedAt: 1, CredentialAt: 1, Projects: projects}
+}
+
 func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	const (
@@ -71,7 +75,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("an interest change, which carries no principal, keeps it", func(t *testing.T) {
 		changed := []string{"notifications.team.second"}
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, nil); err != nil {
+		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, registrationNaming(), nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		requirePrincipal(t, "an interest change", person)
@@ -83,7 +87,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	t.Run("a rewrite of unchanged content past the refresh age keeps it", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics}, nil); err != nil {
+		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics}, registrationNaming(), nil); err != nil {
 			t.Fatalf("rewrite the record: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {
@@ -94,7 +98,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("a clean stop keeps it", func(t *testing.T) {
 		clock.set(clock.Now().Add(time.Minute))
-		if err := known.TouchWithin(ctx, sessionID, nil); err != nil {
+		if err := known.TouchWithin(ctx, sessionID, registrationNaming(), nil); err != nil {
 			t.Fatalf("touch: %v", err)
 		}
 		requirePrincipal(t, "a clean stop", person)
@@ -102,12 +106,12 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("a write that is no registration's keeps it, whatever principal the record carries, inside the refresh age too", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics, Principal: service, PrincipalRecorded: true}, nil); err != nil {
+		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics, Principal: service, PrincipalRecorded: true}, registrationNaming(), nil); err != nil {
 			t.Fatalf("record a write carrying another principal: %v", err)
 		}
 		requirePrincipal(t, "a write that is no registration's carrying another principal", person)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics, Principal: service, PrincipalRecorded: true}, nil); err != nil {
+		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics, Principal: service, PrincipalRecorded: true}, registrationNaming(), nil); err != nil {
 			t.Fatalf("record a write carrying another principal past the refresh age: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {
@@ -177,7 +181,7 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		if !found || record.PrincipalRecorded {
 			t.Errorf("Read = %+v, %t; want a record whose principal is not recorded", record, found)
 		}
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.earlier-changed"}}, nil); err != nil {
+		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.earlier-changed"}}, registrationNaming(), nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if record, _ := read(t, sessionID); record.PrincipalRecorded || record.Principal != "" {
@@ -199,7 +203,7 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		if held, _ := known.Get(sessionID); held.Principal != person {
 			t.Fatalf("the copy holds %q; the test needs it behind, at %q", held.Principal, person)
 		}
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.stale-changed"}}, nil); err != nil {
+		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.stale-changed"}}, registrationNaming(), nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -358,7 +362,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		useKnownKV(t, known, leaderSilent{known.watch().KV().Legacy()})
 		const sessionID = "ses_confirm_keep_silent"
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
-		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}, nil); err == nil {
+		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}, registrationNaming(), nil); err == nil {
 			t.Errorf("an interest change whose leader read did not answer answered no error; want the read's")
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -370,7 +374,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		known := openKnown(t, now)
 		const sessionID = "ses_confirm_keep_answered"
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
-		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}, nil); err != nil {
+		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}, registrationNaming(), nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -487,10 +491,10 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		}
 	})
 	t.Run("control: a write through the store whose bucket is not open that is no registration", func(t *testing.T) {
-		if err := notOpen.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID}, nil); err != nil {
+		if err := notOpen.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID}, registrationNaming(), nil); err != nil {
 			t.Errorf("RecordWithin answered %v; want nil", err)
 		}
-		if err := notOpen.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+		if err := notOpen.TouchWithin(testwait.Context(t), sessionID, registrationNaming(), nil); err != nil {
 			t.Errorf("TouchWithin answered %v; want nil", err)
 		}
 	})

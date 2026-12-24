@@ -30,7 +30,7 @@ func newCountedBrokerRig(t *testing.T, topic string) *brokerRig {
 		if _, err := rig.deps.registry.UpsertWithin(ctx, store.Interest{SessionID: id, MachineID: "test-machine"}, []string{topic}, nil); err != nil {
 			t.Fatalf("write %s's interest row: %v", id, err)
 		}
-		if err := rig.deps.known.RecordWithin(ctx, session.KnownSession{SessionID: id, Title: id, Topics: []string{topic}}, nil); err != nil {
+		if err := rig.deps.known.RecordWithin(ctx, session.KnownSession{SessionID: id, Title: id, Topics: []string{topic}}, session.SessionEntry{}, nil); err != nil {
 			t.Fatalf("write %s's known-session record: %v", id, err)
 		}
 	}
