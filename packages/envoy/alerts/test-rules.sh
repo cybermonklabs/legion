@@ -62,6 +62,9 @@ echo "test-rules.sh: the committed render is a fresh render"
 go -C "$envoy" test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/
 
 echo "test-rules.sh: the check module's four tests"
+if [ -n "${PROMTOOL_RUNFILE:-}" ]; then
+  export GOPROXY="file://$TEST_SRCDIR/${ALERT_CHECK_PROXY_RUNFILE:?Bazel must supply the check module proxy}"
+fi
 GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
 
 echo "test-rules.sh: promtool check rules and promtool test rules"

@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # gazelle:exclude check
 
@@ -15,11 +15,10 @@ exports_files(
     visibility = ["//packages/envoy/alertrules:__pkg__"],
 )
 
-harness_test(
+tool_harness_test(
     name = "test_rules",
     size = "small",
     src = "test-rules.sh",
-    checkout = True,
     data = [
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
@@ -30,16 +29,18 @@ harness_test(
         "//packages/envoy/alerts/check:srcs",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "@go_module_proxy_alerts_check//:proxy",
         "@promtool_linux_amd64//:promtool",
     ],
-    env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    env = {
+        "ALERT_CHECK_PROXY_RUNFILE": "$(rlocationpath @go_module_proxy_alerts_check//:proxy)",
+        "CGO_ENABLED": "0",
+        "PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)",
+    },
+    tags = ["x86_64"],
     target_compatible_with = [
         "@platforms//cpu:x86_64",
         "@platforms//os:linux",
     ],
+    tools = ["go"],
 )
