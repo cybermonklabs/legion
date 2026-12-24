@@ -218,8 +218,9 @@ def Rules.permitsWake (rules : Rules) (s : State) (issue : IssueId) : Prop :=
     w.dispatch.personAnswers id = some () ∧ ask.key.issue = issue ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
     (nativeDeciderOwns s.native.drain s.fleet ask.key ∨ rules.wakesAfterFence = true)
 
-/-- A declared wait's deadline wake is the same write as a person wake, so the
-same owner makes it: the run's current native decider, with its slot held. -/
+/-- A declared wait's deadline or event wake is the same write as a person
+wake, so the same owner makes it: the run's current native decider, with its
+slot held. -/
 def Rules.permitsDeclaredWake (s : State) (issue : IssueId) : Prop :=
   ∃ w, s.fleet.fleet.engine.world.daemon.acceptedWaits issue = some w ∧ w.key.issue = issue ∧
     s.fleet.fleet.hasAdmittedSlot w.key ∧ nativeDeciderOwns s.native.drain s.fleet w.key
@@ -356,7 +357,8 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         t.fleet.engine.world.daemon.personWaits issue = some id ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
     | .base (.engine (.engine (.wakePersonWait issue))) => rules.permitsWake s issue
-    | .base (.engine (.engine (.wakeDeclaredWait issue))) => Rules.permitsDeclaredWake s issue
+    | .base (.engine (.engine (.wakeDeclaredWait issue))) | .base (.engine (.engine (.waitEvent issue _))) =>
+      Rules.permitsDeclaredWake s issue
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
     | .base (.work (.rejectDecision obligation _)) =>

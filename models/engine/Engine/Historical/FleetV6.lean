@@ -307,7 +307,7 @@ private def oneSlot : World := {
     slots := [0]
     attempts := put (fun _ => none) 0 (some ⟨⟨0, 0⟩, .architect, .running⟩) }
 }
-private def childWait : WaitDeclaration := ⟨0, 0, ⟨0, 0⟩, 1, 4⟩
+private def childWait : WaitDeclaration := ⟨0, 0, ⟨0, 0⟩, 1, 4, []⟩
 private def declaring : World := { oneSlot with agents := { waitRequests := put (fun _ => none) 0 (some childWait) } }
 private def blocked : World := { declaring with daemon := { declaring.daemon with
   acceptedWaits := put (fun _ => none) 0 (some childWait) } }

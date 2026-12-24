@@ -45,7 +45,7 @@ theorem reportWhileArchitectAbsentControl :
     .recordReport authored 8 0 report activeIssue rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩,
     rfl, rfl⟩
 
-private def parentWait : WaitDeclaration := ⟨22, 1, ⟨0, 0⟩, 2, 9⟩
+private def parentWait : WaitDeclaration := ⟨22, 1, ⟨0, 0⟩, 2, 9, []⟩
 private def requestedWait : World := { workerOnly with agents := {
   waitRequests := put workerOnly.agents.waitRequests 0 (some parentWait) } }
 private def waiting : World := { requestedWait with daemon := { requestedWait.daemon with

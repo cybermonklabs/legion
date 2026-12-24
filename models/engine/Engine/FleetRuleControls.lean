@@ -7,7 +7,7 @@ open Fleet.AdmissionFixture
 
 inductive Variant where
   | original | refusesReadyClose | writesForeignRank | startsBeforeGrant | releasesSlotOnWait
-  | replacesPersonWait | dropsWake | dropsDeadlineWake | releasesSlotOnRank
+  | replacesPersonWait | dropsWake | dropsDeadlineWake | dropsEventWake | releasesSlotOnRank
   | ignoresBlockerVerdict | oversubscribes | losesStopRelease
   | staleReleaseCompletion
   | staleParentChoice
@@ -174,6 +174,9 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
   | dropsDeadlineWake (s t : State) (i : IssueId) (mutant : variant = .dropsDeadlineWake)
       (actual : Step s .daemon (.base (.engine (.engine (.wakeDeclaredWait i)))) t) :
       MoveWith variant s .daemon (.base (.engine (.engine (.wakeDeclaredWait i)))) s
+  | dropsEventWake (s t : State) (i : IssueId) (kind : Nat) (mutant : variant = .dropsEventWake)
+      (actual : Step s .daemon (.base (.engine (.engine (.waitEvent i kind)))) t) :
+      MoveWith variant s .daemon (.base (.engine (.engine (.waitEvent i kind)))) s
   | staleVerdict (s : State) (i id : Nat) (x : Issue) (mutant : variant = .ignoresBlockerVerdict)
       (found : s.fleet.engine.world.dispatch.issues i = some x)
       (blocked : s.fleet.eligibility i = some ⟨x.row.basis, false⟩)
@@ -980,7 +983,7 @@ theorem earlyPersonAnswerIsReconciled :
 
 /-- R54: the running architect declares a wait whose deadline has already
 come; the daemon accepts it. -/
-private def declaredWait : WaitDeclaration := ⟨1, 8, root, 1, 0⟩
+private def declaredWait : WaitDeclaration := ⟨1, 8, root, 1, 0, [7]⟩
 private def waitDeclaredState : State := withWorld running { running.fleet.engine.world with
   agents := { running.fleet.engine.world.agents with
     waitRequests := put running.fleet.engine.world.agents.waitRequests 0 (some declaredWait) } }
@@ -1028,6 +1031,25 @@ theorem deadlineWakeControl :
     broken, rfl, fun n _ => ⟨n, Nat.le_refl _, rfl⟩, fun _ cleared => by cases cleared⟩
 
 #print axioms deadlineWakeControl
+
+private def eventEvent : Event := .base (.engine (.engine (.waitEvent 0 7)))
+
+private theorem eventWakeStep : Step waitAcceptedState .daemon eventEvent waitWokenState :=
+  liftWorld (.wakeOnWaitEvent _ 0 7 declaredWait rfl (List.mem_cons_self ..)) rfl trivial trivial trivial
+    ⟨declaredWait, active, rfl, List.mem_cons_self .., rfl, rfl, Or.inl rfl⟩
+
+/-- R54: an arriving event of a kind the accepted wait names ends the wait in
+the original; the mutant takes the same event and keeps the registration. -/
+theorem eventWakeControl :
+    Reachable waitAcceptedState ∧ waitAcceptedState.declaredWaitNames 0 7 ∧
+    MoveWith .original waitAcceptedState .daemon eventEvent waitWokenState ∧
+    waitWokenState.fleet.engine.world.daemon.acceptedWaits 0 = none ∧
+    MoveWith .dropsEventWake waitAcceptedState .daemon eventEvent waitAcceptedState ∧
+    waitAcceptedState.fleet.engine.world.daemon.acceptedWaits 0 ≠ none :=
+  ⟨reachedAcceptedWait, ⟨declaredWait, active, rfl, List.mem_cons_self .., rfl, rfl, Or.inl rfl⟩,
+    .native eventWakeStep, rfl, .dropsEventWake _ _ 0 7 rfl eventWakeStep, fun cleared => by cases cleared⟩
+
+#print axioms eventWakeControl
 
 private def releasing : State :=
   { pending with fleet := { pending.fleet with release := .active 1 }, releaseActor := some (.operator 4) }

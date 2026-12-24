@@ -118,6 +118,18 @@ theorem deadlineWakeRunnerControl :
 
 #print axioms deadlineWakeRunnerControl
 
+/-- R54: an event of a kind the accepted wait names ends it in the original;
+the mutant takes the same event and keeps the registration. -/
+theorem eventWakeRunnerControl :
+    ∃ before good bad : State, Path {} before good ∧ Path { fleet := .dropsEventWake } before bad ∧
+      good.fleet.fleet.engine.world.daemon.acceptedWaits 0 = none ∧
+      bad.fleet.fleet.engine.world.daemon.acceptedWaits 0 ≠ none := by
+  obtain ⟨_, _, good, cleared, bad, kept⟩ := TimedFleet.Audit.eventWakeControl
+  exact ⟨_, fleetState _, fleetState _, .next .initial (fleetMove good), .next .initial (fleetMove bad),
+    cleared, kept⟩
+
+#print axioms eventWakeRunnerControl
+
 theorem staleReleaseRunnerControl :
     ∃ before good bad : State, Path {} before good ∧ Path { fleet := .staleReleaseCompletion } before bad ∧
       good.fleet.fleet.release = .ready 2 ∧ bad.fleet.fleet.release = .ready 1 := by

@@ -1220,14 +1220,25 @@ def ExactDeclaredWake {rules : Rules} (r : Runner rules) (m : Nat) (key : Escala
   (world (r.state (m + 1))).daemon.acceptedWaits key.issue = none ∧
   (fleet (r.state (m + 1))).hasAdmittedSlot key
 
+/-- An arriving event of a kind the accepted declared wait names wakes it:
+the wake ends the registration and keeps the issue's slot, as the deadline
+wake does. -/
+def ExactEventWake {rules : Rules} (r : Runner rules) (m : Nat) (key : EscalationKey) : Prop :=
+  (world (r.state (m + 1))).daemon.acceptedWaits key.issue = none ∧
+  (fleet (r.state (m + 1))).hasAdmittedSlot key
+
 /-- R54: "The first matching event or deadline wakes the session." A due
 declared wait is woken unless its run is replaced or a newer accepted wait
-supersedes it first. Matching-event wakes are outside the model. -/
+supersedes it first. The first arriving event of a kind the wait names wakes
+it at once; event kinds are opaque. -/
 def DeclaredWaitProgress {rules : Rules} (r : Runner rules) (_b : Boundary) : Prop :=
-  ∀ n key w, DeclaredWakeDue r n key w →
+  (∀ n key w, DeclaredWakeDue r n key w →
     (∃ m ≥ n, IssueReplaced r m key ∨
       ∃ newer, (world (r.state m)).daemon.acceptedWaits key.issue = some newer ∧ newer ≠ w) ∨
-    (DeclaredWakeAvailability r n key w → ∃ m ≥ n, ExactDeclaredWake r m key w)
+    (DeclaredWakeAvailability r n key w → ∃ m ≥ n, ExactDeclaredWake r m key w)) ∧
+  ∀ m key w kind, (world (r.state m)).daemon.acceptedWaits key.issue = some w → w.key = key →
+    kind ∈ w.kinds → (fleet (r.state m)).hasAdmittedSlot key →
+    Seen r m (.base (.engine (.engine (.waitEvent key.issue kind)))) → ExactEventWake r m key
 
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, RegisteredWait (r.state n) key ask →
@@ -3033,6 +3044,16 @@ def r12_02_deadlineWake : Prop :=
     (fun r _ n w => ∃ m ≥ n, ExactDeclaredWake r m w.1 w.2)
     (fun r _ n w => ∀ m ≥ n, ¬ IssueReplaced r m w.1 ∧
       (world (r.state m)).daemon.acceptedWaits w.1.issue = some w.2)
+/-- R54: the mutant takes an arriving event of a kind the accepted wait names
+but keeps the registration, so that event does not wake it. -/
+def r12_02_eventWake : Prop :=
+  ExactControl { fleet := .dropsEventWake } r9B false
+    (fun r _ n (w : EscalationKey × WaitDeclaration × Nat) =>
+      (world (r.state n)).daemon.acceptedWaits w.1.issue = some w.2.1 ∧ w.2.1.key = w.1 ∧
+      w.2.2 ∈ w.2.1.kinds ∧ (fleet (r.state n)).hasAdmittedSlot w.1 ∧
+      Seen r n (.base (.engine (.engine (.waitEvent w.1.issue w.2.2)))))
+    (fun r _ n w => ExactEventWake r n w.1)
+    (fun r _ n w => (world (r.state (n + 1))).daemon.acceptedWaits w.1.issue = some w.2.1)
 
 def r12_03_forceRefusal : Prop :=
   ExactControl { fleet := .refusesReadyClose } (fun r _ => r9C r) true
