@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 
 import { ApiError, apiErrorMessage } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { heldChoice } from "../../components/held-press";
 import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
@@ -37,7 +38,7 @@ export function PhoneNotifications(): ReactNode {
   const unsupported = pushUnsupportedReason();
   const on = current?.on ?? false;
   const held = changing || unsupported !== undefined || !key || !current;
-  let reason = unsupported;
+  let reason = changing ? (on ? "Turning off…" : "Turning on…") : unsupported;
   if (reason === undefined) {
     if (failure instanceof Error) {
       reason = failure.message;
@@ -57,13 +58,13 @@ export function PhoneNotifications(): ReactNode {
         Phone notifications
       </h2>
       <label className={`mt-3 flex items-center gap-2 text-sm font-medium ${textPrimaryOnCanvas}`}>
+        {/* biome-ignore lint/plugin: a native checkbox input; the shared design's migration replaces it */}
         <input
           aria-describedby={reason ? "phone-notifications-status" : undefined}
-          aria-disabled={held || undefined}
           checked={on}
           className={`size-4 shrink-0 rounded-xs refused:opacity-50 ${checkboxAccent}`}
-          onChange={async () => {
-            if (held || !key || !current) return;
+          {...heldChoice(held, async () => {
+            if (!key || !current) return;
             setChanging(true);
             try {
               const next =
@@ -76,7 +77,7 @@ export function PhoneNotifications(): ReactNode {
             } finally {
               setChanging(false);
             }
-          }}
+          })}
           type="checkbox"
         />
         Notify me on this device
