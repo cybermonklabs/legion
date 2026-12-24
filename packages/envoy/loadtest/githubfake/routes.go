@@ -278,6 +278,13 @@ var routes = compile([]route{
 		return jsonAnswer(http.StatusOK, map[string]any{"id": id, "app": map[string]int{"id": appID}})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows", answer: emptyListOf("workflows")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}", answer: func(c *call) answer {
+		path := c.params["workflow"]
+		if !strings.Contains(path, "/") {
+			path = ".github/workflows/" + path
+		}
+		return jsonAnswer(http.StatusOK, map[string]any{"path": path})
+	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", answer: (*call).workflowRuns},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", answer: emptyListOf("workflow_runs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}", answer: func(c *call) answer {

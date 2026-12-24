@@ -520,6 +520,14 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a check run's output", class: "PATCH /repos/{owner}/{repo}/check-runs/{id}", method: "PATCH", path: "/repos/acme/widgets/check-runs/42", token: "installation",
 			body: map[string]any{"output": map[string]string{"title": "t", "summary": "s"}}, status: 200},
 		{name: "the workflows", class: "GET /repos/{owner}/{repo}/actions/workflows", method: "GET", path: "/repos/acme/widgets/actions/workflows?per_page=1", token: "installation", status: 200, check: hasList("workflows")},
+		{name: "a workflow", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}", method: "GET", path: "/repos/acme/widgets/actions/workflows/ci.yaml", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				if path := decode[struct {
+					Path string `json:"path"`
+				}](t, body).Path; path != ".github/workflows/ci.yaml" {
+					t.Errorf("workflow ci.yaml answered the path %q; want .github/workflows/ci.yaml", path)
+				}
+			}},
 		{name: "a workflow's runs", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs", method: "GET",
 			path: "/repos/acme/widgets/actions/workflows/ci.yaml/runs?created=2026-12-01T00:00:00Z..2026-12-02T00:00:00Z&per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("workflow_runs")},

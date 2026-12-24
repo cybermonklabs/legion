@@ -23,11 +23,13 @@
 15
 15368
 15T07
+15m
 16MB
 17
 1GB
 1c
 1f
+1h
 2
 20
 2006
@@ -50,11 +52,13 @@
 40
 408
 409
+4410
 5
 500ms
 503
 55P03
 57014
+5m
 6
 63
 64
@@ -101,9 +105,11 @@ As
 Asks
 Assertion
 At
+Attempt
 BAD
 BARRIER
 BASE
+BATCH
 BLOCK
 BOT
 BOUND
@@ -118,6 +124,7 @@ Browser
 Build
 CALL
 CALLBACK
+CALLS
 CERTIFICATE
 CHANGED
 CHECK
@@ -138,7 +145,10 @@ CONVERSATION
 CREATE
 CREDENTIALS
 CSP
+CURSOR
+CUTOVER
 Canonical
+Capabilities
 Cipher
 Context
 Contexts
@@ -156,6 +166,7 @@ DEPLOYMENT
 DID
 DIR
 DIRECT
+DISK
 DISPATCH
 DOC
 DOMAIN
@@ -163,6 +174,7 @@ DPoP
 Decisions
 Delivered
 Digest
+Direct
 Dispatch
 Document
 EMBED
@@ -171,17 +183,20 @@ ENDPOINT
 ENDS
 ENVOY
 EVENTS
+EVICTIONS
 EVIDENCE
 EXCLUSION
 EXIT
 EXPIRED
 Envoy
 Epoch
+Event
 Expected
 Expires
 FAILED
 FC
 FILE
+FILL
 FILLED
 FINDING
 FLIGHT
@@ -207,6 +222,7 @@ HELD
 HOLD
 HOLDS
 HOST
+Handling
 History
 Holder
 IAP
@@ -214,6 +230,7 @@ ID
 IDENTITY
 IN
 INBOX
+INDEX
 INFO
 INPUT
 INSTALLED
@@ -228,6 +245,7 @@ JS
 JWT
 KEPT
 KEY
+KILLS
 KIND
 KV
 Keep
@@ -246,6 +264,7 @@ LIMITED
 LINK
 LISTENER
 LIVE
+LOCATIONS
 LOGIN
 Last
 Login
@@ -262,6 +281,7 @@ MESSAGE
 MESSAGES
 METADATA
 METHOD
+MIGRATE
 MINUTE
 MISMATCH
 MISSING
@@ -292,6 +312,7 @@ Nats
 Nd
 OF
 ONLY
+OOM
 OPENED
 ORIGIN
 ORIGINS
@@ -306,9 +327,11 @@ PARAMS
 PARENT
 PATH
 PER
+PERIOD
 PERMITTED
 PERSON
 PLAN
+POD
 POINTER
 POLICY
 POOL
@@ -320,6 +343,7 @@ PROJECTS
 PROPOSED
 PROXY
 PUBLIC
+PUBLISH
 PURGE
 Pc
 Pe
@@ -387,9 +411,11 @@ SIGN
 SIGNIN
 SINCE
 SITE
+SIZE
 SKILL
 SKIPPED
 SOCKS5
+SPEND
 STAGE
 STALE
 START
@@ -403,6 +429,7 @@ STREAM
 SUBJECT
 SUCCESSOR
 SYS
+Send
 Seq
 Sequence
 Session
@@ -414,6 +441,7 @@ Statement
 Stored
 Stream
 Subject
+TABLE
 TANGLED
 TEST
 THAN
@@ -449,11 +477,14 @@ Unsure
 Upstream
 User
 VERSION
+VIEW
 VISIBILITY
+VOLUME
 Validity
 Value
 Verdict
 WAITS
+WAKE
 WEB
 WIDER
 WINDOW
@@ -494,7 +525,9 @@ acquires
 act
 action
 actions
+activate
 activated
+activation
 active
 activity
 actor
@@ -504,6 +537,7 @@ added
 additions
 address
 adjectives
+admin
 admission
 admitted
 adopted
@@ -637,6 +671,7 @@ bep
 better
 between
 beyond
+bigquery
 bind
 blank
 block
@@ -699,6 +734,7 @@ candidates
 cannot
 cap
 capabilities
+capability
 capped
 cards
 carried
@@ -785,6 +821,7 @@ compaction
 compactions
 compare
 compared
+comparison
 complete
 completed
 completedAt
@@ -834,16 +871,20 @@ conversation
 converted
 cookie
 copied
+copies
 copy
 core
+cores
 cost
 could
 count
 counted
 counts
+cover
 coverage
 covered
 covers
+cpu
 creatable
 create
 created
@@ -887,8 +928,10 @@ declined
 dedupe
 default
 defaultBranchRef
+defects
 define
 defined
+defining
 definition
 definitions
 defs
@@ -936,6 +979,7 @@ dirs
 dirty
 disagree
 disconnect
+disk
 dismiss
 dismissed
 dispatch
@@ -1001,6 +1045,7 @@ end
 endCursor
 ended
 endpoint
+endpoints
 ends
 enrollment
 entries
@@ -1019,6 +1064,7 @@ etag
 event
 events
 every
+evicted
 evidence
 exact
 example
@@ -1043,6 +1089,7 @@ expired
 expires
 expiry
 explicit
+exporter
 expressions
 external
 f
@@ -1130,6 +1177,7 @@ gate
 gateVersion
 gated
 gates
+gave
 generation
 generations
 getApp
@@ -1139,6 +1187,7 @@ getRepositoryInstallation
 gf1
 gh
 gh1
+ghost
 ghostwispr
 git
 github
@@ -1168,6 +1217,7 @@ half
 handed
 handled
 handler
+handling
 handoff
 handoffs
 handover
@@ -1236,6 +1286,7 @@ identity
 idle
 ids
 ietf
+if
 image
 imdsv2
 impersonation
@@ -1266,6 +1317,7 @@ installation
 installations
 installed
 instance
+instructed
 instruction
 instructions
 intake
@@ -1281,6 +1333,7 @@ internal
 interval
 into
 introspect
+introspectors
 invalid
 invalidated
 io
@@ -1292,7 +1345,6 @@ isPrivate
 isTruncated
 iss
 issue
-issueCount
 issued
 issuer
 issues
@@ -1300,6 +1352,9 @@ item
 items
 jkt
 job
+jobComplete
+jobId
+jobReference
 jobs
 joined
 joins
@@ -1322,6 +1377,7 @@ key
 keys
 keyword
 keywords
+killed
 kills
 kind
 kinds
@@ -1334,6 +1390,7 @@ land
 landed
 landing
 lands
+lane
 lanes
 lapse
 lapsed
@@ -1388,6 +1445,7 @@ listener
 listing
 lists
 live
+liveness
 location
 locations
 lock
@@ -1448,7 +1506,6 @@ merge
 mergeQueue
 mergeable
 merged
-mergedAt
 merges
 merging
 message
@@ -1458,6 +1515,7 @@ metadata
 method
 methods
 metric
+metrics
 microsoftonline
 migrations
 millis
@@ -1473,6 +1531,7 @@ missing
 mode
 model
 models
+monitoring
 month
 more
 mortem
@@ -1485,6 +1544,7 @@ msg
 multiple
 mux
 n
+nak
 name
 nameWithOwner
 named
@@ -1508,6 +1568,7 @@ no
 node
 nodes
 nominalization
+non
 nonce
 none
 noslop
@@ -1532,12 +1593,15 @@ numnode
 oa
 oauth
 object
+objects
 observations
 observed
+observer
 occurred
 occurrence
 of
 off
+offer
 offers
 offline
 offset
@@ -1608,6 +1672,7 @@ package
 packages
 page
 pageInfo
+pageToken
 pages
 pair
 paired
@@ -1674,6 +1739,7 @@ plays
 plugin
 pmdocDecodedLabel
 pod
+podview
 points
 poison
 pool
@@ -1721,6 +1787,7 @@ profile
 program
 progress
 project
+projectId
 projects
 prompt
 proof
@@ -1797,7 +1864,9 @@ reasons
 rebuild
 receipt
 receipts
+received
 receiver
+receivers
 rechecked
 recipient
 recipients
@@ -1866,6 +1935,7 @@ replacements
 replaces
 replay
 replayed
+replicas
 replied
 replies
 reply
@@ -1896,10 +1966,14 @@ responder
 responding
 responses
 rest
+restart
+restarting
+restarts
 restore
 restored
 restricted
 result
+resultType
 results
 resume
 resumption
@@ -1973,6 +2047,7 @@ runtime
 s
 s1
 samples
+sandbox
 scalar
 scanning
 schema
@@ -2061,12 +2136,14 @@ snapshots
 snippet
 snoozed
 socket
+soft
 sort
 source
 sources
 space
 spawn
 spec
+spend
 splits
 spread
 sql
@@ -2120,6 +2197,7 @@ subagent
 subj
 subject
 subjects
+submitted
 submittedAt
 subscribe
 subscribed
@@ -2127,6 +2205,7 @@ subtree
 succeeded
 success
 successful
+successor
 successors
 suffix
 suffixes
@@ -2145,6 +2224,7 @@ supporter
 suppress
 suppressed
 surface
+suspend
 suspended
 swept
 sync
@@ -2161,6 +2241,7 @@ takeable
 taken
 target
 targetCompleted
+targetUrl
 targeted
 targets
 task
@@ -2168,6 +2249,7 @@ tasks
 tbl
 telemetry
 term
+terminating
 terms
 test
 testResult
@@ -2208,7 +2290,6 @@ tool
 tools
 topic
 topics
-topology
 total
 totals
 toto
@@ -2291,6 +2372,7 @@ unsure
 untagged
 unticked
 until
+up
 update
 updated
 updatedAt
@@ -2304,6 +2386,7 @@ url
 urn
 us
 usage
+usd
 use
 used
 user
@@ -2324,6 +2407,7 @@ variables
 variant
 verbs
 verdict
+verdicts
 verification
 verified
 verifier

@@ -546,8 +546,10 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_NATS_SOCKS5_PROXY":               {"", whyDefault},
 	"ENVOY_OIDC_GOOGLE_ACCOUNTS":            {"", whyDefault},
 	"ENVOY_OIDC_GOOGLE_AUDIENCE":            {"", whyDefault},
+	"ENVOY_PROFILE_PORT":                    {"", whyDefault},
 	"ENVOY_PROOF_ORIGINS":                   {"", whyDefault},
 	"ENVOY_PROXY_PORT":                      {"", whyDefault},
+	"ENVOY_RELAY_LOG":                       {"", whyDefault},
 	"ENVOY_ROLE_CLAIM_REAP_INTERVAL":        {"", whyDefault},
 	"ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL": {"", whyDefault},
 	"ENVOY_SESSION_GONE_HORIZON":            {"", whyDefault},
@@ -559,6 +561,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_WEBHOOK_BODY_BUDGET":             {"", whyDefault},
 	"GCE_METADATA_HOST":                     {"", whyDefault},
 	"GOOGLE_APPLICATION_CREDENTIALS":        {"", whyDefault},
+	"LEGION_DEADLINE_END":                   {"", whyTest},
 	"NATS_NKEY_SEED":                        {"", whyDefault},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":          {"", whyDefault},
 }

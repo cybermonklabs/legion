@@ -220,6 +220,15 @@ var copyRules = map[string]copyTableRule{
 			"tables; a copy whose source already recorded the pass done must reset this row to done false so " +
 			"the fill runs again (see search_items)",
 	},
+	"search_items_bm25_terms_fill": {
+		Table: copyRuleGlobal,
+		Why: "the BM25 counts fill's single progress row (migration 20261218160046), in search_items_fill's " +
+			"shape; kept as the clone holds it, because truncating it removes the singleton row and leaves the " +
+			"server's fill with store.ErrBM25CountsFillGone. The copy empties search_items_bm25_terms with " +
+			"search_items, and search_items_bm25_terms_insert writes each long item's counts again as the " +
+			"server's search-items fill writes the item's row, so a fill the clone recorded done is still " +
+			"done on the copy, and one the clone left part way resumes at its cursor (store.FillBM25CountsWhen)",
+	},
 	"priority_members_fill": {
 		Table: copyRuleGlobal,
 		Why: "the priority-members fill's single progress row (migration 20261203101734); kept as the " +
@@ -302,6 +311,12 @@ var copyRules = map[string]copyTableRule{
 			"event_id set null by the numbers step, so the sweep's first pass on the copy judges every " +
 			"pending suggestion once and starts at the safe horizon, where the clone's cursor would read " +
 			"every replica's events as new",
+	},
+	"podview_metric_refreshes": {
+		Table: copyRuleGlobal,
+		Why: "the pod view's two refresh leases of its BigQuery readings, spend and turns, which only migration " +
+			"20261223015205 inserts and the pod route's read joins (podview/shared_metrics.go); kept as the " +
+			"clone holds them, since truncating them leaves the pod view no metric it reads or refreshes again",
 	},
 
 	"access_events_scrubbed": {
@@ -440,6 +455,56 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "per-stream state of the CI intake: the projection versions it applied to the omitted ci_check_runs",
 	},
+	"ci_check_suites": {
+		Table: copyRuleOmit,
+		Why:   "the CI record of production's check suites, by GitHub's ids, kept from production's NATS stream of GitHub's CI copies as ci_check_runs is; the copy's hub holds no such stream, so the copy keeps none",
+	},
+	"ci_workflow_runs": {
+		Table: copyRuleOmit,
+		Why:   "the CI record of production's workflow run attempts, by GitHub's ids, kept from production's NATS stream of GitHub's CI copies as ci_check_runs is; the copy's hub holds no such stream, so the copy keeps none",
+	},
+	"ci_workflow_jobs": {
+		Table: copyRuleOmit,
+		Why:   "the CI record of production's workflow jobs, by GitHub's ids, kept from production's NATS stream of GitHub's CI copies as ci_check_runs is; the copy's hub holds no such stream, so the copy keeps none",
+	},
+	"ci_commit_statuses": {
+		Table: copyRuleOmit,
+		Why:   "the CI record of production's commit statuses, by repo, head and context, kept from production's NATS stream of GitHub's CI copies as ci_check_runs is; the copy's hub holds no such stream, so the copy keeps none",
+	},
+	"ci_head_evidence": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: the generation of each head's evidence, which the intake advances as a batch changes the omitted CI record of the head (cievents/owed.go)",
+	},
+	"ci_lane_controls": {
+		Table: copyRuleGlobal,
+		Why: "the CI lane's activations and suspensions, whose latest row is the lane's mode; kept once as production holds it, " +
+			"like the copy's other settings, so each run starts in production's mode at the dump and a run that serves the lane switches it itself",
+	},
+	"ci_lane_covers": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: each head a backfill read covered after an activation of ci_lane_controls, vouching for the CI record the copy omits (ci_check_runs); a run that serves the lane writes its own covers with its backfill",
+	},
+	"ci_lane_head_holds": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: each head held whole after an activation of ci_lane_controls by a fact of the CI record the copy omits (ci_check_runs)",
+	},
+	"ci_receipt_debts": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: its receipts of GitHub's deliveries, each at its position in production's NATS stream, which the loss repair reads for the copies a lost stretch of that stream held (cievents/repair_loss.go); the copy's hub does not hold that stream",
+	},
+	"ci_loss_recovery": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: the stretches of production's NATS stream proven lost and the loss repair's place in each (cievents/repair_loss.go), which the copy's hub does not hold",
+	},
+	"ci_loss_interior_scan": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: where the loss repair's scan inside each epoch of production's NATS stream ends (cievents/repair_loss.go), which the copy's hub does not hold",
+	},
+	"pull_request_event_window_checks": {
+		Table: copyRuleOmit,
+		Why: "the merge window's check state by repo, number and head as the CI lane's record gives it (delivery/window_event_checks.go), each settlement at a position in production's NATS stream; " +
+			"the copy keeps none of that record (ci_check_runs): a run whose lane serves writes both from its own backfill, and a run whose lane does not reads pull_request_window_checks, which it keeps, through the view pull_request_serving_window_checks",
+	},
 	"going_runs": {
 		Table: copyRuleOmit,
 		Why:   "command-bar runs, each leased to a production process and granted by a production credential (going_run_grants), which the copy carries none of",
@@ -507,9 +572,20 @@ var copyRules = map[string]copyTableRule{
 			"(store.FillSearchItems) rebuilds search_items from the first item over the multiplied live " +
 			"tables, and the triggers on later live writes fill the queue again for the worker",
 	},
+	"search_items_bm25_terms": {
+		Table: copyRuleOmit,
+		Why: "the BM25 word counts of each long search_items row (migration 20261218160046), which names its " +
+			"row by foreign key, on delete cascade; emptied with search_items, which the copy empties, and " +
+			"written again by search_items_bm25_terms_insert as the server's search-items fill writes each " +
+			"item's row; a read of an item with no counts scores it from its text",
+	},
 	"search_term_queue": {
 		Table: copyRuleOmit,
 		Why:   "queue of term-count updates to search_term_stats, which the copy empties; the related check's rebuild counts every item and deletes the project's queue rows",
+	},
+	"podview_metric_cache": {
+		Table: copyRuleOmit,
+		Why:   "the pod view's cache of each session's spend and last turn, read from production's BigQuery tables (podview/shared_metrics.go); the copy reads no BigQuery (DISPATCH_POD_VIEW_* unset, copyOtherRenderedSettings), and a read that names a session with no row asks for it again",
 	},
 	"server_build_announcements": {
 		Table: copyRuleOmit,
@@ -662,6 +738,30 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "the merge window's stack lending by repo and pull request pair, kept once with the clone's issues; a replica holds no pull request of its own",
 	},
+	"merge_window_repairs": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's owed repair reads by repo and number, each with its reason (delivery/window_apply.go), which its repair pass reads from the copy's GitHub (delivery/window_repair.go); a replica holds no pull request of its own",
+	},
+	"merge_window_base_moves_owed": {
+		Table: copyRuleGlobal,
+		Why:   "the base branches by repo whose force push a parked event owes the merge window's file reads, which its repair marks in merge_window_base_force_pushes (delivery/window_repair.go) and goes with it; a replica holds no pull request of its own",
+	},
+	"merge_window_label_writes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's journal of its writes of the held label by repo, number and head, from which its CI gate reads the labels it holds (mergewindow/ci_gate.go) and the label route a day's writes (api/merge_window_labels.go); a replica holds no pull request of its own",
+	},
+	"merge_window_event_positions": {
+		Table: copyRuleOmit,
+		Why:   "stream positions: the sequence in production's NATS stream of the last event the merge window applied of each repo (delivery/window_apply.go); the copy's NATS holds none of production's streams",
+	},
+	"merge_window_event_stream": {
+		Table: copyRuleOmit,
+		Why:   "stream positions: the identity of production's NATS stream the merge window reads and when it last caught up (delivery/window_repair.go); kept, the copy's stream, another, would read as one created again and owe every repo a cold read",
+	},
+	"merge_window_event_gaps": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the merge window: the events production's NATS stream may have lost before the window applied them, each owing its repo a cold read (delivery/window_repair.go); the copy's hub does not hold that stream",
+	},
 	"pull_request_link_reads": {
 		Table: copyRuleGlobal,
 		Why:   "the pull request link reads due by repo and number, read by delivery's window facts and reconcile and the merge window's snapshot (delivery/window_facts.go, mergewindow/snapshot.go)",
@@ -670,7 +770,7 @@ var copyRules = map[string]copyTableRule{
 		Table:             copyRuleGlobal,
 		IDCols:            []string{"author", "merge_commit_sha", "sessions"},
 		RepoCols:          []string{"repo", "attribution_head_repo", "url"},
-		KeyCols:           []string{"attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys", "attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys"},
+		KeyCols:           []string{"attribution_title_keys", "attribution_title_only_keys", "attribution_cited_issues", "attribution_branch_keys", "attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys"},
 		IssueKeyCol:       "issue_key",
 		TextCols:          []string{"title", "unfetchable_reason"},
 		PKCols:            []string{"repo", "number"},
@@ -865,6 +965,13 @@ var copyRules = map[string]copyTableRule{
 	"search_coverage_deltas": {
 		Table: copyRuleGlobal,
 		Why:   "coverage count deltas by kind and model with no owner; kept as the clone holds them, and the statement triggers search_coverage_count_rows and search_coverage_count_embeddings add each replica's deltas as the copy writes its rows",
+	},
+	"embeddings_write_counts": {
+		Table: copyRuleGlobal,
+		Why: "production's counts of the committed writes to embeddings by class and hour (migration 20261224022140), with no owner and no text, " +
+			"which the statement triggers on embeddings append and the maintenance sweep folds and expires (store.SweepEmbeddingsWriteCounts); " +
+			"kept as the clone holds them, as search_coverage_deltas is, so the sweep folds and expires what production's does, " +
+			"and the triggers, once a server has installed them (store.InstallEmbeddingsWriteCountsTriggers), count the copy's own writes of embeddings",
 	},
 	"search_coverage_issues": {
 		Table:        copyRuleReplicate,
@@ -1906,6 +2013,10 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "request keys: the webhook deliveries whose effects Dispatch applied; the copy receives no production delivery",
 	},
+	"delivery_owed_envelopes": {
+		Table: copyRuleOmit,
+		Why:   "production's merge and deploy envelopes whose timeline facts the delivery intake could not store, each with its subject and its payload as production's bus carried it, which the delivery reconcile replays (delivery/owed_deliveries.go); the copy replays no message of production's, and a payload is production's data, a pull request's text among it",
+	},
 	"event_write_ids": {
 		Table: copyRuleOmit,
 		Why:   "request keys: the write id of each committed write; the copy's writes make their own",
@@ -2000,6 +2111,10 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "credentials: the browser sign-in binding of each address, whose run every principal cookie carries; the copy signs in by header identity and carries no production sign-in",
 	},
+	"session_moves": {
+		Table: copyRuleOmit,
+		Why:   "credentials: each box session's reservation and move of its id onto one of production's Sandboxes, by the Sandbox's uid (api/session_moves.go), which binds the session's pod tokens to that Sandbox and its person (api/broker_token.go); the copy runs no production Sandbox, and its callers present the run's own credentials",
+	},
 	"check_state_serials": {
 		Table:         copyRuleReplicate,
 		IssueKeyCol:   "issue_key",
@@ -2039,6 +2154,14 @@ var copyRules = map[string]copyTableRule{
 	"ci_merged_head_runs": {
 		Table: copyRuleGlobal,
 		Why:   "the CI runs of each merged pull request's final head, by repo and head; a replica holds no pull request of its own",
+	},
+	"ci_check_maps": {
+		Table: copyRuleGlobal,
+		Why:   "each version of a repository's CI checks map (.dispatch/ci-checks.yaml) the architecture importer read (architecture/ci_checks_map.go), by repo and blob, which the check-state settler reads at a head (cichecks); a file of the repository and no project's text, kept once, as merge_window_code_owners is",
+	},
+	"ci_check_map_heads": {
+		Table: copyRuleGlobal,
+		Why:   "the version of each repository's CI checks map in force, by repo, naming its ci_check_maps row by foreign key; kept once with it",
 	},
 	"delivery_rank_issue_revisions": {
 		Table:         copyRuleReplicate,

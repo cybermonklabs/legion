@@ -112,8 +112,7 @@ func TestTheFakeAnswersEachPullRequestAtTheHeadItsHeadsList(t *testing.T) {
 
 // A merge the fake is told of closes its pull request as merged, at its time, by its author and
 // with its labels, as the server's own read of a pull request (delivery.FetchPullRequest) and its
-// population rule (delivery.IsPopulationPR) read it; the pull request leaves the open list, a
-// search of merged pull requests by its author finds it and one by another author does not, and
+// population rule (delivery.IsPopulationPR) read it; the pull request leaves the open list, and
 // the default branch moves to its merge commit. A merge with no author is refused.
 func TestAMergeTheFakeIsToldOfIsMergedByItsAuthor(t *testing.T) {
 	t.Parallel()
@@ -138,9 +137,8 @@ func TestAMergeTheFakeIsToldOfIsMergedByItsAuthor(t *testing.T) {
 			fetched.MergedAt, fetched.Author, fetched.Labels, fetched.MergeCommitSHA, at, githubfake.MergeCommitSHA("acme/widgets", openHead.Number))
 	}
 	settings := delivery.DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"alice"}}
-	window := delivery.TimeWindow{Start: at.Add(-time.Hour), End: at.Add(time.Hour)}
 	raw := delivery.RawPullRequest{Repo: "acme/widgets", Number: openHead.Number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: at}
-	if member, err := delivery.IsPopulationPR(raw, settings, window); err != nil || !member {
+	if member, err := delivery.IsPopulationPR(raw, settings); err != nil || !member {
 		t.Errorf("the server's population rule read the merged #3 as a member %t, %v; want a member", member, err)
 	}
 	token := mint(t, base, "acme/widgets")
@@ -153,19 +151,6 @@ func TestAMergeTheFakeIsToldOfIsMergedByItsAuthor(t *testing.T) {
 	}](t, base, token, `{ repository(owner: "acme", name: "widgets") { pullRequests(states: OPEN, first: 100) { totalCount } } }`)
 	if open.Repository.PullRequests.TotalCount != 0 {
 		t.Errorf("acme/widgets lists %d open pull requests after #3 merged; want none", open.Repository.PullRequests.TotalCount)
-	}
-	for _, author := range []string{"alice", "bob"} {
-		found, err := delivery.SearchMergedPullRequests(t.Context(), clock.Real(), client, "acme", "widgets", []string{author}, at.Add(-time.Minute), at.Add(time.Minute))
-		if err != nil {
-			t.Fatalf("SearchMergedPullRequests by %s: %v", author, err)
-		}
-		numbers := []int{}
-		for _, pull := range found {
-			numbers = append(numbers, pull.Number)
-		}
-		if want := map[string][]int{"alice": {openHead.Number}, "bob": {}}[author]; !slices.Equal(numbers, want) {
-			t.Errorf("the search of merged pull requests by %s around the merge found %v; want %v", author, numbers, want)
-		}
 	}
 	if tip := branchSHA(t, base, token, "acme/widgets", "main"); tip != githubfake.MergeCommitSHA("acme/widgets", openHead.Number) {
 		t.Errorf("main is at %s after the merge; want its merge commit %s", tip, githubfake.MergeCommitSHA("acme/widgets", openHead.Number))
