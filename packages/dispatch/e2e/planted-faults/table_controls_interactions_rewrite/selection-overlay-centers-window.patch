@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/components/SelectionBar.tsx b/packages/dispatch/web/src/components/SelectionBar.tsx
+--- a/packages/dispatch/web/src/components/SelectionBar.tsx
++++ b/packages/dispatch/web/src/components/SelectionBar.tsx
+@@ -1308,7 +1308,7 @@
+   const atFoot = standsAtFoot(phone !== undefined, sm);
+   useFootInset(ref, atFoot, "page", roomProperty);
+   // Fixed over the list, it is placed against the edges of the list's column (`useFloatEdges`).
+-  useFloatEdges(ref, phone === undefined);
++  useFloatEdges(ref, false);
+   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
+   const overflowContent = useRef<HTMLDivElement>(null);
+   useImperativeHandle(
