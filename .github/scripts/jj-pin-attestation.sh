@@ -53,28 +53,38 @@ field_of() {
   ci_tools_field "$1" "$2" 2>/dev/null || true
 }
 
+# Every read of a row starts in this shell, never inside a command substitution: ci_tools__row
+# keeps each row it parsed for the process that parsed it, and a substitution is a process of its
+# own. The head's rows are read under the path ci_tools__manifest answers, so the reads after the
+# pins find them kept.
+head_manifest=$(ci_tools__manifest)
+declare -A row_names=()
+
+# pin_of <variable> <manifest> <row>: the pin that row of that manifest names, into <variable>,
+# or "" where the manifest holds no such row.
 pin_of() {
-  local file=$1 row=$2 listed repo version digest primary archive
-  listed=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
-  grep -qxF -- "$row" <<<"$listed" || return 0
+  local __variable=$1 file=$2 row=$3 repo version digest primary archive
+  printf -v "$__variable" '%s' ''
+  [ -n "${row_names[$file]+held}" ] || row_names[$file]=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
+  grep -qxF -- "$row" <<<"${row_names[$file]}" || return 0
   CI_TOOLS_MANIFEST=$file ci_tools__row "$row" || return 1
   repo=$(CI_TOOLS_MANIFEST=$file github_repo "$row")
   version=$(CI_TOOLS_MANIFEST=$file ci_tools_field "$row" version)
   digest=$(CI_TOOLS_MANIFEST=$file ci_tools_digest "$row")
   primary=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary)
   archive=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary_digest)
-  printf 'github:%s@%s, binary sha256 %s, archive %s sha256 %s\n' "$repo" "$version" "$digest" "$primary" "$archive"
+  printf -v "$__variable" 'github:%s@%s, binary sha256 %s, archive %s sha256 %s' "$repo" "$version" "$digest" "$primary" "$archive"
 }
 
 changed=()
 pins=()
 for row in "${rows[@]}"; do
-  head_pin=$(pin_of "$manifest" "$row")
+  pin_of head_pin "$head_manifest" "$row"
   [ -n "$head_pin" ] || {
     echo "::error::jj-pin-attestation: $manifest holds no $row row, which .github/actions/install-jj installs" >&2
     exit 1
   }
-  base_pin=$(pin_of "$scratch/base-ci-tools.yaml" "$row")
+  pin_of base_pin "$scratch/base-ci-tools.yaml" "$row"
   pins+=("$row: $head_pin")
   [ "$base_pin" = "$head_pin" ] || changed+=("$row")
 done
