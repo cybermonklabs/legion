@@ -137,8 +137,8 @@ func TestSessionAnswersPreservedAcrossNamedBuilds(t *testing.T) {
 	for _, read := range comparisons {
 		baseline := builds.get(t, baselineBuild, read.path)
 		answer := builds.get(t, headBuild, read.path)
-		requirePreservedAnswersBuildResponse(t, read.path+" before baseline restart", read.session, read.cases, read.before, answer)
-		requirePreservedAnswersBuildResponse(t, read.path, read.session, read.cases, baseline, answer)
+		requirePreservedAnswersBuildResponse(t, read.path, read.session, read.cases, "the head before the baseline restart", read.before, "the head", answer)
+		requirePreservedAnswersBuildResponse(t, read.path, read.session, read.cases, "the baseline", baseline, "the head", answer)
 	}
 }
 
@@ -443,11 +443,11 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 	return cases, otherCases
 }
 
-func requirePreservedAnswersBuildResponse(t *testing.T, path, session string, cases map[string]targetedAnswersBuildCase, baseline, head httpAnswer) {
+func requirePreservedAnswersBuildResponse(t *testing.T, path, session string, cases map[string]targetedAnswersBuildCase, firstRole string, first httpAnswer, secondRole string, second httpAnswer) {
 	t.Helper()
-	if baseline.status != http.StatusOK || head.status != http.StatusOK ||
-		baseline.header.Get("Content-Type") != head.header.Get("Content-Type") || !strings.HasPrefix(head.header.Get("Content-Type"), "application/json") {
-		t.Fatalf("GET %s: baseline %s (%q), head %s (%q), want 200 JSON from both", path, baseline, baseline.header.Get("Content-Type"), head, head.header.Get("Content-Type"))
+	if first.status != http.StatusOK || second.status != http.StatusOK ||
+		first.header.Get("Content-Type") != second.header.Get("Content-Type") || !strings.HasPrefix(second.header.Get("Content-Type"), "application/json") {
+		t.Fatalf("GET %s: %s %s (%q), %s %s (%q), want 200 JSON from both", path, firstRole, first, first.header.Get("Content-Type"), secondRole, second, second.header.Get("Content-Type"))
 	}
 	decode := func(role string, answer httpAnswer) map[string]any {
 		t.Helper()
@@ -462,7 +462,7 @@ func requirePreservedAnswersBuildResponse(t *testing.T, path, session string, ca
 		}
 		return body
 	}
-	mainBody, headBody := decode("baseline", baseline), decode("head", head)
+	firstBody, secondBody := decode(firstRole, first), decode(secondRole, second)
 	byID := make(map[string]targetedAnswersBuildCase, len(cases))
 	for name, want := range cases {
 		if _, duplicate := byID[want.ID]; duplicate || want.ID == "" {
@@ -473,7 +473,7 @@ func requirePreservedAnswersBuildResponse(t *testing.T, path, session string, ca
 	for _, read := range []struct {
 		role string
 		body map[string]any
-	}{{"baseline", mainBody}, {"head", headBody}} {
+	}{{firstRole, firstBody}, {secondRole, secondBody}} {
 		if _, present := read.body["cursor"]; present {
 			t.Errorf("GET %s: %s returned a cursor for a full-list comparison", path, read.role)
 		}
@@ -507,7 +507,7 @@ func requirePreservedAnswersBuildResponse(t *testing.T, path, session string, ca
 			}
 		}
 	}
-	if !reflect.DeepEqual(mainBody, headBody) {
-		t.Errorf("GET %s: the builds differ; item order and every field must match\nbaseline: %s\nhead: %s", path, encodeJSON(t, mainBody), encodeJSON(t, headBody))
+	if !reflect.DeepEqual(firstBody, secondBody) {
+		t.Errorf("GET %s: the responses differ; item order and every field must match\n%s: %s\n%s: %s", path, firstRole, encodeJSON(t, firstBody), secondRole, encodeJSON(t, secondBody))
 	}
 }
