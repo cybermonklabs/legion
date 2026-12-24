@@ -1353,7 +1353,6 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	}
 }
 
-// notIndexedCountsOf is the report's uncovered kinds as kind to items.
 func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
 	counts := make(map[string]int64, len(report.NotIndexed))
