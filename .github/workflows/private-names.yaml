@@ -22,7 +22,9 @@ permissions: {}
 jobs:
   # A fork's pull request is skipped: actions/checkout refuses a fork's head under
   # pull_request_target, and the verdict would let a fork's author probe the list one guess at a
-  # time. A skipped run posts the name expression's text, not private-names.
+  # time. A skipped run posts the name expression's text, not private-names. The rules
+  # check-private-names.sh spells still run over a fork's head, with no list, in ci.yaml's ci job
+  # (the Bazel test //:check_private_names).
   private-names:
     name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)

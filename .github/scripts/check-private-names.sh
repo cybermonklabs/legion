@@ -72,7 +72,9 @@
 # The jobs that run this script with that secret run no dependency code and no code a pull request
 # can change: each checks out the repository, or downloads what another job built, and runs this
 # script and system tools alone, and each reads the list from a GitHub Environment that admits runs
-# from main only (`release` for release workflows and `private-names` for the site scan).
+# from main only (`release` for release workflows, and `private-names` for the site scan and for
+# .github/workflows/private-names.yaml, which checks a same-repository pull request's head and text
+# with main's copy of this script).
 # A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, keeps their exit, and fails with exit 2 if it was
@@ -127,7 +129,12 @@
 # run outside Actions with no list names this command in its warning and on stdout, and a
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
-# The release workflows scan their notes and packed plugins, and the docs workflow scans the built site.
+# ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
+# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
+# //:check_private_names, which it selects when a pull request changes one, a fork's pull request
+# included. private-names.yaml adds the deployment's list for a
+# same-repository pull request. The release workflows scan their notes and packed plugins, and the
+# docs workflow scans the built site.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
@@ -470,9 +477,11 @@ by_hand_command+=" .github/scripts/check-private-names.sh [path...]"
 list_unchecked=''
 if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since this run"
-  list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, docs-pages.yaml's site_names"
-  list_unchecked+=" job checks the list over the built site, and the names jobs of release.yaml and release-envoy-listener.yaml"
-  list_unchecked+=" check it over their packages' changelog entries, release.yaml's pi_legion_names"
+  list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, the jobs that hold the"
+  list_unchecked+=" list check it: .github/workflows/private-names.yaml over the head and text of a"
+  list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
+  list_unchecked+=" job over the built site, the names jobs of release.yaml and release-envoy-listener.yaml"
+  list_unchecked+=" over their packages' changelog entries, release.yaml's pi_legion_names"
   list_unchecked+=" job over the whole packed pi-legion package, and"
   list_unchecked+=" release.yaml's claude_envoy_names job over the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
@@ -480,7 +489,7 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" $by_hand_command"
   echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
     "the rules this script spells; the deployment's own list is checked where a pull request" \
-    "cannot change the code (the release and docs-pages jobs)" >&2
+    "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
 elif [ ${#terms[@]} -eq 0 ] && [ "$rules" = terms ]; then
   echo "::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or" \
     "empty: a terms run applies the deployment's list alone, so with none it would pass over" \
