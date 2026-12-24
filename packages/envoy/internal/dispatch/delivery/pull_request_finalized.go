@@ -21,18 +21,11 @@ const finalizedObligationKind = "pull_request_finalized"
 
 var finalizedActor = model.Actor{Kind: "system", ID: "pull-request-finalization"}
 
-type FinalizedHook func(context.Context, pgx.Tx, string, engineevent.EngineWorkFinalized) ([]model.Event, error)
-
-var finalizedHooks []FinalizedHook
-
-// RegisterFinalizedHook registers a transaction participant at process initialization.
-func RegisterFinalizedHook(hook FinalizedHook) {
-	finalizedHooks = append(finalizedHooks, hook)
-}
+type CloseBasisRefresh func(context.Context, pgx.Tx, string, model.Actor) ([]model.Event, error)
 
 // FinalizeConfirmedMerge records the journal's merge in the head table before finalizing it.
 // The caller publishes the returned events only after the journal transaction commits.
-func FinalizeConfirmedMerge(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, headSHA, mergedCommit, baseRef string, mergedAt time.Time) ([]model.Event, error) {
+func FinalizeConfirmedMerge(ctx context.Context, tx pgx.Tx, broker *events.Broker, refresh CloseBasisRefresh, repo string, number int, headSHA, mergedCommit, baseRef string, mergedAt time.Time) ([]model.Event, error) {
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, repo, number); err != nil {
 		return nil, err
 	}
@@ -49,7 +42,7 @@ func FinalizeConfirmedMerge(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		return nil, err
 	}
 	if state == "merged" && storedCommit != "" && head.BaseRef != "" {
-		return finalizePullRequest(ctx, tx, broker, spelling, number)
+		return finalizePullRequest(ctx, tx, broker, refresh, spelling, number)
 	}
 	if storedSHA != headSHA {
 		head.BaseRef, head.HeadRef = "", ""
@@ -64,7 +57,7 @@ func FinalizeConfirmedMerge(ctx context.Context, tx pgx.Tx, broker *events.Broke
 	if head.URL == "" {
 		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 	}
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
+	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, refresh, head)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +190,7 @@ type finalizationRef struct {
 
 // RefreshFinalizedBindings follows binding reconciliation in the delivery-set transaction.
 // The caller holds the issue owner lock and publishes the returned events after commit.
-func RefreshFinalizedBindings(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string) ([]model.Event, error) {
+func RefreshFinalizedBindings(ctx context.Context, tx pgx.Tx, broker *events.Broker, refresh CloseBasisRefresh, issue string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `select repo,number from work_pr_bindings where issue_key=$1
 		union select repo,number from work_pr_finalized where issue_key=$1 and task_id is not null order by repo,number`, issue)
 	if err != nil {
@@ -218,11 +211,11 @@ func RefreshFinalizedBindings(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 		}
 	}
-	type refresh struct {
+	type bindingFinalization struct {
 		ref      finalizationRef
 		resolved finalizationRead
 	}
-	var refreshes []refresh
+	var refreshes []bindingFinalization
 	owners := []string{issue}
 	var receiptOwners []store.Owner
 	for _, ref := range refs {
@@ -234,7 +227,7 @@ func RefreshFinalizedBindings(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			(resolved.previousIssue == nil || *resolved.previousIssue != issue) {
 			continue
 		}
-		refreshes = append(refreshes, refresh{ref, resolved})
+		refreshes = append(refreshes, bindingFinalization{ref, resolved})
 		for _, owner := range []*string{resolved.previousIssue, resolved.issue} {
 			if owner != nil && *owner != issue {
 				owners = append(owners, *owner)
@@ -249,8 +242,8 @@ func RefreshFinalizedBindings(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		return nil, err
 	}
 	var written []model.Event
-	for _, refresh := range refreshes {
-		more, err := writeFinalization(ctx, tx, broker, refresh.ref.repo, refresh.ref.number, refresh.resolved)
+	for _, next := range refreshes {
+		more, err := refresh.writeFinalization(ctx, tx, broker, next.ref.repo, next.ref.number, next.resolved)
 		if err != nil {
 			return nil, err
 		}
@@ -350,15 +343,15 @@ func lockFinalizationProjects(ctx context.Context, tx pgx.Tx, issues []string) e
 	return events.LockEngineProjects(ctx, tx, projects)
 }
 
-func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int) ([]model.Event, error) {
+func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, refresh CloseBasisRefresh, repo string, number int) ([]model.Event, error) {
 	resolved, err := lockHeadFinalization(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
 	}
-	return writeFinalization(ctx, tx, broker, strings.ToLower(repo), number, resolved)
+	return refresh.writeFinalization(ctx, tx, broker, strings.ToLower(repo), number, resolved)
 }
 
-func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, resolved finalizationRead) ([]model.Event, error) {
+func (refresh CloseBasisRefresh) writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, resolved finalizationRead) ([]model.Event, error) {
 	issue, task := resolved.issue, resolved.task
 	state, base, commit := resolved.state, resolved.base, resolved.commit
 	if base == "" {
@@ -406,8 +399,10 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			if sameText(previousTask, task) {
 				return nil, nil
 			}
-			_, err := tx.Exec(ctx, `update work_pr_finalized set task_id=$3 where repo=$1 and number=$2`, repo, number, task)
-			return nil, err
+			if _, err := tx.Exec(ctx, `update work_pr_finalized set task_id=$3 where repo=$1 and number=$2`, repo, number, task); err != nil {
+				return nil, err
+			}
+			return refresh.refreshReceipt(ctx, tx, issue, nil)
 		}
 		outcome, base, mergedCommit = previous, previousBase, previousCommit
 	}
@@ -424,13 +419,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			written = append(written, event)
 		}
 	}
-	var former engineevent.EngineWorkFinalized
-	if moved && previousIssue != nil {
-		former = engineevent.EngineWorkFinalized{
-			Repo: repo, Number: int64(number), TaskID: previousTask, Outcome: previous,
-			MergedCommit: previousCommit, BaseRef: &previousBase, ProtectedBase: &previousProtected, ObligationID: previousObligation,
-		}
-	}
 	if issue == nil {
 		if _, err := tx.Exec(ctx, `insert into work_pr_finalized
 			(repo,number,outcome,merged_commit,base_ref,protected_base,owner_revision)
@@ -442,7 +430,7 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			repo, number, outcome, mergedCommit, base, previousProtected, ownerRevision); err != nil {
 			return nil, err
 		}
-		return refreshPreviousReceipt(ctx, tx, previousIssue, former, written)
+		return refresh.refreshReceipt(ctx, tx, previousIssue, written)
 	}
 	var mode string
 	var revision, runEpoch, modeEpoch int64
@@ -490,12 +478,8 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			return nil, err
 		}
 	}
-	fact := engineevent.EngineWorkFinalized{
-		Repo: repo, Number: int64(number), TaskID: task, Outcome: outcome, MergedCommit: mergedCommit, BaseRef: &base,
-		ProtectedBase: &protected, InDeliverySet: inDeliverySet, ObligationID: obligationID,
-	}
 	finalized := engineevent.PullRequestFinalizedArchitect{RunEpoch: runEpoch, Mode: mode, ModeEpoch: modeEpoch}
-	finalized.Payload.Repo, finalized.Payload.Number, finalized.Payload.TaskID = fact.Repo, fact.Number, fact.TaskID
+	finalized.Payload.Repo, finalized.Payload.Number, finalized.Payload.TaskID = repo, int64(number), task
 	finalized.Payload.Outcome, finalized.Payload.MergedCommit, finalized.Payload.BaseRef = outcome, mergedCommit, base
 	finalized.Payload.ProtectedBase, finalized.Payload.InDeliverySet, finalized.Payload.ObligationID = protected, inDeliverySet, obligationID
 	projected := engineevent.PullRequestFinalizedEngine{RunEpoch: runEpoch, Mode: mode, ModeEpoch: modeEpoch}
@@ -506,13 +490,12 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		return nil, err
 	}
 	written = append(written, event)
-	extra, err := runFinalizedHooks(ctx, tx, *issue, fact)
+	written, err = refresh.refreshReceipt(ctx, tx, issue, written)
 	if err != nil {
 		return nil, err
 	}
-	written = append(written, extra...)
 	if moved {
-		return refreshPreviousReceipt(ctx, tx, previousIssue, former, written)
+		return refresh.refreshReceipt(ctx, tx, previousIssue, written)
 	}
 	return written, nil
 }
@@ -541,25 +524,26 @@ func cancelFinalizedObligation(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}, architect, engine))
 }
 
-func refreshPreviousReceipt(ctx context.Context, tx pgx.Tx, previousIssue *string, fact engineevent.EngineWorkFinalized, written []model.Event) ([]model.Event, error) {
-	if previousIssue == nil {
+func (refresh CloseBasisRefresh) refreshReceipt(ctx context.Context, tx pgx.Tx, issue *string, written []model.Event) ([]model.Event, error) {
+	if issue == nil {
 		return written, nil
 	}
-	extra, err := runFinalizedHooks(ctx, tx, *previousIssue, fact)
+	if refresh == nil {
+		var needed bool
+		err := tx.QueryRow(ctx, `select exists (
+			select from issues i join work_records w on w.issue_key=i.key
+			where i.key=$1 and i.status <> 'done' and i.mode='a2')`, *issue).Scan(&needed)
+		if err != nil {
+			return nil, err
+		}
+		if needed {
+			return nil, fmt.Errorf("finalize pull request for %s: close basis refresh is not configured", *issue)
+		}
+		return written, nil
+	}
+	extra, err := refresh(ctx, tx, *issue, finalizedActor)
 	if err != nil {
 		return nil, err
 	}
 	return append(written, extra...), nil
-}
-
-func runFinalizedHooks(ctx context.Context, tx pgx.Tx, issue string, fact engineevent.EngineWorkFinalized) ([]model.Event, error) {
-	var written []model.Event
-	for _, hook := range finalizedHooks {
-		extra, err := hook(ctx, tx, issue, fact)
-		if err != nil {
-			return nil, err
-		}
-		written = append(written, extra...)
-	}
-	return written, nil
 }

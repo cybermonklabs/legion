@@ -1,14 +1,74 @@
 package api
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const closeBasisVerificationText = "The work is ready.\n"
+
+func TestConfirmedMergeRefreshesCloseBasisWithoutRegisteredAPI(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const issue = "FINAL-1"
+	const repo = "acme/widgets"
+	const number = 421
+	head := strings.Repeat("a", 40)
+	commit := strings.Repeat("b", 40)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('FINAL', 'Finalization', 'alice')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, mode)
+		 values ('FINAL-1', 'FINAL', 1, 'Finalize a delivery', 'todo', '{"kind":"user","id":"alice"}', 'U', 'a2')`,
+		`insert into work_records (issue_key, record_revision) values ('FINAL-1', 8)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broker := events.NewBroker()
+	if err := delivery.UpsertPullRequestHead(ctx, database.Pool, broker, delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: head, BaseRef: "main", State: "open", IssueKey: new(issue), AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	refresh := newCloseBasisRefresh(broker, delivery.NewAttributor(), ParentStatusRule{})
+	written, err := delivery.FinalizeConfirmedMerge(ctx, tx, broker, refresh, repo, number, head, commit, "main", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var finalized string
+	if err := database.Pool.QueryRow(ctx, `select merged_commit from work_pr_finalized where issue_key=$1 and repo=$2 and number=$3`,
+		issue, repo, number).Scan(&finalized); err != nil || finalized != commit {
+		t.Fatalf("merge receipt: commit=%q, err=%v", finalized, err)
+	}
+	var revision int64
+	if err := database.Pool.QueryRow(ctx, `select work_record_revision from issue_close_basis where issue_key=$1`, issue).Scan(&revision); err != nil || revision != 8 {
+		t.Fatalf("confirmed merge committed without refreshing close basis: record revision=%d, err=%v", revision, err)
+	}
+	for _, event := range written {
+		if event.Type == engineevent.EngineEventIssueCloseBasis {
+			return
+		}
+	}
+	t.Fatal("finalizer did not return the close-basis event for publication")
+}
 
 func TestVerificationVersionWriteRefreshesLiveCloseBasis(t *testing.T) {
 	t.Parallel()

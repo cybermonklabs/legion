@@ -448,6 +448,7 @@ type Attributor struct {
 	windowClaimsQuery  string
 	mergeInRead        headsStatement
 	waits              pageClock
+	closeBasisRefresh  CloseBasisRefresh
 }
 
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
@@ -462,6 +463,11 @@ func NewAttributor() *Attributor {
 		mergeInRead:       mergeInRead(),
 		waits:             clock.Real(),
 	}
+}
+
+func (a *Attributor) WithCloseBasisRefresh(refresh CloseBasisRefresh) *Attributor {
+	a.closeBasisRefresh = refresh
+	return a
 }
 
 // WithMergeWindow gives a the repositories the merge window runs for: the boot's

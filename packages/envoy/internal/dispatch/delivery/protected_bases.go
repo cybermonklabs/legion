@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -33,7 +32,7 @@ func ProjectConfiguresRepository(ctx context.Context, q store.Queryer, project, 
 
 // PutProtectedBases replaces the explicit refs and promotes matching prior merges.
 // Publish the returned events only after committing tx.
-func PutProtectedBases(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]string, []model.Event, error) {
+func PutProtectedBases(ctx context.Context, tx pgx.Tx, broker *events.Broker, refresh CloseBasisRefresh, repo string, bases []string) ([]string, []model.Event, error) {
 	repo = strings.ToLower(repo)
 	if err := lockProtectionPromotion(ctx, tx, repo, bases); err != nil {
 		return nil, nil, err
@@ -54,7 +53,7 @@ func PutProtectedBases(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if err != nil {
 		return nil, nil, err
 	}
-	written, err := reconcileProtection(ctx, tx, broker, repo, bases)
+	written, err := reconcileProtection(ctx, tx, broker, refresh, repo, bases)
 	return refs, written, err
 }
 
@@ -124,7 +123,7 @@ func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases 
 	}
 }
 
-func reconcileProtection(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]model.Event, error) {
+func reconcileProtection(ctx context.Context, tx pgx.Tx, broker *events.Broker, refresh CloseBasisRefresh, repo string, bases []string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `select number from work_pr_finalized f where repo=$1
 		and exists (select from work_pr_bindings b where b.repo=f.repo and b.number=f.number) order by number`, repo)
 	if err != nil {
@@ -140,56 +139,46 @@ func reconcileProtection(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 		if err != nil {
 			return nil, err
 		}
-		more, err := writeFinalization(ctx, tx, broker, repo, number, resolved)
+		more, err := refresh.writeFinalization(ctx, tx, broker, repo, number, resolved)
 		if err != nil {
 			return nil, err
 		}
 		written = append(written, more...)
 	}
-	promoted, err := promoteProtectedMerges(ctx, tx, repo, bases)
-	return append(written, promoted...), err
+	return refresh.promoteProtectedMerges(ctx, tx, repo, bases, written)
 }
 
-func promoteProtectedMerges(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]model.Event, error) {
-	rows, err := tx.Query(ctx, `update work_pr_finalized f set protected_base=true
+func (refresh CloseBasisRefresh) promoteProtectedMerges(ctx context.Context, tx pgx.Tx, repo string, bases []string, written []model.Event) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `with promoted as (
+		update work_pr_finalized set protected_base=true
 		where repo=$1 and base_ref=any($2) and outcome='merged' and not protected_base
-		returning issue_key,(select project_key from issues where key=f.issue_key),
-			number,task_id,base_ref,merged_commit,obligation_id::text,`+currentDeliveryMembership, repo, bases)
+		returning issue_key
+	)
+	select distinct p.issue_key,i.project_key from promoted p join issues i on i.key=p.issue_key order by p.issue_key`, repo, bases)
 	if err != nil {
 		return nil, err
 	}
-	type promotion struct {
-		issue, project *string
-		fact           engineevent.EngineWorkFinalized
-	}
-	protected := true
+	type promotion struct{ issue, project string }
 	promotions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (promotion, error) {
-		p := promotion{fact: engineevent.EngineWorkFinalized{Repo: repo, Outcome: "merged", ProtectedBase: &protected}}
-		err := row.Scan(&p.issue, &p.project, &p.fact.Number, &p.fact.TaskID, &p.fact.BaseRef, &p.fact.MergedCommit, &p.fact.ObligationID, &p.fact.InDeliverySet)
+		var p promotion
+		err := row.Scan(&p.issue, &p.project)
 		return p, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	projects := make([]string, 0, len(promotions))
-	for _, p := range promotions {
-		if p.project != nil {
-			projects = append(projects, *p.project)
-		}
+	projects := make([]string, len(promotions))
+	for i, p := range promotions {
+		projects[i] = p.project
 	}
 	if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
 		return nil, err
 	}
-	var written []model.Event
 	for _, p := range promotions {
-		if p.issue == nil {
-			continue
-		}
-		more, err := runFinalizedHooks(ctx, tx, *p.issue, p.fact)
+		written, err = refresh.refreshReceipt(ctx, tx, &p.issue, written)
 		if err != nil {
 			return nil, err
 		}
-		written = append(written, more...)
 	}
 	return written, nil
 }
@@ -200,10 +189,10 @@ const protectedBaseRetry = time.Minute
 
 // RunProtectedBaseReads wakes on configured repository writes and at the next
 // persisted retry. There is no timer when the queue is empty.
-func RunProtectedBaseReads(ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, wake <-chan struct{}) {
+func RunProtectedBaseReads(ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, refresh CloseBasisRefresh, wake <-chan struct{}) {
 	for ctx.Err() == nil {
 		now := time.Now()
-		next, err := processProtectedBaseSeed(ctx, pool, client, broker, now)
+		next, err := processProtectedBaseSeed(ctx, pool, client, broker, refresh, now)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("dispatch delivery: seed protected base", "error", err)
 			due := now.Add(protectedBaseRetry)
@@ -233,7 +222,7 @@ const canReadProtectedBase = `($1 or exists (
 	select from merge_window_repositories w where lower(w.repo)=r.repo and w.default_branch <> ''
 ))`
 
-func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, now time.Time) (*time.Time, error) {
+func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, refresh CloseBasisRefresh, now time.Time) (*time.Time, error) {
 	var repo string
 	var claimedUntil time.Time
 	err := pool.QueryRow(ctx, `with due as (
@@ -292,7 +281,7 @@ func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *git
 			return nil, err
 		}
 		if tag.RowsAffected() > 0 {
-			written, err = reconcileProtection(ctx, tx, broker, repo, bases)
+			written, err = reconcileProtection(ctx, tx, broker, refresh, repo, bases)
 			if err != nil {
 				return nil, err
 			}

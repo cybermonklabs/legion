@@ -325,11 +325,16 @@ func markHeadNotStored(err error) error {
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
-	_, err := upsertPullRequestHead(ctx, pool, broker, head)
+	_, err := upsertPullRequestHead(ctx, pool, broker, nil, head)
 	return err
 }
 
-func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (string, error) {
+func (a *Attributor) UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
+	_, err := upsertPullRequestHead(ctx, pool, broker, a.closeBasisRefresh, head)
+	return err
+}
+
+func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, refresh CloseBasisRefresh, head PullRequestHead) (string, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return "", fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -341,7 +346,7 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		}
 		return "", nil
 	}
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
+	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, refresh, head)
 	if err != nil {
 		return "", err
 	}
@@ -359,7 +364,7 @@ type headWritten struct {
 	moved []model.Event
 }
 
-func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, refresh CloseBasisRefresh, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
@@ -473,7 +478,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	if finalization.base != "" {
-		finalized, err := writeFinalization(ctx, tx, broker, strings.ToLower(head.Repo), head.Number, finalization)
+		finalized, err := refresh.writeFinalization(ctx, tx, broker, strings.ToLower(head.Repo), head.Number, finalization)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -2261,7 +2266,7 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
-	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
+	if err := a.UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
 		return headRefresh{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
@@ -2423,7 +2428,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
 	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, nil, repoFull, sha, now)
-	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
+	written, err = StoreCommitPulls(ctx, pool, broker, a.closeBasisRefresh, pulls)
 	if err == nil {
 		err = readErr
 	}
@@ -2550,10 +2555,10 @@ func (a *Attributor) ReadCommitPulls(
 // (rekeyAndDropHead). Each write records its attribution move through broker and a merge's
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
-func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
+func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, refresh CloseBasisRefresh, pulls CommitPulls) (int, error) {
 	written := 0
 	for _, head := range pulls.Heads {
-		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		if _, err := upsertPullRequestHead(ctx, pool, broker, refresh, head); err != nil {
 			return written, err
 		}
 		written++
@@ -2622,7 +2627,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if claimRead {
 		claim = dispatchClaimKey(facts.Body)
 	}
-	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
+	return attributed.messages, in.attributor.UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,

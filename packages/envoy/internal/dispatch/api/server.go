@@ -205,7 +205,8 @@ type Deps struct {
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
 	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
 	// Attributor does.
-	Attributor *delivery.Attributor
+	Attributor        *delivery.Attributor
+	CloseBasisRefresh delivery.CloseBasisRefresh
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
 	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
@@ -897,6 +898,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Telemetry:                    input.Telemetry,
 		Logger:                       input.Logger,
 	}
+	deps.CloseBasisRefresh = newCloseBasisRefresh(deps.Events, deps.Attributor, deps.ParentStatusRule)
+	deps.Attributor.WithCloseBasisRefresh(deps.CloseBasisRefresh)
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
@@ -1406,7 +1409,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
 	}
-	s.registerCloseBasisHooks()
+	s.wireVerificationCloseBasis()
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
 	// The relay's settle notices the waiting requests of this process read (R5,

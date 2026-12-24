@@ -22,7 +22,7 @@ func TestDroppingADeliveryBindingLocksTheCarrierBeforeTheRepository(t *testing.T
 		t.Fatal(err)
 	}
 	carrier := createdIssue(t, "create the carrier", createIssueUnder(t, rig.handler, "WORK", "Carrier", "", nil)).Key
-	if err := delivery.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
+	if err := rig.deps.Attributor.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
 		Repo: repo, Number: 31, HeadSHA: strings.Repeat("a", 40), BaseRef: "main", State: "merged", IssueKey: &carrier,
 		AttributionSource: "branch", AttributionComplete: true, MergeCommitSHA: strings.Repeat("b", 40),
 	}); err != nil {

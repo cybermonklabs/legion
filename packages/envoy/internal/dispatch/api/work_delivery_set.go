@@ -70,7 +70,7 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 			issue.Key, revision, body.VerificationVersion, body.Delivers, bindings); err != nil {
 			return zero, err
 		}
-		refreshed, err := delivery.RefreshFinalizedBindings(ctx, tx, s.deps.Events, issue.Key)
+		refreshed, err := delivery.RefreshFinalizedBindings(ctx, tx, s.deps.Events, s.captureCloseBasis, issue.Key)
 		if err != nil {
 			return zero, err
 		}

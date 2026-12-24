@@ -106,7 +106,7 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 			if stored.Number == layer.Number && stored.Head == layer.Head {
 				base = layer.BaseRef
 			}
-			written, err := delivery.FinalizeConfirmedMerge(ctx, tx, s.broker, repo, stored.Number, stored.Head, layer.Commit, base, layer.LandedAt)
+			written, err := delivery.FinalizeConfirmedMerge(ctx, tx, s.broker, s.closeBasisRefresh, repo, stored.Number, stored.Head, layer.Commit, base, layer.LandedAt)
 			if err != nil {
 				return fmt.Errorf("finalize confirmed merge %s#%d: %w", repo, stored.Number, err)
 			}

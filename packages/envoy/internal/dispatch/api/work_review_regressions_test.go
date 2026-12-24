@@ -75,7 +75,7 @@ func TestProtectedMergeDeliversWhetherBindingArrivesBeforeOrAfterIt(t *testing.T
 			if bindFirst {
 				bind()
 			}
-			if err := delivery.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
+			if err := rig.deps.Attributor.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
 				Repo: "acme/widgets", Number: 31, HeadSHA: strings.Repeat("a", 40), BaseRef: "main", State: "merged", IssueKey: &key,
 				AttributionSource: "branch", AttributionComplete: true, MergeCommitSHA: strings.Repeat("b", 40),
 			}); err != nil {
@@ -206,7 +206,7 @@ func TestDeliverySetDoesNotReserveAnotherIssuesPullRequest(t *testing.T) {
 			}
 			observe := func(state string) {
 				t.Helper()
-				if err := delivery.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
+				if err := rig.deps.Attributor.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
 					Repo: "acme/widgets", Number: 27, HeadSHA: strings.Repeat("a", 40), BaseRef: "main", State: state,
 					IssueKey: &b, AttributionSource: "branch", AttributionComplete: true, MergeCommitSHA: strings.Repeat("b", 40),
 				}); err != nil {

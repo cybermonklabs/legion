@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -17,8 +18,9 @@ import (
 )
 
 type Store struct {
-	pool   *store.Pool
-	broker *events.Broker
+	pool              *store.Pool
+	broker            *events.Broker
+	closeBasisRefresh delivery.CloseBasisRefresh
 }
 
 var _ mergebot.Store = (*Store)(nil)
@@ -27,11 +29,11 @@ var _ mergebot.StagingStore = (*Store)(nil)
 
 func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
 
-func (s *Store) WithEvents(broker *events.Broker) *Store {
+func (s *Store) WithEvents(broker *events.Broker, refresh delivery.CloseBasisRefresh) *Store {
 	if broker == nil {
-		return s
+		broker = s.broker
 	}
-	return &Store{pool: s.pool, broker: broker}
+	return &Store{pool: s.pool, broker: broker, closeBasisRefresh: refresh}
 }
 
 const GroupRecordedEventType = "merge_bot.group_recorded"

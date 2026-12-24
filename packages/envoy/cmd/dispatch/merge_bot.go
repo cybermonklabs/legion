@@ -43,7 +43,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
-	records := mergebotstore.New(pool).WithEvents(deps.Events)
+	records := mergebotstore.New(pool).WithEvents(deps.Events, deps.CloseBasisRefresh)
 	reads := mergebotgithub.New(gitHub)
 	if writer.grants != nil {
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)

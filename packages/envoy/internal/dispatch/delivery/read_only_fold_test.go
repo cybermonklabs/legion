@@ -429,7 +429,7 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 			}
 		}
 	case foldReadThrough:
-		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls); err != nil {
+		if _, err := StoreCommitPulls(ctx, pool, nil, nil, step.pulls); err != nil {
 			t.Fatalf("%s: %v", step.writer, err)
 		}
 	case foldLegacyRule:
@@ -498,7 +498,7 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 			continue
 		}
 		for _, head := range step.pulls.Heads {
-			if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
+			if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, nil, head); err != nil {
 				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
 			}
 		}

@@ -5,10 +5,8 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -16,38 +14,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type closeBasisDatabase struct {
-	host, name string
-	port       uint16
+func newCloseBasisRefresh(broker *events.Broker, attributor *delivery.Attributor, rule ParentStatusRule) delivery.CloseBasisRefresh {
+	s := &server{deps: Deps{Events: broker, Attributor: attributor, ParentStatusRule: rule}}
+	return s.captureCloseBasis
 }
 
-func closeBasisDatabaseOf(config *pgx.ConnConfig) closeBasisDatabase {
-	return closeBasisDatabase{host: config.Host, name: config.Database, port: config.Port}
-}
-
-var closeBasisServers sync.Map
-
-func init() {
-	delivery.RegisterFinalizedHook(func(ctx context.Context, tx pgx.Tx, key string, _ engineevent.EngineWorkFinalized) ([]model.Event, error) {
-		served, ok := closeBasisServers.Load(closeBasisDatabaseOf(tx.Conn().Config()))
-		if !ok {
-			return nil, nil
-		}
-		return served.(*server).captureCloseBasis(ctx, tx, key, model.Actor{Kind: "system", ID: "pull-request-finalization"})
-	})
-}
-
-func (s *server) registerCloseBasisHooks() {
+func (s *server) wireVerificationCloseBasis() {
 	if s.deps.Docs != nil {
 		s.deps.Docs.SetVerificationRefresh(docs.VerificationRefresh{
 			QueueTarget: queueVerificationCloseBasisTarget,
 			Refresh:     s.captureCloseBasis,
 		})
-	}
-	if s.deps.Store != nil && s.deps.Store.Pool != nil {
-		database := closeBasisDatabaseOf(s.deps.Store.Pool.Config().ConnConfig)
-		closeBasisServers.Store(database, s)
-		context.AfterFunc(s.lifetime, func() { closeBasisServers.CompareAndDelete(database, s) })
 	}
 }
 

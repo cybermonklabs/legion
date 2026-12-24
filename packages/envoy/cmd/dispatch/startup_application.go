@@ -75,6 +75,9 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
+	if startup.attributor != nil {
+		startup.attributor.WithCloseBasisRefresh(appCtx.APIDeps().CloseBasisRefresh)
+	}
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = &registeredInstance{}
 	startup.ciPollingAvailable = ciPollingAvailable

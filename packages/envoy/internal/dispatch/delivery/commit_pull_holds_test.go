@@ -146,7 +146,7 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head("acme/gadgets", 8, x, at)); err != nil {
+	if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, nil, head("acme/gadgets", 8, x, at)); err != nil {
 		_ = tx.Rollback(ctx)
 		t.Fatal(err)
 	}

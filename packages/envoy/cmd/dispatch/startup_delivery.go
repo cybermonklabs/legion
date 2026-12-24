@@ -60,7 +60,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		reconcile.WithCIRepair(repair)
 	}
 	go reconcile.Run(ctx, deliveryReconcileLeases)
-	go delivery.RunProtectedBaseReads(ctx, database.Pool, appCtx.GitHub(), broker, wakes.protectedBaseReads)
+	go delivery.RunProtectedBaseReads(ctx, database.Pool, appCtx.GitHub(), broker, appCtx.APIDeps().CloseBasisRefresh, wakes.protectedBaseReads)
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	if natsClient != nil {
 		connectIntake := func(name string) (*bus.Client, error) {

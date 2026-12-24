@@ -51,7 +51,7 @@ func TestProtectedBasesSeedEveryConfiguredRepositoryThroughItsInstallation(t *te
 	client := fake.newTestClient()
 	broker := events.NewBroker()
 	for processed := 0; ; processed++ {
-		next, err := processProtectedBaseSeed(ctx, pool, client, broker, time.Now())
+		next, err := processProtectedBaseSeed(ctx, pool, client, broker, nil, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +102,7 @@ func TestIssueInsertsDoNotRequeueParkedRepositoryReads(t *testing.T) {
 		values ('acme/unreadable','trunk','head','{}',now())`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := processProtectedBaseSeed(ctx, pool, nil, events.NewBroker(), time.Now()); err != nil {
+	if _, err := processProtectedBaseSeed(ctx, pool, nil, events.NewBroker(), nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	var branch string
@@ -128,7 +128,7 @@ func TestProtectedMergePromotionReservesBothProjectSequences(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := PutProtectedBases(ctx, tx, events.NewBroker(), "acme/widgets", []string{"main"}); err != nil {
+	if _, _, err := PutProtectedBases(ctx, tx, events.NewBroker(), nil, "acme/widgets", []string{"main"}); err != nil {
 		t.Fatal(err)
 	}
 	var projects, merges int
@@ -163,7 +163,7 @@ func TestProtectedBasesRejudgesStoredBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := PutProtectedBases(ctx, tx, broker, repo, []string{"main"}); err != nil {
+	if _, _, err := PutProtectedBases(ctx, tx, broker, nil, repo, []string{"main"}); err != nil {
 		t.Fatal(err)
 	}
 	var task string
@@ -187,7 +187,7 @@ func TestProtectedBaseWorkerWakesOnMergeWindowWritesWithoutAnApp(t *testing.T) {
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
-		RunProtectedBaseReads(workerCtx, pool, nil, events.NewBroker(), wake)
+		RunProtectedBaseReads(workerCtx, pool, nil, events.NewBroker(), nil, wake)
 	}()
 	t.Cleanup(func() {
 		cancel()

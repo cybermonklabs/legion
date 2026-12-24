@@ -75,7 +75,7 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 			if err != nil {
 				return 0, err
 			}
-			finalized, err := writeFinalization(ctx, tx, broker, strings.ToLower(j.head.repo), j.number, resolved)
+			finalized, err := a.closeBasisRefresh.writeFinalization(ctx, tx, broker, strings.ToLower(j.head.repo), j.number, resolved)
 			if err != nil {
 				return 0, err
 			}

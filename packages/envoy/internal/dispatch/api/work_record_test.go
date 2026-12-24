@@ -86,7 +86,7 @@ func TestFinalizedDeliveryMembershipFollowsObsolescenceNotDecisionRevision(t *te
 				"checkout": map[string]any{"repo": "acme/widgets", "ref": "main", "commit": nil, "base": nil, "copy_key": nil, "pod_key": nil},
 			}}
 			requireTaken(t, "decide", rig.serve(caller.presenting(t, http.MethodPost, path+"/decisions", "architect", decision)), http.StatusOK)
-			if err := delivery.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
+			if err := rig.deps.Attributor.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
 				Repo: "acme/widgets", Number: 32, HeadSHA: strings.Repeat("a", 40), BaseRef: "main", State: "merged",
 				IssueKey: &key, AttributionSource: "branch", AttributionComplete: true, MergeCommitSHA: strings.Repeat("b", 40),
 			}); err != nil {

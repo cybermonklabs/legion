@@ -1,15 +1,28 @@
 package delivery
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func expectCloseBasisRefreshFor(t *testing.T, want string) CloseBasisRefresh {
+	t.Helper()
+	return func(_ context.Context, _ pgx.Tx, issue string, actor model.Actor) ([]model.Event, error) {
+		if issue != want || actor.Kind != "system" || actor.ID != "pull-request-finalization" {
+			t.Errorf("refresh close basis for %q as %s/%s; want %q as system/pull-request-finalization", issue, actor.Kind, actor.ID, want)
+		}
+		return nil, nil
+	}
+}
 
 func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T) {
 	t.Parallel()
@@ -27,6 +40,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 		}
 	}
 	broker := events.NewBroker()
+	refresh := expectCloseBasisRefreshFor(t, issue)
 	commit := strings.Repeat("b", 40)
 	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 		Repo: "acme/widgets", Number: 623, HeadSHA: strings.Repeat("a", 40),
@@ -39,7 +53,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := FinalizeConfirmedMerge(ctx, tx, broker, "acme/widgets", 623, strings.Repeat("a", 40), commit, "release", time.Now()); err != nil {
+	if _, err := FinalizeConfirmedMerge(ctx, tx, broker, refresh, "acme/widgets", 623, strings.Repeat("a", 40), commit, "release", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -79,7 +93,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := RefreshFinalizedBindings(ctx, tx, broker, issue); err != nil {
+		if _, err := RefreshFinalizedBindings(ctx, tx, broker, refresh, issue); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -93,7 +107,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, _, err := PutProtectedBases(ctx, tx, broker, "acme/widgets", bases); err != nil {
+		if _, _, err := PutProtectedBases(ctx, tx, broker, refresh, "acme/widgets", bases); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -113,7 +127,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 	putBases([]string{})
 	setBinding(nil)
 	assertReceipt(nil, true)
-	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+	if _, err := upsertPullRequestHead(ctx, pool, broker, refresh, PullRequestHead{
 		Repo: "acme/widgets", Number: 626, State: "merged", BaseRef: "release",
 		HeadSHA: strings.Repeat("c", 40), MergeCommitSHA: strings.Repeat("d", 40),
 		IssueKey: &issue, AttributionComplete: true,
@@ -215,10 +229,11 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	})
 	client := fake.newTestClient()
 	broker := events.NewBroker()
-	attributor := NewAttributor()
+	refresh := expectCloseBasisRefreshFor(t, issue)
+	attributor := NewAttributor().WithCloseBasisRefresh(refresh)
 	processSeed := func() {
 		t.Helper()
-		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, time.Now()); err != nil {
+		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, refresh, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -246,7 +261,7 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 			t.Fatalf("receipt before metadata recovery: %s %s protected=%t (%v)", headState, headCommit, protected, err)
 		}
 		failDefault.Store(false)
-		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, time.Now().Add(10*time.Minute)); err != nil {
+		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, refresh, time.Now().Add(10*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if err := pool.QueryRow(ctx, `select protected_base from work_pr_finalized where repo='acme/widgets' and number=621`).
@@ -319,7 +334,7 @@ func TestAnUnattributedMergeKeepsItsProtectionUntilTheFirstBinding(t *testing.T)
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, _, err := PutProtectedBases(ctx, tx, broker, "acme/widgets", branches); err != nil {
+		if _, _, err := PutProtectedBases(ctx, tx, broker, nil, "acme/widgets", branches); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -348,7 +363,7 @@ func TestAnUnattributedMergeKeepsItsProtectionUntilTheFirstBinding(t *testing.T)
 		values ('acme/widgets',625,$1,'late-binding',$1)`, issue); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RefreshFinalizedBindings(ctx, tx, broker, issue); err != nil {
+	if _, err := RefreshFinalizedBindings(ctx, tx, broker, nil, issue); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -458,7 +473,7 @@ func TestDroppingABindingMovesTheReceiptObligationToItsCarrier(t *testing.T) {
 	if _, err := tx.Exec(ctx, `delete from work_pr_bindings where repo='acme/widgets' and number=633`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RefreshFinalizedBindings(ctx, tx, broker, owner); err != nil {
+	if _, err := RefreshFinalizedBindings(ctx, tx, broker, nil, owner); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

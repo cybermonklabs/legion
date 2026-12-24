@@ -113,7 +113,7 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	bases, appended, err := delivery.PutProtectedBases(ctx, tx, s.deps.Events, repo, input.BaseRefs)
+	bases, appended, err := delivery.PutProtectedBases(ctx, tx, s.deps.Events, s.captureCloseBasis, repo, input.BaseRefs)
 	if err == nil {
 		result.BaseRefs = bases
 		for _, event := range appended {
