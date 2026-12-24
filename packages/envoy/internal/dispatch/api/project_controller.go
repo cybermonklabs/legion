@@ -145,16 +145,8 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
 }
 
-// controllerPublicationRefusal is the refusal of a publication by a writer that is not the
-// project's daemon: a person's, which the handler refuses, and every other writer's, which the
-// caller rule refuses (refuseControllerWriter).
 const controllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
 
-// controllerSessions is the session and the status session input, a controller write's body,
-// names (controllerSessionInput), the session standing in for the status session where the body
-// names none: an older publisher identifies its controller only through its P0 binding. invalid is
-// the refusal of a body whose sessions cannot bind a controller, and "" for one whose can: both
-// null clear it.
 func controllerSessions(r *http.Request, input projectControllerInput) (session, statusSession *string, invalid string) {
 	session, valid := controllerSessionInput(r, "session", input.Session)
 	if !valid {
@@ -172,17 +164,11 @@ func controllerSessions(r *http.Request, input projectControllerInput) (session,
 	return session, statusSession, ""
 }
 
-// controllerClears is whether input, a controller write's body, clears the controller: both its
-// sessions are null (controllerSessions).
 func controllerClears(r *http.Request, input projectControllerInput) bool {
 	session, statusSession, invalid := controllerSessions(r, input)
 	return invalid == "" && session == nil && statusSession == nil
 }
 
-// refuseControllerWriter is callerProjectController's refusal of a writer that is neither the
-// project's daemon nor a person (gateProjectController), in the words of the write its body asks
-// for: a clear's where the body the decoder read clears the controller (controllerClears), and a
-// publication's otherwise.
 func refuseControllerWriter(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
 	message := controllerPublicationRefusal
 	if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
@@ -209,10 +195,6 @@ func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) 
 	return session, true
 }
 
-// putProjectController answers PUT /projects/{key}/controller at both versions. Its caller rule
-// (callerProjectController) has admitted only the project's daemon and a credential that holds
-// person before the handler runs; a publication, which binds a session or a status session, is the
-// daemon's alone, so a person's is refused here.
 func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[projectControllerInput](r)
 	writer, err := s.requestWriter(r, input.Actor)

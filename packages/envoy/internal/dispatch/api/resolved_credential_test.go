@@ -79,8 +79,6 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	decided := func(credential *model.Credential, method, target string) *http.Request {
 		return decidedAs(model.Actor{Credential: credential}, method, target)
 	}
-	// presented is a request decided as a broker token's caller, which presents its token under
-	// DPoP, as the project and sign-in checks read one (brokerCredentialActor).
 	presented := func(actor model.Actor, method, target string) *http.Request {
 		request := decidedAs(actor, method, target)
 		request.Header.Set("Authorization", "DPoP presented")

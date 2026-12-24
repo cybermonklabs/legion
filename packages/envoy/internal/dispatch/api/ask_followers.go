@@ -143,9 +143,6 @@ func (s *server) askFollowerActor(
 	return asTheSession, true
 }
 
-// errFollowerOfAnotherSession is the fault of a follower write whose handler meets a caller that
-// holds no person scope and acts as a session other than the path's, which the route's caller rule
-// refused before the handler (callerFollower, gatePathSession).
 var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 func (s *server) writeAskFollower(

@@ -139,11 +139,6 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				ran++
 				w.WriteHeader(http.StatusNoContent)
 			}
-			// An admitted row whose caller rule refuses the delegated session's broker token, which
-			// names one project and is no browser's, listed service account's or box sign-in's, is walked under
-			// callerSignedIn in this chain, and a members' row, whose rule admits an administrator's
-			// own sign-in alone, under the rule of its scopes: this walk holds the delegation layer,
-			// and TestRoutesTableAuthCellsMatchHandlers holds each row's rule.
 			switch route.Caller.Kind {
 			case callerBrowser, callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
 				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession:

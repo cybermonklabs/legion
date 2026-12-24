@@ -44,9 +44,6 @@ func githubAccountTourSteps() []tourStep {
 	}, {
 		Method: http.MethodDelete, Pattern: "/me/github-account", Status: http.StatusOK,
 		Setup: func(t *testing.T, tour *routeTour) tourRequest {
-			// A person's first request records the person, and the caller gate resolves the caller
-			// before the decoder reads the query, so the person is recorded first: unknown-keys
-			// would read that row as a write of the request the decoder refuses.
 			if signedIn := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/me", nil, tourPrincipalLogin); signedIn.Code != http.StatusOK {
 				t.Fatalf("sign %s in: %d %s", tourPrincipalLogin, signedIn.Code, signedIn.Body.String())
 			}

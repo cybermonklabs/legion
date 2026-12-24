@@ -246,8 +246,6 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 }
 
 func threeBadRequests(t *testing.T) {
-	// A listed reader's service-account token reads the project repositories' row, which refuses
-	// every other caller at its caller gate, before the decoder reads the traversal probe's query.
 	issuer := newServiceTokenIssuer(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		dashboardAssets:          holdingSourceMap(storedSourceMapName),
@@ -343,8 +341,6 @@ func threeBadRequests(t *testing.T) {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
 	queries := routeProbeQueries(owned)
-	// read sends a GET of target as a caller route's rule admits: alice, the listed reader, or on
-	// the covered repositories' rows the service account the rule admits (coveredRepositoriesReader).
 	read := func(route apiRoute, target string) *httptest.ResponseRecorder {
 		switch route.Caller.Kind {
 		case callerProjectRepositoryReader:

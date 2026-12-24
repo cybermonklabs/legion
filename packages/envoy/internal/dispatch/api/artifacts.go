@@ -652,9 +652,6 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
-// withDocumentWriter is r carrying the caller the route's caller gate admitted as the writer whose
-// sight decides which targets a document's block pointers name (docs.WithPointerCaller). ok is
-// false once it has answered 500 for a request that never passed the gate (admittedCaller).
 func (s *server) withDocumentWriter(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {

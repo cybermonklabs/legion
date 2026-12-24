@@ -88,17 +88,8 @@ func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	return request
 }
 
-// coveredRepositoriesReader is a caller the covered repositories' rule admits
-// (callerServiceAlone): a verified service-account token, carried on a walk's request as a caller
-// already decided. A walk's server that lists a project repositories' reader resolves such a token
-// on that route alone (servesServiceToken), and no other credential a walk presents is one the
-// rule admits.
 var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: serviceAccountCredential}}
 
-// exclusionRosterService is the read-only broker service a walk's server lists as the reader of
-// the exclusion roster of x, the project every probe path names (readOnlyProbePath), and
-// exclusionRosterReader that service's own read-only broker token, carried on a walk's request as
-// a caller already decided (callerExclusionRosterReader).
 const exclusionRosterService = "roster-reader"
 
 var exclusionRosterReader = resolvedCaller{actor: model.Actor{Service: new(exclusionRosterService), Credential: &model.Credential{

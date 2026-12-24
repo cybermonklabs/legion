@@ -1,10 +1,5 @@
 package api
 
-// route_callers_table_test.go is the table TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds
-// each answer to, testdata/caller_answers_base.json: the parts of an answer a row holds
-// (callerReply), a row (callerAnswer), the file's shape (callerAnswers), and how the file is
-// written in capture and read otherwise.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -22,36 +17,18 @@ import (
 )
 
 const (
-	// callerAnswersBaseCommit is the commit whose product code the table was captured on, which
-	// the table names. Whoever captures it again at another base writes that base here first.
 	callerAnswersBaseCommit = "278819222ed235d50d43111bb5c9085935f38617"
-	// callerAnswersCommand is the command that captures the table, from packages/envoy.
-	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
+	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
 	callerAnswersPath = "testdata/caller_answers_base.json"
 )
 
-// callerReply is the parts of an answer the table holds: its status, the code of a refusal as the
-// mount's version names it, its WWW-Authenticate, Connection and Cache-Control headers, each empty
-// where the answer carries none, whether it names the request's Idempotency-Key back, one value and
-// that key, as the keyed layer does on every answer it judges (keyedWrites), and whether it names a
-// personal token's expiry, as the limited-token gate names it on every answer once it has resolved
-// one (nameTokenExpiry); the expiry's value is the token's, so only its presence is held.
 type callerReply struct {
 	status                                    int
 	code, challenge, connection, cacheControl string
 	namesKey, namesExpiry                     bool
 }
 
-// callerReplyOf is the parts the table holds of the answer of status with header and body that
-// sent, "<method> <target>", got under the Idempotency-Key key, "" for none, both read before the
-// request was sent. header is the one the answer was written with, a recorder's Result().Header,
-// so a header a layer deletes after it wrote the status is still read. An answer that carries an
-// Idempotency-Key names the request's own back, one value, or fails the test: no row of the table
-// holds another. A refusal's code is read off the head of its body, where every refusal writes it
-// (errorBody), so the refused upgrade of a socket, of whose body the dialer keeps the first
-// kilobyte, names its code too. An answer below 400 has none: a member named code there is the
-// resource's own.
 func callerReplyOf(t *testing.T, sent string, status int, header http.Header, body io.Reader, key string) callerReply {
 	t.Helper()
 	keys := header.Values(contracts.IdempotencyKeyHeader)
@@ -116,17 +93,10 @@ func (reply callerReply) String() string {
 	return text
 }
 
-// callerNamesKey is what the table writes of an answer that names the request's Idempotency-Key
-// back.
 const callerNamesKey = ", Idempotency-Key: named back"
 
-// callerNamesExpiry is what the table writes of an answer that names a personal token's expiry
-// (tokenExpiresHeader).
 const callerNamesExpiry = ", " + tokenExpiresHeader + ": named"
 
-// parseCallerReply reads text, a reply as String writes it. A challenge and a Cache-Control hold
-// commas of their own, and no code holds a space, so the Cache-Control header is cut off its end
-// first, then the Connection header and the challenge after it.
 func parseCallerReply(text string) (callerReply, error) {
 	var reply callerReply
 	if at := strings.LastIndex(text, ", Cache-Control: "); at >= 0 {
@@ -149,10 +119,6 @@ func parseCallerReply(text string) (callerReply, error) {
 	return reply, nil
 }
 
-// leavesItsTarget is whether the answer says nothing was tried on the request's target: the
-// request was not valid (400), its caller was refused (401, 403) or its target was not found for
-// the caller (404). The next caller of a mount that writes is then sent the same target under a
-// new Idempotency-Key, and after any other answer a target made fresh for it.
 func (reply callerReply) leavesItsTarget() bool {
 	switch reply.status {
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
@@ -161,8 +127,6 @@ func (reply callerReply) leavesItsTarget() bool {
 	return false
 }
 
-// callerAnswer is one row of the table: what one kind of caller is answered on one mount of one
-// server.
 type callerAnswer struct {
 	Method, Pattern string
 	// Hooks is the server's test hooks, on or off, IssueCreateScope its Deps.IssueCreateScope, "on"
@@ -177,20 +141,17 @@ type callerAnswer struct {
 	NamesKey, NamesExpiry                           bool
 }
 
-// callerRow names a row: its mount, its server and its caller.
 type callerRow struct{ pattern, method, hooks, issueCreateScope, projects, caller string }
 
 func (answer callerAnswer) row() callerRow {
 	return callerRow{answer.Pattern, answer.Method, answer.Hooks, answer.IssueCreateScope, answer.Projects, answer.Caller}
 }
 
-// reply is the parts of the row's answer the table holds.
 func (answer callerAnswer) reply() callerReply {
 	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection,
 		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry}
 }
 
-// where names the row's mount, caller and server in words.
 func (answer callerAnswer) where() string {
 	where := fmt.Sprintf("%s %s as %s, on a server with test hooks %s", answer.Method, answer.Pattern, answer.Caller, answer.Hooks)
 	if answer.IssueCreateScope != "" {
@@ -202,7 +163,6 @@ func (answer callerAnswer) where() string {
 	return where
 }
 
-// callerAnswers is the table as its file holds it.
 type callerAnswers struct {
 	BaseCommit string `json:"base_commit"`
 	Command    string `json:"command"`
@@ -213,8 +173,6 @@ type callerAnswers struct {
 	Mounts []callerMountAnswers `json:"mounts"`
 }
 
-// callerMountAnswers is one mount of one server in the table: its rows, each kind of caller's
-// answer by its id, written as callerReply.String writes it.
 type callerMountAnswers struct {
 	Method           string            `json:"method"`
 	Pattern          string            `json:"pattern"`
@@ -224,7 +182,6 @@ type callerMountAnswers struct {
 	Answers          map[string]string `json:"answers"`
 }
 
-// callerTableOf is the table of rows, one entry for each mount of each server.
 func callerTableOf(rows []callerAnswer) callerAnswers {
 	byMount := map[[5]string]map[string]string{}
 	for _, row := range rows {
@@ -243,7 +200,6 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 	return table
 }
 
-// rows is each row the table holds.
 func (table callerAnswers) rows(t *testing.T) []callerAnswer {
 	t.Helper()
 	var rows []callerAnswer
@@ -268,7 +224,6 @@ type callerEntry struct {
 	What string `json:"what"`
 }
 
-// callerEntries is each kind of caller as the table names it.
 func callerEntries() []callerEntry {
 	entries := make([]callerEntry, len(capturedCallers))
 	for at, kind := range capturedCallers {
@@ -277,8 +232,6 @@ func callerEntries() []callerEntry {
 	return entries
 }
 
-// write writes the table to callerAnswersPath: its head indented, and each mount of each server on
-// a line of its own, so a mount whose answers change is one line of a diff.
 func (table callerAnswers) write(t *testing.T) {
 	t.Helper()
 	line := func(value any) []byte {
@@ -311,7 +264,6 @@ func (table callerAnswers) write(t *testing.T) {
 	}
 }
 
-// readCallerAnswers reads the table from callerAnswersPath.
 func readCallerAnswers(t *testing.T) callerAnswers {
 	t.Helper()
 	raw, err := os.ReadFile(callerAnswersPath)

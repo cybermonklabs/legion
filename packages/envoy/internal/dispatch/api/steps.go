@@ -315,13 +315,6 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"another writer made, a run of another role or kind, any other field and any other route of the " +
 	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
 
-// stepWriter is the writer of the step write and the commits write, once the route's caller rule
-// has admitted it (callerStepWriter: gateDaemonWriter). A credential that holds the person scope
-// writes as the person it acts for (actingPerson), the session it acted through recorded beside
-// it, the body's actor naming that session where the credential proves none (actSessionFromBody),
-// and only an acceptance of an issue whose assignee that person is, which the write's transaction
-// holds it to (writeIssueStep): assignee answers true. Any other writer is the issue's daemon, which
-// the rule held it to (isIssueDaemon), as requireActor builds it.
 func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.actingPerson(w, r)
@@ -334,7 +327,6 @@ func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	return actor, false, ok
 }
 
-// refuseAllButTheAssignee refuses a person's acceptance (stepWriter) of the issue key unless
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
 	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {

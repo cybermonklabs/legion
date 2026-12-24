@@ -62,12 +62,6 @@ type tourMissing struct {
 	Code  apicode.Code
 }
 
-// naming is request with its path value missing.Param naming no stored object (missing.Value). On
-// a Legion daemon's route whose missing value is the issue key, the body names the daemon of that
-// key's project in place of the daemon of the issue the step made: that is the one writer the
-// shared token writes an issue's records as (isIssueDaemon), and the route's caller rule refuses
-// every other writer before the handler looks the issue up (gateCallerRuleLate), so the 404 of an
-// issue no one holds is that writer's answer.
 func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
 	request.Path = maps.Clone(request.Path)
 	request.Path[missing.Param] = missing.Value
@@ -79,8 +73,6 @@ func (missing tourMissing) naming(route apiRoute, request tourRequest) tourReque
 	return request
 }
 
-// judgesItsWriterByBody is whether a caller rule of kind is a Legion daemon's, which judges a
-// writer that holds no person by the session its body names (gateDaemonWriter).
 func judgesItsWriterByBody(kind callerKind) bool {
 	switch kind {
 	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
@@ -198,9 +190,6 @@ func TestV2RouteTour(t *testing.T) {
 				if write {
 					awaitBackgroundWrites(t, tour.served)
 					awaitRelayAndOutboxIdle(t, tour.database)
-					// A personal token's use stamps its last use at most once a minute (agentTokenUse),
-					// a write of its authentication and not of the refused request, so the stamp is
-					// made fresh here, where a slow tour would otherwise see it written.
 					if _, err := tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 						t.Fatalf("stamp the personal tokens' last use: %v", err)
 					}
@@ -288,11 +277,6 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	// The step's own writer, the shared token naming the daemon of the issue the step made, passes
-	// the sight gate and the project check on a key of no issue, and the route's caller rule
-	// refuses it there, before the handler reads the issue, as on a key of another issue: its 403
-	// says nothing of which keys exist. Every /api/v2 row of a Legion daemon's rule that names
-	// {key} is sent it, in this one subtest, so a step that changed its credential fails the count.
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)

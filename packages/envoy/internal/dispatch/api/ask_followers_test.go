@@ -423,8 +423,7 @@ func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing
 		why    string
 		caller model.Actor
 		named  *model.Actor
-		// acts is the session the write is recorded as, "" for a write answered 500.
-		acts string
+		acts   string
 	}{
 		{"the shared token naming another session", model.Actor{}, &model.Actor{Kind: "session", ID: "s-1"}, ""},
 		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, nil, ""},

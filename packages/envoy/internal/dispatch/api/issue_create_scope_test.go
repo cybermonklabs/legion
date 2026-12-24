@@ -558,11 +558,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
-	// The caller rule refuses a credential that holds neither person nor issue-create before its
-	// body is read, so a body the decoders would refuse gets the rule's 403. A credential that holds
-	// issue-create passes the rule whatever project it names, so the same body gets the decoders'
-	// 400: the project it names is the create's to judge once the body is read
-	// (refuseIssueCreateWithoutScope), which refused controller A in project B above.
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		t.Run("the rule refuses the unmarked issue pod before its body is read "+path, func(t *testing.T) {
 			rig.requireCreateRefused(t, func() *http.Request {

@@ -57,9 +57,6 @@ type goingGrant struct {
 	token      *string
 }
 
-// goingGrantOf is the grant of a command-bar run that actor's credential makes on r, and false
-// where no grant names it: the command bar's own run, a broker-issued token, or a sign-in of an
-// identity the grant cannot hold.
 func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (goingGrant, bool) {
 	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		return goingGrant{}, false
@@ -87,12 +84,6 @@ func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (g
 	return goingGrant{}, false
 }
 
-// gateRunGrant is callerPersonalCredential's late part (gateCallerRuleLate): it builds the grant of
-// the caller the route's caller gate admitted once (goingGrantOf) and hands it to the handler
-// (grantedRun), refusing, in the order the run's create made them, a credential no grant names 403
-// RUN_NEEDS_PERSON_CREDENTIAL and then one that holds no person 403 OAUTH_SCOPE_REQUIRED under the
-// person scope's challenge. The handler reads the grant the gate built and decides it no second
-// time, so a sign-in that ends between the two cannot answer a refusal under the request's key.
 func (s *server) gateRunGrant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -114,15 +105,10 @@ func (s *server) gateRunGrant(route apiRoute, next http.HandlerFunc) http.Handle
 	}
 }
 
-// runGrantKey carries the grant gateRunGrant built to the run's create.
 type runGrantKey struct{}
 
-// errNoRunGrant is the server's own fault: a run's create reached with no grant its route's caller
-// rule built, as on a route mounted without that rule.
 var errNoRunGrant = errors.New("api: a command-bar run's create was reached with no grant its caller rule built")
 
-// grantedRun is the grant r's route's caller rule built (gateRunGrant), and errNoRunGrant for a
-// request that carries none.
 func grantedRun(r *http.Request) (goingGrant, error) {
 	grant, ok := r.Context().Value(runGrantKey{}).(goingGrant)
 	if !ok {

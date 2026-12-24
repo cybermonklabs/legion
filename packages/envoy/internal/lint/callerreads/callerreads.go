@@ -187,17 +187,12 @@ const (
 	decisionsList = "callerreads.RuleDecisions"
 )
 
-// verifiers are the fields of Deps, and serverChecks those of server, that verify a request's
-// credential; cacheDrops are the calls of the identity cache that drop what it keeps and read no
-// credential.
 var (
 	verifiers    = []string{identity, cacheField, "AgentTokens", "OIDC", "BrokerTokens"}
 	serverChecks = []string{"brokerTokenCheck"}
 	cacheDrops   = []string{"ForgetToken", "ForgetAll"}
 )
 
-// found is a site a declaration holds: a read of the key or of a verifier field (callee nil), whose
-// kind is what an entry's Reads names, or a reference to a function of the package.
 type found struct {
 	at     token.Pos
 	what   string
@@ -314,8 +309,6 @@ func run(pass *analysis.Pass, allowed, exempt, decisions []Entry) {
 		}
 	}
 
-	// callersBorneOut reports each name of entry's callers that is no declaration of the package or
-	// does not call entry's function.
 	callersBorneOut := func(list string, entry Entry) {
 		d := byName[entry.Function]
 		for _, name := range entry.CalledBy {
@@ -361,8 +354,6 @@ func run(pass *analysis.Pass, allowed, exempt, decisions []Entry) {
 	}
 }
 
-// fieldsOf are the fields of the struct type the package declares under name, by name, the fields
-// of a struct it embeds among them.
 func fieldsOf(pkg *types.Package, name string) map[string]*types.Var {
 	fields := map[string]*types.Var{}
 	named, ok := pkg.Scope().Lookup(name).(*types.TypeName)
@@ -387,8 +378,6 @@ func fieldsOf(pkg *types.Package, name string) map[string]*types.Var {
 	return fields
 }
 
-// sitesOf is each value of type key and each selector of a field of fields that decl holds, and
-// each reference it holds to a function of the package, in the order of its source.
 func sitesOf(pass *analysis.Pass, decl ast.Decl, key *types.TypeName, fields map[*types.Var]string) []found {
 	var sites []found
 	argument := map[ast.Expr]string{}
@@ -452,13 +441,11 @@ func sitesOf(pass *analysis.Pass, decl ast.Decl, key *types.TypeName, fields map
 	return sites
 }
 
-// asVar is object as a field, nil for any other object.
 func asVar(object types.Object) *types.Var {
 	variable, _ := object.(*types.Var)
 	return variable
 }
 
-// verifierRead is a site's words for a read of the field named name, as "Type.Field".
 func verifierRead(name string) string {
 	switch name {
 	case deps + "." + identity:

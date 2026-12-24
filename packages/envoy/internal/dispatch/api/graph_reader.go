@@ -100,9 +100,6 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	return s.viewerAt(r.Context(), caller)
 }
 
-// requestCredentialArgument is the credential argument of the caller the route's caller gate
-// admitted (access.CredentialArgument), and the server's own fault for a request that carries
-// none (errNoAdmittedCaller).
 func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
 	caller, _, ok := admittedCallerOf(r)
 	if !ok {

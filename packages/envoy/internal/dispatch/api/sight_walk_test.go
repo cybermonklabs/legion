@@ -434,8 +434,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 						checkLeaks(route, call, login, response)
 						continue
 					}
-					// The refusal may name the project of the path's key, so it is held to being the
-					// answer at a row nobody holds, which proves it holds nothing of HIDDEN's row.
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)

@@ -252,15 +252,6 @@ func routeProbeBody(route apiRoute) string {
 	return routeProbeBodyAs(route, "s1")
 }
 
-// routeProbeBodyAs is the JSON body a probe sends, naming session as its actor. Every mutation
-// that decodes before it authenticates accepts `actor` (a bearer's self-identification). Kinds of
-// route need more: a review route refuses a body without a valid state (400 INVALID_REVIEW) before
-// it reads the document, so its probe is an approval; a reply route answers REPLY_FORBIDDEN, the
-// refusal its caller rule names, to a malformed reply as well as to the wrong caller, so its probe
-// must be a complete reply for a bearer the caller gate admits to read as admitted; and a /api/v2
-// route whose body is a union is decoded before its handler runs, and its decoder refuses a body
-// naming no arm 400 before the authority gate judges the scope an arm needs (gateV2Authorities),
-// so its probe is an arm its decoder reads that no authority rule gates (unionProbe).
 func routeProbeBodyAs(route apiRoute, session string) string {
 	id, _ := json.Marshal(session)
 	actor := `{"kind":"session","id":` + string(id) + `}`
@@ -294,8 +285,6 @@ func authRefusal(response *httptest.ResponseRecorder, rule callerRule) (bool, st
 	return false, ""
 }
 
-// answersCode is whether name, the code a refusal's body carries, is code under the name either
-// version answers it by.
 func answersCode(name string, code apicode.Code) bool {
 	return name != "" && (name == code.Name() || name == code.V1Name())
 }

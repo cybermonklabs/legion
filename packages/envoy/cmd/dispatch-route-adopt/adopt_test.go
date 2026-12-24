@@ -1165,8 +1165,6 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 			}
 		}
 	}
-	// The frozen table's rows: 2 authPublic, 4 authBearer and 216 authAny, of which routeScopes
-	// names 45 with person alone and 12 with person and approve.
 	want := map[string]int{"callerNone": 2, "callerBearer": 4, "callerSignedIn": 159, "callerPerson": 45, "callerPersonApprove": 12}
 	for kind, count := range want {
 		if counts[kind] != count {

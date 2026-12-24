@@ -858,9 +858,6 @@ test("the document-text glue selects buildable forms, detects handler refusal co
   expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
 });
 
-/** admittedCallerKey as Dispatch's caller gate declares it, beside the read of the caller it keys
- *  that every handler behind the gate makes, and as another type, which no admitted-caller glue
- *  form supports. */
 const ADMITTED_CALLER_DECLARATIONS = {
   declared: [
     "type admittedCallerKey struct{}",
@@ -873,10 +870,6 @@ const ADMITTED_CALLER_DECLARATIONS = {
   other: ["type admittedCallerKey string"],
 } as const;
 
-/** A planted module whose api package declares the caller its routes' layers decide
- *  (resolvedCallerKey) and `declaration`, or no admittedCallerKey, beside a probe that carries a
- *  person at a browser through the admitted-caller glue's form and reads the caller back from each
- *  key the package declares. */
 function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARATIONS): string {
   return plantedModule({
     "internal/dispatch/api/request_keys.go": [
@@ -913,10 +906,6 @@ function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARA
   });
 }
 
-// Both selected forms build and carry the caller on each key their package reads it from, and this
-// checkout, whose caller gate declares admittedCallerKey, takes the declaring form; another
-// declaration is refused, and the declaring form cannot build where the key is not declared, as at
-// an older commit.
 test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
   const commit = "4".repeat(40);
   const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;

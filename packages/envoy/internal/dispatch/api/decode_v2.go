@@ -64,13 +64,10 @@ type uploadFile struct {
 }
 
 type v2Request struct {
-	query    any
-	values   map[string][]string
-	body     any
-	bodyRead bool
-	// delegated marks a request whose admitted caller the delegated write's gate found to hold a
-	// delegation-only credential (gateDelegatedWrite, delegatedCaller): the decoder holds its body
-	// to the members that delegation admits, and reads it once.
+	query     any
+	values    map[string][]string
+	body      any
+	bodyRead  bool
 	delegated bool
 	members   map[string]json.RawMessage
 	raw       []byte
@@ -88,8 +85,6 @@ func withDecodedV2(r *http.Request, decoded *v2Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), v2RequestKey{}, decoded))
 }
 
-// markedDelegated is r carrying, beside what the decoder read of it so far, the delegated write's
-// gate's finding that its admitted caller holds a delegation-only credential (v2Request.delegated).
 func markedDelegated(r *http.Request) *http.Request {
 	marked := &v2Request{}
 	if read, ok := decodedV2(r); ok {

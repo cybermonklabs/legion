@@ -54,11 +54,6 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 
-// readWalkRuleRefusal is readOnlyAnswer's answer for a read whose caller rule refuses a read-only
-// token with a code of the rule's own (callerRule.refusalCode): no such token is a person at a
-// browser or a listed service account's token, the covered repositories' rule admits only one
-// that names a service, no person and no project (provesServiceAlone), and the Legion admission
-// blocks' rule refuses a broker token that names one project (callerUnscoped).
 const readWalkRuleRefusal = "the caller rule's own refusal"
 
 func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
@@ -94,11 +89,6 @@ type readOnlyWalkToken struct {
 	servesCoveredRepositories bool
 }
 
-// readOnlyServiceAloneTokens names each read-only token the covered repositories' rule
-// (callerServiceAlone) admits, stated here rather than read off the rule's own test: the token
-// narrowed from a pod's entry that names no person, which names a service, no person and, under
-// the project scope named, no project, as the broker token of an account entry does. Every other
-// read-only token names a person, or names its service under the project scope none or person.
 var readOnlyServiceAloneTokens = []string{"the token narrowed from a pod-entry-no-person"}
 
 func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller) []readOnlyWalkToken {

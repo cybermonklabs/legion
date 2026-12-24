@@ -102,10 +102,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	anonymous := authProbe{name: "anonymous caller"}
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
 	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
-	// The daemon of the project of TEST-1, the issue routeProbePath puts in every /issues/{key}.
 	daemon := bearer
 	daemon.name, daemon.session = "shared bearer naming the daemon of the path's project", legionDaemonSessionOf("TEST-1")
-	// s1 is the session routeProbePath puts in every {session_id}.
 	another := bearer
 	another.name, another.session = "shared bearer naming a session other than the path's", "s2"
 	token := func(name string, scopes ...string) authProbe {
@@ -134,11 +132,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}()
 		return testwait.Receive(t, fmt.Sprintf("the %s's probe of %s %s to answer", caller.name, route.Method, route.Pattern), answered)
 	}
-	// expectAdmitted holds the caller admitted. A caller whose credential holds no person scope (the
-	// shared bearer) is held to no 500 either: a handler that reads a person the route's rule does
-	// not promise (actingPerson behind a rule that implies no scope) answers it 500, which no refusal
-	// code names. A caller that holds person is not, since a probe's placeholder issue answers 500 on
-	// a route that writes the caller's own state of it.
 	expectAdmitted := func(t *testing.T, route apiRoute, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
@@ -156,10 +149,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, response.Code, response.Body.String())
 		}
 	}
-	// expectRefusedWith holds the probe to the one refusal the route's caller gate answers it, its
-	// status and its code: 403 with the rule's own code or OAUTH_SCOPE_REQUIRED, or 400 ACTOR_KIND,
-	// which a bearer that proves no session gets before the rule judges it on a route whose body
-	// names no writer.
 	expectRefusedWith := func(t *testing.T, route apiRoute, caller authProbe, status int, code apicode.Code) {
 		t.Helper()
 		response := probe(t, route, caller)
@@ -284,9 +273,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	}
 }
 
-// authProbe is one caller TestRoutesTableAuthCellsMatchHandlers probes a route as: the header
-// that carries its credential, none for an anonymous caller, the session its body names as its
-// actor, s1 where it names none (routeProbeBody), and whether its credential holds no person scope.
 type authProbe struct {
 	name, header, value, session string
 	personless                   bool

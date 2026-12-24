@@ -521,8 +521,6 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 		}, "alice", "budget-ended-before-every-read")
 	}
 
-	// The handler is called with no route's chain in front of it, so the request carries the
-	// caller the route's caller gate would admit.
 	refused := send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		expired.createBroadcast(w, withAdmittedCaller(t, expired, r))
 	}))

@@ -15,13 +15,8 @@ type memberInput struct {
 
 const maxMemberPage = 100
 
-// adminRequiredText is the words of the members' caller rules' refusal (callerAdmin).
 const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
 
-// refusesAllButAnAdmin is the late test of callerAdmin and callerAdminApprove: it refuses every
-// caller but an administrator over the members (adminReaches with no project: only their own
-// sign-in is one), on the viewer the sight gate read for the caller, and fails closed on a request
-// that carries none.
 func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
 	viewer, read := viewerFrom(r.Context())
 	return !read || !s.adminReaches(r, viewer, "")

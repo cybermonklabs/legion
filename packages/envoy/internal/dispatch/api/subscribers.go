@@ -108,21 +108,12 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 	return project, s.requireSeenProject(w, r, caller, project, errorf(apicode.IssueNotFound, "no issue %s", key))
 }
 
-// seenIssueKey carries the issue the late part of a subscriber removal's caller rule held to the
-// caller's sight (requireSeenIssue, gatePathSession), with its project.
 type seenIssueKey struct{}
 
-// seenIssueRow is the issue key and its stored project, as seenIssueKey carries them.
 type seenIssueRow struct{ key, project string }
 
-// errNoSeenIssue is the fault of an issue's subscriber removal whose handler reads the issue the
-// late caller gate held its caller to on a request that carries none (seenIssueProject).
 var errNoSeenIssue = errors.New("api: an issue's subscriber removal reached its handler with no issue its caller rule held the caller to")
 
-// seenIssueProject is the project of the issue key that the late part of the caller rule of an
-// issue's subscriber removal held a caller that removes without the person scope to, as it carries
-// it (seenIssueKey, gatePathSession). A request that carries none never passed that part, the
-// server's own fault, answered 500 through writeHandlerError, and ok is false.
 func (s *server) seenIssueProject(w http.ResponseWriter, r *http.Request, key string) (project string, ok bool) {
 	seen, carried := r.Context().Value(seenIssueKey{}).(seenIssueRow)
 	if !carried || seen.key != key {
@@ -332,9 +323,6 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	}
 }
 
-// errRemoverOfAnotherSession is the fault of a subscriber removal whose handler meets a caller that
-// holds no person scope and acts as a session other than the path's, which the route's caller rule
-// refused before the handler (callerSubscriptionRemover, gatePathSession).
 var errRemoverOfAnotherSession = errors.New("api: a subscriber removal reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {

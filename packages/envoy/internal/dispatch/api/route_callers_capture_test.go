@@ -1,15 +1,5 @@
 package api
 
-// route_callers_capture_test.go holds the router to the answer the base gives each kind of
-// caller: TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit sends every mount's valid request
-// (callerRequests, route_callers_requests_test.go) as each kind of caller (capturedCallers), in
-// the worlds of route_callers_world_test.go, and holds each answer to its row of
-// testdata/caller_answers_base.json, the table captured on the base's own code
-// (route_callers_table_test.go, pass (a)), and the mounts no caller is answered below 400 on to
-// the ones callerUnadmitted names. Run with -capture-caller-answers, it writes that table in place
-// of reading it. It reads no caller rule, so it runs on a tree whose routes declare none; where
-// they declare one, route_callers_db_test.go adds the passes that read it (callerRuleChecks).
-
 import (
 	"bytes"
 	"cmp"
@@ -39,14 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// captureCallerAnswers makes TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit write the table
-// of this tree's answers in place of holding the tree to it. The table is the base's only when
-// the tree's product code is the base's: capture it at callerAnswersBaseCommit, never later.
 var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 	"write testdata/caller_answers_base.json from this tree's answers, in place of holding the tree to it")
 
-// The sessions of the broker tokens that name a session of their own, so no token's answer
-// stands in for another's.
 const (
 	callerReaderSession   = "ses_caller_reader01"
 	callerCutSession      = "ses_caller_cut0001"
@@ -58,42 +43,23 @@ const (
 	callerPodSession      = "ses_caller_pod0001"
 )
 
-// callerResultsRepo is the repository a CI job's results token names its run in: a spec check
-// result's run is of its project's default repository (spec_results_test.go).
 const callerResultsRepo = specResultsRepository
 
-// callerUnkeyedMounts are the three /api/v1 writes whose handler the base let answer a request with
-// no credential where it carried no Idempotency-Key; with one, the base answered it 401.
 var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
 
-// callerIssueCreateMounts are the two writes Deps.IssueCreateScope decides an answer of.
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
 
-// callerPersonDecisionMounts are the three /api/v1 routes that make a person's own decision of an
-// ask, whose rule (callerThePerson) refuses a person's pod's token.
 var callerPersonDecisionMounts = []string{"POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/decline", "PUT /api/v1/asks/{id}/asked-of"}
 
-// callerSend is one request without its credential, which each kind of caller presents as its
-// own (capturedCaller.present).
 type callerSend struct {
 	method, target string
-	// body is a JSON body, nil for none; raw, with contentType, a body sent as it is, such as a
-	// multipart upload.
-	body        any
-	raw         []byte
-	contentType string
-	// header is each header the request carries beside its credential, such as an
-	// Idempotency-Key.
-	header http.Header
-	// bearerActor is whether a bearer whose credential proves no session sends the JSON body with
-	// the world's session as its actor where the body names none (withBearerActor): the route
-	// records such a writer only as the session its body names (bearerSessionActor), and a
-	// credential that proves a session writes as that session with no actor named.
-	bearerActor bool
+	body           any
+	raw            []byte
+	contentType    string
+	header         http.Header
+	bearerActor    bool
 }
 
-// withBearerActor is send as a bearer whose credential proves no session sends it: where
-// bearerActor is set and the JSON body names no actor, the body names session.
 func (s callerSend) withBearerActor(session string) callerSend {
 	body, isMap := s.body.(map[string]any)
 	if !s.bearerActor || s.raw != nil || !isMap || body["actor"] != nil {
@@ -105,7 +71,6 @@ func (s callerSend) withBearerActor(session string) callerSend {
 	return s
 }
 
-// request is send carrying authorization and dpop, "" for none.
 func (s callerSend) request(t *testing.T, authorization, dpop string) *http.Request {
 	t.Helper()
 	payload, contentType := s.raw, s.contentType
@@ -135,8 +100,6 @@ func (s callerSend) request(t *testing.T, authorization, dpop string) *http.Requ
 	return request
 }
 
-// rekeyed is send under a new Idempotency-Key where it carries one, so a target sent again is no
-// repeat of the request before it.
 func (s callerSend) rekeyed() callerSend {
 	if s.header.Get(contracts.IdempotencyKeyHeader) == "" {
 		return s
@@ -146,26 +109,12 @@ func (s callerSend) rekeyed() callerSend {
 	return s
 }
 
-// capturedCaller is one kind of caller every mount's valid request is sent as. Each kind that acts
-// for a person acts for alice, who owns every project, and each broker token that lists projects
-// lists the projects of the request's rows (callerTarget), or names the one project its shape
-// names, so a caller the route admits reaches the handler with sight of the request's target. A
-// personal token lists no project, so it sees no private project of a world whose projects are
-// private, every world's but the public one's (callerServer.public); the shared token, the
-// service-account tokens, an approve-only token, a machine nobody signed in on and an account entry
-// naming no project, which list nothing, and the other project's daemon and the issue creator,
-// which name the other project, see none of the request's rows there either.
 type capturedCaller struct {
-	// id names the kind in a row of the table, and what says what its credential is.
 	id, what string
-	// only, where it is not nil, is the mounts the kind is sent on; every other kind is sent on
-	// every mount.
-	only    []string
-	present func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request
+	only     []string
+	present  func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request
 }
 
-// capturedCallers is every kind of caller, in the order each mount is sent them. The project's own
-// daemon is last: a write's last caller needs no target made after it.
 var capturedCallers = []capturedCaller{
 	{id: "none", what: "no credential",
 		present: func(t *testing.T, _ *callerWorld, send callerSend, _ callerTarget) *http.Request {
@@ -312,15 +261,12 @@ var capturedCallers = []capturedCaller{
 		})},
 }
 
-// callerServiceOnly presents the broker token of callerMachineSession, which names a session and a
-// service and no person (serviceOnlyToken).
 var callerServiceOnly = callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 	answer := serviceOnlyToken(w.key.jkt)
 	answer.Session, answer.ExpiresAt = callerMachineSession, time.Now().Add(pastTheRun).Unix()
 	return w.says(answer)
 })
 
-// callerCookie presents login's sign-in cookie.
 func callerCookie(login string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
 	return func(t *testing.T, w *callerWorld, send callerSend, _ callerTarget) *http.Request {
 		request := send.request(t, "", "")
@@ -329,8 +275,6 @@ func callerCookie(login string) func(*testing.T, *callerWorld, callerSend, calle
 	}
 }
 
-// callerPressed is present's request naming pressed as the person who pressed the write
-// (contracts.DispatchLoginHeader), as the page sends with every write.
 func callerPressed(present func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request, pressed string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
 	return func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
 		request := present(t, w, send, target)
@@ -339,23 +283,18 @@ func callerPressed(present func(*testing.T, *callerWorld, callerSend, callerTarg
 	}
 }
 
-// callerPresentsBearer presents a bearer token: a personal token, the shared token or a
-// service-account token, none of which proves a session (callerSend.withBearerActor).
 func callerPresentsBearer(token func(*testing.T, *callerWorld, callerTarget) string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
 	return func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
 		return send.withBearerActor(w.session).request(t, "Bearer "+token(t, w, target), "")
 	}
 }
 
-// callerBrokered presents a broker token under DPoP, with a fresh proof of the world's key.
 func callerBrokered(token func(*testing.T, *callerWorld, callerTarget) string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
 	return func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
 		return w.brokered(t, send, token(t, w, target))
 	}
 }
 
-// callerNarrowed is the broker's golden answer for a token narrowed from kind, bound to the
-// world's key and live past the run (ciphertokentest.NarrowedAnswers).
 func callerNarrowed(t *testing.T, w *callerWorld, kind string) ciphertoken.Introspection {
 	t.Helper()
 	answer, ok := ciphertokentest.NarrowedAnswers(t, w.key.jkt, callerReaderSession, time.Now().Add(pastTheRun).Unix())[kind]
@@ -365,34 +304,23 @@ func callerNarrowed(t *testing.T, w *callerWorld, kind string) ciphertoken.Intro
 	return answer
 }
 
-// callerMount is one mount the table has rows for: a row of the route table, or one of the two
-// sockets register mounts beside it.
 type callerMount struct {
 	method, pattern string
-	// route is the mount's row of the table, and the zero route for a socket.
-	route  apiRoute
-	socket bool
-	// hook is a row only a server with the test hooks on mounts.
-	hook bool
+	route           apiRoute
+	socket          bool
+	hook            bool
 }
 
 func (mount callerMount) name() string { return mount.method + " " + mount.pattern }
 
-// writes is whether a call of the mount can change what a later call finds: every row but a GET
-// the read class says writes nothing, and no socket, whose upgrade writes nothing.
 func (mount callerMount) writes() bool {
 	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != readWritesNothing)
 }
 
-// needsPerson is whether every caller of the mount needs the person scope, as the route index
-// lists the route's scopes (routeIndexEntries), which name the same scopes on the base and on a
-// tree whose routes declare who may call them; no socket needs one.
 func (mount callerMount) needsPerson() bool {
 	return !mount.socket && slices.Contains(routeIndexEntries([]apiRoute{mount.route})[0].Scopes, model.ScopePerson)
 }
 
-// sessionOf is the session target names in the mount's {session_id}, and "" where the pattern
-// names none.
 func (mount callerMount) sessionOf(target string) string {
 	path, _, _ := strings.Cut(target, "?")
 	values := strings.Split(path, "/")
@@ -406,25 +334,16 @@ func (mount callerMount) sessionOf(target string) string {
 	return ""
 }
 
-// callerDocumentService is a document service that serves the document socket and nothing else:
-// register reads only that of Deps.Docs to mount the socket, and callerMounts' server reads
-// nothing.
 type callerDocumentService struct{ docs.API }
 
 func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
 func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)     {}
 
-// A deployment's document service serves the document socket, so register mounts it there, as it
-// does on callerMounts' server.
 var (
 	_ documentSocket = (*docs.Service)(nil)
 	_ documentSocket = callerDocumentService{}
 )
 
-// callerMounts is every mount the table has rows for, read from the code: each row of the table
-// with the test hooks on (readOnlyTable), a hook where a deployment's table does not hold it, and
-// each mount register makes beside the table's rows for a deployment, whose document service
-// serves the document socket: the two sockets.
 func callerMounts(t *testing.T) []callerMount {
 	t.Helper()
 	lifetime, end := context.WithCancel(context.Background())
@@ -454,59 +373,34 @@ func callerMounts(t *testing.T) []callerMount {
 	return mounts
 }
 
-// callerRuleCheck is what a tree whose routes declare who may call them adds to the test
-// (route_callers_db_test.go), which reads the rule: the rows a decision changed, and passes (b),
-// (c) and (d).
 type callerRuleCheck struct {
-	// decided names the decision that changes the base's answer want for kind on mount, and the
-	// answer the decision gives in its place, which it reads off the base's answers (want; base,
-	// the base's answer to another kind of caller on the same mount and server; and public, the
-	// base's answer to a kind of caller on that mount in the world whose projects are public) and,
-	// for a decision that holds of the router's refusals alone, which judge then holds the answer
-	// to, off got, the head's answer; ok is false where no decision changes it.
 	decided func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
-	// judge sends built as kind through the mount's own chain once its answer is held, and
-	// records what passes (b), (c) and (d) find of it; want is the base's answer, or the one a
-	// decision gave in its place.
-	judge func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
-	// passes is the name of each pass it records failures and counts under.
-	passes []string
+	judge   func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
+	passes  []string
 }
 
-// callerRuleChecks is nil on a tree whose routes declare no caller rule, the base's;
-// route_callers_db_test.go sets it where they do.
 var callerRuleChecks *callerRuleCheck
 
-// passBase is the pass every tree runs.
 const passBase = "pass (a): each answer is the base's"
 
-// callerWriteLanes is how many worlds the deployment's writes are dealt to: each write makes its
-// target fresh for every caller its answer may have changed, so in one world they would be the
-// run's longest chain by far.
 const callerWriteLanes = 4
 
-// callerRun is one run of the test over every mount: in capture, the answers it got, and
-// otherwise the table's rows, which of them an answer was held to, and each pass's failures and
-// counts.
 type callerRun struct {
-	capture bool
-	mu      sync.Mutex
-	got     []callerAnswer
-	want    map[callerRow]callerAnswer
-	held    map[callerRow]bool
-	// failures and counts are each pass's, by its name.
+	capture  bool
+	mu       sync.Mutex
+	got      []callerAnswer
+	want     map[callerRow]callerAnswer
+	held     map[callerRow]bool
 	failures map[string][]string
 	counts   map[string]map[string]int
 }
 
-// fail records a failure of pass, which its subtest reports.
 func (run *callerRun) fail(pass, format string, args ...any) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	run.failures[pass] = append(run.failures[pass], fmt.Sprintf(format, args...))
 }
 
-// count counts one send pass judged, under label.
 func (run *callerRun) count(pass, label string) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -516,20 +410,12 @@ func (run *callerRun) count(pass, label string) {
 	run.counts[pass][label]++
 }
 
-// callerBuilt is one valid request of a mount, built on a world, and what the callers that name
-// projects or a session name for it.
 type callerBuilt struct {
-	send   callerSend
-	target callerTarget
-	// sentKey is the Idempotency-Key the request as its caller presented it sent, "" for none
-	// (answers sets it).
+	send    callerSend
+	target  callerTarget
 	sentKey string
 }
 
-// answers sends mount's valid request on w as each kind of caller in turn that is sent on it, and
-// takes each answer (take). A mount that writes is sent a target made fresh for each caller that
-// follows an answer which may have changed the last one (leavesItsTarget), so no caller finds what
-// another's call changed.
 func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, build func(t *testing.T) callerBuilt) {
 	t.Helper()
 	var built callerBuilt
@@ -558,13 +444,6 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 	}
 }
 
-// take keeps got for the table in capture. Otherwise it holds got to its row of the table: the
-// status, the code, the WWW-Authenticate, Connection and Cache-Control headers, each or its
-// absence, whether it names the request's Idempotency-Key back and whether it names a personal
-// token's expiry (pass (a)), or, where a decision changes the row (callerRuleCheck.decided), to the
-// answer the decision gives in its place, which a decision read off the base's answers gives
-// whatever got is, and one that reads got gives only where got is it. It answers the answer it
-// held got to, and false where the table holds no row for it or in capture.
 func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCaller) (callerReply, bool) {
 	run.mu.Lock()
 	if run.capture {
@@ -602,7 +481,6 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 	return want.reply(), true
 }
 
-// baseOf is the base's answer to each kind of caller on row's mount and server, by its id.
 func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer, bool) {
 	return func(caller string) (callerAnswer, bool) {
 		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects, caller}]
@@ -610,9 +488,6 @@ func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer
 	}
 }
 
-// send carries request to the world's server and answers what it answered: a row through the
-// world's handler, and a socket's upgrade dialed on a listener of it, since an upgrade takes the
-// connection over.
 func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Request) callerReply {
 	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
@@ -683,8 +558,6 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}
 	}
 	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
-	// The worlds run inside one subtest, which ends only once every world has, so the test's
-	// passes read every answer.
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
 			for _, reads := range []bool{true, false} {
@@ -725,9 +598,6 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			}
 		}
 	})
-	// A world that failed, at its making or on a mount, may have sent only some of its mounts; the
-	// passes still judge every answer the worlds took, so what they find is named beside that
-	// failure, and no row a failed world did not reach is called unheld.
 	worldFailed := t.Failed()
 	if run.capture {
 		if worldFailed {
@@ -785,9 +655,6 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 }
 
-// callerUnadmitted is each mount no kind of caller is answered below 400 on, on these worlds, and
-// why no request to it is valid there. Every other mount answers some caller below 400, so its
-// request is valid and a caller its rule admits reaches its handler and succeeds.
 var callerUnadmitted = map[string]string{
 	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
 	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
@@ -800,7 +667,6 @@ const callerNoRestore = "no build of Dispatch restores a document yet: restoreAr
 
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
 
-// callerUnadmittedOf is each of mounts no row of rows answered below 400, in the order of mounts.
 func callerUnadmittedOf(rows []callerAnswer, mounts []callerMount) []string {
 	admitted := map[string]bool{}
 	for _, row := range rows {
@@ -817,9 +683,6 @@ func callerUnadmittedOf(rows []callerAnswer, mounts []callerMount) []string {
 	return unadmitted
 }
 
-// callerUnadmittedProblems is each difference between the mounts rows answered no caller below 400
-// on and the ones callerUnadmitted names: a mount it does not name, and a mount it names that some
-// caller was answered below 400 on or that is no mount of mounts.
 func callerUnadmittedProblems(rows []callerAnswer, mounts []callerMount) []string {
 	var problems []string
 	unadmitted := callerUnadmittedOf(rows, mounts)
@@ -838,10 +701,6 @@ func callerUnadmittedProblems(rows []callerAnswer, mounts []callerMount) []strin
 	return problems
 }
 
-// callerTally is the run in a few lines: how many rows, mounts and callers, how many rows of each
-// caller answered below 400, how many GET mounts a session's broker token resolves on (session-own
-// answered other than 401), the mounts no caller was answered below 400 on, and how long the run
-// took.
 func callerTally(rows []callerAnswer, mounts []callerMount, took time.Duration) string {
 	byCaller := map[string]int{}
 	gets, resolved, live := 0, 0, false

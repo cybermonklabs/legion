@@ -74,8 +74,6 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	}
 }
 
-// ruleText is rule as TestEveryRouteDeclaresWhoMayCallIt logs it: its kind, the scopes it implies
-// and the code it refuses a caller of a kind it does not admit with, where it names either.
 func ruleText(rule callerRule) string {
 	text := rule.Kind.String()
 	if scopes := rule.scopes(); len(scopes) > 0 {
@@ -96,8 +94,6 @@ func ruleText(rule callerRule) string {
 // writes or resolves an id written short, and a route whose rule is a socket's, whose gate no row
 // mounts. The table as it stands is refused nothing.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
-	// Not parallel: it writes the package variables routeRegistry and rowRegistry, the
-	// declarations every server of the package reads at register (plantedRefusal).
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("api.Register refused the table as it stands: %s", refusal)
 	}
@@ -234,29 +230,17 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	}
 }
 
-// callerCaseKey is the Idempotency-Key each case of a keyed write carries.
 const callerCaseKey = "caller-gate-case-0001"
 
-// callerCase is one request a caller gate judges: the caller the gate reads (on the request's
-// context, as decideBrokerToken and the limited-token gate leave it), whether a DPoP-bound token
-// presents it, which is what makes its session a proved one, the path values and body the request
-// carries, the Content-Length it declares where that is not the body's (length), whether the
-// route's decoder reads the body between the early and the late part, as routeHandler mounts it
-// (decode), and the answer the gate gives: admitted to the layer behind it, or refused with code,
-// under the challenge challenge and in the words message where it names either.
 type callerCase struct {
-	why    string
-	caller resolvedCaller
-	dpop   bool
-	path   map[string]string
-	body   string
-	length int64
-	decode bool
-	// hidden marks the request's path {id} as the hidden-target check marks an object its
-	// caller does not see (markPathIDHidden).
-	hidden bool
-	// viewer is the caller's viewer as the sight gate read it, carried on the request as that gate
-	// carries it to the late part; nil carries none.
+	why       string
+	caller    resolvedCaller
+	dpop      bool
+	path      map[string]string
+	body      string
+	length    int64
+	decode    bool
+	hidden    bool
 	viewer    *model.Viewer
 	admitted  bool
 	refusal   apicode.Code
@@ -549,9 +533,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 		}},
-		// A credential that proves a session passes the scope part of the controller rule's route:
-		// the controller gate, once the project check has named the project, admits that project's
-		// controller or refuses it (gateControllerRule, TestASettingsWriteRefusesAControllerReplacedAfterAdmission).
 		{"PUT /api/v1/projects/{key}/proven-sessions", []callerCase{
 			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
 			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
@@ -569,7 +550,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}},
 	}
 	issueCreatorRules := []struct {
-		// on is Deps.IssueCreateScope on the server the route's gate is mounted on.
 		on    bool
 		route string
 		cases []callerCase
@@ -618,8 +598,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	for _, rule := range issueCreatorRules {
 		gated = append(gated, gatedRoute{&server{deps: Deps{IssueCreateScope: rule.on}}, rule.route, rule.cases})
 	}
-	// A run's grant names a person's sign-in only through an identity it reads (goingGrantOf): the
-	// header sign-in is one, and a server with no identity names none.
 	scopelessToken := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{TokenID: "t"}}}
 	runGrantRules := []struct {
 		identity identity.Identity
@@ -730,8 +708,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				}
 				code := c.refusal
 				if code.IsZero() {
-					// A caller that resolves to nobody is refused as writeAuthenticationError
-					// answers it.
 					code, _ = identity.Refusal(identity.ErrNoIdentity)
 				}
 				name, status := renderCode(route.Version, code, 0)
@@ -749,17 +725,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 }
 
-// callerRuleAdmits is whether route's caller rule admits actor, a caller the scope part of the gate
-// admitted, and whether it is a person at a browser (human), on r, a request as the route's mux
-// hands it: its path values set and its body unread. It sends r through the rule's own early and
-// late parts (gateCallerRule, gateCallerRuleLate), each mounted from the facts of the rule's kind,
-// the late part behind the controller gate of a rule whose alternative is the controller rule
-// (gateControllerRule), with the caller's viewer carried between them as the sight gate carries it,
-// read where the server has a store and r carries none (refusesAllButAnAdmin reads it); a socket's
-// kind that states a gate of its own (callerKindFacts.socketGate) is asked that gate alone, which
-// reads r's credential itself. Where the rule refuses the caller, late is whether its late part
-// refused it. It reads r's body, and a late part may read the server's store (requireSeenIssue,
-// isIssueDaemon's callers).
 func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.Actor, human bool) (admits, late bool) {
 	admitted := resolvedCaller{actor: actor, human: human}
 	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), resolvedCallerKey{}, admitted), admittedCallerKey{}, admitted))
@@ -780,19 +745,6 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 	return admits, early && !admits
 }
 
-// refusalIsLate is whether the rule gives its own refusal (refusalCode) of a caller in the late
-// part of the gate (gateCallerRuleLate) rather than the early part (gateCallerRule), for a caller
-// whose credential holds person or not, as its kind's facts mount the two parts
-// (callerKindFacts.refuses, lateRefuses, lateGate): the late part for a kind that states a late
-// test or a late gate and no early test, the results token's rule, the follower rule, the
-// subscription remover's rule, the project controller's rule, the project daemon's rule and the
-// command-bar run's credential rule, since the project check, and for an issue's removal the check
-// of the issue the caller sees, answers first, the exclusion roster's reader's rule, the access
-// answers' account rule and the members' rules, since the sight gate answers first, and the step
-// writer's rule, which judges every writer but a person by the writer its body names; for the two
-// Legion daemon rules, which state both, the early part for a credential that holds person and the
-// late part for every other, which is judged by the writer its body names; and the early part for
-// every other kind.
 func (rule callerRule) refusalIsLate(holdsPerson bool) bool {
 	facts := rule.Kind.facts()
 	return (facts.lateRefuses != nil || facts.lateGate != nil) && (facts.refuses == nil || !holdsPerson)

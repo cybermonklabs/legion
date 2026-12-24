@@ -318,10 +318,6 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 			})
 			continue
 		}
-		// The box token holds person and approve, so it passes the scope part of the rule, and it
-		// is no administrator's own sign-in, which the rule alone admits, though its person is an
-		// administrator of the rig. The same change from that person's browser is answered, so
-		// the request is refused for its caller alone.
 		t.Run("refused "+name, func(t *testing.T) {
 			target := strings.ReplaceAll(routeProbePath(route.Pattern), "{email}", member)
 			body := map[string]string{"member_kind": "full"}

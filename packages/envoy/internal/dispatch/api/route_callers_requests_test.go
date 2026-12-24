@@ -1,12 +1,5 @@
 package api
 
-// route_callers_requests_test.go is the valid request of every mount
-// TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit sends (callerRequests): each GET row as its
-// read drive sends it (readRowDrives, getWriteDrives), on the reads' world's seeded store; each
-// write the route tour walks as its tour step makes it (tourSteps), on the writes' world, at
-// /api/v2 and, for a row both versions serve, at its /api/v1 path too; every other write as
-// callerWrites makes it; and the two sockets' upgrades.
-
 import (
 	"cmp"
 	"context"
@@ -30,12 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// callerRequest is one mount's valid request on a world: a build that makes it, a fresh target
-// of its own on each call for a write.
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
 
-// callerRequests is the valid request of each of mounts, by its name. It fails t for a mount it
-// holds no request for, and for a request it holds for no mount.
 func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest {
 	t.Helper()
 	requests := map[string]callerRequest{}
@@ -60,9 +49,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			add(name, callerTourWrite(step, name))
 		}
 	}
-	// An issue's create records a bearer that proves no session as the session its body names, and
-	// refuses one whose body names none 400 ACTOR_KIND before the scope check (requestWriter), so
-	// such a bearer is sent the body naming one (callerSend.bearerActor).
 	for _, name := range callerIssueCreateMounts {
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
@@ -75,9 +61,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
-	// The two upgrades a browser's page opens: the live socket naming its page's build, and the
-	// document socket of the seed's notes at the schema version this build writes
-	// (TestARestrictedMemberIsRefusedEitherSocket).
 	add(http.MethodGet+" "+liveSocketPattern, func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(m, func(*testing.T) callerSend {
 			return callerSend{method: http.MethodGet, target: liveSocketPattern + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
@@ -113,8 +96,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	return requests
 }
 
-// readsBuild is the build of a request of the reads' world on mount: every row it names is in one
-// of the seed's projects, which a caller that lists projects lists.
 func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
 	projects, person := []string(nil), mount.needsPerson()
 	return func(t *testing.T) callerBuilt {
@@ -129,10 +110,6 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 	}
 }
 
-// writesBuild is the build of a request of the writes' world on mount: make makes it and its rows,
-// each in a project of its own the tour makes, which the build then makes private and alice's but
-// in a world whose projects are public (privatize); a caller that lists projects lists those, and
-// the project the request's path names.
 func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
 	person := mount.needsPerson()
 	return func(t *testing.T) callerBuilt {
@@ -164,9 +141,6 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 	}
 }
 
-// callerBodySession is the session a JSON body names as its writer, in its actor member, and ""
-// for a body that names none: the session a delivery's reply, its acceptance or a handoff is
-// written as.
 func callerBodySession(body any) string {
 	fields, _ := body.(map[string]any)
 	actor, _ := fields["actor"].(map[string]any)
@@ -177,8 +151,6 @@ func callerBodySession(body any) string {
 	return session
 }
 
-// callerPathProject is the project target's path names: a project's {key}, or the project of an
-// issue's {key}; "" for a path that names neither.
 func callerPathProject(target string) string {
 	path, _, _ := strings.Cut(target, "?")
 	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
@@ -196,8 +168,6 @@ func callerPathProject(target string) string {
 	return ""
 }
 
-// callerPathSession is the session a target's path names after /agents/, the read drive's paths'
-// one wildcard of a session; "" for a path that names none.
 func callerPathSession(target string) string {
 	path, _, _ := strings.Cut(target, "?")
 	_, rest, named := strings.Cut(path, "/agents/")
@@ -208,10 +178,6 @@ func callerPathSession(target string) string {
 	return session
 }
 
-// callerGET is the request of a GET row as its read drive sends it, each $name of its target
-// filled from the reads' world's seed (driveWorld.fill). A GET that writes counts what it wrote by
-// the $names of its stored count, and each call makes a row of its own for each (freshGETValue),
-// so no caller reads what a caller before it wrote.
 func callerGET(drive rowDrive) callerRequest {
 	return func(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
@@ -234,7 +200,6 @@ func callerGET(drive rowDrive) callerRequest {
 	}
 }
 
-// callerNamesOf is every $name text names, in order.
 func callerNamesOf(text string) []string {
 	var names []string
 	os.Expand(text, func(name string) string {
@@ -244,12 +209,6 @@ func callerNamesOf(text string) []string {
 	return names
 }
 
-// freshGETValue makes, for one call of a GET that writes, the row its write is for, which name, a
-// $name of its drive's stored count, names, and answers it: a deploy run of the seed's
-// repository started where the seed's run of that name started, successful, with a job and no
-// production job, so the delivery read that sees it warns of it (driveWorld.seedWrites); or a
-// going run past its deadline with no ending stored, asked by alice at a browser, the one caller a
-// run's stream answers (goingAsker).
 func (w *callerWorld) freshGETValue(t *testing.T, name string, values map[string]string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -292,13 +251,6 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string, values map[string
 	return strconv.FormatInt(id, 10)
 }
 
-// callerTourWrites is the tour step of every write the route tour walks (tourSteps), by mount: at
-// /api/v2; at the /api/v1 path of a row both versions serve, which is one row with one request
-// (mountRow); and at the path of a /api/v1 route file whose successor the tour walks, whose
-// pattern names the successor's wildcards and whose request is the successor's body, so the
-// successor's request is its own too. A route with several steps is sent its first, but an
-// issue's mark, which is sent the issue's step, and an issue's create, which is sent its own and
-// not a variant's. callerWrites makes every other write's request.
 func callerTourWrites() map[string]tourStep {
 	chosen := map[string]tourStep{}
 	for _, step := range tourSteps() {
@@ -346,8 +298,6 @@ func callerTourWrites() map[string]tourStep {
 	return steps
 }
 
-// callerTourWrite is the request of mount, step's route at the version mount names, as step's
-// setup makes it on the writes' world's tour, and its credential left to each caller.
 func callerTourWrite(step tourStep, mount string) callerRequest {
 	method, pattern, _ := strings.Cut(mount, " ")
 	return func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
@@ -367,8 +317,6 @@ func callerTourWrite(step tourStep, mount string) callerRequest {
 	}
 }
 
-// callerFilled is pattern with each wildcard filled from path, and query after it where it holds
-// any.
 func callerFilled(t *testing.T, pattern string, path map[string]string, query url.Values) string {
 	t.Helper()
 	target := pattern
@@ -386,8 +334,6 @@ func callerFilled(t *testing.T, pattern string, path map[string]string, query ur
 	return target
 }
 
-// callerBody puts body on send: a JSON body, or a multipart upload of a tourUpload, as the tour
-// sends each (routeTour.request).
 func callerBody(t *testing.T, send *callerSend, body any) {
 	t.Helper()
 	upload, isUpload := body.(tourUpload)

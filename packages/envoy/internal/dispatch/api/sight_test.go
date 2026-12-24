@@ -54,11 +54,6 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 	return false
 }
 
-// refusesEveryBrowser is whether the early part of a caller rule refuses every person at a browser
-// with the rule's own code (gateCallerRule, callerRule.refusalCode): a bearer's, a Legion
-// daemon's, the project repositories' reader's and the covered repositories' service caller's.
-// The caller gate stands in front of the sight gate, so on such a row no viewer at a browser
-// reaches the sight gate, and a hidden row and a missing one get that refusal.
 func refusesEveryBrowser(rule callerRule) bool {
 	switch rule.Kind {
 	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone:
@@ -67,19 +62,10 @@ func refusesEveryBrowser(rule callerRule) bool {
 	return false
 }
 
-// answersEveryBrowserItsRule is whether a person at a browser meets the route's caller rule's own
-// refusal whatever row its path names: the early part refuses every browser
-// (refusesEveryBrowser), or the rule refuses a browser in its late part on a sightPath row, whose
-// gate passes a browser on to it (callerKindFacts.browserLate).
 func answersEveryBrowserItsRule(route apiRoute) bool {
 	return refusesEveryBrowser(route.Caller) || route.Sight == sightPath && route.Caller.Kind.facts().browserLate
 }
 
-// refusesEveryBrowserLate is whether the late part of a caller rule refuses every person at a
-// browser the sight fixture signs in with the rule's own code once the sight gate has passed it
-// (gateCallerRuleLate): the exclusion roster's reader's, the access answers' account's, the
-// members' rules, since the fixture names no administrator, and the session move rules. A viewer
-// the sight gate refuses gets the gate's answer first.
 func refusesEveryBrowserLate(rule callerRule) bool {
 	switch rule.Kind {
 	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession:

@@ -265,9 +265,6 @@ func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// personPodDecisionRefusal is the words of the refusal of a person's pod's token about to make its
-// person's decision, which why says, on either route of that decision (callerThePerson,
-// refusePersonPodDecision).
 func personPodDecisionRefusal(why string) string {
 	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
 		why + ": nothing was recorded"

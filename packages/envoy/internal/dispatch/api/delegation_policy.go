@@ -121,19 +121,11 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	return nil
 }
 
-// delegatedRequest reports whether the caller decided before the route's caller gate
-// (resolvedCredential) holds a delegation-only credential (model.Credential.Delegated): the
-// limited-token gate's read (refuseLimitedToken), which runs outside the caller gate. Every layer
-// behind the caller gate reads the caller the gate admitted instead (delegatedCaller).
 func delegatedRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.Delegated
 }
 
-// delegatedCaller is whether the caller the route's caller gate admitted holds a delegation-only
-// credential: the read of the layers behind the gate, the project check and the delegated write's
-// gate, which marks the request for the decoder (markedDelegated). A request that never passed the
-// gate is the server's own fault (errNoAdmittedCaller).
 func delegatedCaller(r *http.Request) (bool, error) {
 	caller, _, ok := admittedCallerOf(r)
 	if !ok {

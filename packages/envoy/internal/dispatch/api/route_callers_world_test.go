@@ -1,19 +1,5 @@
 package api
 
-// route_callers_world_test.go is where TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit sends
-// each mount's valid request: for each server setting (callerServer), a world of the reads, the
-// read drive's seeded store (driveWorld.seed), whose values fill every GET row's drive, and worlds
-// of the writes, each the route tour's server (routeTour), on which each write's request is made
-// fresh. Each world holds every kind of caller's credential (capturedCallers), and every project in
-// it is private and alice's, so a full member that no list names does not see the row a request
-// names, but in the world of a server whose projects are public (callerServer.public), where every
-// project is public, so every full member sees its rows. Each world's server signs a person in by
-// cookie or behind an Identity-Aware Proxy (callerIAP), and holds the state a valid request of a
-// mount the drive and the tour leave unanswered needs: a document service with its test hooks on
-// where the server mounts them (callerHookedDocuments), a session that answers a probe of its
-// conversation's history, and GitHub answers for the merge window's repository, an architecture
-// source and a CI job's run (callerReadsGitHub, callerWritesGitHub).
-
 import (
 	"context"
 	"crypto/rand"
@@ -62,10 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The people, the project and the session of every world beside alice, who owns each project:
-// callerRestricted is a restricted member whom callerOtherProject's list names, and
-// callerOutsider a full member whom no list names. callerOtherSession is a session no request
-// names.
 const (
 	callerRestricted   = "restricted@example.com"
 	callerOutsider     = "outsider@example.com"
@@ -73,18 +55,8 @@ const (
 	callerOtherSession = "ses_caller_other0001"
 )
 
-// callerArchRepo is the architecture source the writes' world's GitHub answers whole
-// (callerWritesGitHub): archFiles at shaArch, the head of its branch main.
 const callerArchRepo = "callers/arch"
 
-// callerServer is a server setting the table has rows for: whether it mounts the test hooks
-// (Deps.TestHooksEnabled), whether issue creation needs person or issue-create
-// (Deps.IssueCreateScope), and whether its world leaves its projects public rather than making
-// each private and alice's (callerWorld.privatize). Every row a deployment mounts and both sockets
-// are sent to a server with all three off, and again to one whose projects are public, where a
-// caller that sees no private project reaches the rule and the handler behind the project check;
-// each test hook to a server with the test hooks on, the only one that mounts it; and the two
-// issue-create mounts to a server with the scope on too.
 type callerServer struct{ hooks, issueCreateScope, public bool }
 
 var callerServers = []callerServer{{}, {hooks: true}, {issueCreateScope: true}, {public: true}}
@@ -96,8 +68,6 @@ func callerSetting(on bool) string {
 	return "off"
 }
 
-// issueCreateScopeSetting is the server's issue-create scope as a row of the table names it: "on",
-// and "" where it is off, which the table leaves out of a row.
 func (s callerServer) issueCreateScopeSetting() string {
 	if s.issueCreateScope {
 		return "on"
@@ -105,8 +75,6 @@ func (s callerServer) issueCreateScopeSetting() string {
 	return ""
 }
 
-// projectsSetting is the server's projects as a row of the table names them: "public", and ""
-// where its world makes them private, which the table leaves out of a row.
 func (s callerServer) projectsSetting() string {
 	if s.public {
 		return "public"
@@ -114,8 +82,6 @@ func (s callerServer) projectsSetting() string {
 	return ""
 }
 
-// sends is whether the server is sent mount: one it mounts, and with the scope on only a mount
-// whose answer the scope decides.
 func (s callerServer) sends(mount callerMount) bool {
 	return mount.hook == s.hooks && (!s.issueCreateScope || slices.Contains(callerIssueCreateMounts, mount.name()))
 }
@@ -131,21 +97,12 @@ func (s callerServer) String() string {
 	return text
 }
 
-// callerIdentity is the sign-in of a world's server: a browser's session cookie
-// (identity.CookieIdentity), else an Identity-Aware Proxy assertion (identity.IAPIdentity), else
-// the test header the read drive's and the tour's own setups sign in with, which also holds a
-// verified principal for one person (onePrincipalIdentity). A deployment runs one sign-in; this
-// server takes all three, so one world answers both forms of a person at a browser and the setups
-// that made its rows. alice's browser holds a verified principal of her own (callerPrincipal),
-// as a person signed in through an issuer does, so a route a verified browser alone may call
-// admits her.
 type callerIdentity struct {
 	cookie identity.CookieIdentity
 	iap    identity.IAPIdentity
 	header *onePrincipalIdentity
 }
 
-// callerPrincipal is alice's verified principal at a browser.
 var callerPrincipal = auth.Principal{Issuer: "https://issuer.callers.example", Subject: "callers-subject-alice"}
 
 func (i *callerIdentity) Login(r *http.Request) (string, error) {
@@ -167,15 +124,10 @@ func (i *callerIdentity) Principal(r *http.Request, email string) (auth.Principa
 
 var _ identity.PrincipalIdentity = (*callerIdentity)(nil)
 
-// callerIAPAudience is the audience the worlds' Identity-Aware Proxy signs its assertions for.
 const callerIAPAudience = "/projects/123456789012/global/backendServices/7328"
 
-// callerIAPEmail is the address an assertion of the worlds' Identity-Aware Proxy names alice by.
 const callerIAPEmail = "alice@example.com"
 
-// callerIAP is the Identity-Aware Proxy every world's server sits behind beside its cookie: a key
-// set served on this machine in IAP's place, so no test calls Google, and the verifier of the
-// assertions it signs.
 type callerIAP struct {
 	keys     *oidctest.Issuer
 	signing  *oidctest.Key
@@ -190,8 +142,6 @@ func newCallerIAP(t *testing.T) *callerIAP {
 	return &callerIAP{keys: keys, signing: signing, verifier: oidc.NewIAPVerifier(callerIAPAudience, oidc.NewKeysAt(keys.URL()+"/keys"))}
 }
 
-// identity is the sign-in behind the proxy of a world on database, which records the people it
-// admits there.
 func (iap *callerIAP) identity(database *store.Store) identity.IAPIdentity {
 	return identity.IAPIdentity{
 		Verifier: iap.verifier,
@@ -200,7 +150,6 @@ func (iap *callerIAP) identity(database *store.Store) identity.IAPIdentity {
 	}
 }
 
-// assertion is an assertion the proxy signed for alice, live past the run.
 func (iap *callerIAP) assertion(t *testing.T) string {
 	t.Helper()
 	now := time.Now()
@@ -210,9 +159,6 @@ func (iap *callerIAP) assertion(t *testing.T) string {
 	})
 }
 
-// callerIAPRule is the rule the worlds' proxy signs people in under: example.com's, as a
-// deployment behind IAP admits them, with callerIAPEmail signed in as alice, the login every
-// world's rows are alice's under.
 type callerIAPRule struct{ identity.DomainRule }
 
 func (rule callerIAPRule) Person(claims oidc.Claims) (string, error) {
@@ -223,74 +169,37 @@ func (rule callerIAPRule) Person(claims oidc.Claims) (string, error) {
 	return email, err
 }
 
-// callerWorld is one world: its server, the broker it asks about a broker-issued token and the
-// key every such token is bound to, and the credentials of the kinds of caller that need one
-// made: the three people's cookies, alice's personal tokens, alice's assertion behind the proxy,
-// the two service-account tokens and the cut of the read-only token that carries one. drive is
-// the reads' world's seeded store, and tour the writes' world's tour; each world has one of them.
 type callerWorld struct {
-	server   callerServer
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	served   *server
-	broker   *ciphertokentest.StubBroker
-	key      *brokerCaller
-	cookies  map[string]*http.Cookie
-	// personalTokens is alice's personal tokens, each minted for one set of scopes (personalToken).
-	personalTokens map[string]string
-	// iapAssertion is the assertion the proxy signed for alice.
-	iapAssertion string
-	// serviceListed is a verified service-account token whose subject
-	// Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, and
-	// serviceUnlisted one whose subject they do not.
+	server                         callerServer
+	handler                        http.Handler
+	database                       *store.Store
+	deps                           Deps
+	served                         *server
+	broker                         *ciphertokentest.StubBroker
+	key                            *brokerCaller
+	cookies                        map[string]*http.Cookie
+	personalTokens                 map[string]string
+	iapAssertion                   string
 	serviceListed, serviceUnlisted string
-	// cut is the database's clock once the world was made, which the read-only token with a cut
-	// carries.
-	cut string
-	// session is the one session every request is made for, where its path names none.
-	session string
-	// claimed is each project a public world's builds have already answered as made
-	// (privatize).
-	claimed map[string]bool
-	// said is each broker token said to the broker, so a token is said once: the verifier keeps a
-	// broker's answer for a while (ciphertoken's answerCache), so a token whose answer changed
-	// would be answered as before.
-	said  map[string]bool
-	drive *driveWorld
-	tour  *routeTour
-	// listener serves the world's handler to a socket's upgrade, for as long as the world lives.
-	listener *httptest.Server
+	cut                            string
+	session                        string
+	claimed                        map[string]bool
+	said                           map[string]bool
+	drive                          *driveWorld
+	tour                           *routeTour
+	listener                       *httptest.Server
 }
 
-// callerQuiet is the logger of each world's server and document service: the test sends some ten
-// thousand requests, and each would write its access-log line to the run's output. Each world also
-// reads the listener's session list afresh at each request (listenerRosterUncached), so no answer
-// depends on how long ago a request before it stored one (routeRosterTTL).
 var callerQuiet = slog.New(slog.DiscardHandler)
 
-// callerProjectRepositoryReaders is Deps.ProjectRepositoryReaders, Deps.AccessAccounts and
-// Deps.SessionMoveConsumers of every world: the subject of the secrets broker's workload, which reads
-// a project's repositories and the access answers, standing in for a session move's watch too.
 var callerProjectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
 
-// callerAdmins is Deps.Admins of every world: alice, the person every world's callers act for,
-// whom the members' routes admit through her own sign-in alone.
 var callerAdmins = []string{"alice"}
 
-// callerRosterService is the read-only broker service callerExclusionRosterReaders, the
-// Deps.ExclusionRosterReaders of every world, lists as the reader of the exclusion roster of the
-// reads' seeded project, whose broker token the roster-reader caller presents.
 const callerRosterService = "roster-reader"
 
 var callerExclusionRosterReaders = map[string]string{driveProject: callerRosterService}
 
-// newCallerReads is the reads' world of server: the read drive's server and seed (newDriveRig,
-// driveWorld.seed) on a server of the setting, signing in by cookie and behind iap too, verifying
-// service-account tokens of service's, and with the agent stream and the secrets broker the
-// conversation and credential reads read through, as the route tour's server has them. The
-// planner's session answers a probe of its conversation's history with an empty page, so the
-// history read relays an answer.
 func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -340,7 +249,6 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	awaitSettledDocuments(t, raw)
 	fillCoverageCounts(t, raw)
 	drainSearchItems(t, t.Context(), raw)
-	// A definition of alice's own: a definition is read by its person alone, and the seed's is P's.
 	var definition string
 	if err := raw.Pool.QueryRow(context.Background(), `
 		insert into definitions (id, person, ask_id, project, words, inputs, definitions, calls)
@@ -349,13 +257,9 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		t.Fatalf("seed alice's definition: %v", err)
 	}
 	drive.values["definition"] = definition
-	// A command-bar run of alice's own, stopped, as the seed's is P's: a run is read by its person
-	// alone.
 	drive.values["goingRun"] = stoppedGoingRun(t, drive.rig.handler, personalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	seedGoingPlan(t, raw, drive.values["goingRun"], drive.values["issue"])
 	if server.hooks {
-		// The read of a live write's pause waits for a write to park at a pause armed on the spec,
-		// which only the world's hooks read, and answers that none did once its wait is out.
 		pause := "/api/v1/artifacts/" + drive.values["spec"] + "/_test/live-write-pauses/after-commit"
 		if armed := dispatchRequest(t, drive.rig.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
 			t.Fatalf("arm the pause %s: status=%d body=%s", pause, armed.Code, cutBody(armed.Body.String()))
@@ -369,11 +273,6 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	return world
 }
 
-// stoppedGoingRun starts a command-bar run through handler with token, a personal token holding
-// person, and stops it, and answers the run's id. A run's grant is its person's own sign-in or
-// personal token (goingGrantOf), and no rig's sign-in is an identity a grant names. The run is
-// stopped so that a read of its frames sends the run's ending and closes, as no worker of a rig
-// takes a queued run.
 func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
 	t.Helper()
 	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
@@ -390,10 +289,6 @@ func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
 	return run
 }
 
-// newCallerWrites is the writes' world of server: the route tour's server (newRouteTour) on a
-// server of the setting, signing in by cookie and behind iap too, verifying service-account
-// tokens of service's, which its project repositories reader's token is minted by, and reading
-// GitHub through callerWritesGitHub.
 func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
 	t.Helper()
 	database := storetest.Open(t)
@@ -467,11 +362,6 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	return world
 }
 
-// callerHookedDocuments puts a document service with its own test hooks on (docs.Deps.TestHooks)
-// in the place of the one served's server was built with, before any request reaches either,
-// and runs its task progress worker, which the task progress hooks steer: the server's test hooks
-// answer 404 TEST_HOOKS_OFF on a document service that carries none. The service is otherwise
-// the one the server was built with: the test server's settle delay, origins and quiet logger.
 func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *store.Store) {
 	t.Helper()
 	service := docs.New(docs.Deps{
@@ -495,7 +385,6 @@ func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *s
 	deps.Docs = service
 }
 
-// callerGitHubJSON answers body as GitHub's JSON.
 func callerGitHubJSON(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -503,9 +392,6 @@ func callerGitHubJSON(body string) http.HandlerFunc {
 	}
 }
 
-// callerReadsGitHub is the reads' world's GitHub: the read drive's at drive (driveGitHub), and
-// beside it the merge window's repository (driveWindowRepo), which the App is installed on and
-// whose workflows list no run, so the merge bot's shadow read of a day reads GitHub whole.
 func callerReadsGitHub(t *testing.T, drive string) string {
 	t.Helper()
 	base, err := url.Parse(drive)
@@ -520,14 +406,6 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-// callerWritesGitHub is the writes' world's GitHub: the tour's (tourGitHub), and beside it two
-// repositories a write the tour's GitHub cannot answer reads whole. callerArchRepo is an
-// architecture source holding archFiles at shaArch, which a save proves and a sync of that one
-// source reads, as fakeGitHubApp answers it; specResultsRepository is the repository of a CI
-// job's run, whose check run, spec files and workflow file specGitHub answers, as the results
-// route reads them. fakeGitHubApp mints every installation token too, a ghs_fake_ token its
-// repository read holds callerArchRepo's to: the server keeps the first token it mints, and a
-// tour step that tells the tour's GitHub to mint another could otherwise be the first.
 func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	t.Helper()
 	results := &specGitHub{
@@ -552,7 +430,6 @@ func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-// callerAppKey is a GitHub App's private key, as PEM, for a world's server to read GitHub as.
 func callerAppKey(t *testing.T) string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -562,11 +439,6 @@ func callerAppKey(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-// equip makes the credentials of the world's callers once its rows are seeded: the other project,
-// the restricted member on its list and the outsider on none, each person's cookie, alice's
-// assertion behind iap, the two service-account tokens, every project private and alice's but in a
-// world whose projects are public (privatize), and then the cut; and the listener a socket's
-// upgrade is dialed on, which lives as long as the world.
 func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
@@ -599,10 +471,6 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 	w.cut = databaseCut(t, w.database).String()
 }
 
-// privatize makes every project of the world that is not private private and alice's, as the
-// sight fixture makes HIDDEN (sightFixtureOn), and answers the projects it made private. A world
-// whose projects are public leaves each as it is and answers the projects made since it last
-// answered.
 func (w *callerWorld) privatize(t *testing.T) []string {
 	t.Helper()
 	if w.server.public {
@@ -633,7 +501,6 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 	return keys
 }
 
-// strings is each text value statement answers, in order.
 func (w *callerWorld) strings(t *testing.T, statement string, args ...any) []string {
 	t.Helper()
 	rows, err := w.database.Pool.Query(context.Background(), statement, args...)
@@ -647,10 +514,6 @@ func (w *callerWorld) strings(t *testing.T, statement string, args ...any) []str
 	return values
 }
 
-// callerTarget is what the callers that name projects or a session name for one request: the
-// project it is made in, the projects a caller that lists projects lists, which hold every row
-// it names, the session its path names, and whether its route needs the person scope of every
-// caller (callerMount.needsPerson).
 type callerTarget struct {
 	project  string
 	projects []string
@@ -658,8 +521,6 @@ type callerTarget struct {
 	person   bool
 }
 
-// sessionToken is a broker token of session acting for alice under scope, with the named project
-// scope projects, bound to the world's key, said to the world's broker once.
 func (w *callerWorld) sessionToken(session, scope string, projects []string) string {
 	return w.says(ciphertoken.Introspection{
 		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
@@ -667,10 +528,6 @@ func (w *callerWorld) sessionToken(session, scope string, projects []string) str
 	})
 }
 
-// sessionCaller is the broker token of session for target in a shape the broker mints: acting for
-// alice under the project scope person, listing target's projects, on a route that needs the
-// person scope, which only such a token of a session holds; and elsewhere named for target's one
-// project, since the broker names one project at most in a named token, which holds no scope.
 func (w *callerWorld) sessionCaller(session string, target callerTarget) string {
 	if !target.person {
 		return w.sessionToken(session, "dispatch.write", []string{target.project})
@@ -681,9 +538,6 @@ func (w *callerWorld) sessionCaller(session string, target callerTarget) string 
 	})
 }
 
-// says says answer to the world's broker, under a token named by the answer's content but its
-// expiry, and answers the token: two requests that need the same answer present one token, and
-// one that needs another presents another, which no answer the verifier keeps stands in for.
 func (w *callerWorld) says(answer ciphertoken.Introspection) string {
 	named := answer
 	named.ExpiresAt = 0
@@ -700,7 +554,6 @@ func (w *callerWorld) says(answer ciphertoken.Introspection) string {
 	return token
 }
 
-// personalToken is alice's personal token holding scopes, minted once for each set.
 func (w *callerWorld) personalToken(t *testing.T, scopes ...string) string {
 	t.Helper()
 	name := strings.Join(scopes, " ")
@@ -712,15 +565,12 @@ func (w *callerWorld) personalToken(t *testing.T, scopes ...string) string {
 	return token
 }
 
-// brokered is send presented under DPoP with token, with a fresh proof of the world's key.
 func (w *callerWorld) brokered(t *testing.T, send callerSend, token string) *http.Request {
 	t.Helper()
 	signed := w.key.caller.Signed(t, send.method, testServerURL+send.target, token)
 	return send.request(t, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"))
 }
 
-// latestProject is the project the world made last, by the time it was made, and the read
-// drive's project in the reads' world, whose seed made every project it holds at once.
 func (w *callerWorld) latestProject(t *testing.T) string {
 	t.Helper()
 	if w.drive != nil {
@@ -733,8 +583,6 @@ func (w *callerWorld) latestProject(t *testing.T) string {
 	return made[0]
 }
 
-// projectsOf is the projects every row of the reads' world is in, and nil in the writes' world,
-// whose requests each name the projects their build made.
 func (w *callerWorld) projectsOf(t *testing.T) []string {
 	t.Helper()
 	if w.drive == nil {
@@ -743,9 +591,6 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
 }
 
-// seedGoingPlan stores a plan of the command-bar run run, of one row that retitles issue, which no
-// worker of a test server proposes, so the read of a run's plan has one to answer. Its proposed
-// title is never applied.
 func seedGoingPlan(t *testing.T, database *store.Store, run, issue string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `

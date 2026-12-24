@@ -29,10 +29,6 @@ func (s *server) disconnectGitHubAccount(w http.ResponseWriter, r *http.Request)
 	s.githubAccount(w, r, true)
 }
 
-// browserPrincipal is the verified principal that r's own browser credential names for person
-// (identity.PrincipalIdentity's Principal), read without signing the person in again: the one read
-// of the identity resolver behind the caller gate, for a value the admitted caller does not carry.
-// served is false on a deployment whose sign-in verifies no principal.
 func (s *server) browserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {
 	principals, served := s.deps.Identity.(identity.PrincipalIdentity)
 	if !served {

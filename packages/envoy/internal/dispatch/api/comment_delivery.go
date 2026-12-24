@@ -754,8 +754,6 @@ func (s *server) planCommentReply(
 	return plan, err
 }
 
-// replyComment answers POST /api/v1/comments/{id}/reply. Its rule is callerBearer, whose caller
-// gate refuses a person at a browser 403 REPLY_FORBIDDEN before this runs.
 func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 	var input commentReplyInput
 	if err := decodeJSON(r, &input); err != nil {

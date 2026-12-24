@@ -1,13 +1,5 @@
 package api
 
-// route_callers_writes_test.go is the valid request of every write the route tour does not walk
-// (callerWrites): the /api/v1 route files, which answer under a body of their own, and the test
-// hooks that write, at their /api/v1 path and their /api/v2/_test path, each made on the writes'
-// world's tour as the route's own tests make it, with the state the write needs to succeed: a
-// pre-mortem the document reads as one, an architecture source GitHub answers whole, a project
-// whose default repository is a CI job's run's, an armed pause for each pause a hook releases, and
-// a repository's visibility for the hook that ages it.
-
 import (
 	"net/http"
 	"strings"
@@ -19,10 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// callerWrite makes one write's request on the writes' world's tour: its target and its body.
 type callerWrite func(t *testing.T, tour *routeTour) callerSend
 
-// callerWrites is the valid request of every write the route tour does not walk, by mount.
 func callerWrites() map[string]callerRequest {
 	requests := map[string]callerRequest{}
 	add := func(mount string, write callerWrite) {
@@ -39,8 +29,6 @@ func callerWrites() map[string]callerRequest {
 			})
 		}
 	}
-	// hook is a test hook's write at its /api/v1 path and at its /api/v2/_test path, whose
-	// request is the same.
 	hook := func(mount string, write func(t *testing.T, tour *routeTour, pattern string) callerSend) {
 		method, pattern, _ := strings.Cut(mount, " ")
 		for _, at := range []string{pattern, testHookV2Pattern(pattern)} {
@@ -69,7 +57,6 @@ func callerWrites() map[string]callerRequest {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-	// The comments: a thread's state, its followers, and a delivery's reply.
 	add("POST /api/v1/comments/{id}/resolve", byID("/api/v1/comments/", "/resolve", comment, nil))
 	add("POST /api/v1/comments/{id}/reopen", byID("/api/v1/comments/", "/reopen", func(t *testing.T, tour *routeTour) string {
 		return tour.resolvedComment(t, tour.issue(t))
@@ -96,7 +83,6 @@ func callerWrites() map[string]callerRequest {
 			body: map[string]any{"attempt": 1, "body": "The tour can ship.", "actor": map[string]any{"kind": "session", "id": tourRecipient}}}
 	})
 
-	// The messages: a delivery's reply and its acceptance.
 	add("POST /api/v1/messages/{id}/reply", func(t *testing.T, tour *routeTour) callerSend {
 		return callerSend{target: "/api/v1/messages/" + tour.targetedMessage(t, tour.issue(t)) + "/reply",
 			body: map[string]any{"attempt": 1, "body": "Green.", "actor": map[string]any{"kind": "session", "id": tourRecipient}}}
@@ -106,15 +92,10 @@ func callerWrites() map[string]callerRequest {
 			body: map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}}}
 	})
 
-	// The asks: an answer, a decline, a resolve, the person it is asked of, and an answer's
-	// agreement.
 	add("POST /api/v1/asks/{id}/answer", byID("/api/v1/asks/", "/answer", aliceAsk, map[string]any{"text": "Yes.", "expected_edited_at": nil}))
 	add("POST /api/v1/asks/{id}/decline", byID("/api/v1/asks/", "/decline", aliceAsk, map[string]any{"note": "Decide it yourself."}))
 	add("POST /api/v1/asks/{id}/resolve", byID("/api/v1/asks/", "/resolve", ask, map[string]any{"kind": "resolved", "reason": "Settled on the issue."}))
 	add("PUT /api/v1/asks/{id}/asked-of", byID("/api/v1/asks/", "/asked-of", ask, map[string]any{"asked_of": "alice"}))
-	// An ask's followers at /api/v1 read the session a body names, so each request sends a JSON
-	// body: a session that is not yet a follower is added, and the asking session, which follows its
-	// own ask, is removed.
 	add("PUT /api/v1/asks/{id}/followers/{session_id}", func(t *testing.T, tour *routeTour) callerSend {
 		return callerSend{target: "/api/v1/asks/" + ask(t, tour) + "/followers/session-tour-follower-" + uuid.NewString()[:8], body: none}
 	})
@@ -136,8 +117,6 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v1/asks/" + asked + "/agreement", body: map[string]any{"answer_event_id": event, "agreed": true}}
 	})
 
-	// The documents: a decision's keep, a review of a version, and the edits and named versions
-	// of a document addressed by its slug.
 	add("POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", func(t *testing.T, tour *routeTour) callerSend {
 		made := tour.issue(t)
 		block, sum := tour.decision(t, made)
@@ -180,8 +159,6 @@ func callerWrites() map[string]callerRequest {
 		}}
 	})
 
-	// The issues: a handoff by its phase, the design gates and a status change, and the tree's
-	// constraints, risks and nodes.
 	add("POST /api/v1/issues/{key}/handoffs/{phase}", func(t *testing.T, tour *routeTour) callerSend {
 		return callerSend{target: "/api/v1/issues/" + tour.issue(t).Key + "/handoffs/plan", body: map[string]any{"body": `{"plan":"the tour"}`}}
 	})
@@ -194,8 +171,6 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/issues/{key}/constraints", issue("/constraints", func(*testing.T, *routeTour, tourIssue) any {
 		return map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}
 	}))
-	// lens invokes a lens of kind on made's spec as alice, as the reasoning routes' own tests do
-	// (reasoningRig.invoke), and answers it.
 	lens := func(t *testing.T, tour *routeTour, made tourIssue, kind string) lensInvoked {
 		invoked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+made.Key+"/lenses", map[string]any{
 			"kind": kind, "on": "dispatch://" + made.Key + "/spec",
@@ -209,8 +184,6 @@ func callerWrites() map[string]callerRequest {
 		return map[string]any{"lens": lens(t, tour, made, graphstore.LensKindPreMortem).Address, "heading": "Writes queue.",
 			"early_warning": "The queue grows.", "prevention": "Bound it."}
 	}))
-	// onLens is a write of a lens's own route, at its store address (nodePath), with body; where
-	// proposed is set, the lens is proposed first, as a settle needs.
 	onLens := func(route string, proposed bool, body any) callerWrite {
 		return func(t *testing.T, tour *routeTour) callerSend {
 			made := tour.issue(t)
@@ -227,8 +200,6 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/issues/{key}/nodes/{id}/findings", onLens("findings", false, map[string]any{"text": "The queue grows under load."}))
 	add("POST /api/v1/issues/{key}/nodes/{id}/settle", onLens("settle", true, none))
 	add("POST /api/v1/issues/{key}/nodes/{id}/state", onLens("state", false, map[string]any{"state": graphstore.StateOvertaken}))
-	// A requirement of a spec of its own is constrained by a constraint of its issue, as the
-	// reasoning routes' own tests point one (author_only_node_test.go).
 	add("POST /api/v1/issues/{key}/nodes/{id}/pointers", func(t *testing.T, tour *routeTour) callerSend {
 		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": tour.project(t), "title": "A requirement the tour constrains",
@@ -256,8 +227,6 @@ func callerWrites() map[string]callerRequest {
 		}}
 	})
 
-	// The person's own: an agent's, an ask's, a document's, an issue's and a thread's marks, and
-	// the Inbox's bulk writes.
 	add("PUT /api/v1/me/agents/{session_id}/state", func(*testing.T, *routeTour) callerSend {
 		return callerSend{target: "/api/v1/me/agents/" + tourSession + "/state", body: map[string]any{"pinned": true}}
 	})
@@ -289,7 +258,6 @@ func callerWrites() map[string]callerRequest {
 	}
 	add("POST /api/v1/me/inbox/dismiss", inbox("/api/v1/me/inbox/dismiss", "dismiss_through"))
 	add("POST /api/v1/me/inbox/read", inbox("/api/v1/me/inbox/read", "read_through"))
-	// A bulk write by type narrows the Inbox to one kind of thread (inbox_thread_type_test.go).
 	byType := func(path, through string) callerWrite {
 		return func(*testing.T, *routeTour) callerSend {
 			return callerSend{target: path, body: map[string]any{"type": []string{"decision"}, through: now()}}
@@ -298,8 +266,6 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/me/inbox/dismiss-by-type", byType("/api/v1/me/inbox/dismiss-by-type", "dismiss_through"))
 	add("POST /api/v1/me/inbox/read-by-type", byType("/api/v1/me/inbox/read-by-type", "read_through"))
 
-	// The projects: the settings PATCH /api/v2/projects/{key} took over, the architecture syncs,
-	// the spec sources and a CI job's spec check results.
 	project := func(path string, body func(t *testing.T, tour *routeTour, project string) any) callerWrite {
 		return func(t *testing.T, tour *routeTour) callerSend {
 			key := tour.projectOf(t, tour.issue(t))
@@ -349,7 +315,6 @@ func callerWrites() map[string]callerRequest {
 		}
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
 	})
-	// A CI job's result is of its project's default repository, which the job's run is of.
 	add("POST /api/v1/projects/{key}/results", project("/results", func(t *testing.T, tour *routeTour, key string) any {
 		if set := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
 			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
@@ -358,8 +323,6 @@ func callerWrites() map[string]callerRequest {
 		return passOf(probeCheck)
 	}))
 
-	// The credentials the secrets broker holds: an approval, a denial and a dismissal of a
-	// request, and the revocation of a grant, a machine login and a sign-in.
 	broker := func(path, action string, body any, answer func(record string) any) callerWrite {
 		return func(t *testing.T, tour *routeTour) callerSend {
 			record := "caller-" + uuid.NewString()
@@ -384,8 +347,6 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/machine-logins/{id}/revoke", revoke("/api/v1/machine-logins/"))
 	add("POST /api/v1/signins/{id}/revoke", revoke("/api/v1/signins/"))
 
-	// The writes of a row both versions serve that the tour does not walk: a project's Legion
-	// daemon and its removal, and the delivery settings.
 	daemon := map[string]any{"state_url": "http://legion-tour.example:13370"}
 	settings := map[string]any{
 		"deploy_repo": callerArchRepo, "deploy_workflow_path": ".github/workflows/deploy.yml",
@@ -408,8 +369,6 @@ func callerWrites() map[string]callerRequest {
 		})
 	}
 
-	// The /api/v1 writes whose body is not their successor's: an ask's and an issue's edits, a
-	// review, a broadcast and a result's retraction.
 	add("PATCH /api/v1/asks/{id}", byID("/api/v1/asks/", "", aliceAsk, map[string]any{"question": "Which way does alice go now?"}))
 	add("PATCH /api/v1/issues/{key}", issue("", func(*testing.T, *routeTour, tourIssue) any {
 		return map[string]any{"title": "The tour renamed this issue"}
@@ -424,7 +383,6 @@ func callerWrites() map[string]callerRequest {
 		return tour.result(t, tour.issue(t))
 	}, map[string]any{"reason": "The tour ran it at the wrong commit."}))
 
-	// The test hooks that write.
 	document := func(t *testing.T, tour *routeTour, pattern string, body any) callerSend {
 		target := strings.ReplaceAll(pattern, "{id}", tour.document(t))
 		return callerSend{target: strings.ReplaceAll(target, "{point}", "after-commit"), body: body}
@@ -475,9 +433,6 @@ func callerWrites() map[string]callerRequest {
 	plain("POST /api/v1/live/_test/rotate", nil)
 	plain("POST /api/v1/settings/new-issue/_test", map[string]any{"label": "", "session": ""})
 	plain("POST /api/v1/writes/_test/slow", map[string]any{"method": "POST", "path": "/api/v1/issues", "delay_ms": 0})
-	// The task progress worker's pause, released before the request that arms it and armed before
-	// the request that releases it, so each request is the one that changes it; first's own answer
-	// is 200, or settled, the status that says the pause already stood as first leaves it.
 	pause := func(mount, first string, settled int) {
 		hook(mount, func(t *testing.T, tour *routeTour, pattern string) callerSend {
 			if answer := dispatchRequest(t, tour.handler, first, pattern, nil, "alice"); answer.Code != http.StatusOK && answer.Code != settled {
@@ -505,11 +460,8 @@ func callerWrites() map[string]callerRequest {
 	return requests
 }
 
-// callerSessionMoveSandbox is the Sandbox each session move request names.
 const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
 
-// callerPremortem is a pre-mortem as the conversion reads one (parsePremortem): its verdict, one
-// numbered risk with its early warning and its prevention, and the two closing sections.
 const callerPremortem = `# Pre-mortem
 
 ## Verdict (confidence: high)
