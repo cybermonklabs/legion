@@ -245,7 +245,7 @@ function TokenCard({
         <TokenButtons actions={actions} live={live} token={token} />
       </div>
       <div
-        className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
+        className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "flex-wrap items-baseline tracking-tighter" : "items-center"}`}
         ref={line}
       >
         <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
