@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -350,54 +352,147 @@ func removingDocument(t *testing.T, database *store.Store, artifactID string) pg
 	return tx
 }
 
+// A delete of an untouched document removes its row, and the removal can race a socket's token.
+// The token step reads the document's count of deletes again, with no lock. A removal that
+// committed before that read closes the socket before any answer to its token: 4410 for a page
+// with the document-delete capability, 4412 for an earlier page, a close on which the page neither
+// applies nor prunes the saved row of another client it holds (otherClientsRow). A removal that
+// holds the document's lock while the step reads, and commits after, is not seen by that read: the
+// token is answered from the admission, read-write, and the socket ends with its room when the
+// removal's announcement closes it (documentRemoved). The control, in the same run: a page that
+// opens the document after the removal is refused at its admission, 404.
 func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	for _, side := range []struct {
 		name  string
-		query func() url.Values
+		query url.Values
+		code  int
 	}{
-		{"count-free", countFreePage},
-		{"counted", countedPage},
+		{"count-free-earlier-page", earlierPage(""), contracts.DocumentAdmissionRevokedCloseCode},
+		{"counted-earlier-page", earlierPage("0"), contracts.DocumentAdmissionRevokedCloseCode},
+		{"page-with-the-capability", capablePage("0"), contracts.DocumentDeletedCloseCode},
 	} {
 		for _, race := range []struct {
 			name      string
 			committed bool
 		}{
 			{"removal-committed-before-the-token", true},
-			{"removal-holding-the-lock-as-the-token-comes", false},
+			{"removal-holding-the-lock-as-the-token-step-reads", false},
 		} {
 			t.Run(side.name+"/"+race.name, func(t *testing.T) {
 				t.Parallel()
 				ctx := context.Background()
-				database, service, serverURL, artifactID := tokenStepDocument(t)
-				socket := mustDialPage(t, serverURL, artifactID, side.query())
+				database, service, serverURL, artifactID := tokenStepDocumentWithHooks(t)
+				socket := mustDialPage(t, serverURL, artifactID, side.query)
 				seeded := seedOtherClientsRow(t)
+				token := strconv.Itoa(pmdoc.SchemaVersion())
 
 				removal := removingDocument(t, database, artifactID)
 				if race.committed {
 					if err := removal.Commit(ctx); err != nil {
 						t.Fatalf("commit the removal: %v", err)
 					}
-				}
-				sendToken(t, socket, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
-				if !race.committed {
+					sendToken(t, socket, artifactID, token)
+					if answer := readTokenAnswer(t, socket); answer.scope != "" || answer.closeCode != side.code {
+						t.Fatalf("the token of a socket whose document was removed before its token step read it was %s, want closed %d before any answer, on which the page keeps the seeded row of client %d", answer, side.code, seeded.client)
+					}
+				} else {
+					if err := service.ArmSocketPause(artifactID, SocketPauseAfterTokenRead); err != nil {
+						t.Fatalf("arm the after-token-read pause: %v", err)
+					}
+					sendToken(t, socket, artifactID, token)
+					if err := service.AwaitSocketParked(testwait.Context(t), artifactID, SocketPauseAfterTokenRead); err != nil {
+						t.Fatalf("wait for the token step to read the count while the removal holds the document's lock: %v", err)
+					}
 					if err := removal.Commit(ctx); err != nil {
 						t.Fatalf("commit the removal: %v", err)
 					}
+					if _, err := service.ReleaseSocketPause(artifactID, SocketPauseAfterTokenRead); err != nil {
+						t.Fatalf("release the after-token-read pause: %v", err)
+					}
+					requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "beside the document's removal")
 				}
-				requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "beside the document's removal")
 
-				refused, response, err := dialPage(t, serverURL, artifactID, side.query())
+				refused, response, err := dialPage(t, serverURL, artifactID, side.query)
 				if err == nil {
 					_ = refused.Close()
 				}
 				if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
 					t.Fatalf("the control: a page that opens the removed document = response %#v, err %v; want its admission refused 404", response, err)
 				}
-				service.documentRemoved(ctx, artifactID)
-				_ = awaitServerClose(t, socket, "the removal's close of the room ending the socket")
+				if !race.committed {
+					service.documentRemoved(ctx, artifactID)
+					_ = awaitServerClose(t, socket, "the removal's close of the room ending the socket")
+				}
 			})
 		}
+	}
+}
+
+func tokenStepDocumentWithHooks(t *testing.T) (*store.Store, *Service, string, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	deps := testServiceDeps(database)
+	deps.Settle, deps.TestHooks = time.Hour, true
+	service := New(deps)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	server := newTestServer(t, service)
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	return database, service, server.URL, artifactID
+}
+
+// A token step that closes its socket for a delete cancels the socket's context and answers the
+// token read-only; ygo writes that answer at once and the close frame later, from the socket's
+// context watcher. The socket's end (socket_end.go) lets nothing but the close frame out once the
+// context has ended, so no answer reaches the page before the close: an answer a page of
+// legion-envoy-v36.7.0 prunes another tab's saved row on, and after which its socket is a peer the
+// room sends edits to. Each run commits a delete and its restore between a fresh document's
+// admission and its token, for a page with the capability (4410) and an earlier page (4412).
+func TestNoEarlierPageReceivesAnUnstoredEditAtTheTokenStep(t *testing.T) {
+	t.Parallel()
+	const runs = 200
+	for _, row := range []struct {
+		name  string
+		query url.Values
+		code  int
+	}{
+		{"a page with the capability is closed with 4410", capablePage("0"), contracts.DocumentDeletedCloseCode},
+		{"an earlier page is closed with 4412", earlierPage(""), contracts.DocumentAdmissionRevokedCloseCode},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			service, server := newTestServiceInstance(t, database)
+			token := strconv.Itoa(pmdoc.SchemaVersion())
+			for run := range runs {
+				artifactID := createIssueDocument(t, database, 1, "# Token step\n")
+				socket := mustDialPage(t, server.URL, artifactID, row.query)
+				markDocumentDeleted(t, database, "DOC-1", artifactID)
+				if err := restoreDocument(ctx, database, "DOC-1", artifactID); err != nil {
+					t.Fatal(err)
+				}
+				sendToken(t, socket, artifactID, token)
+				log := readSocketLog(t, socket)
+				for _, frame := range log.frames {
+					if frame.kind == "Authenticated" {
+						t.Fatalf("run %d: no token answer before the close: the socket read %v before its close %d", run, log.kinds(), log.closeCode)
+					}
+				}
+				if log.closeCode != row.code {
+					t.Fatalf("run %d: the socket ended with close %d after reading %v, want %d", run, log.closeCode, log.kinds(), row.code)
+				}
+				_ = socket.Close()
+				closeDocumentRoom(t, service, artifactID)
+			}
+		})
 	}
 }
 
@@ -482,15 +577,15 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 				t.Fatal("the room answered the writer's probe 0: its socket is read-only, so a 0 for its edit would not be the gate's refusal")
 			}
 			waitForLandedAppends(t, service, artifactID)
+			writerAnswers := watchAnswers(writer)
 			if !row.loads {
 				socket = mustDialPage(t, server.URL, artifactID, row.query())
 			}
 
 			writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 			sendUpdate(t, writer, artifactID, typedParagraph(t, "Typed after the issue closed."))
-			if flag, err := readUntil(t, writer, 8).ReadVarUint(); err != nil || flag != 0 {
-				t.Fatalf("the room answered the writer's edit after the close with SyncStatus %d (%v), want 0: refused", flag, err)
-			}
+			writerAnswers.pingAnsweredFirst(t, writer, artifactID, "the writer's Ping is answered after its refused edit",
+				"no SyncStatus 1: the room answered the writer's edit after the close 1")
 			testwait.Receive(t, "the close the refusal started to wait", refusing)
 			if instance := service.instanceOf(service.srv.GetDoc(artifactID)); instance == nil || !instance.cursor.droppedRefusal() {
 				t.Fatal("the resident room instance has dropped no refused update, so this row tests nothing")
@@ -500,12 +595,14 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			sendToken(t, socket, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
 			requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "in a room that dropped a refused update")
 			sendUpdate(t, socket, artifactID, seeded.update)
-			if flag, err := readUntil(t, socket, 8).ReadVarUint(); err != nil || flag != 0 {
-				t.Fatalf("the room answered the seeded row in the marked instance with SyncStatus %d (%v), want 0: the gate stores nothing of it", flag, err)
-			}
-			if rowStored(t, database, artifactID, seeded) {
-				t.Fatalf("a stored update holds an item of the seeded row's client %d, sent to an instance that dropped a refused update", seeded.client)
-			}
+			testwait.Until(t, "the room to take the seeded row (its document's clock of the row's client)", func() (uint64, bool) {
+				live := service.srv.GetDoc(artifactID)
+				if live == nil {
+					t.Fatal("the marked instance left the room before its close was let go")
+				}
+				clock := live.StateVector()[crdt.ClientID(seeded.client)]
+				return clock, clock > 0
+			})
 
 			stale, response, err := dialPage(t, server.URL, artifactID, row.query())
 			if err != nil {
@@ -515,7 +612,46 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			requireClosedBeforeAnySync(t, stale, documentAdmissionRevokedCloseCode)
 
 			release()
-			_ = awaitServerClose(t, socket, "the refusal's close of the room ending the socket")
+			writerAnswers.requireClosedWithNoReceipt(t, "the writer's socket", documentAdmissionRevokedCloseCode)
+			if positive := readSyncStatusesUntilClose(t, socket); positive > 0 {
+				t.Fatalf("the room answered %d of the socket's updates with SyncStatus 1 before the refusal's close, the seeded row the gate refused among them", positive)
+			}
+			waitForRefusedAppendClose(t, service)
+			if rowStored(t, database, artifactID, seeded) {
+				t.Fatalf("a stored update holds an item of the seeded row's client %d, sent to an instance that dropped a refused update", seeded.client)
+			}
 		})
+	}
+}
+
+func readSyncStatusesUntilClose(t *testing.T, connection *gws.Conn) (positive int) {
+	t.Helper()
+	_ = connection.SetReadDeadline(socketDeadline(t))
+	for {
+		_, message, err := connection.ReadMessage()
+		if err != nil {
+			if timeout := net.Error(nil); errors.As(err, &timeout) && timeout.Timeout() {
+				t.Fatalf("the server never ended the socket: %v", err)
+			}
+			var closed *gws.CloseError
+			if !errors.As(err, &closed) || closed.Code != documentAdmissionRevokedCloseCode {
+				t.Fatalf("the socket ended with %v, want a close with %d: the close of the failed instance's room sends it", err, documentAdmissionRevokedCloseCode)
+			}
+			return positive
+		}
+		decoder := encoding.NewDecoder(message)
+		if _, err := decoder.ReadVarString(); err != nil {
+			t.Fatalf("read the Hocuspocus document name: %v", err)
+		}
+		kind, err := decoder.ReadVarUint()
+		if err != nil {
+			t.Fatalf("read the Hocuspocus message type: %v", err)
+		}
+		if kind != 8 {
+			continue
+		}
+		if flag, err := decoder.ReadVarUint(); err == nil && flag == 1 {
+			positive++
+		}
 	}
 }

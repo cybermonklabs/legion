@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import {
   stackPostgres,
 } from "./harness-postgres";
 import { harnessProcessCount, isDispatchProcess } from "./harness-processes";
+import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
 import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
@@ -61,6 +62,7 @@ let stopped = false;
 
 let stopping = new AbortController();
 const starting = new Map<number, Promise<Stack>>();
+let poolStartup: Promise<readonly Stack[]> | undefined;
 let stackServer: Server | undefined;
 
 let terminating = false;
@@ -75,7 +77,24 @@ type TerminatingSignal = (typeof terminatingSignals)[number];
 
 async function terminate(signal: TerminatingSignal): Promise<void> {
   stopping.abort();
-  await Promise.race([Promise.allSettled(starting.values()), sleep(terminateGraceMs)]);
+  const pending: Promise<unknown>[] =
+    poolStartup === undefined ? [...starting.values()] : [poolStartup];
+  if (pending.length !== 0) {
+    const results = await Promise.race([
+      Promise.allSettled(pending),
+      sleep(terminateGraceMs).then(() => []),
+    ]);
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure !== undefined) {
+      const reason: unknown = failure.reason;
+      try {
+        writeSync(
+          2,
+          `${named}: the start ended: ${reason instanceof Error ? reason.message : String(reason)}\n`
+        );
+      } catch {}
+    }
+  }
   await stopStacks(true, false);
   process.kill(process.pid, signal);
 }
@@ -311,19 +330,61 @@ function clearRunDir(keepLogs: boolean): void {
       console.error(`${named}: ${path} is left behind: ${(error as Error).message}`);
     }
   }
+  stopReaping(directoryKey(root));
   if (keep) console.error(`${named}: the stacks' logs are in ${root}`);
+}
+
+function reapRunDir(root: string, count: number): void {
+  const command =
+    count === 1
+      ? ["rm", "-rf", "--", root]
+      : [
+          "find",
+          root,
+          "-mindepth",
+          "2",
+          "-maxdepth",
+          "2",
+          "(",
+          "-name",
+          "pgdata",
+          "-o",
+          "-name",
+          "nats-store",
+          ")",
+          "-exec",
+          "rm",
+          "-rf",
+          "--",
+          "{}",
+          "+",
+        ];
+  reapIfAbandoned(directoryKey(root), { commands: [command] });
 }
 
 export async function startStacks(
   count: number,
   options: StackPoolOptions = {}
 ): Promise<readonly Stack[]> {
+  const start = startPool(count, options);
+  poolStartup = start;
+  try {
+    return await start;
+  } finally {
+    poolStartup = undefined;
+  }
+}
+
+async function startPool(count: number, options: StackPoolOptions): Promise<readonly Stack[]> {
   const env = options.env ?? process.env;
   stopping = new AbortController();
   watchSignals();
   try {
     const given = (env.DATABASE_URL ?? "").trim();
+    await reaperStarted();
+    if (stopping.signal.aborted) throw new Interrupted();
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
+    reapRunDir(runDir, count);
     const postgres =
       count === 1 && given !== ""
         ? undefined
@@ -369,6 +430,7 @@ export async function startStacks(
         }
         harness = await startHarness({
           env: own,
+          label: `stack ${index}`,
           listeners: options.listeners,
           logDir,
           processLogDir,
@@ -428,6 +490,7 @@ export async function startStacks(
       });
       stackServer.listen(socket);
       await once(stackServer, "listening");
+      if (stopping.signal.aborted) throw new Interrupted();
       process.env[stackSocketVariable] = socket;
     } else {
       const results = await Promise.allSettled(

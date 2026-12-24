@@ -34,6 +34,7 @@ const tables = [
   "pull_request_deploys",
   "deploys",
   "applied_deliveries",
+  "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
   "ci_check_runs",
@@ -108,6 +109,8 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // Deleting embeddings can append write counts; the next reset pass empties this table.
+  "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
