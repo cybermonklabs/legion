@@ -408,7 +408,7 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += controllerRuleText
 		}
 	}
-	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
+	if faults := applyApprovePolicy(routes, approveList(declared, s.deps.TestHooksEnabled)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {

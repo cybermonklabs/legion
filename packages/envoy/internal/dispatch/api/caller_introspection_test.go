@@ -176,7 +176,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				if !strings.HasSuffix(message, " and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran") {
 					t.Errorf("the shared %s refusal does not name the mounted caller-introspection routes: %q", row.code, message)
 				}
-				for _, route := range table {
+				for _, route := range (&server{}).routes() {
 					name := route.Method + " " + route.Pattern
 					if row.listed(route) && !strings.Contains(message, name) {
 						t.Errorf("the shared %s refusal does not name listed route %s", row.code, name)
