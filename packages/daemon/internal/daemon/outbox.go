@@ -4929,7 +4929,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 			return nil
 		}
 		worker, err = record.CheckWorker(ctx, r.records, tx, issue.Key, issue.Project, *check)
-		if err != nil || !record.OnNextChange(issue) {
+		if err != nil || !record.RunsAgain(issue) {
 			return err
 		}
 		run, found, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, worker)
@@ -4937,7 +4937,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		if found && run.Mark == record.RunOpen {
-			return fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, worker, supervise.ErrDeliveryPending)
+			return fmt.Errorf("production check of %s waits for %s's phase work: %w", issue.Key, worker, supervise.ErrDeliveryPending)
 		}
 		return nil
 	})
@@ -5179,7 +5179,7 @@ func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload recor
 		if err != nil || issue == nil {
 			return err
 		}
-		if record.RunsAgain(*issue) && !check.Reassesses(*issue) {
+		if !check.CanRunIn(*issue) {
 			blocked = true
 			return nil
 		}

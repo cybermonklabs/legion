@@ -544,8 +544,11 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 
 func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, summary string) error {
 	issue, err := e.store.Issue(ctx, tx, check.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying || issue.Generation != check.Generation {
+	if err != nil || issue == nil || issue.Generation != check.Generation || !check.CanRunIn(*issue) {
 		return err
+	}
+	if issue.Phase != phase.Verifying && (!record.RunsAgain(*issue) || check.Reassesses(*issue)) {
+		return nil
 	}
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindProduction,
 		Text: summary, Role: check.Role, Head: check.MergeSHA, ReportedAt: e.now()})
@@ -911,7 +914,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if !check.CanRunIn(issue) {
 		e.logOnCommit(ctx, "workflow: production check wake deferred while its issue runs again", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "phase", issue.Phase, "reason", fact.Reason)
 		if fact.RecheckHold {
@@ -944,7 +947,7 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if !check.CanRunIn(issue) {
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return intake.Result{}, e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}

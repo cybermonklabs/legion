@@ -825,21 +825,19 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
-		if !record.RunsAgain(member) {
-			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+		checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+		if err != nil {
+			return err
+		}
+		for _, check := range checks {
+			if !check.CanRunIn(member) {
+				continue
+			}
+			worker, err := checkWorker(ctx, e.store, tx, member, check)
 			if err != nil {
 				return err
 			}
-			for _, check := range checks {
-				if ranAgain(member, check) {
-					continue
-				}
-				worker, err := checkWorker(ctx, e.store, tx, member, check)
-				if err != nil {
-					return err
-				}
-				spared[member.Key] = spareClaim(spared[member.Key], worker)
-			}
+			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
 		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
@@ -1000,7 +998,7 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 		if err != nil {
 			return nil, err
 		}
-		if issue != nil && ranAgain(*issue, check) {
+		if issue != nil && !check.CanRunIn(*issue) {
 			continue
 		}
 		waits = append(waits, check)

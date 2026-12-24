@@ -685,6 +685,92 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	}
 }
 
+func TestACurrentTaskMergeCheckStartsWhileItsIssueRuns(t *testing.T) {
+	t.Parallel()
+	pool, records, root := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Reviewing, "in_progress", "in_progress", nil
+	putOutboxIssue(t, pool, records, root)
+	check := openCheck(root, "a1b2c3d4")
+	check.Task, check.Generation, check.OpenedGeneration = "left", root.Generation, root.Generation
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, Source: record.PlanSourceDefault,
+			GivenAt: check.OpenedAt.Add(-time.Minute)}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{
+			{Issue: root.Key, Generation: root.Generation, Task: "left", PlanVersion: 2, BlockText: "Left", Merges: true, State: record.TaskWaiting},
+			{Issue: root.Key, Generation: root.Generation, Task: "right", PlanVersion: 2, BlockText: "Right", Merges: true, State: record.TaskWaiting},
+		}, []record.PlanStep{
+			{Issue: root.Key, Generation: root.Generation, Task: "left", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: root.Key, Generation: root.Generation, Task: "right", Position: 1, Role: "reviewer", Type: "review"},
+		}); err != nil {
+			return err
+		}
+		plan, err := records.Plan(ctx, tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		left, leftOK := plan.TaskOf("left")
+		right, rightOK := plan.TaskOf("right")
+		if !(leftOK && rightOK) {
+			return errors.New("both tasks must be recorded")
+		}
+		branch, err := records.AssignTaskBranch(ctx, tx, left.ID)
+		if err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, left.ID, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, right.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: root.Key, Task: "left", Generation: int64(root.Generation),
+			Repo: check.Repo, Number: check.Number, Branch: branch, Base: "main", HeadSHA: "left-head",
+			State: record.PullRequestMerged, MergedAsOwn: true, MergeSHA: check.MergeSHA, MergedAt: check.OpenedAt, Failing: []string{}}); err != nil {
+			return err
+		}
+		return records.PutProductionCheck(ctx, tx, check)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	machine, token := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: check.Role, Generation: root.Generation,
+		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(),
+		Task: "Check the delivery of left."}, time.Now())
+	start.ID = 58
+	if err := runner.execute(t.Context(), start); err != nil {
+		t.Fatal(err)
+	}
+	if got := machine.Claim(); got.LastStartRow != start.ID || got.Pending == nil || got.Pending.LookID != check.CurrentLookID() ||
+		len(resumesOf(rt, token)) != 1 {
+		t.Fatalf("left's check did not start: last start %d, pending %+v, resumes %d", got.LastStartRow, got.Pending, len(resumesOf(rt, token)))
+	}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	report := intake.CheckReport{Issue: root.Key, Claim: token, Look: check.Looks, OpenedAt: check.OpenedAt,
+		Verdict: "fail", Summary: "The left change failed in production."}
+	if result, err := intake.ApplyFact(t.Context(), pool, "api", "left-check-failed", report, engine); err != nil || result.Refusal != nil {
+		t.Fatalf("report left's check: result %+v, error %v", result, err)
+	}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		defects, err := records.OpenDefects(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		if len(defects) != 1 || defects[0].Kind != record.DefectKindProduction ||
+			defects[0].Generation != root.Generation || defects[0].Head != check.MergeSHA {
+			t.Errorf("open defects = %+v, want the failure of left's merge in the current generation", defects)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, pool, root.Key); got == nil || !record.RunsAgain(*got) || got.Generation != root.Generation {
+		t.Fatalf("left's check changed the issue's running generation: %+v", got)
+	}
+}
+
 func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
