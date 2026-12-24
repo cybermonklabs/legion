@@ -63,6 +63,8 @@ token_dir() {
       ln -sfn "$dir/..2026" "$dir/..data" && ln -sfn ..data/token "$dir/token"
       ;;
     relative-link-out) ln -sfn ../../outside-token "$dir/token" ;;
+    dotdot-inside) mkdir -p "$dir/s" && chmod 0755 "$dir/s" && printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn s/../token.1 "$dir/token" ;;
+    self-loop) ln -sfn token "$dir/token" ;;
     leaves-and-returns) printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn "../${dir##*/}/token.1" "$dir/token" ;;
     absolute-later)
       mkdir -p "$dir/..data" && chmod 0755 "$dir/..data" && printf 'a.b.c\n' >"$dir/..data/t" && chmod 0644 "$dir/..data/t"
@@ -140,6 +142,7 @@ $(token_dir token-outside)|holds a token link with an absolute target
 $(token_dir absolute-link-inside)|holds a token link with an absolute target
 $(token_dir absolute-data-link)|holds a token link with an absolute target
 $(token_dir relative-link-out)|holds a token link that leaves it
+$(token_dir self-loop)|holds no file token, or an empty one
 $(token_dir leaves-and-returns)|holds a token link that leaves it
 $(token_dir absolute-later)|holds a token link with an absolute target
 $(token_dir closed-directory)|is not open to every user
@@ -148,6 +151,7 @@ $(token_dir unreadable-token)|holds a token that not every user can read
 $open_dir|has no directory above it closed to other users
 $good|
 $(token_dir kubelet-links)|
+$(token_dir dotdot-inside)|
 |"
 judged=0
 for docker in "$root/docker-2.40" "$root/docker-2.12"; do
@@ -163,7 +167,10 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
   done
   judged=$((judged + 3))
   while IFS='|' read -r value why; do
-    refusal=$(render "$docker" "DISPATCH_NATS_TOKEN_DIR=$value" | nats_token_dir_refusal)
+    render "$docker" "DISPATCH_NATS_TOKEN_DIR=$value" >"$root/config.json"
+    # shellcheck disable=SC2016 # the inner bash expands $1 and $2
+    refusal=$(timeout 30 bash -c '. "$1" && nats_token_dir_refusal <"$2"' _ "$here/compose-refusal.sh" "$root/config.json") ||
+      fail "Compose ($docker): the check of DISPATCH_NATS_TOKEN_DIR=$value did not answer within 30 s (exit $?): a link loop it does not end hangs up-dispatch.sh and the deployer"
     if [[ -z "$why" ]]; then
       [[ -z "$refusal" ]] || fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is refused: $refusal"
     elif [[ "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* || "$refusal" == *CANARY* || "$refusal" == *outside.token* ]] ||
@@ -185,7 +192,7 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done
 done
-[[ "$judged" == 50 ]] || fail "UNKNOWN: judged $judged cases, want 50"
+[[ "$judged" == 54 ]] || fail "UNKNOWN: judged $judged cases, want 54"
 
 if output=$(up_with "DISPATCH_NATS_TOKEN_DIR=$token_canary"); then
   fail 'up-dispatch.sh started Dispatch with a pasted token in DISPATCH_NATS_TOKEN_DIR'
