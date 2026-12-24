@@ -6,7 +6,9 @@ body: |-
   `closing` as false; and `visibility_revision`, an integer of microseconds that only rises, at
   each write of the project's visibility or closing mark and at each Dispatch process's start,
   and never goes below one the same Dispatch process answered for the project, apart from the
-  stored first answer that a keyed write's repeat returns.
+  stored first answer that a keyed write's repeat returns. The routes that answer either schema
+  declare a new refusal, 503 `VISIBILITY_NOT_READY` with `Retry-After`, for a request that a
+  starting Dispatch process held 2 seconds without having raised every project's revision.
 time: 2026-12-23T03:03:33Z
 custom:
     Issue: INFRA-9504

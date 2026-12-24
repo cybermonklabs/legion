@@ -19,8 +19,12 @@ var (
 	accessPersonMissingRefusal = apicode.Refusal{Condition: apicode.AccessPersonMissing, Code: apicode.InvalidQuery}
 	tokenProjectsRefusal       = apicode.Refusal{Condition: apicode.TokenProjectsInvalid, Code: apicode.TokenProjectsInput}
 	tokenProjectsMissing       = apicode.Refusal{Condition: apicode.TokenProjectsMissing, Code: apicode.ProjectsRequired}
+	visibilityNotReadyRefusal  = apicode.Refusal{Condition: apicode.VisibilityRaisePending, Code: apicode.VisibilityNotReady}
 )
 
+const visibilityNotReadyNote = "While this process has not yet raised every project's visibility revision at its start, the request waits " +
+	"for that raise at most 2 seconds, then is 503 VISIBILITY_NOT_READY with Retry-After: 1, and a write writes nothing."
+
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal}, more...)
+	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal, visibilityNotReadyRefusal}, more...)
 }

@@ -129,6 +129,11 @@ func raiseOne(ctx context.Context, pool *store.Pool, key string, lockBound time.
 // every project, as at a process's stop: no answer it held waits for a raise that will not come.
 var ErrStartRaiseEnded = errors.New("the start raise of every project's visibility revision ended before it raised every project")
 
+// ErrStartRaisePending is ServedRevisions.Ready's answer once a request has waited its bound for a
+// start raise that has not settled. A request waits no longer than that, since a credential checked
+// at its start, which can end during an unbounded wait, would otherwise be served past its end.
+var ErrStartRaisePending = errors.New("this process has not yet raised every project's visibility revision; try again")
+
 // ServedRevisions is one process's memory of the highest visibility revision it answered for each
 // project it answered, and the outcome of its start raise: done (MarkReady) or ended unfinished
 // (End), whichever comes first. An answer below what the process answered before would read as a
@@ -138,12 +143,15 @@ type ServedRevisions struct {
 	settled    chan struct{}
 	settleOnce sync.Once
 	outcome    error
+	wait       time.Duration
 	mu         sync.Mutex
 	highest    map[string]int64
 }
 
-func NewServedRevisions() *ServedRevisions {
-	return &ServedRevisions{settled: make(chan struct{}), highest: map[string]int64{}}
+// NewServedRevisions remembers no revision yet, and Ready holds a request at most wait for the start
+// raise.
+func NewServedRevisions(wait time.Duration) *ServedRevisions {
+	return &ServedRevisions{settled: make(chan struct{}), wait: wait, highest: map[string]int64{}}
 }
 
 func (s *ServedRevisions) MarkReady() { s.settle(nil) }
@@ -173,6 +181,29 @@ func (s *ServedRevisions) Await(ctx context.Context) error {
 	}
 }
 
+// Ready is Await for one request: past the wait NewServedRevisions took, it answers
+// ErrStartRaisePending.
+func (s *ServedRevisions) Ready(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	select {
+	case <-s.settled:
+		return s.outcome
+	default:
+	}
+	bound := time.NewTimer(s.wait)
+	defer bound.Stop()
+	select {
+	case <-s.settled:
+		return s.outcome
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-bound.C:
+		return ErrStartRaisePending
+	}
+}
+
 func (s *ServedRevisions) Floor(key string) int64 {
 	if s == nil {
 		return 0
@@ -193,14 +224,15 @@ func (s *ServedRevisions) Served(key string, revision int64) {
 	}
 }
 
-// ReadAtServedRevision answers read's answer for project key once served's start raise is done,
-// at a revision no lower than the highest this process answered for key: where read answers below
-// it, it raises key's row above it in a transaction of its own and reads again. It records the
-// answer as served. A restore can put a row below a revision a reader already holds, and an answer
-// below it would read as a visibility older than one the reader has.
+// ReadAtServedRevision answers read's answer for project key once served's start raise is done
+// (Ready, so ErrStartRaisePending past the request's wait), at a revision no lower than the highest
+// this process answered for key: where read answers below it, it raises key's row above it in a
+// transaction of its own and reads again. It records the answer as served. A restore can put a row
+// below a revision a reader already holds, and an answer below it would read as a visibility older
+// than one the reader has.
 func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, revision func(T) int64, read func(context.Context) (T, error)) (T, error) {
 	var none T
-	if err := served.Await(ctx); err != nil {
+	if err := served.Ready(ctx); err != nil {
 		return none, err
 	}
 	answer, err := read(ctx)

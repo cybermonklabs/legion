@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,8 @@ import (
 const startRaiseLockBound = 5 * time.Second
 
 const startRaiseRetry = time.Second
+
+const startRaiseWait = 2 * time.Second
 
 const closingGaugeReadBound = 2 * time.Second
 
@@ -27,7 +30,7 @@ type closingGaugesRead struct {
 }
 
 func (s *server) startServedRevisions() {
-	s.revisions = access.NewServedRevisions()
+	s.revisions = access.NewServedRevisions(cmp.Or(s.deps.StartRaiseWait, startRaiseWait))
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		s.revisions.MarkReady()
 		return

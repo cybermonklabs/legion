@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -49,7 +50,10 @@ func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 	for _, rule := range []struct {
 		name string
 		run  func(t *testing.T, path visibilityAnswerPath)
-	}{{"wait", anAnswerWaitsForTheStartRaise}, {"raise", anAnswerBelowTheFloorRaisesTheRow}, {"record", anAnswerIsRecordedAsServed}} {
+	}{
+		{"wait", anAnswerWaitsForTheStartRaise}, {"raise", anAnswerBelowTheFloorRaisesTheRow}, {"record", anAnswerIsRecordedAsServed},
+		{"bound", anAnswerPastItsWaitIsRefused},
+	} {
 		for _, path := range visibilityAnswerPaths {
 			t.Run(rule.name+"_"+path.name, func(t *testing.T) { rule.run(t, path) })
 		}
@@ -191,6 +195,49 @@ func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
 	if answer, ok := visibilityAnswerOf(t, "step 4: "+what, awaitResponse(t, answered)); ok {
 		wantVisibility(t, "step 4", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
 		wantAbove(t, "step 4", []visibilityFieldsAnswer{answer}, before, "the highest revision A answered for PRIV before the restore")
+	}
+}
+
+func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
+	const margin = 5 * time.Second
+	f := newPathFixture(t, "AA")
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
+	b := f.startServerBWith(t, func(options *testServerOptions) {
+		options.floorUnwaited = true
+		options.startRaiseWait = 0
+	})
+	if _, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 1: B's start raise", (<-chan struct{})(nil)); ok {
+		t.Fatal("step 1: B's start raise answered without waiting on AA's owner lock, which the test holds")
+	}
+	rows, state := f.accessRowsAndChanges(t, "PRIV"), storetest.VisibilityStateOf(t, f.database, "PRIV")
+
+	request := path.request(t, f, "PRIV")
+	what := "B's " + request.Method + " " + request.URL.String() + ", alone"
+	sent := testwait.Now()
+	response, ok := testwait.Within(startResultRequest(b, request), startRaiseWait+margin)
+	if !ok {
+		t.Fatalf("step 2: %s has not answered %s after it was sent, while B's start raise waits on AA's owner lock; want 503 %s once a deployment's wait of %s passed",
+			what, startRaiseWait+margin, apicode.VisibilityNotReady.Name(), startRaiseWait)
+	}
+	wantAccess(t, "step 2: "+what+", after "+testwait.Now().Sub(sent).String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+	if retry := response.Header().Get("Retry-After"); retry != "1" {
+		t.Errorf("step 2: %s answered Retry-After %q, want 1, the start raise's retry", what, retry)
+	}
+	if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
+		t.Errorf("step 2: PRIV's list and access changes are %s after %s, want %s: a refused request writes nothing", after, what, rows)
+	}
+	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
+		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused request raises nothing", after, what, state)
+	}
+
+	hold.Release()
+	again := testwait.Until(t, "step 3: the same request, sent again as its Retry-After asks, once B's start raise can end", func() (*httptest.ResponseRecorder, bool) {
+		response := httptest.NewRecorder()
+		b.ServeHTTP(response, path.request(t, f, "PRIV"))
+		return response, response.Code != http.StatusServiceUnavailable
+	})
+	if answer, ok := visibilityAnswerOf(t, "step 3: "+what+" sent again once B's start raise could end", again); ok {
+		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
 	}
 }
 

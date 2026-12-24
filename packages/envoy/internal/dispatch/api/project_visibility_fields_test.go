@@ -628,10 +628,13 @@ func newVisibilityFieldsFixture(t *testing.T) visibilityFieldsFixture {
 	}
 }
 
+const heldStartRaiseWait = 10 * time.Minute
+
 func visibilityFieldsOptions(t *testing.T, issuer *serviceTokenIssuer, registry *metrics.Registry) testServerOptions {
 	t.Helper()
 	return testServerOptions{
 		admins: []string{accessAdmin}, oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}, metrics: registry,
+		startRaiseWait: heldStartRaiseWait,
 	}
 }
 

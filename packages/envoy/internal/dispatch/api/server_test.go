@@ -283,6 +283,7 @@ type testServerOptions struct {
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
 	floorUnwaited                bool
+	startRaiseWait               time.Duration
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -535,6 +536,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.StartRaiseWait = options.startRaiseWait
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub

@@ -390,6 +390,11 @@ type Deps struct {
 	// Clock, so a test that holds the server's clock still, as many of this package's do, still has
 	// these waits end on the wall clock.
 	PollClock clock.Clock
+	// StartRaiseWait is how long a request that answers a visibility revision (the access record's
+	// reads and writes, and the membership read) waits for this process's start raise before it
+	// answers 503 VISIBILITY_NOT_READY with Retry-After. Zero is 2 seconds, as a deployment leaves
+	// it; a test that holds the raise longer than that sets more.
+	StartRaiseWait time.Duration
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster

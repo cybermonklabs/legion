@@ -267,7 +267,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 	})
 
 	t.Run("Served keeps the highest", func(t *testing.T) {
-		served := NewServedRevisions()
+		served := NewServedRevisions(time.Minute)
 		served.Served("PUB", 20)
 		served.Served("PUB", 10)
 		if floor := served.Floor("PUB"); floor != 20 {
@@ -294,13 +294,13 @@ func TestVisibilityRevisionRule(t *testing.T) {
 	})
 
 	t.Run("Await answers the first of End and MarkReady", func(t *testing.T) {
-		ended := NewServedRevisions()
+		ended := NewServedRevisions(time.Minute)
 		ended.End()
 		ended.MarkReady()
 		if err := ended.Await(ctx); !errors.Is(err, ErrStartRaiseEnded) {
 			t.Errorf("Await after End and then MarkReady = %v, want ErrStartRaiseEnded: the start raise ended before it was done", err)
 		}
-		ready := NewServedRevisions()
+		ready := NewServedRevisions(time.Minute)
 		ready.MarkReady()
 		ready.End()
 		if err := ready.Await(ctx); err != nil {
@@ -310,7 +310,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 
 	t.Run("ReadAtServedRevision waits for MarkReady", func(t *testing.T) {
 		database := seedAccess(t)
-		served := NewServedRevisions()
+		served := NewServedRevisions(time.Minute)
 		reads := 0
 		read := func(ctx context.Context) (model.ProjectAccess, error) {
 			reads++
@@ -334,7 +334,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 	t.Run("ReadAtServedRevision raises a row below the floor", func(t *testing.T) {
 		database := seedAccess(t)
 		execState(t, database, `update project_visibility_states set closing = true where project_key = 'PUB'`)
-		served := NewServedRevisions()
+		served := NewServedRevisions(time.Minute)
 		served.MarkReady()
 		readBelowTheFloor(t, database, served, "PUB", func(ctx context.Context) (model.ProjectAccess, error) {
 			return ReadProject(ctx, database.Pool, "PUB")
