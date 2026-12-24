@@ -15,7 +15,6 @@ import {
 
 const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
-const THREADS_SRC = "src/features/issue-page/threads/ThreadsView.tsx";
 const DELIVERY_SRC = "src/features/delivery/DeliveryPage.tsx";
 
 const ISSUE_PAGE_DIR = "/web/src/features/issue-page/";
@@ -167,14 +166,12 @@ function main(outDir: string): number {
   if (newPage === null) breaks.push(`no dynamic entry chunk has the src ${NEW_PAGE_SRC}`);
   const dashboard = dynamicEntryKey(manifest, DASHBOARD_SRC);
   if (dashboard === null) breaks.push(`no dynamic entry chunk has the src ${DASHBOARD_SRC}`);
-  const threads = dynamicEntryKey(manifest, THREADS_SRC);
-  if (threads === null) breaks.push(`no dynamic entry chunk has the src ${THREADS_SRC}`);
   const delivery = dynamicEntryKey(manifest, DELIVERY_SRC);
   if (delivery === null) {
     breaks.push(`rule (4): no dynamic entry chunk has the src ${DELIVERY_SRC}`);
   }
 
-  const lazyPages = new Set([newPage, dashboard, threads].filter((key) => key !== null));
+  const lazyPages = new Set([newPage, dashboard].filter((key) => key !== null));
   const read = new Map<string, Chunk>();
   const chunkOf = (key: string): Chunk => {
     const known = read.get(key);

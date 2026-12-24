@@ -2,12 +2,7 @@ import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import {
-  issueCoverageQuery,
-  issueOpenAsksQuery,
-  issueQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,

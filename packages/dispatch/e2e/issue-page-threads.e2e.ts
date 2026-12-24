@@ -2172,6 +2172,7 @@ test("the default issue page opens Threads next to Conversation @phone", async (
       await expectLayout(page, seed.key, width, first);
 
       await page.goto(`/issues/${seed.key}/spec`);
+      await expect(tabs.getByRole("tab", { name: "Spec", selected: true })).toBeVisible();
       await chordTT(page);
       await expect(page).toHaveURL(endsWith(threadsPath(seed.key)));
       await expect(threads).toHaveAttribute("aria-selected", "true");
