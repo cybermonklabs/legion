@@ -5,6 +5,7 @@ import Engine.Proofs.R12b2.WorkStop
 import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.ModeDutyFrame
 import Engine.Proofs.Ownership.Cascades
+import Engine.Proofs.Ownership.Authority
 import Engine.Proofs.R12a.StopArrival
 import Engine.Proofs.R12b2.R9BOriginal
 
@@ -2005,9 +2006,15 @@ theorem exactParentOnly (merge : OpaqueMerge.State) : r12_25_parentLeavesChild :
     pair.goodFair, pair.badFair, ?_, ?_, ⟨goodStop, goodChild, 18, by decide, goodEnded⟩,
     ⟨badStop, badChild, badRunning⟩,
     originalCascadeScenario pair.good _ pair.goodBoot pair.goodInputs pair.goodFair, fails⟩
-  · rw [(pair.states 12 (by decide)).1]
+  · change (0 : IssueId) ≠ 1 ∧ (world (pair.good.state 12)).dispatch.parents 0 = some 1 ∧
+      (world (pair.good.state 12)).dispatch.issues 0 = some related ∧ related.row.status ≠ .done ∧
+      (world (pair.good.state 12)).daemon.attempts 3 = some ⟨childKey, .architect, .running⟩
+    rw [(pair.states 12 (by decide)).1]
     exact ⟨by decide, rfl, rfl, by decide, rfl⟩
-  · rw [(pair.states 12 (by decide)).2.1]
+  · change (0 : IssueId) ≠ 1 ∧ (world (pair.bad.state 12)).dispatch.parents 0 = some 1 ∧
+      (world (pair.bad.state 12)).dispatch.issues 0 = some related ∧ related.row.status ≠ .done ∧
+      (world (pair.bad.state 12)).daemon.attempts 3 = some ⟨childKey, .architect, .running⟩
+    rw [(pair.states 12 (by decide)).2.1]
     exact ⟨by decide, rfl, rfl, by decide, rfl⟩
 
 #print axioms originalCascadeScenario
