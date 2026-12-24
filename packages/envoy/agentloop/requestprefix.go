@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"strings"
 
@@ -25,6 +26,7 @@ type RequestPrefix struct {
 	groups   []wireGroup
 	reused   int
 	encoded  int // Anthropic role runs encodeHistory wrote instead of the SDK
+	spliced  int // texts of the newest Anthropic role run written here instead of the SDK (spliceNewest)
 }
 
 type prefixKey struct {
@@ -138,6 +140,11 @@ type wirePrompt struct {
 	messages []provider.Message
 	groups   []wireGroup
 	shared   int
+	// newest is the first of the messages in the newest group, which the SDK encodes, or -1 where
+	// a message before it is left to the SDK; texts are the newest group's texts spliceNewest
+	// takes out of the SDK's prompt.
+	newest int
+	texts  []wireText
 }
 
 // callStreamModel keeps the request-body capture out of the live step. It
@@ -172,13 +179,15 @@ func (m *callStreamModel) trim(prompt []provider.Message) []provider.Message {
 		return prompt
 	}
 	m.transport.prompt = m.prompt
-	if m.skip == 0 {
-		return prompt
+	if m.skip > 0 && system == 1 {
+		prompt = append([]provider.Message{prompt[0]}, prompt[1+m.skip:]...)
+	} else if m.skip > 0 {
+		prompt = prompt[m.skip:]
 	}
-	if system == 1 {
-		return append([]provider.Message{prompt[0]}, prompt[1+m.skip:]...)
+	if m.prompt.shape == shapeTurns && m.prompt.newest >= 0 {
+		prompt = m.prompt.spliceNewest(prompt, system+m.prompt.newest-m.skip)
 	}
-	return prompt[m.skip:]
+	return prompt
 }
 
 func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) bool {
@@ -210,8 +219,9 @@ func (p *RequestPrefix) prepare(field string, shape promptShape, messages []prov
 	if _, ok := independentItems(messages[len(messages)-1], shape); !ok {
 		return nil, 0
 	}
-	w := &wirePrompt{cache: p, field: field, shape: shape, messages: messages}
-	for start := 0; start < len(messages); {
+	w := &wirePrompt{cache: p, field: field, shape: shape, messages: messages, newest: -1}
+	start := 0
+	for start < len(messages) {
 		end := start + 1
 		if shape == shapeTurns {
 			assistant := messages[start].Role == provider.RoleAssistant
@@ -248,7 +258,8 @@ func (p *RequestPrefix) prepare(field string, shape promptShape, messages []prov
 		}
 		start = end
 	}
-	if len(w.groups) == 0 {
+	w.newest = start
+	if len(w.groups) == 0 && shape != shapeTurns {
 		return nil, 0
 	}
 	if shape == shapeTurns {
@@ -379,28 +390,128 @@ func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 		}
 	}
 	if !ok {
-		if w.shared > 0 {
+		if w.shared > 0 || len(w.texts) > 0 {
 			return wireBody{}, errors.New("agentloop: SDK request has no prompt array for its cached prefix")
 		}
 		return wireBody{body: body}, nil
 	}
-	w.cache.messages, w.cache.groups = w.messages, w.groups
+	if len(w.groups) > 0 {
+		w.cache.messages, w.cache.groups = w.messages, w.groups
+	}
 	w.cache.reused += w.shared
-	if w.shared == 0 {
-		return wireBody{body: body}, nil
+	b := wireBody{body: body}
+	if w.shared > 0 {
+		if body[at] == ',' { // Responses' system/developer item precedes the history.
+			at++
+		}
+		b.insertAt, b.groups = at, w.groups[:w.shared]
 	}
-	if body[at] == ',' { // Responses' system/developer item precedes the history.
-		at++
+	if err := w.spliceTexts(&b, at); err != nil {
+		return wireBody{}, err
 	}
-	return wireBody{body: body, insertAt: at, groups: w.groups[:w.shared]}, nil
+	return b, nil
 }
 
-// wireBody lends already encoded bytes to each reader, including a transport
-// retry. The SDK's envelope and the cached groups are never written through it.
+// wireText is one text of the newest group that spliceNewest took out of the SDK's prompt: the
+// SDK writes placeholder in its place, at body[at:end] with its quotes, and the request carries
+// json there instead, the text as the SDK writes it.
+type wireText struct {
+	placeholder, text string
+	at, end           int
+	json              []byte
+}
+
+// spliceNewestBytes is the shortest text spliceNewest takes out of the SDK's prompt.
+const spliceNewestBytes = 4 << 10
+
+// spliceNewest replaces each text of at least spliceNewestBytes in the newest group's user and
+// tool messages, prompt[from:], with a placeholder unique to the call, in a copy of prompt, and
+// returns the copy. The SDK then copies the placeholder through each level of its encoding instead
+// of the text, and spliceTexts puts the text where the SDK wrote the placeholder. The adapter
+// writes a user text and a text tool output as they are (convertUserContent,
+// toolResultContent); an assistant text it may trim, so assistant messages stay whole.
+func (w *wirePrompt) spliceNewest(prompt []provider.Message, from int) []provider.Message {
+	w.texts = w.texts[:0]
+	nonce := rand.Uint64()
+	copied := false
+	for i := from; i < len(prompt); i++ {
+		m := prompt[i]
+		var content []provider.ContentPart
+		for j, p := range m.Content {
+			var text string
+			switch {
+			case p.Type == provider.ContentPartTypeText && m.Role == provider.RoleUser && noOptions(p.ProviderOptions):
+				text = p.Text
+			case p.Type == provider.ContentPartTypeToolResult && m.Role == provider.RoleTool && !p.ProviderExecuted &&
+				noOptions(p.ProviderOptions) && p.Output != nil && noOptions(p.Output.ProviderOptions) &&
+				(p.Output.Type == provider.ToolOutputText || p.Output.Type == provider.ToolOutputErrorText):
+				text = p.Output.Text
+			}
+			if len(text) < spliceNewestBytes {
+				continue
+			}
+			if content == nil {
+				content = slices.Clone(m.Content)
+			}
+			// ASCII letters, digits and hyphens: the SDK writes it quoted and unescaped.
+			placeholder := fmt.Sprintf("agentloop-text-%016x-%d", nonce, len(w.texts))
+			if p.Type == provider.ContentPartTypeText {
+				content[j].Text = placeholder
+			} else {
+				output := *p.Output
+				output.Text = placeholder
+				content[j].Output = &output
+			}
+			w.texts = append(w.texts, wireText{placeholder: placeholder, text: text})
+		}
+		if content == nil {
+			continue
+		}
+		if !copied {
+			prompt, copied = slices.Clone(prompt), true
+		}
+		prompt[i].Content = content
+	}
+	return prompt
+}
+
+// spliceTexts finds where the SDK wrote each placeholder, from the prompt array on, and encodes
+// the texts into one buffer of exactly their size for b to carry there.
+func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
+	if len(w.texts) == 0 {
+		return nil
+	}
+	size := 0
+	for i := range w.texts {
+		t := &w.texts[i]
+		at := bytes.Index(b.body[from:], []byte(t.placeholder))
+		if at < 1 || from+at+len(t.placeholder) >= len(b.body) ||
+			b.body[from+at-1] != '"' || b.body[from+at+len(t.placeholder)] != '"' {
+			return errors.New("agentloop: the SDK request does not hold a text it was to carry")
+		}
+		t.at, t.end = from+at-1, from+at+len(t.placeholder)+1
+		size += wireStringLen(t.text)
+	}
+	slices.SortFunc(w.texts, func(a, b wireText) int { return a.at - b.at })
+	buf := make([]byte, 0, size)
+	for i := range w.texts {
+		at := len(buf)
+		buf = appendWireString(buf, w.texts[i].text)
+		w.texts[i].json = buf[at:len(buf):len(buf)]
+	}
+	b.texts = w.texts
+	w.cache.spliced += len(w.texts)
+	return nil
+}
+
+// wireBody lends already encoded bytes to each reader, including a transport retry: the SDK's
+// body, with the cached groups inserted at insertAt and each spliced text in place of its
+// placeholder. The SDK's envelope, the cached groups and the texts are never written through it.
 type wireBody struct {
 	body     []byte
 	insertAt int
 	groups   []wireGroup
+	texts    []wireText
 }
 
 func (b wireBody) size() int64 {
@@ -408,45 +519,47 @@ func (b wireBody) size() int64 {
 	for _, group := range b.groups {
 		size += int64(len(group.json)) + 1
 	}
+	for _, t := range b.texts {
+		size += int64(len(t.json) - (t.end - t.at))
+	}
 	return size
 }
 
+var wireComma = []byte{','}
+
 func (b wireBody) reopen() (io.ReadCloser, error) {
-	if len(b.groups) == 0 {
+	if len(b.groups) == 0 && len(b.texts) == 0 {
 		return io.NopCloser(bytes.NewReader(b.body)), nil
 	}
-	return io.NopCloser(&wireReader{next: b.body[:b.insertAt], suffix: b.body[b.insertAt:], groups: b.groups}), nil
+	parts := make([][]byte, 0, 2+2*len(b.groups)+2*len(b.texts))
+	parts = append(parts, b.body[:b.insertAt])
+	for _, group := range b.groups {
+		parts = append(parts, group.json, wireComma)
+	}
+	at := b.insertAt
+	for _, t := range b.texts {
+		parts = append(parts, b.body[at:t.at], t.json)
+		at = t.end
+	}
+	return io.NopCloser(&wireReader{parts: append(parts, b.body[at:])}), nil
 }
 
+// wireReader reads its parts one after another.
 type wireReader struct {
-	next, suffix []byte
-	groups       []wireGroup
-	comma        bool
+	parts [][]byte
 }
 
 func (r *wireReader) Read(p []byte) (int, error) {
 	n := 0
-	for n < len(p) {
-		switch {
-		case len(r.next) != 0:
-			size := copy(p[n:], r.next)
-			r.next = r.next[size:]
-			n += size
-		case r.comma:
-			p[n] = ','
-			n++
-			r.comma = false
-		case len(r.groups) != 0:
-			r.next, r.groups = r.groups[0].json, r.groups[1:]
-			r.comma = true
-		default:
-			size := copy(p[n:], r.suffix)
-			r.suffix = r.suffix[size:]
-			n += size
-			if len(r.suffix) == 0 {
-				return n, io.EOF
-			}
+	for n < len(p) && len(r.parts) > 0 {
+		size := copy(p[n:], r.parts[0])
+		n += size
+		if r.parts[0] = r.parts[0][size:]; len(r.parts[0]) == 0 {
+			r.parts = r.parts[1:]
 		}
+	}
+	if len(r.parts) == 0 {
+		return n, io.EOF
 	}
 	return n, nil
 }

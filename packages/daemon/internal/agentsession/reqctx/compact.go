@@ -489,6 +489,10 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 		next, err := sum(ctx, modelcall.Request{
 			System: summaryInstructions,
 			Input:  []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input.String()}}}},
+			// A request prefix of its own: on Anthropic the summary's input, the whole conversation
+			// as one text, then reaches the wire without passing through each level of the SDK's
+			// encoding (agentloop's spliceNewest).
+			Prefix: new(agentloop.RequestPrefix),
 		})
 		if errors.Is(err, ErrContextOverflow) {
 			// As Oh My Pi does: halve what was sent and send this part again, down to a floor.
