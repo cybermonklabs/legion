@@ -2,13 +2,13 @@ kind: Fixed
 body: |-
   Dispatch's `issue.pull_request_attribution_changed` names GitHub's id of the pull request's
   repository (`repository_id`) beside its owner/name, so the event store tells apart two
-  repositories that held one name. Migration `20261224180000_pull_request_heads_repository_id`
+  repositories that held one name. Migration `20261224210000_pull_request_heads_repository_id`
   adds `pull_request_heads.repository_id`: a head write stores the `pull_request` envelope's
   `repository_id` or the REST read's `base.repo.id` (the responses it already reads), and a
   write that names none keeps the row's. Each move a head row decides (a head write, a dropped
   spelling, the stored pass's move of a headed pull request) names the row's id; a move of a pull
   request Dispatch holds no head row of, and one of a row written before the migration, names
-  none. Event store migration `20261224180000_pull_request_repository_ids` keeps
+  none. Event store migration `20261224210000_pull_request_repository_ids` keeps
   `events.pull_request_deliveries` by repository, number and `repository_id`, gives
   `events.pull_request_credits` a row per repository id, and has `events.issue_pull_requests` and
   `events.issue_events` take a credit's deliveries where the two ids agree or either is 0. A row

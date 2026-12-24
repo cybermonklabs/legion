@@ -6,5 +6,5 @@
 do $$
 begin
 	alter table pull_request_heads drop column repository_id;
-	delete from schema_migrations where version = 20261224180000;
+	delete from schema_migrations where version = 20261224210000;
 end $$;
