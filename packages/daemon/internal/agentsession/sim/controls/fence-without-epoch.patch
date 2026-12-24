@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/sessionlog/append.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/append.go
 @@ -309,7 +309,7 @@
- 		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
  			child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
- 			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end
+ 			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end,
+ 			case when quarantined then fault_reason else '' end
 -		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`, sid, epoch)).Scan(
 +		from locked where $2::bigint is null or lease_expires_at > clock_timestamp()`, sid, epoch)).Scan(
  		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
- 		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root, &h.holder)
+ 		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root, &h.holder, &h.quarantineReason)
  	if errors.Is(err, pgx.ErrNoRows) {

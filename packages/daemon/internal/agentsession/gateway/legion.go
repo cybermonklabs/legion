@@ -54,7 +54,7 @@ func turnEndedNote(sid uuid.UUID, seq int64, end event.TurnEnded) legionacp.Turn
 // HandleExtensionMethod answers the Legion methods and the steering convention, for any session,
 // whether or not this connection loaded it.
 func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (_ any, err error) {
-	defer asRefusal(&err)
+	defer c.asRefusal(&err)
 	var envelope struct {
 		Meta      acp.Meta `json:"_meta"`
 		SessionID string   `json:"sessionId"`
@@ -225,26 +225,27 @@ func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.Session
 		return legionacp.StateResult{}, logError(sid, err)
 	}
 	h, err := c.g.log.Head(ctx, sid)
-	if err != nil {
+	if err != nil && h.QuarantineReason == "" {
 		return legionacp.StateResult{}, logError(sid, err)
 	}
 	r := legionacp.StateResult{
-		SessionID:     sid.String(),
-		Owner:         h.Owner.String(),
-		State:         string(h.State),
-		Agent:         h.Spec.Agent,
-		AgentDigest:   h.Spec.AgentDigest,
-		Key:           h.Spec.Key,
-		Root:          h.Spec.Root.String(),
-		Depth:         h.Spec.Depth,
-		HeadSeq:       h.HeadSeq,
-		CheckpointSeq: h.CheckpointSeq,
-		OpenTurn:      h.OpenTurn,
-		PendingInputs: h.PendingInputs,
-		OpenCalls:     h.OpenCalls,
-		LeaseOwner:    h.LeaseOwner,
-		LeaseEpoch:    h.Epoch,
-		CreatedAt:     h.CreatedAt,
+		SessionID:        sid.String(),
+		Owner:            h.Owner.String(),
+		State:            string(h.State),
+		Agent:            h.Spec.Agent,
+		AgentDigest:      h.Spec.AgentDigest,
+		Key:              h.Spec.Key,
+		Root:             h.Spec.Root.String(),
+		Depth:            h.Spec.Depth,
+		HeadSeq:          h.HeadSeq,
+		CheckpointSeq:    h.CheckpointSeq,
+		OpenTurn:         h.OpenTurn,
+		PendingInputs:    h.PendingInputs,
+		OpenCalls:        h.OpenCalls,
+		LeaseOwner:       h.LeaseOwner,
+		LeaseEpoch:       h.Epoch,
+		CreatedAt:        h.CreatedAt,
+		QuarantineReason: h.QuarantineReason,
 	}
 	if h.DefinitionOrigin != "" {
 		r.AgentDefinition = &legionacp.DefinitionSource{Origin: h.DefinitionOrigin, Digest: h.DefinitionDigest}

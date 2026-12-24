@@ -58,6 +58,9 @@ type Log interface {
 	// Release ends a lease of epoch, so another driver can take it at once; ErrFenced once it
 	// expired or was taken.
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// RecordSessionFault records one repeatable failure on the current history under the
+	// live lease. A stale observation changes nothing. At the limit it sets the session aside.
+	RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head int64, reason string) error
 	// Permit checks an actor's action against the session's owner and ancestry without reading its events.
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
@@ -104,6 +107,8 @@ type AppendOpts struct {
 	IfIdle        bool
 	IfBusy        bool
 	WakeWhenAllOf []string
+	// RequireRunnable refuses a new input while the session is set aside.
+	RequireRunnable bool
 	// ValidateInput may refuse a new KindInput after permission, duplicate and state checks.
 	// It must do no I/O: it runs under the session row lock.
 	ValidateInput func() error
@@ -169,7 +174,11 @@ type Head struct {
 	ChildEndPublished bool
 	CompactPending    bool
 	ClosePending      bool
-	CreatedAt         time.Time
+	// QuarantineReason is nonempty while scheduling is suspended. State still describes
+	// the transcript (open or ended); the suspension does not invent a turn or session end.
+	QuarantineReason string
+	FaultCount       int
+	CreatedAt        time.Time
 }
 
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
@@ -188,7 +197,14 @@ type Snapshot struct {
 	MinSeq     int64
 }
 
+// Quarantined refuses a new input to a session that a driver set aside.
+type Quarantined struct{ Reason string }
+
+func (e *Quarantined) Error() string { return "session set aside: " + e.Reason }
+
 var (
+	// ErrHistory marks deterministic corruption found while decoding stored history, not I/O.
+	ErrHistory = errors.New("sessionlog: invalid stored history")
 	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
 	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
 	// ErrHeadMoved refuses a reply-and-plan batch after another event advanced the session.

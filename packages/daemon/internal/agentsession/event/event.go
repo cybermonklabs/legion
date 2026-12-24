@@ -23,12 +23,26 @@ type Event struct {
 	Session uuid.UUID
 	Seq     int64
 	Kind    Kind
+	// Version is the layout of this kind's body. Zero is the original layout,
+	// including the events written before the version column existed.
+	Version int
 	At      time.Time
 	Author  Author
 	Actor   Actor
 	Epoch   int64
 	Body    json.RawMessage
 	Raw     []byte
+}
+
+// CheckLayout refuses an event whose meaning this binary cannot interpret.
+func (e Event) CheckLayout() error {
+	if !e.Kind.Valid() || e.Kind == KindOutputChunk {
+		return fmt.Errorf("event seq %d: unknown log kind %q", e.Seq, e.Kind)
+	}
+	if e.Version != 0 {
+		return fmt.Errorf("event seq %d (%s): unsupported version %d", e.Seq, e.Kind, e.Version)
+	}
+	return nil
 }
 
 // Kind names what an event records; the log's events.kind column holds it.

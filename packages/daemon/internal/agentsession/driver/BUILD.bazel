@@ -11,6 +11,7 @@ go_library(
         "incarnation.go",
         "lease.go",
         "model.go",
+        "panic.go",
         "session.go",
         "size.go",
         "translate.go",
@@ -50,6 +51,8 @@ go_test(
     size = "small",  # keep
     srcs = [
         "driver_test.go",
+        "quarantine_test.go",
+        "replay_test.go",
         "rig_test.go",
         "supervision_test.go",
     ],
@@ -87,6 +90,24 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# Compile the replay package with the same coverage guidance as the core fuzz tests.
+# keep
+go_test_part(
+    name = "driver_replay_fuzz_test",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored([]),
+        "-test.fuzz",
+        anchored(["FuzzReplayStoredEvents"]),
+        "-test.fuzztime=10s",
+        "-test.parallel=2",
+    ],
+    gc_goopts = ["-d=libfuzzer"],
+    deadline = 60,
+    size = "small",
 )
 
 # keep

@@ -40,6 +40,7 @@ go_test(
         "gateway_test.go",
         "image_test.go",
         "notices_test.go",
+        "quarantine_test.go",
         "rig_test.go",
     ],
     data = glob(["testdata/**"]),

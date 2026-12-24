@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -37,7 +39,9 @@ type stream struct {
 	c   *conn
 	sid uuid.UUID
 
-	kick chan struct{}
+	kick         chan struct{}
+	stateChanged chan struct{}
+	failed       chan struct{}
 	// lived signals the pump that queued holds live events.
 	lived chan struct{}
 	// held holds live events of steps after the reply the pump is sending (drainLive); only the
@@ -48,8 +52,9 @@ type stream struct {
 	// queued holds the live events offered and not yet taken, at most liveBuffer.
 	queued []live
 	// next is the seq the pump reads next.
-	next    int64
-	waiters map[int64][]*waiter
+	next       int64
+	waiters    map[int64][]*waiter
+	quarantine string
 	// streamed holds the replies whose deltas reached the client; dropped, those it lost some of.
 	streamed map[step]bool
 	dropped  map[step]bool
@@ -61,22 +66,32 @@ type step struct{ turn, step int }
 
 func newStream(c *conn, sid uuid.UUID, next int64) *stream {
 	s := &stream{
-		c:        c,
-		sid:      sid,
-		kick:     make(chan struct{}, 1),
-		lived:    make(chan struct{}, 1),
-		next:     next,
-		waiters:  map[int64][]*waiter{},
-		streamed: map[step]bool{},
-		dropped:  map[step]bool{},
+		c:            c,
+		sid:          sid,
+		kick:         make(chan struct{}, 1),
+		stateChanged: make(chan struct{}, 1),
+		failed:       make(chan struct{}),
+		lived:        make(chan struct{}, 1),
+		next:         next,
+		waiters:      map[int64][]*waiter{},
+		streamed:     map[step]bool{},
+		dropped:      map[step]bool{},
 	}
 	s.kickNow()
+	s.kickState()
 	return s
 }
 
 func (s *stream) kickNow() {
 	select {
 	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (s *stream) kickState() {
+	select {
+	case s.stateChanged <- struct{}{}:
 	default:
 	}
 }
@@ -108,6 +123,13 @@ func (s *stream) takeLive() []live {
 // pump reads the log from next on each kick and sends the client what each event shows, until
 // the connection ends or the pump sent the session's end.
 func (s *stream) pump() {
+	defer func() {
+		if recover() != nil {
+			close(s.failed)
+			s.c.g.opts.Logger.Error("gateway: recovered a session stream panic", "session", s.sid, "stack", string(debug.Stack()))
+			s.detach(false)
+		}
+	}()
 	ctx := s.c.ctx
 	for {
 		select {
@@ -117,6 +139,8 @@ func (s *stream) pump() {
 			for _, l := range s.takeLive() {
 				s.sendLive(ctx, l)
 			}
+		case <-s.stateChanged:
+			s.refreshQuarantine(ctx)
 		case <-s.kick:
 			if err := s.drain(ctx); err != nil && ctx.Err() == nil {
 				s.c.g.opts.Logger.Error("gateway: stream a session", "session", s.sid, "error", err)
@@ -132,16 +156,61 @@ func (s *stream) pump() {
 	}
 }
 
+func (s *stream) refreshQuarantine(ctx context.Context) {
+	head, err := s.c.g.log.Head(ctx, s.sid)
+	reason := head.QuarantineReason
+	if err != nil && reason == "" {
+		if ctx.Err() == nil {
+			s.c.g.opts.Logger.Warn("gateway: read session scheduling state", "session", s.sid, "error", err)
+		}
+		return
+	}
+	if reason != "" {
+		// A turn could have ended before quarantine but its commit notice and
+		// the state notice can be coalesced. Give committed ends priority.
+		if err := s.drain(ctx); err != nil && ctx.Err() == nil {
+			s.c.g.opts.Logger.Warn("gateway: read events before quarantine", "session", s.sid, "error", err)
+		}
+	}
+	s.mu.Lock()
+	changed := s.quarantine != reason
+	s.quarantine = reason
+	var pending map[int64][]*waiter
+	if reason != "" {
+		pending = s.waiters
+		s.waiters = make(map[int64][]*waiter)
+	}
+	s.mu.Unlock()
+	if changed && reason != "" {
+		s.notify(ctx, acp.UpdateAgentMessageText("\n[Session set aside: "+reason+"]\n"), updateMeta{})
+	} else if changed {
+		s.notify(ctx, acp.UpdateAgentMessageText("\n[Session released.]\n"), updateMeta{})
+	}
+	if reason != "" {
+		for _, ws := range pending {
+			for _, w := range ws {
+				w.resolve(turnEnd{quarantine: reason})
+			}
+		}
+	}
+}
+
 // retire lets the stream of an ended session go, so a long connection holds no stream and no
 // pump of the sessions it streamed that ended, only their ids (conn.ended): the connection and
 // the gateway forget the stream. A prompt that waits on it later still meets the end, which
 // waitTurn reads from the log below next; one that waits on the session through the connection
 // reads the log for it (conn.waitTurn).
 func (s *stream) retire() {
+	s.detach(true)
+}
+
+func (s *stream) detach(ended bool) {
 	s.c.mu.Lock()
 	if s.c.streams[s.sid] == s {
 		delete(s.c.streams, s.sid)
-		s.c.ended[s.sid] = true
+		if ended {
+			s.c.ended[s.sid] = true
+		}
 	}
 	s.c.mu.Unlock()
 	s.c.g.detach(s)
@@ -159,6 +228,9 @@ func (s *stream) drain(ctx context.Context) error {
 			return fmt.Errorf("read from seq %d: %w", next, err)
 		}
 		for _, ev := range evs {
+			if err := ev.CheckLayout(); err != nil {
+				return err
+			}
 			if ev.Kind == event.KindModelReply {
 				if reply, err := event.Decode[event.ModelReply](ev.Body); err == nil {
 					s.drainLive(ctx, step{reply.Turn, reply.Step})
@@ -353,9 +425,10 @@ func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta upda
 // turnEnd is what answers a prompt: a turn_ended event, its seq and body, or the session_ended
 // event that came first.
 type turnEnd struct {
-	seq   int64
-	body  event.TurnEnded
-	ended bool
+	seq        int64
+	body       event.TurnEnded
+	ended      bool
+	quarantine string
 }
 
 // waiter is a prompt waiting for the end of the turn that takes its input.
@@ -381,6 +454,7 @@ func (s *stream) waitTurn(ctx context.Context, seq int64) (turnEnd, error) {
 	s.mu.Lock()
 	s.waiters[seq] = append(s.waiters[seq], w)
 	sent := s.next
+	reason := s.quarantine
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -393,9 +467,17 @@ func (s *stream) waitTurn(ctx context.Context, seq int64) (turnEnd, error) {
 	if err := s.findEnd(ctx, w, seq, sent); err != nil {
 		return turnEnd{}, err
 	}
+	if reason != "" {
+		w.resolve(turnEnd{quarantine: reason})
+	}
 	select {
 	case <-w.done:
+		if w.end.quarantine != "" {
+			return turnEnd{}, quarantinedError(s.sid, w.end.quarantine)
+		}
 		return w.end, nil
+	case <-s.failed:
+		return turnEnd{}, internal(errors.New("the gateway stopped streaming this session; reconnect to retry"))
 	case <-ctx.Done():
 		return turnEnd{}, ctx.Err()
 	}

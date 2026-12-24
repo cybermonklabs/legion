@@ -106,6 +106,10 @@ func (s *session) callModel(e core.CallModel) error {
 	// A route whose known context window cannot hold the request is skipped with no call.
 	routes, done, size := s.routes, s.modelDone, s.requestTokens()
 	go func() {
+		var result modelResult
+		result.run = run
+		defer func() { done <- result }()
+		defer catchSessionPanic(&result.err)
 		request := func(route modelcall.Route) (modelcall.Request, error) {
 			if route.Route == firstRoute.Route {
 				return firstReq, nil
@@ -142,7 +146,7 @@ func (s *session) callModel(e core.CallModel) error {
 			}
 			return nil
 		})
-		done <- modelResult{run: run, seqs: written, pending: pending, out: out, err: err}
+		result.seqs, result.pending, result.out, result.err = written, pending, out, err
 	}()
 	return nil
 }

@@ -77,10 +77,10 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 	err := l.pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
 		snap = Snapshot{}
 		head, err := readHead(ctx, tx, sid)
+		snap.Head = head
 		if err != nil {
 			return err
 		}
-		snap.Head = head
 		var covers int64
 		if head.CheckpointSeq > 0 {
 			cps, count, err := queryEvents(ctx, tx, `seq = $2`, sid, head.CheckpointSeq)
@@ -88,12 +88,18 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 				return err
 			}
 			if len(cps) != 1 {
-				return fmt.Errorf("checkpoint seq %d holds no event", head.CheckpointSeq)
+				return fmt.Errorf("%w: checkpoint seq %d holds no event", ErrHistory, head.CheckpointSeq)
 			}
 			snap.countStoreRead(count)
+			if err := cps[0].CheckLayout(); err != nil {
+				return fmt.Errorf("%w: %w", ErrHistory, err)
+			}
+			if cps[0].Kind != event.KindCheckpoint {
+				return fmt.Errorf("%w: seq %d is not a checkpoint", ErrHistory, cps[0].Seq)
+			}
 			cp, err := event.Decode[event.Checkpoint](cps[0].Body)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: checkpoint seq %d: %w", ErrHistory, cps[0].Seq, err)
 			}
 			covers = cp.CoversToSeq
 			snap.Checkpoint = &cps[0]
@@ -132,7 +138,7 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 		return nil
 	})
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("sessionlog: load %s: %w", sid, err)
+		return Snapshot{Head: snap.Head}, fmt.Errorf("sessionlog: load %s: %w", sid, err)
 	}
 	return snap, nil
 }
@@ -211,7 +217,7 @@ func (l *PG) Head(ctx context.Context, sid uuid.UUID) (Head, error) {
 		return err
 	})
 	if err != nil {
-		return Head{}, fmt.Errorf("sessionlog: head of %s: %w", sid, err)
+		return h, fmt.Errorf("sessionlog: head of %s: %w", sid, err)
 	}
 	return h, nil
 }
@@ -259,30 +265,31 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, detached, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors,
-			definition_origin, definition_digest
+			definition_origin, definition_digest, case when quarantined then fault_reason else '' end, fault_count
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest)
+		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
 	if err != nil {
 		return Head{}, err
 	}
+	h.State = State(state)
 	h.Owner, err = event.ParseActor(owner)
 	if err != nil {
-		return Head{}, err
+		return h, fmt.Errorf("%w: %w", ErrHistory, err)
 	}
 	if workspace != nil {
 		h.Spec.Workspace = &event.WorkspaceRef{}
 		if err := json.Unmarshal(workspace, h.Spec.Workspace); err != nil {
-			return Head{}, fmt.Errorf("workspace: %w", err)
+			return h, fmt.Errorf("%w: workspace: %w", ErrHistory, err)
 		}
 	}
 	if err := json.Unmarshal(env, &h.Spec.Env); err != nil {
-		return Head{}, fmt.Errorf("env: %w", err)
+		return h, fmt.Errorf("%w: env: %w", ErrHistory, err)
 	}
 	if leaseOwner != nil {
 		h.LeaseOwner = *leaseOwner
@@ -290,12 +297,11 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	if expires != nil {
 		h.ExpiresAt = *expires
 	}
-	h.State = State(state)
 	return h, nil
 }
 
 // eventColumns is the select list in scanEvents's scan order.
-const eventColumns = "seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '')"
+const eventColumns = "seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, ''), body_version"
 
 type storeRead struct {
 	bytes, rows, minSeq int64
@@ -326,7 +332,7 @@ func scanEvents(sid uuid.UUID, rows interface {
 		ev := event.Event{Session: sid}
 		var kind, author, actor, via string
 		var body []byte
-		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw, &actor, &via); err != nil {
+		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw, &actor, &via, &ev.Version); err != nil {
 			return nil, storeRead{}, err
 		}
 		read.bytes += int64(len(body) + len(ev.Raw))
@@ -338,7 +344,7 @@ func scanEvents(sid uuid.UUID, rows interface {
 			var err error
 			ev.Actor, err = event.ParseActor(actor)
 			if err != nil {
-				return nil, storeRead{}, err
+				return nil, storeRead{}, fmt.Errorf("%w: event seq %d: %w", ErrHistory, ev.Seq, err)
 			}
 			ev.Actor.Via = via
 		}

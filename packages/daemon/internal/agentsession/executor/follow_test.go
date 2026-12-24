@@ -1,15 +1,77 @@
 package executor
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// panickingResult plants a failure after a tool has run, in its watcher rather
+// than in the tool or in the caller's request goroutine.
+type panickingResult struct {
+	Log
+	session  uuid.UUID
+	panicked atomic.Bool
+}
+
+func (l *panickingResult) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	if sid == l.session && len(evs) == 1 && evs[0].Kind == event.KindToolResult && l.panicked.CompareAndSwap(false, true) {
+		panic("injected executor watch panic")
+	}
+	return l.Log.AppendResult(ctx, sid, evs...)
+}
+
+func TestAFollowerPanicDoesNotStopAnotherSessionsTool(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	_ = r.e.Close()
+	r.logs = make(chan string, 256)
+	cfg := r.e.cfg
+	cfg.Log = &panickingResult{Log: r.log, session: r.sid}
+	e, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	inc, err := r.log.RegisterExecutor(testwait.Context(t), sessionlog.Executor{
+		ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.BindRegistration(inc)
+	r.e = e
+	r.run("poison", "printf original")
+	r.awaitLog("after panic")
+	if r.record("poison") == nil {
+		t.Fatal("the watcher lost the record needed to reconcile the call")
+	}
+	other := *r
+	other.work = t.TempDir()
+	other.sid = r.log.session(t, other.work)
+	other.run("healthy", "printf healthy")
+	if got := text(other.result("healthy")); got != "healthy" {
+		t.Fatalf("other session's result: %q", got)
+	}
+	r.log.lease(t, r.sid, 2)
+	if _, err := e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"poison"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := text(r.result("poison")); got != "original" {
+		t.Fatalf("reconciled output: %q", got)
+	}
+}
 
 // reopenLogging closes the rig's executor and opens another whose log lines reach r.logs and whose
 // followers give up after giveUp (0 for the default).
