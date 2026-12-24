@@ -8,6 +8,10 @@ import (
 
 func (s *server) runtimeHandleRoute(w http.ResponseWriter, r *http.Request) {
 	handle := r.PathValue("handle")
+	if err := unstorableText("handle", handle); err != nil {
+		s.refuse(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return

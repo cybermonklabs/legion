@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -236,6 +237,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 				token, _ := h.launch(fmt.Sprintf("LEGION-%d", 300+i), claim.RoleImplementer)
 				target = strings.Replace(target, "{token}", string(token), 1)
 			}
+			target = strings.Replace(target, "{handle}", url.PathEscape("rh_"+nulText), 1)
 			recorder := h.operator(method, target, row.body)
 			if recorder.Code >= http.StatusInternalServerError {
 				t.Fatalf("%s answered a body holding a NUL %d %s, want no 5xx", pattern, recorder.Code, recorder.Body)
