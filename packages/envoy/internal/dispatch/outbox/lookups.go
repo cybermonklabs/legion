@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -746,7 +745,7 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var destination string
 	if _, err := pgx.ForEachRow(held, []any{&commentID, &destination}, func() error {
-		of(commentID).held[subjectnames.OldForm(destination)] = struct{}{}
+		of(commentID).held[recordedKey(destination)] = struct{}{}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("load the batch's fallback copies: %w", err)
