@@ -815,8 +815,9 @@ func hasList(key string) func(t *testing.T, header http.Header, body []byte) {
 // Each answer waits as long as a read of its endpoint class took in the sample; a class with no
 // sample of its own waits as the repository read did; and -latency 0 answers with no wait: the
 // fake's own handling of each request, timed without the network, takes no more than 50ms.
+//
+//nolint:paralleltest // it bounds the fake's answers on the wall clock, which tests beside it would slow.
 func TestTheFakeDelaysByItsSample(t *testing.T) {
-	// Not parallel: it bounds the fake's answers on the wall clock (a read whose sample took no
 	oneSecond := sampleOf(map[string]time.Duration{"repository": time.Second, "pull_request": 0}, 1)
 	waits := []struct {
 		name, path string
