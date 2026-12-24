@@ -502,6 +502,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"check_states.head_sha":         {meets: "check_states_head_sha_check", literal: seedCommitSHA},
 	"check_states.state":            {meets: "check_states_state_check", literal: "'yes'"},
 	"ci_event_parked.reason":        {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
+	"ci_loss_recovery.phase":        {meets: "ci_loss_recovery_phase_check", literal: "'waiting'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},

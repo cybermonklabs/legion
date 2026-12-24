@@ -40,6 +40,16 @@ const tables = [
   "ci_event_parked",
   "ci_event_gaps",
   "ci_event_held",
+  "ci_check_suites",
+  "ci_workflow_runs",
+  "ci_workflow_jobs",
+  "ci_commit_statuses",
+  "ci_check_maps",
+  "ci_lane_controls",
+  "ci_receipt_debts",
+  "ci_loss_recovery",
+  "ci_loss_interior_scan",
+  "pull_request_event_window_checks",
   "check_states_owed",
   "task_progress_owed",
   "user_issue_state",
@@ -295,7 +305,7 @@ const kept: Readonly<Record<string, string>> = {
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
-    "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+    "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
   ci_event_positions:
     "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
   ci_event_projections:

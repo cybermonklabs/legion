@@ -42,6 +42,9 @@ var sweepBatch = 1000
 
 var sweepMaxBatches = 10
 
+// selects its batch by primary key through 0016's, 0018's, 0021's, 0042's or 0070's *_expires
+// index, 0046's approve_grants_expires or 0052's result_grants_expires, on the predicate it sweeps
+// by, oldest first, so a table of mostly live rows is never read whole.
 var sweepStatements = []struct{ what, sql string }{
 	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
 		where expires_at < now() - interval '1 hour' order by expires_at limit $1)`},
@@ -58,6 +61,8 @@ var sweepStatements = []struct{ what, sql string }{
 	{"exchanged JWT ids", `delete from oauth_exchange_jtis where jti in (select jti from oauth_exchange_jtis
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
+		where expires_at <= now() order by expires_at limit $1)`},
+	{"pane session registrations", `delete from oauth_pane_sessions where (machine, session) in (select machine, session from oauth_pane_sessions
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"result grants", `delete from result_grants where id in (select id from result_grants
 		where expires_at <= now() order by expires_at limit $1)`},

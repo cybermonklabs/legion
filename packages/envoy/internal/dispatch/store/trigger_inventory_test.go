@@ -165,7 +165,7 @@ func dispatchTriggers() []triggerListing {
 		for _, table := range []string{"embeddings", "embedding_queue"} {
 			add(table, "search_upkeep_"+table+"_"+event, "search_upkeep_embedding_rows", "mark")
 		}
-		for _, table := range []string{"pull_request_reviews", "merge_window_merge_groups", "merge_window_repositories", "pull_request_window_facts", "pull_request_window_checks"} {
+		for _, table := range []string{"pull_request_reviews", "merge_window_merge_groups", "merge_window_repositories", "pull_request_window_facts", "pull_request_window_checks", "pull_request_event_window_checks"} {
 			add(table, "merge_window_notify_"+event, "merge_window_notify", "delivery")
 		}
 	}
@@ -227,6 +227,8 @@ func dispatchTriggers() []triggerListing {
 	add("issues", "check_states_owe_issue_tree", "check_states_owe_issue_tree", "check states")
 	add("projects", "check_states_owe_project", "check_states_owe_project", "check states")
 	add("pull_request_former_heads", "check_states_owe_former_head", "check_states_owe_former_head", "check states")
+	add("ci_check_map_heads", "ci_check_map_heads_owe_insert", "ci_check_map_heads_owe", "check states")
+	add("ci_check_map_heads", "ci_check_map_heads_owe_update", "ci_check_map_heads_owe", "check states")
 	add("pull_request_heads", "pull_request_heads_ci_record_expiry", "pull_request_heads_ci_record_expiry", "GitHub")
 	add("pull_request_heads", "pull_request_heads_closed_at", "pull_request_heads_closed_at", "GitHub")
 	add("pull_request_heads", "pull_request_former_heads_close", "pull_request_former_heads_close", "GitHub")
@@ -247,6 +249,9 @@ func dispatchTriggers() []triggerListing {
 	add("pull_request_window_checks", "pull_request_window_checks_version", "pull_request_window_checks_version", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_cause_insert", "pull_request_window_checks_cause", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_cause_update", "pull_request_window_checks_cause", "delivery")
+	add("pull_request_event_window_checks", "pull_request_event_window_checks_version", "pull_request_window_checks_version", "delivery")
+	add("pull_request_event_window_checks", "pull_request_event_window_checks_cause_insert", "pull_request_event_window_checks_cause", "delivery")
+	add("pull_request_event_window_checks", "pull_request_event_window_checks_cause_update", "pull_request_event_window_checks_cause", "delivery")
 	add("merge_window_events", "merge_window_events_notify", "merge_window_notify", "delivery")
 	add("merge_window_dispatch_changes", "merge_window_dispatch_changes_notify", "merge_window_notify", "delivery")
 	add("events", "merge_window_event_rows", "merge_window_event_rows", "delivery")

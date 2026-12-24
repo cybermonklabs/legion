@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -157,8 +158,10 @@ type AppContextOptions struct {
 	HorizonStallAfter            time.Duration
 	HorizonWarnEvery             time.Duration
 	ListenerRosterUncached       bool
+	StagedCI                     bool
 	CIRecords                    api.CIRecords
 	CheckStatesCurrentHeadExpiry bool
+	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
 	DevSignIn                    bool
 	APIV1End                     time.Time
@@ -275,7 +278,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
+		StagedCI:                 opts.StagedCI,
 		CIRecords:                opts.CIRecords,
+		DispatchChecks:           opts.DispatchChecks,
 		Metrics:                  opts.Metrics,
 		DashboardEntry:           opts.DashboardEntry,
 		BuildCommit:              opts.BuildCommit,

@@ -87,6 +87,8 @@ type recorder struct {
 	inboxDismissedSet, inboxGatedSet, inboxQuotedSet bool
 	inboxState                                       InboxState
 	inboxPage                                        InboxPage
+	ciHeads                                          CIHeads
+	ciHeadsSet                                       bool
 }
 
 func (rec *recorder) log() *slog.Logger {
@@ -614,6 +616,31 @@ func NoteInboxGated(ctx context.Context, n int) {
 	rec.mu.Unlock()
 }
 
+// CIHeads counts the heads a read of Dispatch's CI record read: Whole, those no gap touches;
+// NotWhole, those a gap touches; Unknown, those the record holds no row of; Failed, those whose
+// read failed.
+type CIHeads struct {
+	Whole, NotWhole, Unknown, Failed int
+}
+
+// NoteCIHeads adds counts to its request's line, as ci_heads_whole, ci_heads_not_whole,
+// ci_heads_unknown and ci_heads_failed: a read that reads the record more than once (the results
+// read's scopes) adds each count to the line's. A context with no recorder, the merge bot gate's
+// among them, does nothing.
+func NoteCIHeads(ctx context.Context, counts CIHeads) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.ciHeads.Whole += counts.Whole
+	rec.ciHeads.NotWhole += counts.NotWhole
+	rec.ciHeads.Unknown += counts.Unknown
+	rec.ciHeads.Failed += counts.Failed
+	rec.ciHeadsSet = true
+	rec.mu.Unlock()
+}
+
 func NoteInboxQuoted(ctx context.Context, n int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -797,6 +824,11 @@ const (
 
 	fieldInboxQuoted = "inbox_quoted"
 
+	fieldCIHeadsWhole    = "ci_heads_whole"
+	fieldCIHeadsNotWhole = "ci_heads_not_whole"
+	fieldCIHeadsUnknown  = "ci_heads_unknown"
+	fieldCIHeadsFailed   = "ci_heads_failed"
+
 	fieldAborted = "aborted"
 
 	fieldRequestStartedAt = "request_started_at"
@@ -818,6 +850,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxState, inboxPage := rec.inboxState, rec.inboxPage
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
+	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -878,6 +911,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, fieldSearchFallback, searchFallback)
+	}
+	if ciHeadsSet {
+		attrs = append(attrs, fieldCIHeadsWhole, ciHeads.Whole, fieldCIHeadsNotWhole, ciHeads.NotWhole,
+			fieldCIHeadsUnknown, ciHeads.Unknown, fieldCIHeadsFailed, ciHeads.Failed)
 	}
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, fieldCut, word)

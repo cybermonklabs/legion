@@ -309,8 +309,8 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	holdNames := []string{"dispatch-ci-record-watch", "delivery-intake-delivery-events", "delivery-intake-delivery-jobs"}
-	held := testwait.Until(t, "the process to take the CI record watch's hold", func() (withOutput[[]string], bool) {
+	holdNames := []string{"delivery-intake-" + bus.DispatchCIDurable, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchJobDurable}
+	held := testwait.Until(t, "the process to take the CI intake's hold", func() (withOutput[[]string], bool) {
 		var names []string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,
 			holdNames).Scan(&names); err != nil {

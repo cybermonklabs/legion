@@ -94,6 +94,7 @@ go_test(
         "testdata/main_route_coverage_statement.sql",
         "testdata/head_coverage_query.sql",
     ],
+    package_test_files = False,  # keep
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
@@ -131,7 +132,9 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 600,
+    package_test_files = False,
     tags = [
         "cpu:16",
         "exclusive-if-local",
