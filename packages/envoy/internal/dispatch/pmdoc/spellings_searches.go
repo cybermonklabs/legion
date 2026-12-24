@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"maps"
 	"slices"
 )
 
@@ -37,13 +38,28 @@ func (q *searcher) reads() *writeMemo {
 // its tables' spans may add, the documentSpeller settled on that copy, which no settle writes in,
 // and the ids of every block in a top-level block that is the stop's (cut, cutBlocks), nil where no
 // stop cut it short. left says a spelling left it (spellBudget.leaveSettle) and no search has taken
-// it yet.
+// it yet; lent, that its speller's blocks still read the tree that spelling settled, not the copy.
 type searchedRender struct {
 	tree      *Node
 	spanCells int
 	speller   *documentSpeller
 	cut       map[string]bool
 	left      bool
+	lent      *lentTree
+}
+
+// lentTree is the tree a spelling settled, which the settle it left (spellBudget.leaveSettle)
+// still reads, and that tree's top-level blocks as they stood at the leave. Its caller may change
+// it in place after, or put another block at a place and change the one it took out.
+type lentTree struct {
+	root   *Node
+	blocks []*Node
+}
+
+// unchanged reports whether the lent tree still holds the blocks it held at the leave and equals
+// key, the copy made then: the settle stands for its content only while both hold.
+func (l *lentTree) unchanged(key *Node) bool {
+	return slices.Equal(l.root.Children, l.blocks) && spellsAlike(key, l.root)
 }
 
 // settled is the search of a render of doc, its tables' spans adding at most spanCells cells: the
@@ -76,14 +92,21 @@ func (q *searcher) settled(doc *Node, spanCells int) (*searchedRender, error) {
 	return searched, nil
 }
 
+// searchedOf is the search m keeps of a tree equal to doc, nil for none. A settle a spelling left
+// whose lent tree changed since the leave stands for no tree, and is dropped.
 func (m *writeMemo) searchedOf(doc *Node, spanCells int) *searchedRender {
 	if m == nil {
 		return nil
 	}
-	for _, searched := range m.searched {
-		if searched.spanCells == spanCells && spellsAlike(searched.tree, doc) {
-			return searched
+	for index, searched := range m.searched {
+		if searched.spanCells != spanCells || !spellsAlike(searched.tree, doc) {
+			continue
 		}
+		if searched.lent != nil && !searched.lent.unchanged(searched.tree) {
+			m.searched = slices.Delete(m.searched, index, index+1)
+			return nil
+		}
+		return searched
 	}
 	return nil
 }
@@ -116,54 +139,41 @@ func (u *spellBudget) settlesAlike() bool {
 // write's Spellings keeps, standing for the settle a spelling in u, which stands fresh
 // (settlesAlike), is about to make of tree within room (spellWithinRoom), u then counting what that
 // settle would have left it counting (countedAs); nil where searched is nil or does not stand for
-// it: made in another place, stopped, or passing room. The copy is the spelling's own, on tree and
-// u, and shares with searched what no fit or reading of the spelling writes, since none runs a fit.
+// it: made in another place, stopped, passing room, or left by another spelling on that spelling's
+// own tree (lent), which this spelling's result would then share. The copy is the spelling's own,
+// on tree and u, and shares with searched what no fit or reading of the spelling writes, since none
+// runs a fit; its result tree shares the search's nodes, as a spelling given again shares the
+// first's, which no write changes (Spellings).
 func (u *spellBudget) settledBefore(searched *searchedRender, tree *Node, room int) *documentSpeller {
-	if searched == nil {
+	if searched == nil || searched.lent != nil {
 		return nil
 	}
 	settled := searched.speller
 	if settled.budget.place != u.place || !settled.budget.deadline.Equal(u.deadline) || settled.budget.stopped || !fitsWithin(settled, room) {
 		return nil
 	}
-	u.countedAs(settled.budget, settled.doc, tree)
+	u.countedAs(settled.budget, tree)
 	own := *settled
 	own.doc, own.budget = tree, u
 	settleReuses.Add(1)
 	return &own
 }
 
-// countedAs puts on u what from counted settling doc, a tree equal to tree, which a settle of tree
-// in u would have counted (settlesAlike): u keeps its own place, deadline, path-wide check and
-// write, stops at its deadline as it did, and waits where its wait was still to come and from read
-// nothing; the blocks from saw first in doc are seen in tree at the same places (seenOn).
-func (u *spellBudget) countedAs(from *spellBudget, doc, tree *Node) {
+// countedAs puts on u what from counted settling a tree equal to tree, which a settle of tree in u
+// would have counted (settlesAlike): u keeps its own place, deadline, path-wide check and write,
+// stops at its deadline as it did, and waits where its wait was still to come and from read
+// nothing. The blocks from saw first are those at the same places of tree (firstSeen).
+func (u *spellBudget) countedAs(from *spellBudget, tree *Node) {
 	counted := *from
 	counted.spellGuard, counted.place, counted.deadline = u.spellGuard, u.place, u.deadline
 	counted.write, counted.kept = u.write, u.kept
 	counted.stopsAtDeadline = u.stopsAtDeadline
 	counted.slowPending = u.slowPending && from.readings == 0
-	counted.seen = seenOn(from.seen, doc, tree)
+	counted.seen = maps.Clone(from.seen)
 	if counted.tree != nil {
 		counted.tree = tree
 	}
 	*u = counted
-}
-
-// seenOn is seen, the top-level blocks of from a budget saw first (firstSeen, which a settle asks of
-// those alone), as the blocks of to at the same places: to is equal to from, so a write of it
-// writes each block where from's was.
-func seenOn(seen map[*Node]bool, from, to *Node) map[*Node]bool {
-	if len(seen) == 0 {
-		return nil
-	}
-	on := make(map[*Node]bool, len(seen))
-	for index, block := range from.Children {
-		if seen[block] {
-			on[to.Children[index]] = true
-		}
-	}
-	return on
 }
 
 // leaveSettle keeps in the write's Spellings (u.write) a copy of s, the settle a spelling in u has
@@ -172,7 +182,8 @@ func seenOn(seen map[*Node]bool, from, to *Node) map[*Node]bool {
 // passed, and its rendering fits room, so no fit writes into s. u stood fresh when s began
 // (settlesAlike). The copy is keyed on the copy of the tree the spelling's Spellings keeps, and
 // holds a budget of its own as the search's would stand: stopping at the deadline, with no wait,
-// and each block counted in it, so nothing the spelling counts after changes what it answers.
+// and each block counted in it, so nothing the spelling counts after changes what it answers. Its
+// blocks still read s's tree, which it lends (lentTree) for as long as that tree stays unchanged.
 func (u *spellBudget) leaveSettle(s *documentSpeller, room int) {
 	if u.stopped || u.pastDeadline() || !fitsWithin(s, room) {
 		return
@@ -185,7 +196,7 @@ func (u *spellBudget) leaveSettle(s *documentSpeller, room int) {
 	}
 	left := *u
 	left.stopsAtDeadline, left.slowPending, left.write, left.kept = true, false, nil, nil
-	left.seen = seenOn(u.seen, s.doc, key)
+	left.seen = maps.Clone(u.seen)
 	if left.tree != nil {
 		left.tree = key
 	}
@@ -199,7 +210,8 @@ func (u *spellBudget) leaveSettle(s *documentSpeller, room int) {
 			copied.blocks[index] = &block
 		}
 	}
-	u.write.searched = append(u.write.searched, &searchedRender{tree: key, spanCells: maxSpanCells, speller: &copied, left: true})
+	lent := &lentTree{root: s.doc, blocks: slices.Clone(s.doc.Children)}
+	u.write.searched = append(u.write.searched, &searchedRender{tree: key, spanCells: maxSpanCells, speller: &copied, left: true, lent: lent})
 }
 
 // cut is the ids of the blocks that are the stop's in q's search of doc (searchedRender.cut), nil

@@ -644,7 +644,10 @@ func (b *blockSpeller) check(markdown []byte, first, last bool, notes footnoteCo
 // top-level blocks written, whether it opens the document or may end it, the document's footnotes
 // its own reading needs (check), and where its bytes start (renderer.mark).
 type blockPlace struct {
-	index       int
+	index int
+	// block is the block's place among its tree's top-level blocks, which its budget counts its
+	// first write by (firstSeen).
+	block       int
 	first, last bool
 	notes       footnoteContext
 	start       renderMark
@@ -666,7 +669,7 @@ func (b *blockSpeller) spellAt(r *renderer, at blockPlace) error {
 		b.leaveUnread()
 	}
 	for {
-		first := b.budget.firstSeen(b.written)
+		first := b.budget.firstSeen(at.block)
 		asFirstChoice := first && b.atFirstChoice()
 		mark := b.budget.mark()
 		b.writeAt(r, at.index)

@@ -1,12 +1,16 @@
 package pmdoc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/sjawhar/envoy/internal/alonetest"
 )
@@ -667,8 +671,9 @@ func TestASpellingBesideAWriteTakesTheSettleOfItsSearch(t *testing.T) {
 // nearest losses and the bytes as given alike, and the settle it takes counts what that search's
 // own settle counts, so nothing the spelling counted after its settle stands in it. A lookup-only
 // view takes no settle no search took yet, and answers *NeedsSpelling as before the spelling. A
-// spelling beside the same write takes the settle left there as it takes a search's, and spells
-// alike. A spelling whose rendering passes its room leaves none.
+// spelling beside the same write takes no settle another spelling left, whose blocks still read
+// that spelling's tree, and spells alike settling anew. A spelling whose rendering passes its room
+// leaves none.
 //
 //nolint:paralleltest // it reads the process's reuse counters (LeftSettleReuses, SettleReuses), which a test beside it would add to.
 func TestASearchTakesTheSettleASpellingBesideItsWriteLeft(t *testing.T) {
@@ -738,8 +743,8 @@ func TestASearchTakesTheSettleASpellingBesideItsWriteLeft(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if taken := SettleReuses() - reuses; taken != map[bool]uint64{true: 1}[leaves] {
-			t.Fatalf("%s: a second spelling took %d settles, want the one left", name, taken)
+		if taken := SettleReuses() - reuses; taken != 0 {
+			t.Fatalf("%s: a second spelling took %d settles, want none of the one another spelling left", name, taken)
 		}
 		requireSameCount(t, name+" spelled again", row.tree, spelling, wantSpelling)
 
@@ -945,4 +950,185 @@ func TestASharedReadCountsWhatItsParseCounted(t *testing.T) {
 		t.Fatal("no read parsed a byte")
 	}
 	alonetest.Measured(t, "%d shared reads counted what their parses counted", reads)
+}
+
+// changeFirstText changes, in place, the first text block holds, and reports whether it held one.
+func changeFirstText(block *Node) bool {
+	changed := false
+	Walk(block, func(node *Node) bool {
+		if !changed && node.Text != "" {
+			node.Text += " changed"
+			changed = true
+		}
+		return !changed
+	})
+	return changed
+}
+
+// A settle a spelling left reads the spelling's own tree, so a search takes it only while that tree
+// holds the blocks it held at the leave, each as it was then. A caller that changes the tree in
+// place after the leave, or puts an equal block at a place and changes the one it took out, leaves
+// a settle that stands for no tree: the search of the content as it was settles anew, and answers
+// as a fresh search with nothing logged.
+//
+//nolint:paralleltest // it reads the process's reuse counter (LeftSettleReuses) and sets the default logger.
+func TestALeftSettleStandsOnlyWhileItsTreeIsUnchanged(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	front, err := Parse("---\na\n---\n\nPlan.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := append([]seededTree{{group: "front matter", name: "the reviewer's", tree: front}}, spellingsRows(t)...)
+	changed := 0
+	for _, row := range rows {
+		for _, change := range []struct {
+			name   string
+			change func(tree *Node) bool
+		}{
+			{"unchanged", func(*Node) bool { return true }},
+			{"changed in place", func(tree *Node) bool { return changeFirstText(tree.Children[0]) }},
+			{"an equal block put in its place and the one taken out changed", func(tree *Node) bool {
+				old := tree.Children[0]
+				tree.Children[0] = cloneNode(old)
+				changeFirstText(old)
+				return true
+			}},
+		} {
+			name := row.group + "/" + row.name + " " + change.name
+			form := Form{}.In(farPlace())
+			tree := cloneNode(row.tree)
+			var write, own Spellings
+			if _, err := own.SpellBeside(&write, form, tree); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if write.memo == nil || len(write.memo.searched) == 0 {
+				continue
+			}
+			was := cloneNode(tree)
+			if !change.change(tree) {
+				continue
+			}
+			var fresh Spellings
+			want, err := fresh.NearestLosses(form, was)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			wantMarkdown, _, _, err := fresh.Render(form, mustValid(t, was))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			logged.Reset()
+			left := LeftSettleReuses()
+			got, err := write.NearestLosses(form, was)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			gotMarkdown, _, _, err := write.Render(form, mustValid(t, was))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			taken := LeftSettleReuses() - left
+			if unchanged := change.name == "unchanged"; taken != map[bool]uint64{true: 1}[unchanged] {
+				t.Fatalf("%s: the search took %d settles the spelling left, want one only where its tree is unchanged", name, taken)
+			}
+			if !reflect.DeepEqual(got, want) || gotMarkdown != wantMarkdown || logged.Len() > 0 {
+				t.Fatalf("%s: the search answers %q losing %v and logged %q, want a fresh search's %q losing %v and nothing logged", name, gotMarkdown, got, logged.String(), wantMarkdown, want)
+			}
+			if change.name != "unchanged" {
+				changed++
+			}
+		}
+	}
+	if changed == 0 {
+		t.Fatal("no spelling left a settle: the rows hold no tree to change after a leave")
+	}
+}
+
+// A spelling counts a block's first write by its place, so a tree that holds one block at two
+// places spells, fresh or taking the settle of a search of an equal tree with the block cloned, with
+// the work of that tree.
+//
+//nolint:paralleltest // it reads the process's reuse counter (SettleReuses), which a test beside it would add to.
+func TestATreeHoldingOneBlockTwiceCountsEachPlace(t *testing.T) {
+	counted := 0
+	for _, row := range spellingsRows(t) {
+		block := row.tree.Children[0]
+		if !HoldsCandidate(block) {
+			continue
+		}
+		name := row.group + "/" + row.name
+		form := Form{}.In(farPlace())
+		twice := &Node{Type: "doc", Children: []*Node{block, block}}
+		cloned := &Node{Type: "doc", Children: []*Node{block, cloneNode(block)}}
+		want, err := form.Spell(cloned)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		fresh, err := form.Spell(twice)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var write, own Spellings
+		if _, err := write.NearestLosses(form, cloned); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		reuses := SettleReuses()
+		shared, err := own.SpellBeside(&write, form, twice)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, got := range []struct {
+			name     string
+			spelling DocumentSpelling
+		}{{"fresh", fresh}, {"taking the search's settle", shared}} {
+			if got.spelling.Work != want.Work || got.spelling.Bound != want.Bound || got.spelling.Stopped != want.Stopped || got.spelling.Markdown != want.Markdown {
+				t.Fatalf("%s %s: Work=%d Bound=%d Stopped=%v, want the cloned tree's Work=%d Bound=%d Stopped=%v", name, got.name,
+					got.spelling.Work, got.spelling.Bound, got.spelling.Stopped, want.Work, want.Bound, want.Stopped)
+			}
+		}
+		if SettleReuses() > reuses {
+			counted++
+		}
+	}
+	if counted == 0 {
+		t.Fatal("no spelling of a tree holding one block twice took a search's settle: the rows prove nothing")
+	}
+}
+
+// A write's Spellings keeps its newest reads alone (sharedReads): a write whose operations each read
+// back a rendering of its own (readStoredIn, as each operation of a batch of inserts reads back the
+// document it leaves) keeps two, and the first one's tree is collected.
+func TestAWriteOfManyOperationsKeepsItsNewestReads(t *testing.T) {
+	t.Parallel()
+	var write Spellings
+	reads := write.searcher(Form{}.In(farPlace()))
+	var first weak.Pointer[Node]
+	text := "Row 0."
+	for operation := range 256 {
+		doc, err := Parse(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readStoredIn(doc, text, reads); err != nil {
+			t.Fatalf("operation %d: %v", operation, err)
+		}
+		if operation == 0 {
+			if write.memo == nil || len(write.memo.reads) != 1 || write.memo.reads[0].doc == nil {
+				t.Fatal("the first operation's read-back kept no read: this test proves nothing")
+			}
+			first = weak.Make(write.memo.reads[0].doc)
+		}
+		text += fmt.Sprintf("\n\nRow %d.", operation+1)
+	}
+	if kept := len(write.memo.reads); kept != sharedReads {
+		t.Fatalf("the write keeps %d reads after 256 operations, want %d", kept, sharedReads)
+	}
+	runtime.GC()
+	runtime.GC()
+	if first.Value() != nil {
+		t.Fatal("the first operation's read is still alive after 256 operations")
+	}
 }

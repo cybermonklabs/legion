@@ -206,13 +206,14 @@ func (s *Spellings) writtenReadBack(form Form, kept *writeParse, doc *Node) (*No
 }
 
 // sharedRead is one read of the bytes of a rendering or of a write's markdown a write's Spellings
-// keeps for every reader of the same bytes in the write (writeMemo.read): the reader, the bytes,
-// the state of the read's WriteBudget before and after it, and what parseMarkdown answered, before
-// any block id is minted, carried or checked in it, with where each top-level block starts, and
-// what the read counted (parseTally).
+// keeps for a later reader of the same bytes in the write (writeMemo.read): the reader, the bytes,
+// the block schema installed when it read them, the state of the read's WriteBudget before and
+// after it, and what parseMarkdown answered, before any block id is minted, carried or checked in
+// it, with where each top-level block starts, and what the read counted (parseTally).
 type sharedRead struct {
 	reader        markdownReader
 	source        string
+	manifest      *compiledManifest
 	before, after writeBudgetState
 	doc           *Node
 	starts        []int
@@ -220,31 +221,44 @@ type sharedRead struct {
 	tally         parseTally
 }
 
+// sharedReads is how many reads a write's Spellings keeps, the newest: a later reader of the same
+// bytes takes one of the write's last two reads (a search's read-back, then the spelling's whole
+// reading of the same rendering and of the upload's markdown), so a write of many operations, each
+// reading a rendering of its own, keeps two renderings and not one per operation. A read evicted
+// is only parsed again, which counts and answers as the kept read did.
+const sharedReads = 2
+
 // read is source read whole with reader on budget (readBlockSource), shared through m: the read m
-// keeps of the same bytes by the same reader on a budget in the same state, which so admits and
-// refuses them alike and is left in the same state, put back on budget, with what that read
-// counted counted again into budget's spelling and the process's counters (parseTally.charge); or
-// the read made now and kept. Its tree is the one m keeps, which no reader writes: a reader that
-// mints, carries or stamps block ids in it takes a copy (owned). A nil m keeps nothing.
+// keeps of the same bytes by the same reader under the same block schema on a budget in the same
+// state, which so admits and refuses them alike and is left in the same state, put back on budget,
+// with what that read counted counted again into budget's spelling and the process's counters
+// (parseTally.charge); or the read made now and kept in place of the oldest of sharedReads. Its
+// tree is the one m keeps, which no reader writes: a reader that mints, carries or stamps block ids
+// in it takes a copy (owned). A nil m keeps nothing.
 func (m *writeMemo) read(reader markdownReader, source string, budget *WriteBudget) (*Node, []int, error) {
 	if m == nil {
 		return readBlockSource(reader, source, budget)
 	}
-	before := budget.state()
+	before, manifest := budget.state(), active.Load()
 	for _, kept := range m.reads {
-		if kept.reader == reader && kept.before == before && kept.source == source {
+		if kept.reader == reader && kept.manifest == manifest && kept.before == before && kept.source == source {
 			budget.setState(kept.after)
 			kept.tally.charge(budget.spelling)
 			parseReuses.Add(1)
 			return kept.doc, kept.starts, kept.err
 		}
 	}
-	kept := &sharedRead{reader: reader, source: source, before: before}
+	kept := &sharedRead{reader: reader, source: source, manifest: manifest, before: before}
 	budget.tally = &kept.tally
 	kept.doc, kept.starts, kept.err = readBlockSource(reader, source, budget)
 	budget.tally = nil
 	kept.after = budget.state()
-	m.reads = append(m.reads, kept)
+	if len(m.reads) == sharedReads {
+		copy(m.reads, m.reads[1:])
+		m.reads[len(m.reads)-1] = kept
+	} else {
+		m.reads = append(m.reads, kept)
+	}
 	return kept.doc, kept.starts, kept.err
 }
 

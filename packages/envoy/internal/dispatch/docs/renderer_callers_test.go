@@ -73,6 +73,7 @@ var rendererEntries = map[string]rendererEntry{
 // name.
 var spellingsSearches = map[string]int{
 	"Spell":                     2,
+	"SpellBeside":               3,
 	"Fill":                      2,
 	"Render":                    2,
 	"NearestLosses":             2,

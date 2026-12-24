@@ -609,7 +609,7 @@ func (s *splicer) render(old int) bool {
 		r.topBlock, r.rungs = index, nil
 		r.topLevel(node, written)
 	} else {
-		place := blockPlace{index: index, first: index == 0, last: index == s.blocks-1, notes: s.notes, start: start}
+		place := blockPlace{index: index, block: index, first: index == 0, last: index == s.blocks-1, notes: s.notes, start: start}
 		if err := spelled.spellAt(r, place); err != nil {
 			return false
 		}

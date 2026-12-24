@@ -214,7 +214,7 @@ type spellBudget struct {
 	// step between the two.
 	bound, work, excluded, atStop, under uint64
 	stopped                              bool
-	seen                                 map[*Node]bool
+	seen                                 map[int]bool
 	// unread writes each block at the rungs its nodes start at and reads none back; firstChoice
 	// starts every node at its first choice. The unsearched renders read nothing, and the hold
 	// path, past its place's deadline (hold), only its own whole readings. stopsAtDeadline stops a
@@ -356,16 +356,18 @@ func (u *spellBudget) count(bytes int) {
 	}
 }
 
-// firstSeen reports whether block's first write in this budget is the one about to be made, and
-// marks it made.
-func (u *spellBudget) firstSeen(block *Node) bool {
-	if u == nil || u.seen[block] {
+// firstSeen reports whether the first write in this budget of the top-level block at index, its
+// place in the one tree the budget spells, is the one about to be made, and marks it made. A block
+// is counted by its place, not its pointer, so a tree that holds one block at two places counts each
+// as an equal tree with two blocks does.
+func (u *spellBudget) firstSeen(index int) bool {
+	if u == nil || u.seen[index] {
 		return false
 	}
 	if u.seen == nil {
-		u.seen = make(map[*Node]bool)
+		u.seen = make(map[int]bool)
 	}
-	u.seen[block] = true
+	u.seen[index] = true
 	return true
 }
 

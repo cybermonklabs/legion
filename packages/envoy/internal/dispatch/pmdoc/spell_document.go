@@ -209,7 +209,7 @@ func (s *documentSpeller) place(r *renderer, index, rank int, before listMarkers
 	start := r.mark()
 	r.wroteBlankEmptyCode = false
 	if b == nil {
-		first := s.budget.firstSeen(s.doc.Children[index])
+		first := s.budget.firstSeen(index)
 		mark := s.budget.mark()
 		r.rungs = nil
 		r.topLevel(s.doc.Children[index], w)
@@ -218,7 +218,7 @@ func (s *documentSpeller) place(r *renderer, index, rank int, before listMarkers
 			s.budget.firstWrite(r.b.Len()-start.length, true)
 		}
 	} else {
-		at := blockPlace{index: rank, first: rank == 0, last: index == len(s.doc.Children)-1, notes: s.notes, start: start}
+		at := blockPlace{index: rank, block: index, first: rank == 0, last: index == len(s.doc.Children)-1, notes: s.notes, start: start}
 		if err := b.spellAt(r, at); err != nil {
 			return boundBlock{}, err
 		}
