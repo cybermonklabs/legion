@@ -65,11 +65,8 @@ theorem waitAfterDepartureOfRegisteredWait (r : Runner Original) (input : InputT
       exact (Option.noConfusion ((R9.configuredAnswerPersists r accepted id input.limits cfg earlier first (by omega)).symm.trans noAnswer))
   have different : (world (r.state accepted)).daemon.personWaits key.issue ≠ some id := by
     intro wasStored
-    obtain ⟨writer, beforeFirst, label, wrote⟩ := R9.acceptedWaitHasWriter r boot first key.issue id stored
-    obtain ⟨priorPayload, priorCommitted, _, _⟩ :=
-      R9.selectedWaitAcceptanceFrame r writer key.issue id input.limits (cfg writer) label wrote
-    have earlier : writer ≤ accepted := by omega
-    have persists := (R9.recordedWakeRowsPersist r writer accepted earlier).1 id priorPayload priorCommitted
+    obtain ⟨priorPayload, persists⟩ :=
+      R9.acceptedWaitHasCommittedPayload r boot cfg accepted key.issue id wasStored
     have same := Option.some.inj (((R9.recordedWakeRowsPersist r accepted first (by omega)).1 id priorPayload persists).symm.trans committed)
     subst priorPayload
     have typed := R9.committedAskIsAuthored r boot accepted id payload persists
