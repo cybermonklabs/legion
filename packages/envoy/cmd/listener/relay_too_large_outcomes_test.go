@@ -271,3 +271,23 @@ func TestANoticeNoAnswerSettlesCountsItsRefusalAtTheRelaysEnd(t *testing.T) {
 	awaitCounts(t, met, ended.of(refusedOutcome))
 	requireCounts(t, met, ended)
 }
+
+// A notice the session naks counts one nak and no refusal while its relay lasts, and none at the
+// relay's end either, here the session's move to another machine: a nak'd notice counts none,
+// since the copy sent after it decides. The relay's nak delay, set past relayNakDelayMax, keeps the
+// server's next copy 30 s off, so none comes before the end. Control: a nak that leaves the notice
+// pending counts its refusal at the end.
+func TestANakedNoticeCountsNoRefusalAtTheRelaysEnd(t *testing.T) {
+	t.Parallel()
+	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_naked_end", func(counted *outcomeRig) { counted.relays.nakDelay = time.Hour })
+	met := rig.counted.met
+	rig.standIn.reply(rig.notice(t), bus.RelayReplyNak)
+	naked := rig.after(outcomeCounts{sentOutcome: 1, nakOutcome: 1, awaitingReceiptMetric: 1})
+	awaitCounts(t, met, naked.of(nakOutcome))
+	requireCounts(t, met, naked)
+
+	moveElsewhere(t, rig.counted, rig.sessionID)
+	ended := rig.after(outcomeCounts{sentOutcome: 1, nakOutcome: 1})
+	awaitCounts(t, met, ended.of(awaitingReceiptMetric))
+	requireCounts(t, met, ended)
+}

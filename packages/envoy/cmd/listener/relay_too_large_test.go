@@ -387,23 +387,17 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 	standIn.noneBefore(t, marker)
 }
 
-// Notices that cannot be sent leave the reply tokens of an earlier notice the session holds among
-// the four a forget keeps of a message (relayForgottenTokensKept): a failed publish keeps neither
-// its frame's token nor its notice's (framePublishFailed, dropNoticeReply), so after two failed
-// notices the session's done to the earlier one counts the message's refusal under too_large once
-// and settles the message in the relay's record.
-//
-// The relay's connection takes frames of up to limit bytes, which leaves the message's bare notice
-// room in a frame without a gap mark, whatever the width of the stored time the frame carries, and
-// none in a frame with a repository gap mark. The first notice goes out unmarked, and the session
-// answers it received. The relay then owes the session a repository gap mark (owedRepositoryGap),
-// and a registration of a new delivery epoch hands the run over, which forgets the notice's two
-// tokens; the next run meets the message under the mark, so its notice does not fit, nor does the
-// one after its retry. A second session's frame, answered done on the same connection after the
-// late done, shows the relay read that done.
-func TestAnEarlierNoticesLateDoneCountsAfterTwoNoticesThatCannotBeSent(t *testing.T) {
-	t.Parallel()
-	const sessionID, fenceID = "ses_too_large_failed_notices", "ses_too_large_failed_notices_fence"
+type unmarkedNoticeRig struct {
+	*outcomeRig
+	standIn, fenceIn   *sessionStandIn
+	sessionID, fenceID string
+	seq                uint64
+	first              relayedFrame
+}
+
+func newUnmarkedNoticeRig(t *testing.T, sessionID string) unmarkedNoticeRig {
+	t.Helper()
+	fenceID := sessionID + "_fence"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	item := listenerTestEnvelope(agent, "relay-too-large-"+id.New())
 	item.PayloadSummary = strings.Repeat("s", 4096)
@@ -437,27 +431,84 @@ func TestAnEarlierNoticesLateDoneCountsAfterTwoNoticesThatCannotBeSent(t *testin
 	}
 	first := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{first}, noticeEventOf(t, rig.relayRig, seq))
-	standIn.reply(first, bus.RelayReplyReceived)
+	return unmarkedNoticeRig{outcomeRig: rig, standIn: standIn, fenceIn: fenceIn, sessionID: sessionID, fenceID: fenceID, seq: seq, first: first}
+}
 
-	oweRepositoryGap(rig.relays, sessionID)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	awaitNoticeRefusals(t, rig.relayRig, sessionID, 1)
-	retry := rig.fake.Now().Add(relayRetryFirst)
-	rig.fake.AwaitArmedAt(t, "the relay's retry after its first failed publish", retry)
-	rig.fake.Set(retry)
-	awaitNoticeRefusals(t, rig.relayRig, sessionID, 2)
-	rig.fake.AwaitArmedAt(t, "the relay's retry after its second failed publish", rig.fake.Now().Add(2*relayRetryFirst))
-
-	standIn.reply(first, bus.RelayReplyDone)
-	fenceItem, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(fenceID))
-	fence := fenceIn.receive(t, 1)[0]
+func (r unmarkedNoticeRig) requireLateDoneCounted(t *testing.T) {
+	t.Helper()
+	r.standIn.reply(r.first, bus.RelayReplyDone)
+	fenceItem, fenceSeq := r.storeEvent(t, contracts.LegacyAgentSubject(r.fenceID))
+	fence := r.fenceIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{fence}, fenceItem)
-	fenceIn.reply(fence, bus.RelayReplyDone)
-	awaitAcked(t, rig.consumers, fenceID, fenceSeq)
-	requireCounts(t, rig.met, outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1, doneOutcome: 1})
-	if view, _ := rig.relayOf(sessionID); slices.Contains(view.identities, seq) {
-		t.Fatalf("after the done to the earlier notice the relay's record holds the message at %d among %v, want it settled", seq, view.identities)
+	r.fenceIn.reply(fence, bus.RelayReplyDone)
+	awaitAcked(t, r.consumers, r.fenceID, fenceSeq)
+	requireCounts(t, r.met, outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1, doneOutcome: 1})
+	if view, _ := r.relayOf(r.sessionID); slices.Contains(view.identities, r.seq) {
+		t.Fatalf("after the done to the earlier notice the relay's record holds the message at %d among %v, want it settled", r.seq, view.identities)
 	}
+}
+
+// Notices that cannot be sent leave the reply tokens of an earlier notice the session holds among
+// the four a forget keeps of a message (relayForgottenTokensKept): a failed publish keeps neither
+// its frame's token nor its notice's (framePublishFailed, dropNoticeReply), so after four failed
+// notices the session's done to the earlier one counts the message's refusal under too_large once
+// and settles the message in the relay's record. Four, because the earlier frame's token and its
+// notice's are the oldest two kept: keeping each failed frame's token would push out the notice's
+// at the fourth failure, and keeping each failed frame's and notice's tokens at the second.
+//
+// The relay's connection takes frames of up to limit bytes, which leaves the message's bare notice
+// room in a frame without a gap mark, whatever the width of the stored time the frame carries, and
+// none in a frame with a repository gap mark. The first notice goes out unmarked, and the session
+// answers it received. The relay then owes the session a repository gap mark (owedRepositoryGap),
+// and a registration of a new delivery epoch hands the run over, which forgets the notice's two
+// tokens; the next run meets the message under the mark, so its notice does not fit, nor do those
+// of its three retries. A second session's frame, answered done on the same connection after the
+// late done, shows the relay read that done.
+func TestAnEarlierNoticesLateDoneCountsAfterFourNoticesThatCannotBeSent(t *testing.T) {
+	t.Parallel()
+	r := newUnmarkedNoticeRig(t, "ses_too_large_failed_notices")
+	r.standIn.reply(r.first, bus.RelayReplyReceived)
+
+	oweRepositoryGap(r.relays, r.sessionID)
+	r.subscribe(t, consumerRegistration(r.sessionID, "epoch-2"))
+	retry := relayRetryFirst
+	for failed := 1; failed <= 4; failed++ {
+		awaitNoticeRefusals(t, r.relayRig, r.sessionID, failed)
+		at := r.fake.Now().Add(retry)
+		r.fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry after failed publish %d", failed), at)
+		if failed < 4 {
+			r.fake.Set(at)
+		}
+		retry *= 2
+	}
+	r.requireLateDoneCounted(t)
+}
+
+// A pause probe whose notice cannot be sent keeps the reply token of the earlier notice the
+// session holds: that notice reached the session, so sendFrame drops a notice token at the failure
+// only where it registered that token for the probe's own copy (dropNoticeReply, fresh), and the
+// forget of the rewind that follows keeps the earlier notice's token, through which the session's
+// late done counts the message's refusal under too_large once and settles the message.
+//
+// The relay's connection is the row above's. The first notice goes out unmarked, and the session
+// leaves it unanswered, so the relay pauses on it. The relay then owes the session a repository gap
+// mark, and the probe at the end of the pause backoff resends the message under the mark
+// (probeNATS): neither its frame nor its notice fits, so the probe rewinds (relayRewindSendFailed).
+// The pass after the rewind fails the same way and waits out its retry. Control: a failed notice
+// that drops its frame's notice token whether or not it registered it.
+func TestAProbeWhoseNoticeCannotBeSentKeepsTheTokenOfTheNoticeTheSessionHolds(t *testing.T) {
+	t.Parallel()
+	r := newUnmarkedNoticeRig(t, "ses_too_large_probe_held_notice")
+	awaitSessionConsumerStored(t, r.harness.client.Conn, r.sessionID)
+	expireReceiptWait(t, r.fake)
+	backoff := r.fake.Now().Add(relayPauseFirst)
+	r.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	oweRepositoryGap(r.relays, r.sessionID)
+	r.fake.Set(backoff)
+	awaitNoticeRefusals(t, r.relayRig, r.sessionID, 1)
+	r.fake.AwaitArmedAt(t, "the relay's retry after the pass after the rewind failed", r.fake.Now().Add(relayRetryFirst))
+	requireRewinds(t, r.relayRig, r.sessionID, relayRewindSendFailed.String())
+	r.requireLateDoneCounted(t)
 }
 
 // A pause probe whose notice cannot be sent leaves no reply token of that notice kept: the notice

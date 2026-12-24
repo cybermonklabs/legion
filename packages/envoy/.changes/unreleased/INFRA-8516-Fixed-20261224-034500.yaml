@@ -4,9 +4,11 @@ body: |-
   message goes out both as its too-large notice and as a whole copy: the session's first `done`
   decides, so a `done` to the whole copy first counts the completion and sends the sender's role
   receipt, and a `done` to the notice first counts one `too_large` refusal, closes the open receipt
-  with no completion and sends no role receipt. A `too_large` refusal now counts when the notice
-  settles the message, or at the relay's end for a notice nothing settled, not at the notice's
-  publish; a nak of a notice counts a nak and no refusal. A copy or notice whose publish failed keeps
+  with no completion and sends no role receipt. A copy whose `received` reaches the relay after
+  that notice's `done` is a new delivery to the host: it counts a receipt and a completion and sends
+  the role receipt it owes. A `too_large` refusal now counts when the notice settles the message, or
+  at the relay's end for a notice nothing settled, not at the notice's publish; a nak of a notice
+  counts a nak and no refusal. A copy or notice whose publish failed keeps
   no reply token, a nak through a forgotten token counts once, and a `done` that carries only
   `Envoy-Relay-Withheld: true` counts a refusal under `other` and sends no role receipt.
   A registration refused because it changes its principal without the recorded key or proof counts

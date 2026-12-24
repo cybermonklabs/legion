@@ -599,11 +599,10 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *testing.T) {
 	t.Parallel()
 	const (
-		afterNotice = "a done for the whole frame after a later notice sends the receipt"
-		sentAgain   = "a done for the whole frame sent again after its notice sends the receipt"
-		forNotice   = "control: a done for the notice sends none"
+		sentAgain = "a done for the whole frame sent again after its notice sends the receipt"
+		forNotice = "control: a done for the notice sends none"
 	)
-	for i, name := range []string{afterNotice, sentAgain, forNotice} {
+	for i, name := range []string{sentAgain, forNotice} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			row := string(rune('a' + i))
@@ -621,13 +620,10 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			message.requireWholeFitsAndMarkedDoesNot(t, whole)
 			notice := resendUnderFrame(t, rig, session, whole, seq, true)
 			requireNoticeOf(t, notice, seq)
-			answered := whole
-			switch name {
-			case sentAgain:
+			answered := notice
+			if name == sentAgain {
 				answered = resendUnderFrame(t, rig, session, whole, seq, false)
 				requireFrames(t, []relayedFrame{answered}, message.item)
-			case forNotice:
-				answered = notice
 			}
 			fake.Advance(time.Second)
 			session.reply(answered, bus.RelayReplyDone)

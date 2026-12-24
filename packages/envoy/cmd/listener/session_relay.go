@@ -2776,6 +2776,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		receipt.naked = true
 		m.forgotten[token] = receipt
 	}
+	if live && !notice && reply == bus.RelayReplyReceived {
+		frame.identity = m.handedAgainLocked(frame.relay, frame.identity)
+		receipt.identity = frame.identity
+	}
 	m.replyCountedLocked(receipt.relay, receipt.identity, reply, receipt.notice, countedWithheld, reason)
 	if !live {
 		m.framesMu.Unlock()

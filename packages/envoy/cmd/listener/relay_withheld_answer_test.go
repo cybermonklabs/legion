@@ -15,9 +15,10 @@ import (
 // reason alone. Each answer is the message's refusal and no delivery (relayAnswerOf): one refusal,
 // under other for the bare mark, which names no reason, and otherwise under the answer's reason,
 // or other for a reason outside the list; no receipt, completion or nak; and no role receipt to the
-// message's sender (owesReceipt). A done settles the message: the consumer acknowledges it, and no
-// receipt is open or awaited. After the nak the server delivers the message again, and the copy
-// the relay sends shows that it read the nak.
+// message's sender (owesReceipt). A nak with Envoy-Relay-Withheld: true alone stays a nak: one nak
+// and no refusal, since only a done carries that mark alone. A done settles the message: the
+// consumer acknowledges it, and no receipt is open or awaited. After a nak the server delivers the
+// message again, and the copy the relay sends shows that it read the nak.
 func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -32,6 +33,8 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 			map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: "reason_of_another_release"}},
 		{"a nak marked by its answer alone", "ses_withheld_mark_nak", bus.RelayReplyNak, withheldNotInProject,
 			map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: withheldNotInProject}},
+		{"a nak marked withheld alone stays a nak", "ses_withheld_mark_bare_nak", bus.RelayReplyNak, "",
+			map[string]string{relayHeaderWithheld: "true"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -59,6 +62,12 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 			want := outcomeCounts{
 				refusedOutcome: 1, refusalSeries(row.reason): 1,
 				receivedOutcome: 0, doneOutcome: 0, nakOutcome: 0, handoverReceiptsMetric: 0,
+			}
+			if row.reason == "" {
+				want = outcomeCounts{
+					refusedOutcome: 0, refusalSeries(metrics.Other): 0,
+					receivedOutcome: 0, doneOutcome: 0, nakOutcome: 1, handoverReceiptsMetric: 0,
+				}
 			}
 			if row.reply == bus.RelayReplyDone {
 				awaitAcked(t, rig.consumers, row.holder, seq)
