@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root architect whose stall watch stopped short of the step that would free a stuck call
-// reports it on the daemon's typed route (api's stallStopped, POST /legion/v1/stall/stopped): the
-// call's id and tool and which stop it was, never words of the architect's. The daemon queues one
-// controller notice of kind stall-stopped on the architect's issue, an alert, whose text the
-// daemon writes from those fields; with an alert topic, the outbox delivers it there and publishes
-// nothing to the controller (controller_notice_routes_test.go holds the route with no topic). The
-// same report sent again queues nothing more. Another role's grant and a
-// stop the route does not know are refused, and queue nothing.
-//
-// The control is the daemon before this route: the catch-all answers the report 404, and the
-// stopped ladder reached nobody, since the controller's inbound filter drops an agent's message.
 func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -22,15 +22,9 @@ import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
-// INFRA-492: what an open page shows must still follow the writes it shows, once an event
-// refreshes only what it can change. Each test writes as another party through the API while
-// alice's page stays open, and expects the change on the page within 2 s, with no reload.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 const live = { timeout: 2_000 };
 
-/** Opens `path` and returns once Dispatch has started the page's event feed on its live socket
- *  (`events_start`): it subscribes the feed to its event relay before it sends that frame, so every
- *  write after this reaches the page. */
 async function openLive(page: Page, path: string): Promise<void> {
   const started = Promise.withResolvers<void>();
   page.on("websocket", (socket) => {
@@ -44,8 +38,6 @@ async function openLive(page: Page, path: string): Promise<void> {
   await started.promise;
 }
 
-/** The next GET matching `pattern` is fetched from the server at once, so its body is composed
- *  now, and handed back only when the test calls `release`. */
 interface HeldRead {
   readonly arrived: Promise<void>;
   release(): Promise<void>;
@@ -85,7 +77,6 @@ test("document panel: a new comment citing a project document shows in its open 
     const page = await alice.newPage();
     await openLive(page, `/projects/CORE/documents/${doc.artifact.slug}`);
     const panel = page.getByRole("region", { name: "Referenced by" });
-    // The excerpt reads the bare address as the document's current name.
     await expect(panel).toContainText(`First cite of ${doc.artifact.name}.`);
 
     await createComment(issue.key, { body: `Second cite of ${reference}.` }, bob);
@@ -106,33 +97,23 @@ test("reference: a title written while the reference's read is in flight shows a
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Every wait below is a page timer of the refresh scheduler, so the page's own clock fires
-    // them rather than the wall clock.
     await page.clock.install();
     await openLive(page, `/issues/${holder.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    // An issue reference draws its status mark and its key, its title in its accessible name, so
-    // the title a read brings is read through that name.
     await expect(
       turns.getByRole("link", { exact: true, name: issueReferenceName(target) })
     ).toBeVisible();
-    // Past the first read's `MIN_REFETCH_INTERVAL_MS`, so the refresh v2 owes is fetched at once.
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 200);
 
-    // The refresh v2 owes is composed at once and held for a moment, as a busy server holds it;
-    // v3 lands while it is in flight, so the page owes one more fetch once it settles. The page
-    // is left as soon as the held read settles, inside the second the scheduler waits.
     const held = await holdNextRead(page, new RegExp(`/api/v1/issues/${target.key}/summary$`));
     await patchIssue(target.key, { title: "Target v2" }, bob);
     await held.arrived;
     await patchIssue(target.key, { title: "Target v3" }, bob);
-    // Past the event feed's 100 ms batch window, so v3 is owed before the read is handed back.
     await page.clock.fastForward(150);
     await held.release();
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await navigation.getByRole("link", { name: /^Inbox/ }).click();
     await expect(page).toHaveURL(/\/(\?.*)?$/);
-    // Away from the page for longer than the second the scheduler waits.
     await page.clock.fastForward(1_500);
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/issues/${holder.key}/conversation`));
@@ -158,15 +139,10 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The pause below is a page timer of the refresh scheduler: the page's clock fires it.
     await page.clock.install();
     await openLive(page, "/?assignee=everyone");
-    // The question the Inbox keeps, read as the row it is: from 1280 px its text is also in the
-    // reading pane, which draws the selected row's card (INFRA-575).
     await expect(inboxRow(page, staying.id)).toBeVisible();
 
-    // The Inbox read the new ask owes is composed with the ask and held; the close lands while it
-    // is in flight.
     const held = await holdNextRead(page, /\/api\/v1\/inbox(\?|$)/);
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
     await held.arrived;
@@ -174,7 +150,6 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
       (request) => new URL(request.url()).pathname === "/api/v1/projects"
     );
     await patchIssue(closing.key, { status: "done" }, bob);
-    // A close refreshes the sidebar's project list: the page has handled the close's event.
     await projectsRead;
     await page.clock.fastForward(300);
     await held.release();
@@ -217,7 +192,7 @@ test("architecture: an attached issue's new title shows in its component's open 
   }
 });
 
-test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s", async ({
+test("inbox: a snooze from alice's other tab moves the row to Snoozed in this tab within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -229,11 +204,10 @@ test("inbox: a snooze from alice's other tab moves the row to Later in this tab 
     const page = await alice.newPage();
     await openLive(page, "/?assignee=everyone");
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Later \(/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Snoozed \(/ })).toHaveCount(0);
 
-    // The other tab: alice's own write through the API, which this page did not make.
     await snoozeAsk(ask.id, new Date(Date.now() + 3_600_000).toISOString(), { login: "alice" });
-    await expect(page.getByRole("button", { name: "Later (1)" })).toBeVisible(live);
+    await expect(page.getByRole("button", { name: "Snoozed (1)" })).toBeVisible(live);
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toBeHidden(live);
   } finally {
     await alice.close();
@@ -251,8 +225,6 @@ test("replies: an issue's new title shows on the open Inbox's Reply row within 2
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // A saved address naming `type=reply` opens the Inbox narrowed to Comment and Message, where
-    // this comment thread's row is.
     await openLive(page, "/?type=reply");
     const row = page.locator(`[data-inbox-row="reply:${root.id}"]`);
     await expect(row).toContainText("Release train");
@@ -274,7 +246,6 @@ test("children: a child's priority write moves its active time in the open paren
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The wait below is the scheduler's own second, which the page's clock spends.
     await page.clock.install();
     await openLive(page, `/issues/${parent.key}/children`);
     const active = page
@@ -299,7 +270,6 @@ test("document panel: an edit of a comment on a project document shows its new t
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const doc = await createProjectDocument("CORE", { content: "# Runbook\n", name: "Runbook" });
-  // Alice's own comment, edited from her other tab: only a person may edit a comment.
   const comment = await createArtifactComment(doc.artifact.id, { body: "Original remark" });
 
   const alice = await asUser(browser, "alice");
@@ -316,13 +286,12 @@ test("document panel: an edit of a comment on a project document shows its new t
   }
 });
 
-test("budget: a document in another project citing 25 documents reads no issue detail, Inbox or ask list for an open issue page", async ({
+test("budget: a document in another project citing 25 documents reads no issue detail, Inbox count or ask list for an open issue page", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OTHER", name: "Other" });
   const issue = await createIssue({ project: "CORE", title: "Open issue page" });
-  // Twenty-five documents to cite; nothing here reads the order they were written in.
   const cited = await Promise.all(
     Array.from({ length: 25 }, (_, number) =>
       createProjectDocument("OTHER", {
@@ -336,13 +305,10 @@ test("budget: a document in another project citing 25 documents reads no issue d
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The batch window and the refresh deferral below are page timers: the page's clock fires
-    // them rather than the wall clock.
     await page.clock.install();
     const gets: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
-      // The live socket is `/ws/live`, outside `/api/`, so no read below is the event feed.
       if (request.method() === "GET" && url.pathname.startsWith("/api/")) {
         gets.push(url.pathname);
       }
@@ -351,7 +317,6 @@ test("budget: a document in another project citing 25 documents reads no issue d
     await expect(page.getByTestId("issue-header").getByRole("heading", { level: 1 })).toHaveText(
       issue.title
     );
-    // The opening reads are the page's own; count from the moment they have stopped arriving.
     await expect
       .poll(
         async () => {
@@ -365,13 +330,10 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
+    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
     gets.length = 0;
 
-    // One document in another project whose one paragraph cites 25 documents.
     await createProjectDocument("OTHER", { content: `Index: ${index}\n`, name: "Index" }, bob);
-    // The citation's event is batched for 100 ms and any read it owes is deferred up to
-    // `MIN_REFETCH_INTERVAL_MS`; one jump fires both, and the margin is for a request they make
-    // reaching Playwright's counter.
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 100);
     // The margin that paragraph names: a read either timer owed leaves the page inside the jump
     // above, and this window in Node is for it to reach Playwright's counter, which the page's
@@ -381,7 +343,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v1/inbox" ||
+        path === "/api/v1/me/asks/waiting-count" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);
@@ -396,7 +358,6 @@ test("snooze: another person's event feed carries nothing that names the ask ali
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Private triage" });
 
-  // Bob's open tab: every event frame its live socket carries.
   const bobContext = await asUser(browser, "bob");
   try {
     const page = await bobContext.newPage();
@@ -416,7 +377,6 @@ test("snooze: another person's event feed carries nothing that names the ask ali
       frames.filter(
         (frame) => frame.includes("user_state.updated") && frame.includes('"login":"alice"')
       );
-    // The snooze's event reaches bob's feed, as it reaches every signed-in one, and names no ask.
     await expect.poll(() => aliceFrames().length, live).toBeGreaterThan(0);
     expect(frames.some((frame) => frame.includes(ask.id))).toBe(true);
     expect(aliceFrames().filter((frame) => frame.includes(ask.id))).toEqual([]);

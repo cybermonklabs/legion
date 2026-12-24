@@ -1,26 +1,3 @@
-// Package proxy is the broker's proxy port: the airlock itself. A command the broker
-// released a name behind the airlock to holds a placeholder where the secret would be and
-// points its HTTPS_PROXY here; this port holds the real value and puts it into each request the
-// rules allow, as that request leaves.
-//
-// One connection is one live grant. The proxy's password is a placeholder of that grant
-// (requests.Machine.AirlockConnection), and the connection may carry every airlock name the
-// grant holds that its operator has not withheld. A CONNECT to a host one of those names is
-// bound to is answered with a certificate this proxy's own authority signs, so each request on
-// it is read: the decision and the swap are internal/cipher/proxyrules's Decide and Rewrite, which
-// a Lean model is proved against and a differential fuzz test ties to. Two checks outside the
-// model only refuse: before rewriting, the proxy holds an App's JSON Web Token to GET and HEAD
-// under /app on the GitHub API host, or only the webhook-delivery list and bodyless redelivery
-// when the profile selects operations webhook-deliveries. After rewriting, it holds a Limited
-// name to posts to its private project's Slack channels (slack.go).
-// A CONNECT to any other host is a plain tunnel: the proxy opens no TLS, reads nothing, and copies
-// bytes.
-//
-// What this package adds to those two functions is everything around them: who the connection
-// is (the grant), where it may dial (address.go), what the request looks like as a
-// proxyrules.Request, which (name, slot) pair of a grant one request is handled for, where the
-// real values come from, how long they are held and what ends them, and the line each call to a
-// bound host logs.
 package proxy
 
 import (
@@ -49,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -75,20 +54,39 @@ const (
 	upstreamIdleConns   = 32
 )
 
-// watchInterval is how often a call the proxy is carrying reads its grant again (watchCarried):
-// a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent event stream, a
-// long poll. No request is read on such a call once it has started, so this is the whole of how
-// long one may carry bytes once its grant has ended, and fifteen seconds is short beside the
-// shortest grant the broker issues. A call that ends within the interval reads nothing more. One
-// that runs longer costs one connection read per interval, the three indexed reads
-// AirlockConnection makes, which a pod holding a handful of long calls pays a few times a
-// minute, and beside it a read of the policy version, which is a pointer: the values a pod holds
-// are read again only once that version has moved.
-const watchInterval = 15 * time.Second
+// watchInterval is how often the proxy reads again each grant a call it is carrying depends on
+// (watchCarried): a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent
+// event stream, a long poll. No request is read on such a call once it has started, so the watch
+// is the whole of what ends one once its grant has ended. The next watch read begins at most
+// thirteen seconds after a revocation commits, even one that commits just after a read, so the
+// grant's open calls end within fifteen seconds while that read, its hold check, any values it
+// reads and the cut finish within two seconds of the read's start. A slower read ends the calls
+// when it finishes. A read that fails ends no call (readCarried), so a database failover cuts no
+// stream the airlock carries, and the next interval's read decides. The fifteen-second bound
+// therefore applies while the broker can complete those reads. Thirteen seconds is short
+// beside the shortest grant the broker issues. A call that ends within the interval reads nothing
+// more. While any call of a grant runs longer, the grant costs one connection read per interval,
+// the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
+// a read of the policy version, which is a pointer: the values a pod holds are read again only
+// once that version has moved.
+const watchInterval = 13 * time.Second
 
-// GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per
-// grant per pod, and the policy version that says whether what a pod holds was read under the
-// policy in force now.
+// GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
+// generation of a grant on each pod, and the policy version that says whether what a pod holds was
+// read under the policy in force now.
+//
+// The airlock remains a port of cipherd. The methods below are the current
+// in-process grant source, not a remote API. Any future airlock process must
+// satisfy this remote grant-source acceptance contract:
+//
+//   - Values(placeholder, jkt) requests must authenticate with a DPoP proof.
+//   - Rules(revision) must provide revisioned airlock rules.
+//   - Each airlock pod must use Check(placeholders) to check the grants it holds.
+//   - Value generations must replace calls to Server.DropName for cache invalidation.
+//
+// Values, Rules and Check are future operation names, not methods of this
+// interface. No remote grant-source RPC or push invalidation channel is
+// implemented by this interface.
 type GrantSource interface {
 	// AirlockConnection is what one connection's password proves: the live grant behind it and
 	// every name it may carry. Its own two refusals are this port's 407s, and every other
@@ -96,8 +94,12 @@ type GrantSource interface {
 	AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error)
 	// AirlockValues runs the full release checks and answers the real value of every slot of
 	// every name, with when each name must be read or minted again, and the policy version it
-	// ran under. The proxy calls it on a grant's first connection on this pod and keeps what
-	// it answered, that version with it.
+	// ran under. The proxy calls it once for each value generation of a grant on this pod -
+	// the grant's first request here, and each read after its held values stopped being usable -
+	// and keeps what it answered, that version with it (valuesFor). A generation a session's
+	// release on this pod handed a value it minted for its check is read through that hand-off
+	// instead (requests.HandedValues.Read, Server.HandOff), which is the in-process memory of
+	// this pod and no part of this interface.
 	AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error)
 	// PolicyVersion is the version of the policy the broker holds now. The values a pod holds
 	// are the ones a read made under one version, and a version that has moved since is what
@@ -148,10 +150,10 @@ type Options struct {
 	// either direction. Zero or less leaves a connection open for as long as the command holds
 	// it.
 	Idle time.Duration
-	// Watch is how often a carried call reads its grant again (watchCarried); zero or less is
-	// watchInterval. The interval runs on Clock, so a test that hands the proxy a
-	// clocktest.Fake moves it on rather than waiting the interval out, and a test on the real
-	// clock sets a short one.
+	// Watch is how often the proxy reads again each grant a carried call depends on
+	// (watchCarried); zero or less is watchInterval. The interval runs on Clock, so a test that
+	// hands the proxy a clocktest.Fake moves it on rather than waiting the interval out, and a
+	// test on the real clock sets a short one.
 	Watch time.Duration
 	// HashBudget is how many bytes of body the proxy holds at once across every connection
 	// for the AWS calls it has to hash itself (aws.go); zero or less is hashedBodyBudget. A
@@ -168,18 +170,34 @@ type Options struct {
 	// answer net/http writes itself before any handler runs is counted nowhere. Nil counts
 	// nothing.
 	Answers *metrics.Counter
+	// ValueEntries is broker_airlock_value_entries (NewValueEntries), which the proxy sets to the
+	// count of grant entries its value cache holds at each change of it (valueCache). Nil counts
+	// nothing.
+	ValueEntries *metrics.Gauge
+	// CarriedCalls is broker_airlock_carried_calls (NewCarriedCalls), which the proxy sets to the
+	// count of calls it carries at each join and each end of one (watchCarried), and CarriedGrants
+	// is broker_airlock_carried_grants (NewCarriedGrants), which it sets to the count of grants
+	// those calls depend on, each read once per watch interval. Nil counts nothing.
+	CarriedCalls, CarriedGrants *metrics.Gauge
+	// GitHubCalls is broker_airlock_github_calls_total (NewGitHubCalls), which counts each call the
+	// proxy forwards to GitHubAPIHost and GitHub answers, by the installation whose token it
+	// carries, the configured name it is handled for and whether it is a repeat (githubCalls). Nil
+	// counts nothing and keeps no repeat identity.
+	GitHubCalls *metrics.Counter
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
 	// cannot reach a name's second answer (address.go). A test replaces it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Clock is the time the proxy reads and arms its timers on: the idle limit (conn.go), the
-	// watch of every carried call (watchCarried), and every moment the proxy itself decides by -
+	// watch of every grant a carried call depends on (watchCarried), the expiry index of the
+	// grants' values this pod holds (valueCache), and every moment the proxy itself decides by -
 	// whether a held value or an exchanged access token is about to stop working
-	// (mintAgainBefore), whether a grant has expired, which grants' held values have ended, and
-	// the time an AWS call is signed at; the hold gate keeps its own (hold.Config.Now), and the
+	// (mintAgainBefore), whether a grant has expired, when a grant's held values leave, and the
+	// time an AWS call is signed at; the hold gate keeps its own (hold.Config.Now), and the
 	// certificate authority its own (AuthorityOptions.Clock), by which it signs leaves and renews
 	// its intermediate. Nil is clock.Real. A test hands it a clocktest.Fake and moves it, rather
-	// than waiting out a token's life, an idle window or the watch interval.
+	// than waiting out a token's life, an idle window, the watch interval or an hour of a value
+	// unused.
 	Clock clock.Clock
 	// Resolve answers the addresses a host has: the ones the refusal reads and the ones the
 	// dial opens a socket to (checkedAddresses); nil is net.DefaultResolver's lookup. So a
@@ -236,9 +254,9 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
-	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching
-	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
-	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching,
+	// broker_airlock_github_calls_total and the App's JSON Web Token. An empty value uses
+	// api.github.com. A local stack can name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
@@ -308,6 +326,11 @@ type Server struct {
 	forward  *http.Transport
 	// githubCache is shared by every connection and stream, after the credential swap.
 	githubCache githubConditionalCache
+	// githubCalls is Options.GitHubCalls with this pod's repeat identities of the current UTC
+	// hour, and nil for a proxy given no counter.
+	githubCalls *githubCalls
+	// githubOwners caches repository ID lookups only for the tokens that read them.
+	githubOwners githubOwnerCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
@@ -328,18 +351,13 @@ type Server struct {
 	openMu sync.Mutex
 	open   map[io.Closer]struct{}
 
-	// values is each grant's real values, read once per grant on this pod and held until the
-	// reread of one of its names drops it (DropName) or a minted value nears its expiry
-	// (grantValues, mintAgainBefore); a grant's whole entry leaves by the one rule valuesFor's doc
-	// states, once the grant's end has passed.
-	valuesMu sync.Mutex
-	values   map[string]*grantValues
+	// values is each grant's real values this pod read, with the access tokens it exchanged for
+	// them, and the expiry index that takes them out (valueCache).
+	values *valueCache
 
-	// access is each access token this pod exchanged a grant's federated token for, by grant,
-	// name and slot (azure.go). It is this pod's own: the placeholder that stands for one of
-	// them is the whole grant's, and a pod holding none for a slot exchanges for itself.
-	accessMu sync.Mutex
-	access   map[accessKey]*accessHeld
+	// carried is the watch of every call this pod carries, one entry per grant the calls depend
+	// on, each read once per watch interval for all of its calls (carriedCalls).
+	carried *carriedCalls
 }
 
 // connInfo is what a decrypted connection carries into each request on it: the CONNECT target
@@ -362,6 +380,13 @@ type connInfo struct {
 	// limit. A call that runs on reads no request again, so its watcher reads with it instead
 	// (watchCarried).
 	password string
+	// caller is the caller the CONNECT's proxy credential named (proxyCredential), which every
+	// call on the connection logs. It decides nothing.
+	caller proxyCaller
+	// route is, on the copy one request reads, that request's route when it is a call to the
+	// GitHub API host (githubRoute), which every call line of the request names: serveBound sets
+	// it from the path, and again once it has read a GraphQL body. "" on the connection's own.
+	route string
 	// grant is what that password proved when the connection was opened. Nothing is decided
 	// from it - each request is decided from the grant it read for itself - and what it is
 	// here for is the line a request logs before that read answers. On the copy one request
@@ -370,8 +395,8 @@ type connInfo struct {
 	grant requests.AirlockConnection
 	// handledBy is a placeholder of the grant one request on this connection is handled for,
 	// when that is another live grant of the connection's enrollment than the one password
-	// proves (handledFor), and "" otherwise: the watcher of the call reads that grant again by it
-	// (carryRefusal). It is set on the copy of this one request, never on the connection's own.
+	// proves (handledFor), and "" otherwise: the watch of the call reads that grant again by it
+	// (watchCarried). It is set on the copy of this one request, never on the connection's own.
 	handledBy string
 	// cut is the connection under this one's TLS, which the cut of a joined connection
 	// stops before it writes close_notify (cutJoined). It travels here so that the watcher
@@ -410,8 +435,6 @@ func New(o Options) *Server {
 		innerLn:        newChanListener(),
 		grantReadBound: wire.ReleaseDeadline,
 		open:           map[io.Closer]struct{}{},
-		values:         map[string]*grantValues{},
-		access:         map[accessKey]*accessHeld{},
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
@@ -430,6 +453,9 @@ func New(o Options) *Server {
 	if s.clock == nil {
 		s.clock = clock.Real()
 	}
+	s.values = newValueCache(s.clock, o.ValueEntries)
+	s.carried = newCarriedCalls(o.CarriedCalls, o.CarriedGrants)
+	s.githubCalls = newGitHubCalls(o.GitHubCalls, s.clock)
 	if s.watch <= 0 {
 		s.watch = watchInterval
 	}
@@ -442,27 +468,12 @@ func New(o Options) *Server {
 		s.gitHubAPIHost = githubname.APIHost
 	}
 	s.upstream = &http.Transport{
-		// The whole check-and-dial, so that a request to a bound host reaches the address
-		// this proxy resolved and checked for the name and no other: net/http hands this the
-		// host name, which dialChecked resolves once, refuses as a whole and then dials. The
-		// TLS server name stays the host name, which is what the service's certificate is
-		// read against.
 		DialContext:         s.dialChecked,
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: o.UpstreamRoots},
 		ForceAttemptHTTP2:   true,
 		MaxIdleConnsPerHost: upstreamIdleConns,
 		IdleConnTimeout:     upstreamIdleTimeout,
 	}
-	// The transport an absolute-URL request is forwarded on, built here rather than cloned from
-	// upstream so that nothing of upstream's can make it speak HTTP/2: dialled by dialForwarded,
-	// which writes the line of each socket it opens, with upstream's TLS configuration, keeping
-	// no connection for a later request, and speaking HTTP/1.1 alone. A kept connection would
-	// carry the next request to its host with no dial and so with no line, a request of another
-	// caller's among them, so each request opens a socket of its own and its line names its own
-	// caller. HTTP/2 would undo that: with keep-alives off an h2 connection still carries every
-	// request the transport hands it while it is open, and a request of another caller can be
-	// handed one a first request dialled. TLSNextProto is an empty map, never nil, since net/http
-	// negotiates h2 over TLS only when it is nil, and Protocols names HTTP/1 alone.
 	var forwardProtocols http.Protocols
 	forwardProtocols.SetHTTP1(true)
 	s.forward = &http.Transport{
@@ -472,49 +483,21 @@ func New(o Options) *Server {
 		TLSNextProto:      map[string]func(string, *tls.Conn) http.RoundTripper{},
 		Protocols:         &forwardProtocols,
 	}
-	// Each private destination's own transport, for a proxy given any (setPrivateUpstreams).
 	s.setPrivateUpstreams(o.PrivateUpstreams)
-	// net/http writes a line of its own through ErrorLog: for example for a connection that fails
-	// before a handler sees it, for a handler's panic it recovers, or for an accept that failed;
-	// routing it through the broker's logger keeps it out of a bare stderr write.
 	s.errorLog = log.New(slogWriter{log: s.log}, "", 0)
 	s.outer = &http.Server{
-		// Every answer a handler of this server writes is recorded (record): a CONNECT the
-		// proxy takes over answers 200 on the connection itself. net/http's own answers, which
-		// it writes before any handler runs (a 400 for a malformed request, a 431, a 417), are
-		// not.
 		Handler:           s.record(http.StatusOK, s.serveProxy),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       o.Idle,
 		ErrorLog:          s.errorLog,
 	}
 	s.inner = &http.Server{
-		// Every answer a handler of this server writes is recorded (record): an upgrade
-		// ReverseProxy joins to its service answers 101 on the connection itself. net/http's
-		// own answers, which it writes before any handler runs, are not: a 400 for a malformed
-		// request, a 431, a 417, and the 400 "Client sent an HTTP request to an HTTPS server"
-		// to plain HTTP on a connection the proxy decrypts.
 		Handler:           s.record(http.StatusSwitchingProtocols, s.serveBound),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       o.Idle,
 		ErrorLog:          s.errorLog,
-		// The two protocols connectBound's TLS offers, named rather than left to net/http's
-		// default, which a TLSNextProto map set beside it would narrow to HTTP/1 alone. The
-		// one switch that still takes HTTP/2 away is GODEBUG=http2server=0, which net/http
-		// reads whatever this says (onceSetNextProtoDefaults); with it, a client offering h2
-		// alone has its connection closed once its handshake is done.
-		Protocols: innerProtocols(),
-		// How many streams one HTTP/2 connection may have open at once: RFC 9113's floor
-		// (section 6.5.2), where net/http's default is 250. Each stream is a grant read of its
-		// own and a stream to the service, and a gRPC client queues a call past the limit
-		// rather than failing it.
-		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: maxStreams},
-		// The CONNECT target and the grant of the connection this request arrived on, and the
-		// connection itself. The request's own Host header - an HTTP/2 stream's :authority - is
-		// checked against that target by proxyrules.Decide, so a request that names another host
-		// is refused rather than carried; the connection is there for an upgrade, whose handler
-		// holds it for as long as the two ends are joined (watchCarried). Every stream of an
-		// HTTP/2 connection has this context under its own.
+		Protocols:         innerProtocols(),
+		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: maxStreams},
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			info, _ := s.conns.Load(c)
 			ctx = context.WithValue(ctx, connKey{}, info)
@@ -547,8 +530,6 @@ func innerProtocols() *http.Protocols {
 func (s *Server) Serve(ln net.Listener) error {
 	s.serveOne.Do(func() {
 		go func() {
-			// The inner server ends with the channel listener the drain closes, so its own
-			// ErrServerClosed and net.ErrClosed are the drain and say nothing.
 			_ = s.inner.Serve(s.innerLn)
 		}()
 	})
@@ -557,7 +538,10 @@ func (s *Server) Serve(ln net.Listener) error {
 
 // Shutdown drains the proxy inside ctx: both servers, and then every hijacked connection, which
 // http.Server.Shutdown neither closes nor waits for. A command whose tunnel is open when the pod
-// drains therefore loses it at the end of the shutdown rather than at the kubelet's kill.
+// drains therefore loses it at the end of the shutdown rather than at the kubelet's kill. Last, it
+// takes every grant's values out of the value cache and clears them, and stops the cache's timer:
+// the proxy that held them serves no request any more (valueCache.close); and it drops the repeat
+// identities of GitHub calls and stops their timer (githubCalls.close).
 func (s *Server) Shutdown(ctx context.Context) error {
 	err := s.outer.Shutdown(ctx)
 	s.innerLn.Close()
@@ -565,72 +549,65 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		err = innerErr
 	}
 	s.closeOpen()
+	s.values.close()
+	s.githubCalls.close()
 	return err
 }
 
 // serveProxy is the whole of the outer server: a proxy request, a credential that proves a live
 // grant of a person Dispatch does not hold, and then either a tunnel or a bound host.
 func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
-	// A request that is neither CONNECT nor an absolute-URL proxy request is somebody treating
-	// this port as an ordinary web server. It serves nothing of its own, not even a health
-	// endpoint: the API port is where the broker answers.
 	if r.Method != http.MethodConnect && !r.URL.IsAbs() {
 		s.refuse(w, r, call{host: requestHost(r)}, http.StatusBadRequest, codeNotAProxyRequest, "not a proxy request: this port takes CONNECT and absolute-URL proxy requests alone")
 		return
 	}
-	placeholder, why := proxyPassword(r)
+	user, placeholder, why := proxyCredential(r)
 	if why != "" {
 		s.refuseCredential(w, r, call{host: requestHost(r)}, codeProxyCredential, why)
 		return
 	}
-	// Every grant read of this request, and its hold check, runs under one bound from here
-	// (grantReads): the connection read and the hold below, and the enrollment read of the CONNECT
-	// or the plain request after them. Nothing else runs under it: the tunnel, the CONNECT's own
-	// lookup and a plain request's forward keep the request's own context.
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	grant, err := s.grants.AirlockConnection(reads, placeholder)
+	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
+	// before the 407, which says how many entries that took out (readConnection).
+	grant, removed, err := s.readConnection(reads, placeholder)
 	if err != nil {
-		s.refuseRead(reads, w, r, call{host: requestHost(r)}, "connection", err)
+		valuesRemoved(w, removed)
+		s.refuseRead(reads, w, r, call{host: requestHost(r), presented: s.presentedPlaceholder(placeholder), caller: user}, "connection", err)
 		return
 	}
-	// The person the grant's session acts for, asked of the hold before anything else of the
-	// request is read: a connection a held person opens is refused, a tunnel no less than a bound
-	// host, and so is each of their plain requests (holdRefusal).
 	if status, code, why := s.holdRefusal(reads, grant.Operator); status != 0 {
-		s.refuse(w, r, call{grant: grant, host: requestHost(r)}, status, code, why)
+		s.refuse(w, r, call{grant: grant, host: requestHost(r), caller: user}, status, code, why)
 		return
 	}
-	// Every dial below this point is made for this grant, and the lines it writes name it
-	// (dialFields): the CONNECT's own check and its tunnel's dial run under this context, and a
-	// plain-HTTP request's transport dials under it too.
 	r = r.WithContext(withCaller(r.Context(), grant))
 	if r.Method == http.MethodConnect {
-		s.serveConnect(reads, w, r, placeholder, grant)
+		s.serveConnect(reads, w, r, placeholder, user, grant)
 		return
 	}
-	s.servePlain(reads, w, r, grant)
+	s.servePlain(reads, w, r, user, grant)
 }
 
-// proxyPassword is the placeholder a proxy request authenticates with: the password of its
-// Proxy-Authorization Basic credential. The user name is not read - a command puts anything
-// there, and several of the measured clients put the secret's own name - and the second answer
-// is why there is no password, which the caller answers 407.
-func proxyPassword(r *http.Request) (string, string) {
+// proxyCredential is what a proxy request's Proxy-Authorization Basic credential says: its
+// password, the placeholder the request authenticates with, and the caller its user names
+// (proxyCallerOf). The third answer is why there is no password, which the caller answers 407. The
+// user never refuses a request: a command puts anything there, and several of the measured
+// clients put the secret's own name.
+func proxyCredential(r *http.Request) (proxyCaller, string, string) {
 	credential := r.Header.Get("Proxy-Authorization")
 	if credential == "" {
-		return "", "this port takes a Proxy-Authorization: Basic credential whose password is a placeholder of a live grant, and this request carries none"
+		return proxyCaller{}, "", "this port takes a Proxy-Authorization: Basic credential whose password is a placeholder of a live grant, and this request carries none"
 	}
 	scheme, payload, ok := strings.Cut(credential, " ")
 	if !ok || !strings.EqualFold(scheme, "basic") {
-		return "", "the Proxy-Authorization credential is not Basic"
+		return proxyCaller{}, "", "the Proxy-Authorization credential is not Basic"
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.Trim(payload, " \t"))
 	if err != nil {
-		return "", "the Basic credential is not base64"
+		return proxyCaller{}, "", "the Basic credential is not base64"
 	}
-	_, password, _ := strings.Cut(string(decoded), ":")
-	return password, ""
+	user, password, _ := strings.Cut(string(decoded), ":")
+	return proxyCallerOf(user), password, ""
 }
 
 // requestHost is the host a request of the outer server asks for, as a refusal's line names it
@@ -649,16 +626,16 @@ func requestHost(r *http.Request) string {
 }
 
 // grantReads is the context the grant reads and the hold check of one proxied request run under,
-// taken once as its handler starts reading, or those of one check of a carried call, taken as the
-// check starts (carryRefusal), or one read that comes after the proxy read the command's body or
-// called an upstream, taken at that read (placeholderGrant, exchangeToken): ctx, so a caller that
-// goes away still ends them, and ended grantReadBound after that. A command's request through
-// this port has no deadline of its own - gh, git and curl give up when their own timeouts say, or
-// never - so without it a store or an upstream minter that stalls would hold the request until
-// the command gave up, which ends the read as context.Canceled, the caller's leaving, and leaves
-// no ERROR line (grantRefusal). It bounds those reads alone: never the call carried to the
-// service, nor a tunnel, which run for as long as the service answers. The caller cancels it
-// when its handler, its check or its read returns.
+// taken once as its handler starts reading, or those of one watch read of a grant that carried
+// calls depend on, taken as the read starts (readCarried), or one read that comes after the proxy
+// read the command's body or called an upstream, taken at that read (placeholderGrant,
+// exchangeToken): ctx, so a caller that goes away still ends them, and ended grantReadBound after
+// that. A command's request through this port has no deadline of its own - gh, git and curl give
+// up when their own timeouts say, or never - so without it a store or an upstream minter that
+// stalls would hold the request until the command gave up, which ends the read as
+// context.Canceled, the caller's leaving, and leaves no ERROR line (grantRefusal). It bounds those
+// reads alone: never the call carried to the service, nor a tunnel, which run for as long as the
+// service answers. The caller cancels it when its handler, its watch read or its read returns.
 func (s *Server) grantReads(ctx context.Context) (context.Context, context.CancelFunc) {
 	bound := s.grantReadBound
 	if bound <= 0 {
@@ -673,11 +650,18 @@ func (s *Server) grantReads(ctx context.Context) (context.Context, context.Cance
 // failure says the grant has ended.
 const grantUnreadable = "the broker could not read this grant just now; make the call again"
 
+// policyStale is what a command is told when the broker process that read its grant could not
+// use the committed policy revision (policy.ErrPolicyStale): nothing of the grant was decided or
+// released, and the call can be made again. It names no revision or digest, which the WARN line
+// holds.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was released; make the call again shortly"
+
 // The codes of a grant read's answers (grantRefusal): the API port's own code where it answers
 // the same refusal of a grant's release (api's grantValues), and one of this port's own for a
 // refusal the API port names no code for and for a read that did not happen.
 const (
 	codeGrantNotLive       = "GRANT_NOT_LIVE"
+	codeRosterUnavailable  = "ROSTER_UNAVAILABLE"
 	codeAirlockNoNames     = "AIRLOCK_NO_NAMES"
 	codeGrantChain         = "GRANT_CHAIN_INVALID"
 	codeSecretNotInStore   = "SECRET_NOT_IN_STORE"
@@ -689,6 +673,7 @@ const (
 	codeMintedOnly         = "MINTED_ONLY"
 	codeGrantRefused       = "GRANT_REFUSED"
 	codeGrantUnreadable    = "GRANT_UNREADABLE"
+	codePolicyStale        = "POLICY_STALE"
 )
 
 // grantRefusal is the status, the code and the words one failed grant read is answered with,
@@ -719,6 +704,12 @@ const (
 //     session's person a restricted member (*projectaccess.MemberKindUncheckable) is 503 in its
 //     own fixed words under the code the API port answers it with: nothing is released while
 //     that cannot be told, and the call can be made again.
+//   - A read of a broker process that could not use the committed policy revision, after the one
+//     catch-up load it may take (policy.ErrPolicyStale), is 503 POLICY_STALE, the API port's
+//     code, in fixed words, with the error in a WARN line: nothing about the grant was decided or
+//     released, and the call can be made again, on this process once it has the revision or on
+//     another. It is no refusal of the grant (requests.IsRefusal leaves it out), so it is never
+//     the 403 a refusal is.
 //   - Everything left is a read that did not happen - a database that did not answer, most of
 //     them - and is 503 and grantUnreadable, with the error itself in the log, where it is
 //     wanted: a failed read is no proof that a grant ended, and a database failover must not
@@ -741,13 +732,16 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 				"read", read, "person", uncheckable.Person, "error", uncheckable.Err)
 		}
 		return http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()
+	case errors.Is(err, policy.ErrPolicyStale):
+		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
+		return http.StatusServiceUnavailable, codePolicyStale, policyStale
+	case errors.Is(err, podperson.ErrRosterUnavailable):
+		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):
 		return http.StatusProxyAuthRequired, codeAirlockNoNames, err.Error()
 	case errors.Is(err, secrets.ErrMintUpstream):
-		// The upstream, not the grant: this one falls through to the 503 below, ahead of the
-		// refusal line, which would otherwise take it for one.
 	case errors.Is(err, requests.ErrGrantChainInvalid):
 		return http.StatusForbidden, codeGrantChain, err.Error()
 	case errors.Is(err, requests.ErrSecretNotInStore):
@@ -831,11 +825,10 @@ func (s *Server) holdRefusal(ctx context.Context, person string) (int, string, s
 // servePlain answers an absolute-URL proxy request, which is plain HTTP: a command that asked
 // for http:// rather than https://, or that sent an https URL to the proxy as it is rather than
 // as a CONNECT. reads is the context of the request's grant reads (grantReads), which its
-// enrollment read runs under; the forward keeps the request's own.
-func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, grant requests.AirlockConnection) {
+// enrollment read runs under; the forward keeps the request's own. user is the caller the
+// request's proxy credential named, which each refusal of it names.
+func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, user proxyCaller, grant requests.AirlockConnection) {
 	host := netaddr.Host(fold.ASCII(r.URL.Hostname()))
-	// The port as the number it names (portNumber), and the scheme's own for a URL that names
-	// none, which is the port the transport dials for it.
 	port := r.URL.Port()
 	if port == "" {
 		port = "80"
@@ -845,58 +838,33 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	}
 	number, ok := portNumber(port)
 	if !ok {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusBadRequest, codeProxyTarget, "the request to "+host+" names no port from 1 to 65535")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusBadRequest, codeProxyTarget, "the request to "+host+" names no port from 1 to 65535")
 		return
 	}
 	port = strconv.FormatUint(uint64(number), 10)
-	// A minted capability's plain request is refused here whatever its host: to a host its grant
-	// does not bind by mintedHostOnly, and to its bound host as every grant's is, below.
-	if s.mintedHostOnly(w, r, grant, host, number) {
+	if s.mintedHostOnly(w, r, user, grant, host, number) {
 		return
 	}
-	// The authority the transport dials, in the one spelling every check and line here reads:
-	// the host lowercased and without a zone, and the port as its number. The transport dials
-	// the URL's own authority (dialForwarded), so a URL left as the command wrote it would be
-	// dialled, and written on its lines, as that text - its own case, a zone, the port's leading
-	// zeros - rather than as what was checked. It is set on a copy of the URL, since the request
-	// this handler was handed shares its URL with the one the server read.
 	forwarded := *r.URL
 	forwarded.Host = net.JoinHostPort(host, port)
 	r.URL = &forwarded
-	// Whether any name of this grant, or of another live grant of its enrollment, may carry a
-	// secret to this host, from the one function that says what is bound for a session
-	// (sessionBinds). It is asked about 443 because that is the only port a kind's hosts speak
-	// about, while the refusal below is about no port at all: a value may not cross in the clear
-	// whatever port it was asked for on.
 	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, 443)
 	if err != nil {
-		s.refuseRead(reads, w, r, call{grant: grant, host: host}, "enrollment", err)
+		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
 		return
 	}
 	if bound {
-		// Plain HTTP to a bound host is refused rather than swapped into: the value would
-		// cross the network in the clear, and no rule of the airlock says a secret may. The
-		// command asks again over https, where the proxy's own certificate covers it.
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codePlainHTTP, "refusing plain http to "+host+", a host behind the airlock: a secret of this grant may reach it only inside TLS, so ask for it over https")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codePlainHTTP, "refusing plain http to "+host+", a host behind the airlock: a secret of this grant may reach it only inside TLS, so ask for it over https")
 		return
 	}
-	// The name's addresses, checked before anything is forwarded so that the refusal is a 403
-	// of this proxy's rather than the transport's 502. The transport below checks and dials
-	// the name again (dialForwarded), which is what makes the address it opens a socket to one
-	// it checked itself.
 	if _, err := s.checkedAddresses(r.Context(), host, port); err != nil {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeAddressRefused, err.Error())
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
 		return
 	}
-	// A host no name of a live grant of the session is bound to: the proxy forwards it and puts
-	// nothing into it, exactly as the tunnel above carries what it cannot read, on a socket of
-	// its own whose line is the tunnel's (Server.forward).
 	proxy := &httputil.ReverseProxy{
 		Transport:     s.forward,
 		FlushInterval: -1,
-		// httputil's own lines - a body copy that failed, which quotes what the service sent -
-		// go through this package's log rather than the standard logger (Server.errorLog).
-		ErrorLog: s.errorLog,
+		ErrorLog:      s.errorLog,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL = r.URL
 			for _, name := range proxyOnlyHeaders {
@@ -904,13 +872,33 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 			}
 		},
 		ErrorHandler: s.badGateway(host, r.URL.Path),
+		// The service's own Cipher-Proxy-Values-Removed never reaches the command, here as on a
+		// bound host, so no answer of a service reads as the proxy's removal; an informational
+		// answer's goes in plainWriter.
+		ModifyResponse: func(answer *http.Response) error {
+			answer.Header.Del(valuesRemovedHeader)
+			return nil
+		},
 	}
-	// The service's answer, which the proxy carries and does not write (record). A transport
-	// error the ErrorHandler answers says whether the request may have reached the service
-	// (leaving).
 	answerOf(w).carry()
-	proxy.ServeHTTP(w, leaving(w, r))
+	proxy.ServeHTTP(plainWriter{w}, leaving(w, r))
 }
+
+// plainWriter is the writer a plain request's answer is carried through: an informational
+// answer (1xx, but 101, which ends the exchange) goes on without Cipher-Proxy-Values-Removed.
+// ReverseProxy copies a 1xx answer's headers to the command as the service sent them, and
+// ModifyResponse sees only the final answer. It unwraps, so record's answerWriter and every
+// http.ResponseController call reach the writer under it.
+type plainWriter struct{ http.ResponseWriter }
+
+func (w plainWriter) WriteHeader(status int) {
+	if informational(status) {
+		w.Header().Del(valuesRemovedHeader)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w plainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // hijack takes the client's connection over from the outer server, with whatever the client
 // wrote behind its CONNECT in front of it: a client that did not wait for the "200 Connection
@@ -927,8 +915,6 @@ func hijack(hijacker http.Hijacker) (net.Conn, error) {
 			conn.Close()
 			return nil, err
 		}
-		// Peek answers a window into net/http's own buffer, so the bytes are copied out of it
-		// before that buffer is anybody else's.
 		return &prefixConn{Conn: conn, rest: bytes.NewReader(slices.Clone(ahead))}, nil
 	}
 	return conn, nil

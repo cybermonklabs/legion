@@ -2,8 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { RECEIPT_TIMEOUT_CAUSE } from "../../../packages/contracts/src/dispatch-api.ts";
 import {
+  NO_LIVE_SESSION,
+  RECEIPT_TIMEOUT_CAUSE,
+} from "../../../packages/contracts/src/dispatch-api.ts";
+import {
+  describeCause,
   type Judged,
   judge,
   mentionErrorClass,
@@ -17,6 +21,7 @@ const REPLY = "03207432-749f-4211-9607-e378dc636807";
 const CONTROL = "c1283587-7929-4a34-9048-b83f82e4bfd2";
 const CLAIMANT = "session:01a14313-f0d7-765d-91c1-f2e043218727";
 const SESSION_A = "01a1a001-0000-7000-8000-000000000001";
+const ROLE = "role:legion-acme-15-reviewer";
 const id = (n: number) =>
   `0a${String(n).padStart(6, "0")}-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -50,12 +55,26 @@ function row(text: string, separator: string, fields: Partial<Record<string, str
   return columns.map((column) => fields[column] ?? "").join(separator);
 }
 
-/** receipts-counts.txt with the value of `key` replaced. */
 function counts(key: string, value: string): string {
   return input.counts.replace(new RegExp(`^${key}\t.*$`, "m"), `${key}\t${value}`);
 }
 
-/** What a run of report.ts printed and its exit code. */
+function queuedRoleMention(resolved: string, attempt: string): ReportInput {
+  const comments = input.comments
+    .replace(
+      `${CLAIMANT},claimant,false,,,,,,,`,
+      `${ROLE},mention,false,${resolved},01a1eeee-1111-7222-8333-000000000002,,steer,queued,,`
+    )
+    .replace(new RegExp(`^${REPLY},.*,$`, "m"), (line) => `${line}${attempt}`);
+  const receipts = input.receipts.replace(
+    `${REPLY}\t1002\t${CLAIMANT}\t`,
+    `${REPLY}\t1002\t${ROLE}\t`
+  );
+  expect(comments).not.toBe(input.comments);
+  expect(receipts).not.toBe(input.receipts);
+  return { ...input, comments, receipts };
+}
+
 interface Printed {
   readonly code: number;
   readonly stdout: string;
@@ -187,7 +206,6 @@ describe("the pairs and the comments", () => {
   test("a role mention that resolved to a session, received there, is delivered", () => {
     const role = judged(report, id(14));
     expect(role.verdict).toEqual({ class: "delivered", cause: "" });
-    expect(role.pairs[0]?.pair.mentionSessionId).toBe(SESSION_A);
     expect(role.pairs[0]?.pair.receipt.checkedSession).toBe(SESSION_A);
   });
 
@@ -197,7 +215,6 @@ describe("the pairs and the comments", () => {
     expect(verdict(id(4))).toEqual({ class: "not-delivered", cause: "no-target" });
     expect(judged(report, id(4)).pairs).toEqual([]);
     expect(verdict(id(8)).cause).toBe("mention-failed:session-not-live");
-    // The session's times run from 2026-10-01 to 2026-10-03; Dispatch published on 2026-10-10.
     expect(verdict(id(9)).cause).toBe("not-running");
     expect(verdict(id(10)).cause).toBe("running-no-row");
   });
@@ -240,6 +257,44 @@ describe("the pairs and the comments", () => {
     expect(withQueued.commentCounts.causes.get("not-addressed:claimant+mention")).toBeUndefined();
   });
 
+  test("a queued mention of a role whose newest attempt names no session is kept for the role, not stored for a session", () => {
+    const kept = judge(queuedRoleMention("", ""));
+    const reply = judged(kept, REPLY);
+    expect(reply.pairs[0]?.pair).toMatchObject({
+      target: ROLE,
+      mentionAttemptSessionId: "",
+      mentionState: "queued",
+    });
+    expect(reply.pairs[0]?.verdict).toEqual({ class: "not-delivered", cause: "mention-kept" });
+    expect(reply.verdict).toEqual({ class: "not-delivered", cause: "mention-kept" });
+    expect(kept.commentCounts.causes.get("mention-kept")).toBe(1);
+    expect(kept.commentCounts.causes.get("mention-queued")).toBe(0);
+    expect(describeCause("mention-kept").meaning).toContain("kept lane");
+    const stored = judge(queuedRoleMention(SESSION_A, SESSION_A));
+    expect(judged(stored, REPLY).verdict).toEqual({
+      class: "not-delivered",
+      cause: "mention-queued",
+    });
+    expect(stored.commentCounts.causes.get("mention-queued")).toBe(1);
+    expect(stored.commentCounts.causes.get("mention-kept")).toBe(0);
+  });
+
+  test("a queued role mention that resolved to no session at creation and whose newest attempt names one is stored for that session", () => {
+    const laterHolder = judged(judge(queuedRoleMention("", SESSION_A)), REPLY);
+    expect(laterHolder.pairs[0]?.pair).toMatchObject({
+      mentionAttemptSessionId: SESSION_A,
+    });
+    expect(laterHolder.verdict).toEqual({ class: "not-delivered", cause: "mention-queued" });
+  });
+
+  test("a queued role mention that resolved to a session at creation and whose newest attempt names none is kept for the role", () => {
+    const holderLeft = judged(judge(queuedRoleMention(SESSION_A, "")), REPLY);
+    expect(holderLeft.pairs[0]?.pair).toMatchObject({
+      mentionAttemptSessionId: "",
+    });
+    expect(holderLeft.verdict).toEqual({ class: "not-delivered", cause: "mention-kept" });
+  });
+
   test("not-running reads the checked session's start too, and an end left empty means still running", () => {
     const early = input.receipts.replace(
       `${id(10)}\t1010\tsession:${SESSION_A}\ttrue\t${SESSION_A}\tnot_received\t\t\t\t\t\t2026-10-01T00:00:00.000Z\t2026-10-31T00:00:00.000Z`,
@@ -256,7 +311,7 @@ describe("the pairs and the comments", () => {
   });
 
   test("a mention's error names its class", () => {
-    expect(mentionErrorClass(`no live session ${SESSION_A}`)).toBe("session-not-live");
+    expect(mentionErrorClass(`${NO_LIVE_SESSION} ${SESSION_A}`)).toBe("session-not-live");
     expect(mentionErrorClass(RECEIPT_TIMEOUT_CAUSE)).toBe("receipt-timeout");
     expect(mentionErrorClass("session 01a1 (lead) does not advertise btw")).toBe("other");
   });
@@ -288,7 +343,7 @@ describe("the document", () => {
         "not-addressed:claimant 2, not-addressed:route 0, not-addressed:follower 0, " +
         "not-addressed:asker 0, not-addressed:mention 0, mention-failed:session-not-live 1, " +
         "mention-failed:receipt-timeout 0, mention-failed:other 0, mention-queued 0, " +
-        "not-running 1, running-no-row 1) + unknown 3"
+        "mention-kept 0, not-running 1, running-no-row 1) + unknown 3"
     );
     expect(lines[4]).toBe(
       "- Window: comments that people created from 2026-10-01T00:00:00Z (included) to " +
@@ -299,7 +354,7 @@ describe("the document", () => {
         "not-addressed:claimant 2, not-addressed:route 0, not-addressed:follower 0, " +
         "not-addressed:asker 0, not-addressed:mention 0, mention-failed:session-not-live 1, " +
         "mention-failed:receipt-timeout 0, mention-failed:other 0, mention-queued 0, " +
-        "not-running 1, running-no-row 3) + unknown 3"
+        "mention-kept 0, not-running 1, running-no-row 3) + unknown 3"
     );
     expect(first.stdout).toContain(
       "## Each pair\n\n" +
@@ -309,8 +364,6 @@ describe("the document", () => {
         "`checked_session`, `status`, `class` and `cause`.\n\n## Unlisted receipts\n"
     );
     expect(first.stdout).not.toContain("| Target |");
-    // A value from the input, an author's e-mail address first, is a code span, which a Markdown
-    // editor does not make a link; a uuid stays bare.
     expect(first.stdout).toContain(
       `| ${REPLY} | \`ACME-15\` | 2026-10-19T01:31:21.247610Z | \`sami@example.com\` | reply | ` +
         `not delivered | \`not-addressed:claimant\` | \`${CLAIMANT}\` (claimant): ` +
@@ -328,8 +381,6 @@ describe("the document", () => {
         "the status `received` in receipts.tsv, listed or unlisted.\n" +
         "- A person's comment rows from which no id was read: 0.\n"
     );
-    // Which sessions the transcript store holds, which is what an unknown of this reason means: it
-    // holds the Legion pods' sessions too, so such an unknown of a pod's session is not expected.
     expect(first.stdout).toContain(
       "- `session_not_in_store`: the transcript store does not hold the session. The store holds " +
         "the Oh My Pi sessions of the dev boxes and of the Legion pods, and no Claude Code session " +
@@ -355,11 +406,23 @@ describe("the document", () => {
     const run = await cli({ comments });
     expect(run.code).toBe(0);
     expect(run.stderr).toBe("");
-    // The fence is the shortest backtick run that is not a run of the value; a space pads a
-    // value that starts or ends with a backtick; a `|` is `\|`.
     expect(run.stdout).toContain(
       `| ${id(3)} | \`\` \`ACME-1\` \`\` | 2026-10-20T00:00:00.000000Z | ` +
         "``a`b\\|c@example.com`` | conversation | not delivered | `never-published` | "
+    );
+  });
+
+  test("names a kept role mention's class among the classes and counts it under its own cause", async () => {
+    const run = await cli(queuedRoleMention("", ""));
+    expect(run.code).toBe(0);
+    expect(run.stderr).toBe("");
+    expect(run.stdout).toContain(
+      "   - `mention-kept`: the newest attempt of a mention to the pair is queued and names no " +
+        "session, and the pair is a role."
+    );
+    expect(run.stdout).toContain("mention-queued 0, mention-kept 1, ");
+    expect(run.stdout).toMatch(
+      /^\| `mention-kept` \| 1 \| 1 \| The mention is of a role that no live session held\./m
     );
   });
 
@@ -447,7 +510,6 @@ describe("the document", () => {
 describe("refusals", () => {
   const append = (text: string, line: string) => `${text}${line}\n`;
   const lineOf = (text: string, index: number) => text.split("\n")[index] ?? "";
-  /** `text` with `line` put in as line `index + 1`, so that receipts.tsv stays sorted. */
   const insert = (text: string, index: number, line: string) => {
     const lines = text.split("\n");
     lines.splice(index, 0, line);
@@ -523,11 +585,8 @@ describe("refusals", () => {
     };
     const order =
       "out of order: the rows are not sorted by comment_id, then listed (true first), then target";
-    // By comment_id.
     expect(swap(1, 2)).toEqual([`receipts.tsv line 3 (comment ${REPLY}): ${order}`]);
-    // By listed: the unlisted row of a comment before its listed row.
     expect(swap(5, 6)).toEqual([`receipts.tsv line 7 (comment ${id(7)}): ${order}`]);
-    // By target.
     expect(swap(12, 13)).toEqual([`receipts.tsv line 14 (comment ${id(13)}): ${order}`]);
   });
 
@@ -686,8 +745,6 @@ describe("refusals", () => {
   });
 
   test("receipts-counts.txt with a number that is not what the report counts is refused", () => {
-    // A received row of either evidence, listed or unlisted, is a receipt: id(11) has only a
-    // btw_reply row and id(7) only an unlisted row.
     const firstReceiptOnly = input.counts
       .replace("comments_with_receipt\t4", "comments_with_receipt\t3")
       .replace("comments_without_receipt\t10", "comments_without_receipt\t11");

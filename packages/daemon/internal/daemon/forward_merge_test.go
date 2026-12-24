@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"sync/atomic"
@@ -14,9 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type forwardMergeDispatch struct {
@@ -42,11 +45,11 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 	seedPending := func(t *testing.T, pool *store.Pool, records record.Store, pending record.ForwardMergeRead) record.OutboxRow {
 		t.Helper()
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 				Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Repo: "acme/widgets",
 				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "forward read",
 				Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U", LastDispatchSeq: 1,
-			}); err != nil {
+			}, phase.Merging); err != nil {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -64,7 +67,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		t.Helper()
 		var got *record.ForwardRead
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := records.PullRequest(ctx, tx, "LEGION-208")
+			pr, err := records.PullRequestByNumber(ctx, tx, "acme/widgets", 42)
 			if err != nil {
 				return err
 			}
@@ -83,15 +86,15 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		pending := record.ForwardMergeRead{
-			ID: "obs-404", Generation: 1, Repo: "acme/widgets", Number: 42,
+			ID: "obs-404", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
 			BaseBranch: "main", From: approvedHead, Head: pushedHead,
 		}
 		row := seedPending(t, pool, records, pending)
 		client := &forwardMergeDispatch{
 			err: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for GET /api/v2/repositories/acme/widgets/forward-merge"},
 		}
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("execute on older Dispatch 404 = %v, want nil so remote not-read does not retry endlessly", err)
@@ -110,13 +113,13 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		pending := record.ForwardMergeRead{
-			ID: "obs-no-from", Generation: 1, Repo: "acme/widgets", Number: 42,
+			ID: "obs-no-from", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
 			BaseBranch: "main", From: "", Head: pushedHead,
 		}
 		row := seedPending(t, pool, records, pending)
 		client := &forwardMergeDispatch{}
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("execute with empty From = %v, want nil", err)
@@ -135,7 +138,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		pending := record.ForwardMergeRead{
-			ID: "obs-clean", Generation: 1, Repo: "acme/widgets", Number: 42,
+			ID: "obs-clean", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
 			BaseBranch: "main", From: approvedHead, Head: pushedHead,
 		}
 		row := seedPending(t, pool, records, pending)
@@ -144,8 +147,8 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 			ForwardMergeOnly: true, ConflictMerges: []string{},
 		}
 		client := &forwardMergeDispatch{answer: cleanAnswer}
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("first execute = %v", err)
@@ -154,7 +157,6 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		if got := readStored(t, pool, records); got == nil || !reflect.DeepEqual(*got, want) {
 			t.Fatalf("stored read = %+v, want %+v", got, want)
 		}
-		// Replay after a lost row finish sees the observation already answered and skips Dispatch.
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("replayed execute = %v", err)
 		}
@@ -162,4 +164,43 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 			t.Fatalf("Dispatch calls after replay = %d, want 1", client.calls.Load())
 		}
 	})
+
+	for _, tc := range []struct {
+		name, body string
+		retried    bool
+	}{
+		{name: "a Carry read answered without base_merges_only is retried", body: `"forward_merge_only":false`, retried: true},
+		{name: "control: a Carry read answered with base_merges_only false is recorded", body: `"forward_merge_only":false,"base_merges_only":false`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			pending := record.ForwardMergeRead{
+				ID: "obs-carry", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
+				BaseBranch: "main", From: approvedHead, Head: pushedHead, Carry: true,
+			}
+			row := seedPending(t, pool, records, pending)
+			var answer dispatch.ForwardMergeAnswer
+			if err := json.Unmarshal([]byte(`{"read":true,"base":"`+baseSHA+`","from":"`+approvedHead+`","to":"`+pushedHead+
+				`","conflict_merges":["`+pushedHead+`"],`+tc.body+`}`), &answer); err != nil {
+				t.Fatal(err)
+			}
+			client := &forwardMergeDispatch{answer: answer}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+			err := runner.execute(t.Context(), row)
+			stored := readStored(t, pool, records)
+			if tc.retried {
+				if err == nil || stored == nil || stored.Answer != nil {
+					t.Fatalf("execute = %v, stored read = %+v; want an error the outbox retries and the read still pending", err, stored)
+				}
+				return
+			}
+			if err != nil || stored == nil || stored.Answer == nil || !stored.Answer.Read {
+				t.Fatalf("execute = %v, stored read = %+v; want the answer recorded", err, stored)
+			}
+		})
+	}
 }

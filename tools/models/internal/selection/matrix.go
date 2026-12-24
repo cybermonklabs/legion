@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// Leg is one matrix leg: a model, or one leg of a model's depth, and the tools and services its
-// checks require. ID names the leg; a leg of a depth's legs runs `run Model --leg Leg`.
 type Leg struct {
 	ID       string `json:"id"`
 	Model    string `json:"model"`
@@ -38,8 +36,6 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 			legs = append(legs, matrixLeg(m, o.Depth, m.ID, ""))
 			continue
 		}
-		// A leg runs its own stages and reports the checks they decide; one that the --stage filter
-		// leaves no stage is not selected.
 		for _, split := range splits {
 			if !slices.ContainsFunc(split.Stages, func(stage string) bool { return slices.Contains(m.Stages, stage) }) {
 				continue
@@ -53,7 +49,6 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 	return legs, nil
 }
 
-// matrixLeg is the leg that runs m's selected stages and properties.
 func matrixLeg(m Model, depth, id, name string) Leg {
 	profile := m.Depths[depth]
 	leg := Leg{ID: id, Model: m.ID, Leg: name, Kind: m.Kind, Java: m.NeedsJava(depth), Lean: m.Kind == "lean"}
@@ -65,19 +60,14 @@ func matrixLeg(m Model, depth, id, name string) Leg {
 		leg.Fuzz = leg.Fuzz || fuzz
 		leg.Postgres = leg.Postgres || test.Postgres && (fuzz || slices.Contains(m.Stages, "go-tests"))
 	}
-	// The manifest permits families only at deep. The leg needs Bun only if it runs them.
 	leg.Bun = m.usesPinnedBun && m.RunsFamilies(depth)
 	return leg
 }
 
-// FuzzApplies reports whether the selected depth enables a test's fuzz target.
 func FuzzApplies(test manifest.GoTest, duration string) bool {
 	return test.Fuzz != "" && duration != ""
 }
 
-const FamilyCIRoute = "the CI deep leg (dispatch ci.yaml with formal-models-deep)"
-
-// HasFamilyAt reports whether the model declares a family for this depth.
 func HasFamilyAt(m manifest.Model, depth string) bool {
 	return slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool { return in.Family != "" && in.Depth == depth })
 }
@@ -93,7 +83,6 @@ func (m Model) RunsFamilies(depth string) bool {
 		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && FamilyHold(p) })
 }
 
-// FamilyHold reports whether a TLC family can check this property.
 func FamilyHold(p manifest.Property) bool {
 	return p.ChecksStage("exhaustive") && p.Kind == "hold" && !p.Temporal
 }

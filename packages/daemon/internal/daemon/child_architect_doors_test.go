@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,14 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The issues of the tree a child's architect is started in: the live root, the child each door
-// brings in, an issue under the child, and an issue outside the tree a child can wait on.
 const (
 	doorRoot       = "LEGION-1"
 	doorChild      = "LEGION-2"
@@ -37,15 +36,6 @@ const (
 	doorBlocker    = "LEGION-9"
 )
 
-// childArchitectRig is one daemon's workflow and supervision over a database of its own, wired as
-// the daemon wires them: the Dispatch mirror, the workflow engine and admission as the handlers
-// every fact is applied through (workflowRuntime's handlers); the real outbox runner over a
-// supervisor whose claim store is the daemon's own, on the fake runtime; and the ready and failure
-// facts each claim's machine reports, applied through the same handlers (workflowRuntime.terminal).
-// Its tree is live: the root stands in implementing with its admission slot, its design gate open,
-// its architect working and its implementer holding its phase's task, so admission's pass starts
-// no worker of the root's. The claims of the root's roles are the store's alone: a notice the walk
-// sends to the root's architect is published to its topic all the same.
 type childArchitectRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -56,16 +46,14 @@ type childArchitectRig struct {
 	rt        *fake.Runtime
 	runner    *outbox
 	published *outboxPublisher
-	// dispatch is Dispatch as the runner reads and writes the child in it: the status a route's
-	// own write left (written) or the last status row the runner wrote.
-	dispatch *outboxDispatch
+	dispatch  *outboxDispatch
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -96,13 +84,14 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			t.Fatalf("seed the claim %s: %v", c.Token, err)
 		}
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	answers := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), answers.workflowCore)
 	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
-	answers := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
+	answers.engine, answers.handlers = engine, handlers
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Store = st
-	sup.deps.PhaseHolds = answers.phaseHolds
+	sup.store, sup.deps.Store = st, st
+	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	sup.OnDurableState(answers.terminal)
@@ -113,16 +102,17 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
-			dispatch: client, notices: published, handlers: handlers, now: time.Now,
-			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+			dispatch: client, notices: published, handlers: handlers, now: time.Now, owedDelivered: answers.owedTaskDelivered,
+			acts: outboxActs{
+				provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+				},
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+			corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }
 
-// put records each issue as the workflow holds it.
 func (r *childArchitectRig) put(issues ...record.Issue) {
 	r.t.Helper()
 	for _, issue := range issues {
@@ -130,23 +120,21 @@ func (r *childArchitectRig) put(issues ...record.Issue) {
 	}
 }
 
-// member is an issue of the rig's tree under parent, standing at at with status.
 func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, rank string) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: doorRoot,
 		Parent: &parent, Title: key, Phase: at, Generation: 1, Status: status, Rank: rank, LastDispatchSeq: 1}
 }
 
-// apply is one fact as the daemon applies it: through the mirror, the engine and admission, in one
-// transaction keyed by its id.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
-// written is a route of the daemon's own write of the child's status in Dispatch — an architect's
-// release_children or rerun_child — as Dispatch answered it (issue), and the fact the route then
-// applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the
-// record does not hold, carrying the write's own event, which applies to one it holds.
+func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
+}
+
 func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	r.dispatch.issue = issue
@@ -156,11 +144,9 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.apply(id, fact)
 }
 
-// drain runs the outbox as the lanes would until no row is due: each pass runs every row due when
-// it starts (outbox.RunOnce), so a start held behind its issue's branch row runs on the pass after
-// that row's. A row that waits or fails is retried on its backoff, which is due after the drain.
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
+	began := time.Now().UTC()
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
 		testrank.Drain(r.t, r.pool, r.handlers...)
@@ -168,20 +154,25 @@ func (r *childArchitectRig) drain() {
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}
+		due = slices.DeleteFunc(due, func(row record.OutboxRow) bool {
+			if row.Attempts > 0 && row.NextAt.After(began) {
+				return true
+			}
+			return (row.Kind == record.OutboxKindProjectControllerPublish && r.runner.putProjectController == nil) ||
+				!r.runner.runsLane(record.LaneOf(row.Kind))
+		})
 		if len(due) == 0 {
 			break
 		}
-		if err := r.runner.RunOnce(r.ctx); err != nil {
-			r.t.Fatalf("run the outbox: %v", err)
+		for _, row := range due {
+			_ = r.runner.runRow(r.ctx, row)
 		}
 		for _, m := range r.sup.supervised() {
-			m.Wait()
+			testwait.Returns(r.t, "the decisions in flight of "+string(m.Published().Token)+"'s machine to end", m.Wait)
 		}
 	}
 }
 
-// machine is the machine of issue's claim of role, failing the test when the supervisor holds
-// none.
 func (r *childArchitectRig) machine(issue string, role claim.Role) *supervise.Machine {
 	r.t.Helper()
 	machine, found := r.sup.Machine(mustClaimToken(r.t, issue, role))
@@ -191,8 +182,6 @@ func (r *childArchitectRig) machine(issue string, role claim.Role) *supervise.Ma
 	return machine
 }
 
-// architectStarts is the number of starts of issue's architect still queued in the outbox. A row
-// is deleted once it runs, so a check that a fact queued no start reads this before the next drain.
 func (r *childArchitectRig) architectStarts(issue string) int {
 	r.t.Helper()
 	var starts int
@@ -203,10 +192,6 @@ func (r *childArchitectRig) architectStarts(issue string) int {
 	return starts
 }
 
-// boot is the launched agent of issue's claim of role saying hello, registering session and saying
-// it is ready, at the launch the claim is on, over a connection of its own: the ready is the
-// daemon's fact of it (workflowRuntime.terminal), which queues an architect's catch-up and sends a
-// worker the task it holds.
 func (r *childArchitectRig) boot(issue string, role claim.Role, session string) *supervise.Machine {
 	r.t.Helper()
 	machine := r.machine(issue, role)
@@ -219,7 +204,6 @@ func (r *childArchitectRig) boot(issue string, role claim.Role, session string) 
 	return machine
 }
 
-// noticesTo is every notice the outbox published to issue's architect topic, in order.
 func (r *childArchitectRig) noticesTo(issue string) []record.Notice {
 	r.t.Helper()
 	topic := architectTopic(r.t, issue)
@@ -237,7 +221,6 @@ func (r *childArchitectRig) noticesTo(issue string) []record.Notice {
 	return notices
 }
 
-// catchUpKeys is the key of every issue a catch-up lists, in its order.
 func catchUpKeys(notice record.Notice) []string {
 	if notice.CatchUp == nil {
 		return nil
@@ -249,9 +232,6 @@ func catchUpKeys(notice record.Notice) []string {
 	return keys
 }
 
-// wantChildsArchitectToldItsIssues is the child's architect claim on the child, in the root's
-// tree, after the rig drained what its door wrote; booted, its first published notice is its
-// catch-up, naming the child and every issue under it (want), at the child's generation.
 func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	r.t.Helper()
 	r.drain()
@@ -273,16 +253,6 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// Every door a child comes through starts its own architect when it starts the child's first
-// phase, and that architect is told what it owns at its launch. The child is released by the
-// architect above it (release_children's own write of todo), run again by that architect
-// (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
-// by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
-// the rows they write through the real outbox runner, and the architect's launch through its
-// claim's machine: the start creates and spawns the child's architect claim, on the child and in
-// the root's tree, and the first notice published to that architect is its catch-up, naming the
-// child and every issue under it. A child that waits for the issue it is held by gets no architect
-// while it waits: the architect starts with the child's first phase and not with its entry.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -294,6 +264,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Run("rerun_child", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
+		confirmOutboxNeverMerged(t, rig.pool, doorChild)
 		rig.written("rerun", childAt("todo", 2))
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
@@ -330,22 +301,6 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	})
 }
 
-// A child's first phase start tells the architect above the child of the start once, with the
-// child-status of workflow.ChildStartedNotice. The child's move out of admitted tells nobody
-// (workflow's noticeFor), so the child's own architect, which that move starts, is told nothing of
-// its own start: its first notice is its catch-up, and no later notice is of the start.
-//
-// Here the child's parent is a child of the root, in implementing. The release of an open child
-// under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
-// architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -364,7 +319,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			rig := newChildArchitectRig(t)
 			rig.put(rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T"))
 			holdSlot(t, rig.pool, parent)
-			held, _, err := rig.sup.Create(rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
+			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
 				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
 			if err != nil {
@@ -380,8 +335,6 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
 				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
 			}
-			// The backoff of each notice that woke the parent's pod runs out: the parent's own
-			// awaiting-children notice, and the child's start behind it.
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
 			}
@@ -411,11 +364,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	}
 }
 
-// childAt is the child as Dispatch shows it at status, at Dispatch's sequence seq: under the
-// root, on the repository the project serves.
 func childAt(status string, seq int64) dispatch.Issue {
 	return dispatch.Issue{Key: doorChild, Status: status, Title: doorChild, Parent: new(doorRoot), Rank: "V", ResolvedRepo: "acme/widgets", LastSeq: seq}
 }
 
-// doorSessionFile is the resume path the rig's agent of session registers.
 func doorSessionFile(session string) string { return fmt.Sprintf("/sessions/%s.jsonl", session) }

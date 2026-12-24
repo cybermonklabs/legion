@@ -20,29 +20,15 @@ var kindUnsupportedDirective = ast.NewNodeKind("UnsupportedDirective")
 
 type typedDirective struct {
 	ast.BaseBlock
-	Name   string
-	Attrs  BlockValues
-	Closed bool
-	// closer is where the line of the fence that closed the typed block starts, once Closed.
-	closer int
-	// opener is where the opening line's fence starts in the source, past its indentation and its
-	// containers' markers, and end is where the last line the typed block holds that carries more
-	// than spaces and tabs ends, before its line feed: its opening line until another such line
-	// continues it, and its closing line once one closes it. VersionSource reads a typed block's
-	// bytes between them, and RenderingOutline reads a closed one's end (outlineOf). opener is not
-	// the node's Pos (sourceStart): goldmark counts Pos in the line PeekLine gives, which starts
-	// with the columns left of a tab a container's marker took part of as spaces (Segment.Padding),
-	// so after `>\t` Pos stands that many bytes past the fence; opener subtracts them.
+	Name        string
+	Attrs       BlockValues
+	Closed      bool
+	closer      int
 	opener, end int
-	// fence is the number of colons the directive opened with; only a line of at least as many
-	// closes it, so a typed block written with a longer fence holds one written with a shorter.
-	fence int
-	// indent is how many columns past its container's lines the opening line's text starts. The
-	// browser editor's parser takes up to that many columns of indentation off each of the typed
-	// block's lines, as off a fenced code block's, so a typed block nested inside it, and every
-	// other block, is read from there.
-	indent int
-	values Attrs
+	fence       int
+	indent      int
+	written     bool
+	values      Attrs
 }
 
 func (n *typedDirective) Dump(source []byte, level int) {
@@ -66,10 +52,6 @@ func (n *unsupportedDirective) Kind() ast.NodeKind {
 	return kindUnsupportedDirective
 }
 
-// typedDirectiveParser opens a typed block. display reads an opening line as the browser's
-// tokenizer reads a container directive rather than as a typed block a caller may write
-// (parseDisplayDirectiveOpen): the display read draws every container the schema refuses, so it
-// has to open them all. A stored version's parse reads the line with parseStoredDirectiveOpen.
 type typedDirectiveParser struct{ display bool }
 
 func (p *typedDirectiveParser) Trigger() []byte {
@@ -98,6 +80,7 @@ func (p *typedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.
 	return &typedDirective{
 		Name: name, Attrs: attrs, fence: colonRun(line[offset:]), indent: indent,
 		opener: segment.Start + offset - segment.Padding, end: lineEnd(reader.Source(), segment),
+		written: pc.Get(writtenTextKey) != nil,
 	}, parser.HasChildren
 }
 
@@ -108,9 +91,6 @@ func (p *typedDirectiveParser) Continue(node ast.Node, reader gmtext.Reader, _ p
 	}
 	line, segment := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
-	// A line of at least the fence's colons indented less than four columns past where the typed
-	// block's lines start closes it, as the browser editor's parser closes it, whatever block inside
-	// it the line would otherwise continue.
 	if indent < 4 && offset < len(line) && fenceColons(string(line[offset:])) >= directive.fence {
 		directive.Closed = true
 		directive.closer = segment.Start
@@ -121,9 +101,6 @@ func (p *typedDirectiveParser) Continue(node ast.Node, reader gmtext.Reader, _ p
 	if offset < len(line) && line[offset] != '\n' {
 		directive.end = lineEnd(reader.Source(), segment)
 	}
-	// The typed block takes its own indentation from every line it continues, a whitespace-only
-	// one included, and so the document's last line with no line feed, where nothing follows the
-	// whitespace: the code inside reads the line from past it, as the browser editor's parser does.
 	if strip := min(indent, directive.indent); strip > 0 {
 		pos, padding := util.IndentPosition(line, reader.LineOffset(), strip)
 		reader.AdvanceAndSetPadding(pos, padding)
@@ -133,7 +110,6 @@ func (p *typedDirectiveParser) Continue(node ast.Node, reader gmtext.Reader, _ p
 
 func (p *typedDirectiveParser) Close(_ ast.Node, _ gmtext.Reader, _ parser.Context) {}
 
-// lineEnd is where the line segment covers ends in source, before its line feed.
 func lineEnd(source []byte, segment gmtext.Segment) int {
 	if segment.Stop > segment.Start && source[segment.Stop-1] == '\n' {
 		return segment.Stop - 1
@@ -141,15 +117,6 @@ func lineEnd(source []byte, segment gmtext.Segment) int {
 	return segment.Stop
 }
 
-// closingColons is the longest line of colons written inside typed block n, whose own lines start
-// at column on the written line, that the browser editor's parser could read as a fence closing n:
-// a line of three or more colons (fenceColons) whose text starts at most three columns past
-// column, even inside fenced code. Columns are the written line's: a list marker adds its width, and a tab
-// advances to the next multiple of four from the column it stands at, so in a typed block two
-// columns in, a tab reaches only two past it. A line in a blockquote begins with its `>` and closes
-// nothing outside it. Such a line is a line of code, or the fence of a typed block nested where its
-// fence is written so. Both parsers close n at such a line of at least as many colons as n's
-// fence, so a fence longer than every such line keeps them in n (typedFence).
 func closingColons(n *Node, column int) int {
 	longest := 0
 	var visit func(node *Node, at int)
@@ -208,14 +175,10 @@ func textColumn(line string, column int) int {
 	return column
 }
 
-// fenceColons is the number of colons in line when they are all it holds but spaces, tabs and a
-// line feed, and 0 otherwise. QuestionBlocks reads a typed block's closing fence with it, as the
-// parser does (typedDirectiveParser.Continue).
 func fenceColons(line string) int {
 	return colonLine(strings.Trim(line, " \t\n"))
 }
 
-// colonLine is the length of line when it is colons alone, and 0 otherwise.
 func colonLine(line string) int {
 	if line == "" || strings.Trim(line, ":") != "" {
 		return 0
@@ -223,7 +186,6 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-// colonRun is how many colons open line.
 func colonRun[Line string | []byte](line Line) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {
@@ -253,8 +215,6 @@ func (p *unsupportedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc p
 		return nil, parser.NoChildren
 	}
 	opening := strings.TrimRight(string(line[offset:]), "\n")
-	// The unsupported-directive parser runs before the typed-block parser, so it leaves to that
-	// parser the bare opening line a stored version's parse opens (parseStoredDirectiveOpen).
 	if pc.Get(storedOpeningKey) != nil {
 		if _, bare := storedBareOpener(opening); bare {
 			return nil, parser.NoChildren
@@ -282,17 +242,6 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 	return false
 }
 
-// ParseTypedDirectiveOpen reads one line as the opening line of a typed block: its name and its
-// attributes, with the block's id under BlockIDAttr whichever way the line writes it (`#id` or
-// `id="…"`, TypedBlockIDAttribute). ok is false for a line that opens none, the whole line
-// refused where its attributes are, since the browser editor's parser refuses it too. Spaces and
-// tabs after the attributes' closing brace end the line as nothing at all, as the browser editor's
-// directive tokenizer reads them (directive-container.ts, afterAttributes), so the writer, which
-// writes none, writes the same block back. The line is passed past its indentation and its
-// containers' markers and without its line ending, as the parser passes it
-// (typedDirectiveParser.Open), and this is the one reader of the grammar: a caller outside the
-// document parser - QuestionBlocks, which scans a stored version's lines for its question blocks -
-// reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 	colons := colonRun(line)
 	if colons < 3 {
@@ -314,17 +263,10 @@ func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 	return name, attrs, true
 }
 
-// storedOpeningKey marks the parse of a stored version's own bytes (storedVersionReader), whose
-// directive parsers read an opening line with parseStoredDirectiveOpen.
 var storedOpeningKey = parser.NewContextKey()
 
-// parseStoredDirectiveOpen is ParseTypedDirectiveOpen of an opening line a stored version holds,
-// which also reads a bare opening line (storedBareOpener) as that typed block holding no
-// attributes, as the browser's tokenizer reads it (parseDisplayDirectiveOpen). A stored version
-// can hold such a line, which a write refuses (unsupportedDirectiveReason), so only the parse of a
-// stored version's own bytes (storedOpeningKey) reads it. Every other line reads as
-// ParseTypedDirectiveOpen reads it, so a bare name the schema does not declare is the malformed
-// directive it is everywhere.
+var writtenTextKey = parser.NewContextKey()
+
 func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
 		return name, attrs, true
@@ -335,10 +277,6 @@ func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 	return "", nil, false
 }
 
-// storedBareOpener is the typed block a bare opening line names: three or more colons, then the
-// name of a typed block the installed schema declares, then nothing but spaces and tabs
-// (`:::requirement`). The schema declares directive names alone (validateBlockSchema), so a name
-// it declares holds no space or other character a name cannot.
 func storedBareOpener(line string) (string, bool) {
 	colons := colonRun(line)
 	name := strings.TrimRight(line[colons:], " \t")
@@ -356,10 +294,6 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 		}
 		switch value[offset] {
 		case '#':
-			// The id runs to the first character no written `#id` holds
-			// (typedBlockIDShortcutExcluded); one that voids the shortcut in the browser editor (a
-			// quote, `<`, `=`, `>`, a backtick), or `&`, which it decodes, is then no separator, and
-			// the line is refused below.
 			start := offset + 1
 			offset = start
 			for offset < len(value) && strings.IndexByte(typedBlockIDShortcutExcluded, value[offset]) < 0 {
@@ -404,17 +338,12 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 				attrs[BlockIDAttr], offset = id, end
 				break
 			}
-			// The tree's name for the id is no attribute of the markdown, which the browser
-			// editor's parser refuses as undeclared.
 			if name == BlockIDAttr {
 				return nil, fmt.Errorf("attribute %q is not an id; write #id or id=\"id\"", name)
 			}
 			if attrs[name] != nil {
 				return nil, fmt.Errorf("repeated attribute %q", name)
 			}
-			// A name alone is an empty value: the browser editor writes an attribute holding
-			// the empty string so (`title`), and reads it back as `title=""`. It reads a name up
-			// to a space, so a tab after one is part of it.
 			if offset == len(value) || value[offset] == ' ' {
 				attrs[name] = ""
 				continue
@@ -428,12 +357,6 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 			}
 			offset++
 			start = offset
-			// The value ends at the next quote, whatever stands before it: the browser editor's
-			// parser (micromark-extension-directive's factory-attributes, valueQuoted) consumes
-			// every character up to the marker and gives no meaning to a backslash, so `\"` ends
-			// the value after a literal backslash, and what the value holds is decoded as
-			// character references alone (its html compiler's parseEntities) - `a\u202fb` is
-			// those six characters and not U+202F, which is what the browser draws.
 			for offset < len(value) && value[offset] != '"' {
 				offset++
 			}
@@ -450,29 +373,10 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 	return attrs, nil
 }
 
-// typedBlockIDShortcutExcluded is each character a typed block's written `#id` cannot hold. The
-// browser editor's parser (micromark-extension-directive) ends the shortcut at a space, a tab, a
-// line ending, `#`, `.` or `}`, and reads a line whose shortcut holds a quote, `<`, `=`, `>` or a
-// backtick as no directive. An `&` ends nothing there, but that parser decodes a character
-// reference in the shortcut and Go's reader refuses one holding `&`, so the two never read one
-// back alike.
 const typedBlockIDShortcutExcluded = "\t\n\r \"#&'.<=>`}"
 
-// typedBlockIDReferences writes the characters of an `id="…"` value that would otherwise end it or
-// decode (`"`, a line ending, `&`) as character references, which both parsers decode.
 var typedBlockIDReferences = strings.NewReplacer("&", "&amp;", `"`, "&#x22;", "\n", "&#xA;", "\r", "&#xD;")
 
-// TypedBlockIDAttribute is how a typed block's opening line writes the block's id, which both
-// parsers read back as id, whatever it holds: `#id` when the browser editor's parser reads all of
-// it as that shortcut and neither parser decodes anything in it (it holds no
-// typedBlockIDShortcutExcluded character), and `id="…"` otherwise, its `&`, `"`, line feeds and
-// carriage returns as character references (`q:1` and `décision` are written `#q:1` and
-// `#décision`, `a b` is written `id="a b"`). The browser editor writes the same but for an id
-// holding `&`, which it writes raw in either form and reads with each character reference decoded.
-// A browser's update can give a block any id (storedBlockID), and an ask row or anchor keyed on it
-// finds the block by it only while its markdown reads it back. `@legion/contracts`'
-// typedBlockIdAttribute is its twin; both are tested against DISPATCH_TYPED_BLOCK_ID_SPELLINGS,
-// whose JSON copy is `testdata/typed-block-id-spellings.json`.
 func TypedBlockIDAttribute(id string) string {
 	if id != "" && !strings.ContainsAny(id, typedBlockIDShortcutExcluded) {
 		return "#" + id
@@ -480,11 +384,6 @@ func TypedBlockIDAttribute(id string) string {
 	return `id="` + typedBlockIDReferences.Replace(id) + `"`
 }
 
-// quotedTypedBlockID reads the value of an `id` attribute, value[offset:] following its name, as
-// the browser editor's parser reads it: `="`, then everything to the next `"`, each character
-// reference decoded and a backslash kept as written. It returns the id and the offset past the
-// closing quote. An id with no value or an empty one is refused, where the browser editor would
-// mint one, as is an unterminated one.
 func quotedTypedBlockID(value string, offset int) (string, int, error) {
 	if !strings.HasPrefix(value[offset:], `="`) {
 		return "", 0, fmt.Errorf("expected id=\"value\"")
@@ -513,38 +412,10 @@ func directiveName(name string) bool {
 	return true
 }
 
-// directiveNameByte reports whether char can stand in a directive's name: an ASCII letter or
-// digit, `_` or `-`.
 func directiveNameByte(char byte) bool {
 	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_' || char == '-'
 }
 
-// paragraphDirectiveReason is the refusal of a paragraph a line of which opens with directive
-// syntax, naming the first such line. source is the markdown the paragraph was read from, and
-// firstLine the number its first line has in the markdown the caller wrote. Each line is read two
-// ways, and the first reading that refuses it decides:
-//
-//   - As it is written, past its containers' prefixes, with the spaces and tabs of its indentation
-//     and those that end it trimmed: a three-colon typed block opening (`:::name{…}`) on a line
-//     after the paragraph's first is refused, by its number, quoting the line without those spaces
-//     and tabs. goldmark keeps the spaces and tabs that end every line of a paragraph but its
-//     last, and they end an opening as nothing at all (ParseTypedDirectiveOpen), so a line with
-//     them is refused as the same line without them is. A typed block opens only on a line of its
-//     own less than four columns past its container's lines, and this one continues the paragraph
-//     instead, four or more columns past its containers' prefixes, or in inline markdown, which
-//     holds no block, so goldmark reads it as the paragraph's text. Its author wrote a block, and
-//     storing the line as text would drop the block without a word - an ask that asks nobody. A
-//     line that escapes the opening (`\:::`) or writes it in code is text on purpose and never
-//     matches; the paragraph's first line is the typed block itself wherever a block can open, and
-//     in inline markdown the text a replace writes on purpose. A line opening with another space
-//     character - a no-break space a rendering can carry raw - is text.
-//   - As the browser editor's parser reads it: that parser takes the paragraph's source from where
-//     its text starts to where it ends, and each line of it with the whitespace it opens with
-//     trimmed, so a line continuing the paragraph refuses it however far in it stands, while a
-//     quote's marker opening the line keeps it text. It reads `:::` alone and a three-colon typed
-//     block opening as text, and refuses any other line opening with three colons, a four-colon
-//     opening a block would open with included, and a leaf or text directive. A line that could
-//     open a block is refused as it is read (unsupportedDirectiveParser).
 func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine int) (string, bool) {
 	for index := range lines.Len() {
 		segment := lines.At(index)
@@ -553,7 +424,6 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 			number := firstLine + bytes.Count(source[:segment.Start], []byte("\n"))
 			return fmt.Sprintf("line %d, %q, continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text", number, written), true
 		}
-		// That parser reads a later line from its start, its containers' prefixes included.
 		start := segment.Start
 		if index > 0 {
 			start = lines.At(index - 1).Stop
@@ -566,10 +436,6 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 	return "", false
 }
 
-// browserLineReason is the browser editor's parser's refusal of a paragraph line, read, as that
-// parser reads it, with the whitespace it opens with trimmed: it reads `:::` alone and a
-// three-colon typed block opening as text, and refuses any other line opening with three colons,
-// a four-colon opening a block would open with included, and a leaf or text directive.
 func browserLineReason(read string) (string, bool) {
 	switch {
 	case read == ":::" || paragraphTypedOpening.MatchString(read):
@@ -580,9 +446,6 @@ func browserLineReason(read string) (string, bool) {
 	return unsupportedDirectiveReason(read)
 }
 
-// jsWhitespace reports whether JavaScript's String.prototype.trim / trimStart takes char off: the
-// ECMAScript WhiteSpace and LineTerminator code points. Go's unicode.IsSpace is a different set:
-// it takes U+0085, which trim keeps, and leaves U+FEFF, which trim takes.
 func jsWhitespace(char rune) bool {
 	switch char {
 	case '\t', '\n', '\v', '\f', '\r', '\ufeff', '\u2028', '\u2029':
@@ -591,8 +454,6 @@ func jsWhitespace(char rune) bool {
 	return unicode.Is(unicode.Zs, char)
 }
 
-// paragraphTypedOpening is the browser editor's pattern of a typed block's opening line; `.` there
-// matches no line terminator of JavaScript's.
 var paragraphTypedOpening = regexp.MustCompile(`^:::[A-Za-z0-9_-]+\{[^\x{2028}\x{2029}]*\}$`)
 
 const malformedDirectiveReason = "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported"

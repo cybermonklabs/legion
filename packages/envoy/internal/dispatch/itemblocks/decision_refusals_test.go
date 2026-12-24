@@ -4,54 +4,24 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// tablePastThePaddingBudget is a table columns wide over rows one-cell body rows: the markdown
-// whose short rows the parse would pad with more empty cells than one write may add
-// (pmdoc.ErrTablePadding), which is how the measurement wrote it.
 func tablePastThePaddingBudget(columns, rows int) string {
 	return strings.Repeat("| a ", columns) + "|\n" +
 		strings.Repeat("| - ", columns) + "|\n" +
 		strings.Repeat("| x |\n", rows)
 }
 
-// decisionRefusalRows are 43 of the bodies measured: every distinct reason
-// pmdoc/refusals.go and the parse around it refuse a body for, each with an ask block standing
-// in it, and every spelling of an ask block's opening line the browser reader opens an `ask`
-// container on where this parser's own grammar reads no typed directive. Each row is named by the
-// reason its trigger raises, so a reader of a failure reads the class of body that broke, and
-// carries where that body's decision card was measured: position and blockType are the top-level
-// block the refusal names, which is the block the browser reader draws its card in.
-//
-// None of these bodies is stored. Each one holds an opening line the reader opens an `ask`
-// container on, which is the whole of the rule: where the parse stands, the rule reads the `ask`
-// in the tree that parse left, and where the parse refuses the body, it reads the reader's own
-// opener off the body's lines (pmdoc.FindDecisionCard). Three bodies are refused with no card
-// drawn, since the reader's container rule is the floor of the refusal and the ask's own content
-// rule decides nothing here - a question nobody can answer stands in the body whether or not a
-// card is finally drawn for it. A body that is still stored holds no such opener at all: an
-// ask block's text inside a fenced code block, or a container directive of another name
-// (TestCheckStoresABodyTheReaderDrawsNoCardFor).
-//
-// A body too long to read as a literal is built here as the measurement built it: the 33 nested
-// callouts of the typed-nesting bound, the headings past the element cap, and the 110-column table
-// over 95 one-cell rows whose padding passes what one write may add.
 var decisionRefusalRows = []struct {
-	// reason is the refusal the body's trigger raises, "no refusal" where the parse reads it.
-	reason string
-	// trigger is what was written into the body beside the ask block.
-	trigger string
-	body    string
-	// position and blockType are the top-level block the refusal names, which is the block the
-	// card stands in wherever the reader draws one.
+	reason    string
+	trigger   string
+	body      string
 	position  int
 	blockType string
-	// parsed says the server's parse read the body: the control, and the two bodies the browser
-	// reader draws no card for though both parses read their ask block. Every other row
-	// exists to drive the rule over a body the parse refuses.
-	parsed bool
+	parsed    bool
 }{
 	{
 		reason:    "no refusal: the control, a body the parser reads",
@@ -258,9 +228,7 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason: "ErrTooManyElements: MaxDocumentElements",
-		// A heading and its text weigh four elements, so this many of them pass the cap by one
-		// heading, which is the 16,385 the measurement wrote.
+		reason:    "ErrTooManyElements: MaxDocumentElements",
 		trigger:   "16,385 headings, past the element cap",
 		body:      theAsk + "\n\n" + strings.Repeat("# a\n\n", pmdoc.MaxDocumentElements/4+1),
 		position:  1,
@@ -274,25 +242,16 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:  "unsupportedDirective: malformedDirectiveReason (a ::::ask with no attributes, whose ask the rewrite opens)",
-		trigger: "the four-colon ask of packages/dispatch/e2e/unknown-directive.stub.e2e.ts:50, holding a :::note after its list",
-		body:    "Lead **bold**\n\n::::ask\nWhich option?\n\n- first\n\n:::note\nA note line\n:::\n::::\n",
-		// The browser draws no card here, and the rule refuses the body all the same: it draws
-		// none because the ask's content rule, which the drawn `:::note` breaks, decides what it
-		// draws, and not because the opener opened nothing. The reader's container rule opens the
-		// ask, which is what is refused.
+		reason:    "unsupportedDirective: malformedDirectiveReason (a ::::ask with no attributes, whose ask the rewrite opens)",
+		trigger:   "the four-colon ask of packages/dispatch/e2e/unknown-directive.stub.e2e.ts:50, holding a :::note after its list",
+		body:      "Lead **bold**\n\n::::ask\nWhich option?\n\n- first\n\n:::note\nA note line\n:::\n::::\n",
 		position:  2,
 		blockType: "ask",
 	},
 	{
-		reason:  "unsupportedDirective: malformedDirectiveReason (an unknown :::note container)",
-		trigger: "an unknown :::note container, the ask block standing inside it",
-		body:    "Some **bold** text\n\n:::note\n:::ask{urgency=\"med\"}\nWhich transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::\n:::\n",
-		// The `:::note` line carries no attributes, so this parser opens no container on it and
-		// the ask block is a top-level block of its own, the third: the browser's parser
-		// opens its note container there and draws the card inside it, at the body's second block.
-		// Both draw the one card, which is what the body is refused for; the place they name it at
-		// is the place each of them reads the body to hold it.
+		reason:    "unsupportedDirective: malformedDirectiveReason (an unknown :::note container)",
+		trigger:   "an unknown :::note container, the ask block standing inside it",
+		body:      "Some **bold** text\n\n:::note\n:::ask{urgency=\"med\"}\nWhich transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::\n:::\n",
 		position:  3,
 		blockType: "ask",
 	},
@@ -353,13 +312,9 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:  "no refusal: an ask block holding a heading",
-		trigger: "a heading inside the ask block, which the browser reader draws no card for",
-		body:    ":::ask{#b1}\n# A heading\n\nWhich one?\n:::\n",
-		// The browser editor's `ask` takes `paragraph+ bullet_list?`, so its reader draws this
-		// block's lines in place as text rather than as a card, where the server's parse reads
-		// the block and the rule refuses the body for the ask standing in it: the content of an
-		// ask the reader opens decides nothing.
+		reason:    "no refusal: an ask block holding a heading",
+		trigger:   "a heading inside the ask block, which the browser reader draws no card for",
+		body:      ":::ask{#b1}\n# A heading\n\nWhich one?\n:::\n",
 		position:  1,
 		blockType: "ask",
 		parsed:    true,
@@ -374,17 +329,8 @@ var decisionRefusalRows = []struct {
 	},
 }
 
-// decisionRefusalReasons is how many of the measured bodies the table holds, counted here so that
-// a row dropped from the table fails rather than passes in silence.
 const decisionRefusalReasons = 43
 
-// Every one of the measured bodies is refused with a *DecisionBlock naming the top-level block
-// the ask block stands in, which is the block the browser reader draws its card in wherever
-// it draws one. The parse's own verdict decides nothing, and neither does the ask's content rule:
-// a body the reader opens an `ask` container in is refused whatever that ask holds. Each row but
-// the control is a body the parse refuses, so the tree the rule reads is the one that refusal
-// leaves behind (pmdoc.FindDecisionCard); the row asserts that refusal still stands, since a body
-// the parse came to read would stop driving the reason its name carries.
 func TestCheckRefusesEveryMeasuredBodyTheReaderOpensAnAskIn(t *testing.T) {
 	for _, test := range decisionRefusalRows {
 		t.Run(test.reason, func(t *testing.T) {
@@ -408,19 +354,9 @@ func TestCheckRefusesEveryMeasuredBodyTheReaderOpensAnAskIn(t *testing.T) {
 	}
 }
 
-// carriageReturnRows are the bodies of the refusal's second measurement: an ask block whose
-// line endings are lone carriage returns, which a browser's own reader ends its lines at and
-// this parser ends none at, so the body reaches the parse here as one line holding no block
-// while the dashboard draws its decision card for it. The rule reads such a body as the reader
-// ends its lines (Check), so each of the first three is refused, naming the top-level block the
-// card stands in; the CRLF row is the one both parsers already ended alike, and holds that the
-// reading did not move it. The last row is a body of the same line endings holding no decision
-// block, which is stored as it was written.
 var carriageReturnRows = []struct {
-	name string
-	body string
-	// position and blockType are the top-level block the refusal names, and are 0 and "" for
-	// the body that is stored.
+	name      string
+	body      string
 	position  int
 	blockType string
 }{
@@ -448,12 +384,6 @@ var carriageReturnRows = []struct {
 	},
 }
 
-// A body whose lines the browser reader ends where this parser ends none is read as the reader
-// ends them: an ask block written with lone carriage returns is refused, naming the block
-// the reader draws its card in, and so is one written with them and carrying no attributes,
-// while a body of those line endings holding no ask block is stored. The reading is the
-// rule's own: every row's blocks are still the body as it was written, carriage returns and all,
-// which is what Split hands the indexer and what a write path stores.
 func TestCheckReadsTheLineEndingsTheReaderReads(t *testing.T) {
 	for _, test := range carriageReturnRows {
 		t.Run(test.name, func(t *testing.T) {
@@ -480,19 +410,9 @@ func TestCheckReadsTheLineEndingsTheReaderReads(t *testing.T) {
 	}
 }
 
-// byteOrderMarkRows are the bodies of the refusal's third measurement: an ask block whose
-// opening line stands behind a byte-order mark, which the browser's own reader drops before it
-// reads the line and this parser reads as the line's first character, so the body reaches the
-// parse here as a paragraph holding no block while the dashboard draws its decision card for it.
-// The reader drops one mark and one alone, so a body written with two is read by it as the text
-// that second mark makes of the line, and is stored: the rows measure that, each against the
-// same body with one mark. The last row is a body behind one mark holding no ask block,
-// which is stored as it was written.
 var byteOrderMarkRows = []struct {
-	name string
-	body string
-	// position and blockType are the top-level block the refusal names, and are 0 and "" for
-	// the bodies that are stored.
+	name      string
+	body      string
 	position  int
 	blockType string
 }{
@@ -509,10 +429,14 @@ var byteOrderMarkRows = []struct {
 		blockType: "ask",
 	},
 	{
-		// readerCopy drops the mark and then reads the lone carriage returns as line endings,
-		// so a body written with both is refused as either on its own is.
 		name:      "an ask block behind one byte-order mark whose line endings are lone carriage returns",
 		body:      "\ufeff:::ask\rWhich?\r:::",
+		position:  1,
+		blockType: "ask",
+	},
+	{
+		name:      "an ask block behind one byte-order mark whose line endings are CR LF pairs",
+		body:      "\ufeff:::ask{#q urgency=\"med\"}\r\nWhich?\r\n\r\n- A: one\r\n:::\r\n",
 		position:  1,
 		blockType: "ask",
 	},
@@ -526,12 +450,6 @@ var byteOrderMarkRows = []struct {
 	},
 }
 
-// A body the browser reader reads a byte-order mark off is read as that reader reads it: an
-// ask block behind one mark is refused, naming the block the reader draws its card in, and
-// so is one behind one mark carrying no attributes, while the same body behind two marks is
-// stored, since the reader drops one mark alone and the second leaves it reading a paragraph.
-// The reading is the rule's own: every row's blocks are still the body as it was written, marks
-// and all, which is what Split hands the indexer and what a write path stores.
 func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 	for _, test := range byteOrderMarkRows {
 		t.Run(test.name, func(t *testing.T) {
@@ -548,8 +466,12 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					t.Fatalf("Check = %+v, want position %d, type %q", decision, test.position, test.blockType)
 				}
 			}
+			blocks := Split(test.body)
+			if len(blocks) == 0 || blocks[0].From != 0 {
+				t.Fatalf("the body's blocks are %+v, want the first to start at byte 0, on the mark", blocks)
+			}
 			marks := 0
-			for _, block := range Split(test.body) {
+			for _, block := range blocks {
 				marks += strings.Count(block.Text, "\ufeff")
 			}
 			if want := strings.Count(test.body, "\ufeff"); marks != want {
@@ -557,5 +479,27 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					marks, want)
 			}
 		})
+	}
+}
+
+func TestReaderCopyReadsABodyBehindAByteOrderMarkAgain(t *testing.T) {
+	for _, test := range []struct {
+		body, want      string
+		differs, copies bool
+	}{
+		{"\ufeff:::ask\nWhich?\n:::", "\ufeff:::ask\nWhich?\n:::", true, false},
+		{"\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", "\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", true, false},
+		{"\ufeff\ufeff:::ask\rWhich?\r:::", "\ufeff\ufeff:::ask\nWhich?\n:::", true, true},
+		{":::ask\nWhich?\n:::", ":::ask\nWhich?\n:::", false, false},
+		{":::ask\r\nWhich?\r\n:::\r\n", ":::ask\r\nWhich?\r\n:::\r\n", false, false},
+		{"Words and \ufeff later.", "Words and \ufeff later.", false, false},
+	} {
+		copied, differs := readerCopy(test.body)
+		if differs != test.differs || copied != test.want {
+			t.Errorf("readerCopy(%q) = %q, %v, want %q, %v", test.body, copied, differs, test.want, test.differs)
+		}
+		if !test.copies && unsafe.StringData(copied) != unsafe.StringData(test.body) {
+			t.Errorf("readerCopy(%q) copied a body that holds no lone carriage return", test.body)
+		}
 	}
 }

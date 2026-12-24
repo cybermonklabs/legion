@@ -1,7 +1,9 @@
 package mergewindow_test
 
 import (
+	"flag"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -9,15 +11,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// TestMain runs the harness's tests, each on a database of its own (storetest.Open), four at once
-// (storetest.DefaultParallel), and each origin a copy of the one testdata/origin.sh origin built
-// for the binary (mergewindowtest.Main).
+const mergewindowTestParallelism = 2
+
 func TestMain(m *testing.M) {
-	storetest.SetDefaultParallel()
+	if err := flag.Set("test.parallel", strconv.Itoa(mergewindowTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
 	os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) }))
 }
 
-// These acceptance tests need a database in CI, where a skip would count as a pass.
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {

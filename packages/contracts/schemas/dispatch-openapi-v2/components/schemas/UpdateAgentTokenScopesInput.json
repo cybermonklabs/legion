@@ -5,7 +5,9 @@
         "enum": [
           "person",
           "approve",
-          "p0"
+          "p0",
+          "settings",
+          "issue-create"
         ],
         "type": "string"
       },

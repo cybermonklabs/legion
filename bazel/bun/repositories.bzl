@@ -2,15 +2,16 @@
 
 bun_toolchain: the Bun binary for the host, of the version .bun-version pins, held to the digest
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.
-bun_install: the node_modules of the whole workspace, from `bun install --frozen-lockfile
-  --ignore-scripts` over bun.lock, the root package.json, every workspace manifest it lists, each
-  file: tarball a manifest installs, and patches/.
+bun_install: the node_modules of a project, from `bun install --frozen-lockfile --ignore-scripts`
+  over the bun.lock and package.json of the manifest's directory, every workspace manifest it
+  lists, each file: tarball a manifest installs, and that directory's patches/ where it has one:
+  the whole workspace at the root, or a project of its own, such as the worker image's CodeGraph
+  plugin or CLI. After installation, missing bins of resolved dependencies in isolated-store
+  dependency cycles are finalized without changing existing links.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
 
-# rctx.os.arch spells a machine as the JVM does; Bun's assets and the rows of
-# .github/ci-tools.yaml spell it as Bun does.
 _BUN_ARCH = {
     "aarch64": "aarch64",
     "amd64": "x64",
@@ -31,8 +32,6 @@ def _bun_toolchain_impl(rctx):
         fail("bun_toolchain: the row %s of .github/ci-tools.yaml is Bun %s, and .bun-version pins %s" % (name, row.get("version"), version))
     digest = row["digest"]
 
-    # The binary is kept in the repository cache under its own digest, so a fetch whose cache
-    # holds it downloads nothing: a download with a sha256 reads the cache before any URL.
     cached = rctx.download(
         url = "file:///nonexistent/bun-%s" % digest,
         output = "bun",
@@ -41,12 +40,9 @@ def _bun_toolchain_impl(rctx):
         allow_fail = True,
     )
     if cached.success:
-        rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+        _export_bun(rctx)
         return
 
-    # The two sources of the row, in its order: the GitHub release zip, then the npm package that
-    # holds the same binary. Each is held to the one digest, and bytes of another digest are
-    # refused by the source that served them, never taken from the next.
     package = row["npm_package"]
     sources = [
         struct(
@@ -75,11 +71,15 @@ def _bun_toolchain_impl(rctx):
         rctx.delete("archive")
         if not held.success:
             fail("bun_toolchain: %s holds no %s whose sha256 is %s, the digest of the row %s of .github/ci-tools.yaml" % (source.url, source.member, digest, name))
-        rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+        _export_bun(rctx)
         return
     fail("bun_toolchain: neither source of the row %s could be downloaded: %s" % (name, ", ".join(failures)))
 
-_TOOLCHAIN_BUILD = """exports_files(["bun"], visibility = ["//visibility:public"])
+def _export_bun(rctx):
+    rctx.symlink("bun", "bunx")
+    rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+
+_TOOLCHAIN_BUILD = """exports_files(["bun", "bunx"], visibility = ["//visibility:public"])
 """
 
 bun_toolchain = repository_rule(
@@ -91,50 +91,62 @@ bun_toolchain = repository_rule(
     doc = "The Bun binary for the host, at .bun-version's release and its .github/ci-tools.yaml digest.",
 )
 
-def _copy(rctx, root, path):
-    """Copies a file of the workspace into the repository, byte for byte, and watches it."""
-    rctx.file(path, rctx.read(root.get_child(path)), executable = False, legacy_utf8 = False)
+def _copy(rctx, base, path, prefix):
+    rctx.file(prefix + path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
 
-def _bun_install_impl(rctx):
-    root = rctx.workspace_root
-    manifest = json.decode(rctx.read(rctx.attr.package_json))
+def copy_bun_install_inputs(rctx, package_json, prefix = ""):
+    """Copy the install's manifests, lockfile, file dependencies and patches."""
+    base = rctx.path(package_json).dirname
+    manifest = json.decode(rctx.read(package_json))
     inputs = ["bun.lock", "package.json"]
     workspaces = manifest.get("workspaces", [])
     for workspace in workspaces:
         path = workspace + "/package.json"
         inputs.append(path)
         for field in ["dependencies", "devDependencies", "optionalDependencies"]:
-            for spec in json.decode(rctx.read(root.get_child(path))).get(field, {}).values():
+            for spec in json.decode(rctx.read(base.get_child(path))).get(field, {}).values():
                 if spec.startswith("file:"):
                     inputs.append(_normalize(workspace + "/" + spec[len("file:"):]))
     for path in inputs:
-        _copy(rctx, root, path)
-    patches = root.get_child("patches")
-    rctx.watch_tree(patches)
-    for patch in patches.readdir():
-        _copy(rctx, root, "patches/" + patch.basename)
+        _copy(rctx, base, path, prefix)
+    patches = base.get_child("patches")
+    if patches.exists:
+        rctx.watch_tree(patches)
+        for patch in patches.readdir():
+            _copy(rctx, base, "patches/" + patch.basename, prefix)
+    return workspaces
 
-    # Bun's install cache lives in this repository's own directory and goes with the install:
-    # no path outside Bazel holds a byte of it.
-    cache = rctx.path(".bun-cache")
+def _bun_install_impl(rctx):
+    workspaces = copy_bun_install_inputs(rctx, rctx.attr.package_json)
+
+    shared_cache = rctx.getenv("BUN_INSTALL_CACHE_DIR")
     home = rctx.path(".home")
+    environment = {
+        "BUN_INSTALL_CACHE_DIR": shared_cache or str(rctx.path(".bun-cache")),
+        "DO_NOT_TRACK": "1",
+        "HOME": str(home),
+    }
     result = rctx.execute(
         [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
         timeout = 1800,
         quiet = False,
-        environment = {
-            "BUN_INSTALL_CACHE_DIR": str(cache),
-            "DO_NOT_TRACK": "1",
-            "HOME": str(home),
-        },
+        environment = environment,
     )
     if result.return_code != 0:
         fail("bun install failed:\n" + result.stdout + result.stderr)
-    rctx.delete(cache)
+
+    result = rctx.execute(
+        [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._cyclic_bin_finalizer), str(rctx.path("."))],
+        timeout = 180,
+        quiet = False,
+        environment = environment,
+    )
+    if result.return_code != 0:
+        fail("bun cyclic-bin finalization failed:\n" + result.stdout + result.stderr)
+    if not shared_cache:
+        rctx.delete(".bun-cache")
     rctx.delete(home)
 
-    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's package.json,
-    # and each workspace's own node_modules under the directories this file lists.
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
     rctx.file("BUILD.bazel", """exports_files(["package.json"], visibility = ["//visibility:public"])
 """)
@@ -152,7 +164,9 @@ bun_install = repository_rule(
     implementation = _bun_install_impl,
     attrs = {
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
-        "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The root manifest: //:package.json."),
+        "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
+        "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },
-    doc = "node_modules of every workspace package, from bun.lock with --frozen-lockfile.",
+    environ = ["BUN_INSTALL_CACHE_DIR"],
+    doc = "A project's frozen, script-free install, with missing cyclic dependency bins finalized.",
 )

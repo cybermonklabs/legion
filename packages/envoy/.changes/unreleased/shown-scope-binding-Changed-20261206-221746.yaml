@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Approval-page decisions now bind each approval and denial to the complete scope and effective
+  lifetime shown for that request. A changed scope leaves only that record pending and names
+  SCOPE_CHANGED in the redirect, instead of refusing the whole form with 403 PROFILE_CHANGED.
+  Open the request again to read its current scope. A page made before this deploy gets
+  403 PAGE_TOKEN_INVALID once and must be opened again. The model judge also binds its approval
+  or denial to the scope it read before its model call; a changed scope sends the request to
+  its person without writing a decision. Each committed decision records its scope_digest.
+time: 2026-12-06T22:17:46Z
+custom:
+    Issue: INFRA-6454

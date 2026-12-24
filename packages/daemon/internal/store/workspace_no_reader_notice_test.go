@@ -7,15 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A copy of the architect's notice of a pod no path can read takes the record back to no outcome
-// while it waits (ReopenNoReaderNoticeTx): a delivery the publish wrote, and its moment, are
-// cleared on the architect's end of the record alone. The controller's end keeps its delivery,
-// and so does a reopen that names the controller's row, which is never queued again. A row no
-// observation names answers false and changes nothing, and a row that is no row is refused. A
-// reopen that clears the controller's end, or that leaves the architect's delivery or its moment,
-// fails here.
 func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -28,13 +22,13 @@ func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	ids := releaseRecordsOf(t, st).Observations[0]
 	reopen := func(row int64) (bool, error) {
 		var reopened bool
-		err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		err := TransactScoped(ctx, st.Pool(), "reopen", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {
 			reopened, err = ReopenNoReaderNoticeTx(ctx, tx, row)
 			return err
 		})
 		return reopened, err
 	}
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := TransactScoped(ctx, st.Pool(), "record the deliveries", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, end := range []struct {
 			recipient NoReaderRecipient
 			row       int64

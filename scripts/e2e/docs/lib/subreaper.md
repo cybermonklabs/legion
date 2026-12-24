@@ -1,7 +1,7 @@
 # lib/subreaper.sh and lib/subreaper.py
 
 A stage proof's shell, made a child subreaper, so every process its run starts stays below it for its whole life and the run's walk can tell another session's process from one of its own when it cannot read its environment (`run_descendant`, [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)).
-Each stage proof that walks its run's processes (`claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `live-rig-smoke.sh` and the Legion section's cast recorder) sources `lib/subreaper.sh` as its first command after its `set` line, with no arguments:
+Each stage proof that walks its run's processes (`claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `live-rig-smoke.sh`, `single-node-acceptance.sh` and the Legion section's cast recorder) sources `lib/subreaper.sh` as its first command after its `set` line, with no arguments:
 
 ```sh
 set -Eeuo pipefail
@@ -17,3 +17,4 @@ Where the mark cannot be set (the kernel refuses it, the Python has no `ctypes` 
 Either way the walk judges by `unread_may_carry`, as from any shell that is no subreaper.
 Of the proofs that source it, `claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and the cast recorder (`docs/site/media/walkthroughs/legion-operator/record-casts.sh`) call `stop_marked_processes` in their cleanups, and `live-rig-smoke.sh` calls `marked_processes` in its `teardown` check (`live_rig_leftovers`) and `stop_marked_processes` in that check and in its `EXIT` trap (`live_rig_cleanup`), through [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh); `packages/pi-legion/scripts/skill-scenarios/rig.sh` sources it too, for its `run`, `batch`, `batch-scored` and `live-read` commands, each a shell of its own that sweeps its processes at its exit (`stop_run`, `stop_batch`).
 The rig sources it after resolving its root and before starting any process of a run; its other commands walk no run's processes and run as they are.
+T37 of `packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts` runs the rig's functions from a script of its own, not through `rig.sh`, and sweeps its processes at its exit with `stop_run` and `stop_batch`, so that script sources it too, after resolving its root, and fails when its shell is no child subreaper.

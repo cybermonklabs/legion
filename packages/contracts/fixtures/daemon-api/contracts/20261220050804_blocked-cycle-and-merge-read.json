@@ -1,0 +1,26 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "admission.blocked.*.cycle"
+      ],
+      "addValues": {
+        "admission.held.*.reason": [
+          "root_merge_read"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "admission.held.*.reason",
+      "values": [
+        "root_merge_read"
+      ]
+    }
+  ]
+}

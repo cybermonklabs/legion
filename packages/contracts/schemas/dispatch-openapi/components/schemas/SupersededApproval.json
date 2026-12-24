@@ -6,6 +6,12 @@
     "approved_version": {
       "type": "integer"
     },
+    "carries_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "design_gates": {
       "items": {
         "$ref": "#/components/schemas/SupersededApprovalGate"
@@ -18,6 +24,7 @@
   },
   "required": [
     "approved_version",
+    "carries_version",
     "version",
     "approved_by"
   ],

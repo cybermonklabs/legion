@@ -14,11 +14,13 @@ go_library(
     deps = [
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 
 go_test(
     name = "classify_test",
+    size = "small",
     srcs = [
         "conflict_needs_merge_test.go",
         "decisions_export_test.go",
@@ -40,6 +42,7 @@ go_test(
         "settlement_reset_property_test.go",
         "settlement_test.go",
         "skipped_decides_test.go",
+        "skipped_says_nothing_test.go",
         "statuses_test.go",
         "tree_steps_test.go",
     ],
@@ -48,26 +51,13 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],
     embed = [":classify"],
+    env_inherit = ["LEGION_RUN_FUZZ_ITERS"],  # keep
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
         "//packages/envoy/testcheckout",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )

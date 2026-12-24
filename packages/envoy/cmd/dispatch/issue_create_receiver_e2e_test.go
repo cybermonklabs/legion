@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,8 +23,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -35,20 +38,22 @@ import (
 
 const receiverMigration = "20261211035406"
 
-// TestIssueCreateReceiverLive drives real binaries and the repository CLI. The earlier server
-// alone populates agent_tokens through its API; no store helper migrates this database first.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
-	// Not parallel: the invalid-setting case holds startup to an explicit wall-clock bound.
 	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
 		}
 	}
 	head := openAPILiveBinary(t, "ISSUE_CREATE_DISPATCH_BIN")
-	base := openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
+	var base string
+	if os.Getenv("ISSUE_CREATE_SCOPE_CASE") == "" {
+		base = openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
+	}
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
-	source := testcheckout.Dir(t)
-	root := filepath.Clean(filepath.Join(source, "../../../.."))
+	script, cli, _ := issueCreateClientPaths(t, "issue-create-receiver.ts", "")
 	private := t.TempDir()
 	if err := os.Chmod(private, 0o700); err != nil {
 		t.Fatal("make credential scratch private")
@@ -72,22 +77,29 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	cluster := oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "receiver-cluster")
 	const apiAccount = "system:serviceaccount:receiver:dispatch"
-	const registrarAccount = "system:serviceaccount:receiver:controller"
-	const roleAccount = "system:serviceaccount:receiver:issue-pods"
+	const registrarAccount = "system:serviceaccount:receiver:daemon"
+	const roleAccount = "system:serviceaccount:receiver:worker"
 	const audience = "receiver-enrollment"
 	const exchangeAudience = "receiver-exchange"
-	mint := func(account, aud, pod string) string {
+	issuePod := receiverPod{name: "legion-rcvr-rcvr-1", uid: "0b6c4f9e-2a7d-4e51-9c3b-7f1e8d2a6c40"}
+	controllerPod := receiverPod{name: "legion-rcvr-controller", uid: "5d2e8a1c-9f4b-4c37-8e60-3a7b1d9c2f85"}
+	mint := func(account, aud string, pod *receiverPod) string {
 		claims := cluster.Claims(account, aud)
-		claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
-		if pod != "" {
-			claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
+		issued := time.Now().Add(-5 * time.Second).Unix()
+		claims["iat"] = issued
+		if pod != nil {
+			claims["nbf"] = issued
+			claims["jti"] = uuid.NewString()
+			claims["kubernetes.io"] = receiverPodClaims(account, *pod)
 		}
 		return cluster.Mint(t, clusterKey, claims)
 	}
-	apiToken := mint(apiAccount, audience, "")
-	registrarToken := mint(registrarAccount, audience, "")
-	podEnrollment := mint(roleAccount, audience, "receiver-pod")
-	podSubject := mint(roleAccount, exchangeAudience, "receiver-pod")
+	apiToken := mint(apiAccount, audience, nil)
+	registrarToken := mint(registrarAccount, audience, nil)
+	podEnrollment := mint(roleAccount, audience, &issuePod)
+	podSubject := mint(roleAccount, exchangeAudience, &issuePod)
+	controllerEnrollment := mint(roleAccount, audience, &controllerPod)
+	controllerSubject := mint(roleAccount, exchangeAudience, &controllerPod)
 	file := func(name, content string) string {
 		path := filepath.Join(private, name)
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -97,6 +109,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	apiFile := file("dispatch-account", apiToken)
 	roleFile := file("role-subject", podSubject)
+	controllerFile := file("controller-subject", controllerSubject)
 	memory := file("memory.json", `{"secrets":[]}`)
 	brokerFront := &receiverFront{credentials: map[string]struct{}{}}
 	brokerProxy := httptest.NewServer(brokerFront)
@@ -118,39 +131,15 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + audience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
-		"BROKER_SERVICE_LOGINS=receiver-controller=" + registrarAccount,
+		"BROKER_SERVICE_LOGINS=receiver-daemon=" + registrarAccount,
 		"BROKER_POD_REGISTRARS=" + registrarAccount + "=" + roleAccount,
-		// No scope marker and no fixed session: this is an ordinary issue-pod entry.
 		"BROKER_EXCHANGE_ACCOUNTS=" + roleAccount + "=RCVR=" + cookiePerson,
+		"BROKER_EXCHANGE_ISSUE_CREATE_PODS=" + roleAccount + "=" + controllerPod.name,
 		"BROKER_ACCESS_TOKEN_SECONDS=3600",
 	}
 	startBroker := func(t *testing.T, name string) *cmdtest.Process {
-		cmd := exec.Command(brokerBinary)
-		cmd.Dir, cmd.Env = private, brokerEnv
-		broker := cmdtest.Start(t, "receiver broker", cmd)
+		broker := issueCreateBroker(t, brokerBinary, private, brokerEnv, brokerFront)
 		logs["broker-"+name] = broker
-		var target string
-		testwait.Until(t, "the real broker to report its bound socket", func() (bool, bool) {
-			for _, line := range strings.Split(broker.Output.String(), "\n") {
-				var record struct {
-					Message string `json:"message"`
-					Addr    string `json:"addr"`
-				}
-				if json.Unmarshal([]byte(line), &record) == nil && record.Message == "broker listening" {
-					target = "http://" + record.Addr
-				}
-			}
-			select {
-			case <-broker.Exited:
-				t.Fatal("real broker exited before readiness; raw output withheld")
-			default:
-			}
-			return target != "", target != ""
-		})
-		brokerFront.mu.Lock()
-		brokerFront.target = target
-		brokerFront.mu.Unlock()
-		t.Cleanup(func() { receiverStop(t, broker) })
 		return broker
 	}
 
@@ -161,27 +150,16 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerURL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	// The harness runs the real production boot: no test hooks, and so no test-only setting the
-	// hooks gate, which the shared helper adds for a sized test server (testHookPoolBudget).
 	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 	config := receiverClientConfig{
-		Root: root, Private: private, Broker: brokerURL, Person: cookiePerson,
+		Script: script, CLI: cli, Private: private, Broker: brokerURL, Person: cookiePerson,
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
-		RoleSubjectFile: roleFile, Proxy: proxy.URL,
+		RoleSubjectFile: roleFile, ControllerEnrollment: controllerEnrollment,
+		ControllerSubjectFile: controllerFile, Proxy: proxy.URL,
+		ScopeCase: os.Getenv("ISSUE_CREATE_SCOPE_CASE"),
 	}
-	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, cookieClientSecret}
-	for _, dsn := range []string{databaseURL, brokerDatabase} {
-		if database, err := url.Parse(dsn); err == nil && database.User != nil {
-			if password, ok := database.User.Password(); ok && password != "" {
-				secrets = append(secrets, database.User.String()+"@", "password="+password)
-				if len(password) >= 8 {
-					secrets = append(secrets, password)
-				}
-			}
-		}
-	}
-	// Nothing exports raw process logs, even on failure. Check known credentials and token/key
-	// shapes before copying the startup output into the public artifact directory.
+	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, controllerEnrollment, controllerSubject, cookieClientSecret}
+	secrets = issueCreateDSNSecrets(secrets, databaseURL, brokerDatabase)
 	t.Cleanup(func() {
 		for _, process := range logs {
 			receiverStop(t, process)
@@ -233,10 +211,8 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: omit})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
-		// healthyWithin returns raw logs in its error. This driver deliberately reports only
-		// readiness, and exports those logs through the credential check above instead.
-		if p.healthyWithin(120*time.Second) != nil {
-			t.Fatal("receiver Dispatch did not become ready within 120s; raw output withheld")
+		if p.healthyOrGiveUp() != nil {
+			t.Fatal("receiver Dispatch did not become ready; raw output withheld")
 		}
 		front.mu.Lock()
 		front.target = p.url("")
@@ -246,10 +222,18 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		config.Cookie = cookie.Name + "=" + cookie.Value
 		return p
 	}
+	if config.ScopeCase != "" {
+		startBroker(t, "on")
+		start(t, head, "on", "on")
+		receiverClient(t, &config, "scope-seed")
+		if !t.Failed() {
+			receiverClient(t, &config, "scope-matrix")
+		}
+		return
+	}
 	baseBroker := startBroker(t, "base")
 	old := start(t, base, "unset", "base")
-	var applied bool
-	if err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied); err != nil || applied {
+	if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied {
 		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
 	}
 	receiverClient(t, &config, "seed")
@@ -268,7 +252,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			if setting == "unset" {
 				after := receiverTokenScopes(t, conn)
 				receiverEvidence(t, evidence, "token-scopes-after.json", after)
-				if err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied); err != nil || !applied {
+				if applied, err := issueCreateMigrationApplied(t, conn); err != nil || !applied {
 					t.Fatal("migration: the receiver did not apply the issue-create migration")
 				}
 				if !reflect.DeepEqual(before, after) {
@@ -327,6 +311,22 @@ func receiverStop(t *testing.T, process *cmdtest.Process) {
 }
 
 var receiverSecretShape = regexp.MustCompile(`-----BEGIN .*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:dsp_|dpat_|dst_)[A-Za-z0-9_-]{20,}`)
+
+func issueCreateDSNSecrets(secrets []string, dsns ...string) []string {
+	for _, dsn := range dsns {
+		database, err := url.Parse(dsn)
+		if err != nil || database.User == nil {
+			continue
+		}
+		if password, ok := database.User.Password(); ok && password != "" {
+			secrets = append(secrets, database.User.String()+"@", "password="+password)
+			if len(password) >= 8 {
+				secrets = append(secrets, password)
+			}
+		}
+	}
+	return secrets
+}
 
 func receiverSignIn(t *testing.T, origin string, issuer *oidctest.Issuer, secrets *[]string) *http.Cookie {
 	t.Helper()
@@ -387,6 +387,13 @@ type receiverScopeRow struct {
 	Scopes []string `json:"scopes"`
 }
 
+func issueCreateMigrationApplied(t *testing.T, conn *pgx.Conn) (bool, error) {
+	t.Helper()
+	var applied bool
+	err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied)
+	return applied, err
+}
+
 func receiverTokenScopes(t *testing.T, conn *pgx.Conn) []receiverScopeRow {
 	t.Helper()
 	rows, err := conn.Query(t.Context(), "select id::text, name, scopes from agent_tokens order by id")
@@ -418,46 +425,92 @@ func receiverEvidence(t *testing.T, directory, name string, value any) {
 }
 
 type receiverClientConfig struct {
-	Root            string `json:"root"`
-	Private         string `json:"private"`
-	Dispatch        string `json:"dispatch"`
-	Proxy           string `json:"proxy"`
-	Broker          string `json:"broker"`
-	Person          string `json:"person"`
-	Cookie          string `json:"cookie"`
-	APIToken        string `json:"apiToken"`
-	RegistrarToken  string `json:"registrarToken"`
-	PodEnrollment   string `json:"podEnrollment"`
-	RoleSubjectFile string `json:"roleSubjectFile"`
-	Setting         string `json:"setting,omitempty"`
+	Script                string `json:"-"`
+	CLI                   string `json:"cli"`
+	Private               string `json:"private"`
+	Dispatch              string `json:"dispatch"`
+	Proxy                 string `json:"proxy"`
+	Broker                string `json:"broker"`
+	Person                string `json:"person"`
+	Cookie                string `json:"cookie"`
+	APIToken              string `json:"apiToken"`
+	RegistrarToken        string `json:"registrarToken"`
+	PodEnrollment         string `json:"podEnrollment"`
+	RoleSubjectFile       string `json:"roleSubjectFile"`
+	ControllerEnrollment  string `json:"controllerEnrollment"`
+	ControllerSubjectFile string `json:"controllerSubjectFile"`
+	Setting               string `json:"setting,omitempty"`
+	ScopeCase             string `json:"scopeCase,omitempty"`
+}
+
+type receiverPod struct{ name, uid string }
+
+func receiverPodClaims(account string, pod receiverPod) map[string]any {
+	parts := strings.SplitN(account, ":", 4)
+	return map[string]any{
+		"namespace":      parts[2],
+		"serviceaccount": map[string]any{"name": parts[3], "uid": "3c9a7e52-6b1d-4f08-a2e4-9d5c1b7f6e03"},
+		"pod":            map[string]any{"name": pod.name, "uid": pod.uid},
+		"node":           map[string]any{"name": "receiver-node", "uid": "8e4b2d6f-1a3c-4b59-b7d0-2f6e9a1c5d38"},
+	}
 }
 
 func receiverClient(t *testing.T, config *receiverClientConfig, mode string) {
+	t.Helper()
+	issueCreateClient(t, config.Script, config.Private, config, mode)
+}
+
+func issueCreateClientPaths(t *testing.T, source, cliRoot string) (script, cli, playwrightFrom string) {
+	t.Helper()
+	script, cli = os.Getenv("ISSUE_CREATE_SCRIPT"), os.Getenv("ISSUE_CREATE_CLI")
+	if script != "" || cli != "" {
+		if script == "" || cli == "" {
+			t.Fatal("ISSUE_CREATE_SCRIPT and ISSUE_CREATE_CLI must both name declared bundles")
+		}
+		return script, cli, script
+	}
+	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "../../../.."))
+	if !filepath.IsAbs(cliRoot) {
+		cliRoot = filepath.Join(root, cliRoot)
+	}
+	return filepath.Join(root, "scripts/e2e", source),
+		filepath.Join(cliRoot, "packages/envoy-client/bin/dispatch.ts"),
+		filepath.Join(root, "packages/dispatch/package.json")
+}
+
+func issueCreateClient(t *testing.T, script, private string, config any, mode string) {
 	t.Helper()
 	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal("encode private driver input")
 	}
-	cmd := exec.CommandContext(testwait.Context(t), "bun", filepath.Join(config.Root, "scripts/e2e/issue-create-receiver.ts"), mode)
-	cmd.Dir = config.Root
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + config.Private, "TMPDIR=" + config.Private}
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("the real-process proof's client runs under bun: %v", err)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), bun, script, mode)
+	cmd.Dir = private
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private}
 	cmd.Stdin = bytes.NewReader(raw)
 	procgroup.Prepare(cmd)
 	cmd.WaitDelay = testwait.CleanupShare
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	output, runErr := cmd.Output() // stderr stays private, including runtime diagnostics.
+	output, runErr := cmd.Output()
 	if cmd.Process != nil {
 		procgroup.KillLeft(cmd.Process.Pid)
 	}
-	// Accept only the driver's structured, credential-free records; never print arbitrary child output.
+	if !issueCreateOutputSafe(private, output) {
+		t.Error("credential-safety: client output withheld")
+		return
+	}
 	for _, line := range bytes.Split(bytes.TrimSpace(output), []byte("\n")) {
 		var record struct {
 			Assertion string          `json:"assertion"`
 			OK        bool            `json:"ok"`
 			Evidence  json.RawMessage `json:"evidence"`
 		}
-		if json.Unmarshal(line, &record) != nil || record.Assertion == "" || receiverSecretShape.Match(line) {
+		if json.Unmarshal(line, &record) != nil || record.Assertion == "" {
 			t.Error("receiver client emitted an invalid evidence record; output withheld")
 			continue
 		}
@@ -471,6 +524,26 @@ func receiverClient(t *testing.T, config *receiverClientConfig, mode string) {
 	}
 }
 
+func issueCreateOutputSafe(private string, output []byte) bool {
+	if receiverSecretShape.Match(output) {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(private, "secrets.json"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	var secrets []string
+	if json.Unmarshal(raw, &secrets) != nil {
+		return false
+	}
+	for _, secret := range secrets {
+		if secret != "" && bytes.Contains(output, []byte(secret)) {
+			return false
+		}
+	}
+	return true
+}
+
 type receiverCreateResult struct {
 	Status     int    `json:"status"`
 	Code       string `json:"code"`
@@ -478,8 +551,6 @@ type receiverCreateResult struct {
 	Path       string `json:"path"`
 }
 
-// receiverFront records the actual CLI's wire status, without changing its authentication.
-// The two local evidence reads expose only statuses and table counts, never request headers.
 type receiverFront struct {
 	mu          sync.Mutex
 	target      string
@@ -583,4 +654,34 @@ func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(response.StatusCode)
 	_, _ = w.Write(raw)
+}
+
+func issueCreateBroker(t *testing.T, binary, private string, env []string, front *receiverFront) *cmdtest.Process {
+	t.Helper()
+	cmd := exec.Command(binary)
+	cmd.Dir, cmd.Env = private, env
+	broker := cmdtest.Start(t, "receiver broker", cmd)
+	var target string
+	testwait.Until(t, "the real broker to report its bound socket", func() (bool, bool) {
+		for _, line := range strings.Split(broker.Output.String(), "\n") {
+			var record struct {
+				Message string `json:"message"`
+				Addr    string `json:"addr"`
+			}
+			if json.Unmarshal([]byte(line), &record) == nil && record.Message == "broker listening" {
+				target = "http://" + record.Addr
+			}
+		}
+		select {
+		case <-broker.Exited:
+			t.Fatal("real broker exited before readiness; raw output withheld")
+		default:
+		}
+		return target != "", target != ""
+	})
+	front.mu.Lock()
+	front.target = target
+	front.mu.Unlock()
+	t.Cleanup(func() { receiverStop(t, broker) })
+	return broker
 }

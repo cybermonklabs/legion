@@ -15,7 +15,6 @@ import { optionalString, stringArg, type ToolArguments } from "./context";
 const canonicalUUIDPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const compactUUIDPattern = /^[0-9a-f]{32}$/i;
 
-/** Canonicalizes every UUID spelling accepted by github.com/google/uuid.Parse. */
 export function normalizeUUID(value: string): string | undefined {
   let compact = value;
   if (value.slice(0, 9).toLowerCase() === "urn:uuid:") {
@@ -29,7 +28,6 @@ export function normalizeUUID(value: string): string | undefined {
 }
 
 export const askIdProblem = "ask must be a bare ask id or a dispatch://.../ask/<id> reference";
-/** `dispatch answer` takes no prefix: an answer names the one ask it answers. */
 export const answerAskIdProblem =
   "ask must be a whole ask id (uuid) or a dispatch://.../ask/<uuid> reference that holds the whole id: an answer names the one ask it answers";
 export const commentIdProblem =
@@ -38,7 +36,6 @@ export const commentIdProblem =
 export const messageIdProblem =
   "in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)";
 
-/** The ask id a bare id or dispatch://.../ask/<id> names; `argumentProblems` refused anything else. */
 export function askIdOf(ask: string): string {
   return ask.startsWith("dispatch://") ? (parseDispatchRef(ask)?.id ?? ask) : ask;
 }
@@ -47,7 +44,6 @@ export function askId(args: ToolArguments): string {
   return askIdOf(stringArg(args, "ask"));
 }
 
-/** The message uuid a bare id or dispatch://KEY/message/<id> names, or undefined for anything else. */
 export function messageIdOf(value: string): string | undefined {
   const id = value.startsWith("dispatch://")
     ? (() => {
@@ -58,25 +54,13 @@ export function messageIdOf(value: string): string | undefined {
   return id === undefined ? undefined : normalizeUUID(id);
 }
 
-/** What `dispatch read --message`, `dispatch read --ref <message ref> --history` and the two
- *  message corrections say of a value that names no message, named for the argument the caller
- *  used: `message` for the corrections and the read's own `--message`, `ref` for the history
- *  read, which resolves the message its `--ref` names. The corrections and the history read take
- *  a prefix inside a reference as well, which the reference's own issue resolves; a bare id is
- *  always the whole uuid, since nothing says which issue to resolve it against. */
 export const messageArgumentProblem = (argument: "message" | "ref"): string =>
   `${argument} must be a full message id (uuid) or a dispatch://KEY/message/<id> reference`;
 
-/** A `dispatch://KEY/message/<id>` reference: a message lives on an issue, so its owner is one. */
 export type IssueMessageRef = ParsedDispatchRef & {
   readonly owner: Extract<Owner, { kind: "issue" }>;
 };
 
-/** The message a `message` argument of `dispatch_edit_message` or `dispatch_delete_message`, or
- *  the `ref` of a `dispatch_read` history read, names: the id - a full uuid, or, inside a
- *  reference, the prefix `resolveMessageArgument` resolves against the reference's issue's
- *  messages - and the reference itself, whose issue the message is then held to. Undefined for
- *  anything else. */
 export function messageArgumentId(
   value: string
 ): { readonly id: string; readonly ref?: IssueMessageRef } | undefined {
@@ -93,24 +77,17 @@ export function messageArgumentId(
   return { id: full ?? ref.id, ref: { ...ref, owner } };
 }
 
-/** A block reference to a part of an ask, or to a block of a comment or message: the item and
- *  the block's id. */
 type ItemBlockRef = ParsedDispatchRef & {
   readonly item: NonNullable<ParsedDispatchRef["item"]>;
   readonly block: string;
 };
 
-/** The part of an ask, or the block of a comment or message, a block reference names
- *  (`dispatch://KEY/ask/<id>#b-<part id>`, `dispatch://KEY/comment/<id>#b-<block id>`), or
- *  undefined for any other value: the block `reply_to` or `in_reply_to` answers, and the part
- *  `reply_to_ask` answers under its ask. */
 function itemBlockOf(value: string): ItemBlockRef | undefined {
   const ref = parseDispatchRef(value);
   return ref?.item === undefined || ref.block === undefined
     ? undefined
     : { ...ref, item: ref.item, block: ref.block };
 }
-/** The address of the ask or comment `id` under a parsed ref's owner (a project-owned ref names its document). */
 export function refTarget(ref: ParsedDispatchRef, kind: "ask" | "comment", id: string): string {
   const ownerRef =
     ref.owner.kind === "issue"
@@ -118,18 +95,10 @@ export function refTarget(ref: ParsedDispatchRef, kind: "ask" | "comment", id: s
       : dispatchDocumentRef(ref.owner.project, `${ref.artifact}`);
   return dispatchChildRef(ownerRef, kind, id);
 }
-/** The indefinite article a kind of item takes, with the kind: "an ask", "a comment". */
 function article(kind: string): string {
   return kind === "ask" ? "an ask" : `a ${kind}`;
 }
 
-/**
- * Why `value`, given to `field` of a `kind` reply, names no block that reply can answer: a block
- * of another kind of item (a document's included), or one pinned to a revision, since a reply
- * answers the block whatever its text becomes. A part of an ask is what `reply_to_ask` answers,
- * as a comment's block is what `reply_to` answers. Undefined for a block of a `kind` and for a
- * value that is no block reference at all.
- */
 export function replyBlockProblem(
   field: "reply_to" | "in_reply_to" | "reply_to_ask",
   kind: ItemKind,
@@ -152,8 +121,6 @@ export function replyBlockProblem(
             ? `; answer it with ${commandLine("dispatch_comment", { reply_to_ask: value })}`
             : "";
     const named = other === undefined ? "a document" : article(other);
-    // `reply_to_ask` answers one part of the ask it names - its question, an option or its
-    // answer - not a block another item holds.
     const answers =
       kind === "ask"
         ? "reply_to_ask answers a part of the ask it names"
@@ -166,16 +133,12 @@ export function replyBlockProblem(
   return undefined;
 }
 
-/** How a refusal names the owner whose asks or comments a prefix was matched against. */
 export function refOwnerName(ref: ParsedDispatchRef): string {
   return ref.owner.kind === "issue"
     ? ref.owner.issue
     : `${ref.owner.project}/${ref.artifact ?? ref.id}`;
 }
 
-/** The owner fields of an ask or comment a reference is checked against. Each optional field
- *  admits `undefined` as well as being absent: under `exactOptionalPropertyTypes` the two are
- *  not the same, and an `Ask` or a `Comment` read off its zod schema carries the first. */
 interface RefItem {
   readonly id: string;
   readonly issue_key: string | null;
@@ -185,12 +148,6 @@ interface RefItem {
   readonly approval?: { readonly artifact_id: string } | undefined;
 }
 
-/**
- * Refuses an ask, comment or message a reference names under an owner it is not on. A full id is
- * read as it is, whatever owner the reference names, so the item read is held to that owner: its
- * issue, or for a project document's reference, that document (`documentId`, read only then). A
- * message is on an issue or on none, so only its issue is compared.
- */
 export async function refuseItemOffRef(
   tool: string,
   kind: "ask" | "comment" | "message",
@@ -225,22 +182,10 @@ export async function refuseItemOffRef(
   ]);
 }
 
-/**
- * How a caller words a prefix `resolveIdPrefix` resolved to none, or to more than one. `refusal`
- * is handed what the prefix matched and every candidate it was matched against, and answers the
- * whole refusal. A caller that gives it also raises that refusal as a problem no flag carries
- * (ToolInputError), since what the reader must fix is the id and not which flags the command
- * takes.
- */
 export interface PrefixCandidates<Item> {
   readonly refusal: (matched: readonly Item[], candidates: readonly Item[]) => string;
 }
 
-/**
- * The full id an ask, comment or message reference names. A full uuid passes through; a unique
- * prefix is resolved against `list()`, the candidate set `ownerName` names; anything else is
- * refused.
- */
 export async function resolveIdPrefix<Item extends { readonly id: string }>(
   tool: string,
   kind: "ask" | "comment" | "message",
@@ -269,16 +214,11 @@ export async function resolveIdPrefix<Item extends { readonly id: string }>(
       : `${kind} id ${id} matches ${matches.length} ${kind}s on ${ownerName}; use the full id`,
   ]);
 }
-/** A reply's target: the ask, comment or message it answers and the part or block of that item
- *  it names, if any - a part of the ask a reply threads under (`reply_to_ask`), or a block of
- *  the comment or message it answers. */
 export interface ReplyTarget {
   readonly id: string;
   readonly block?: string;
 }
 
-/** The validated reply target; `argumentProblems` refused anything that is not a message id, a
- *  message reference, or a block of a message. */
 export function messageInReplyTo(args: ToolArguments): ReplyTarget | undefined {
   const inReplyTo = optionalString(args, "in_reply_to");
   if (inReplyTo === undefined) return undefined;
@@ -290,10 +230,6 @@ export function messageInReplyTo(args: ToolArguments): ReplyTarget | undefined {
     : { id, ...(block === undefined ? {} : { block: block.block }) };
 }
 
-/** The item a `reply_to` or a `reply_to_ask` names: a comment's block reference splits into the
- *  comment's id and the block's, and a part reference into the ask's id and the part's;
- *  `argumentProblems` refused any other block reference, and Dispatch checks any other value as
- *  the item's id. */
 export function itemReplyTo(
   args: ToolArguments,
   field: "reply_to" | "reply_to_ask"
@@ -303,17 +239,6 @@ export function itemReplyTo(
   const block = itemBlockOf(replyTo);
   return block === undefined ? { id: replyTo } : { id: block.item.id, block: block.block };
 }
-/**
- * An ask, comment or message link names an item inside its issue or document, a log, children
- * or comments link names one of its issue's lists, a tab link names a view of its issue (the
- * Verification or Plan tab among them, which shows a document that is not the spec), and a block
- * link names one block of a document or of a comment or message, or one part of an ask. `dispatch
- * read` reads each of them and `dispatch ask` cites the link in its question; the other tools that
- * take `ref` (comment, suggest, doc-edit, doc-read) take it as the owner they act on, so they would
- * act on the owner and drop the item without a word: doc-read and doc-edit would act on the issue's
- * spec. Such a ref is refused, naming what acts on it; a part of an ask, or a block of a comment or
- * message, is named as its item.
- */
 export function innerRefProblem(
   tool: string,
   ref: ParsedDispatchRef,
@@ -334,10 +259,6 @@ export function innerRefProblem(
   if (tool === "dispatch_read" || tool === "dispatch_ask") return undefined;
   const owner = refOwnerName(ref);
   const itemKind = ref.item?.kind ?? ref.kind;
-  // suggest acts on a document and still requires an artifact, so an issue-owned link's hint
-  // names one (a document block's, its own document); doc-edit and doc-read take an issue alone
-  // and act on its primary document, so a document block's hint names its document for them too.
-  // A comment on an issue takes the issue alone.
   const documentArgument =
     ref.kind === "block" && ref.item === undefined && tool !== "dispatch_comment"
       ? ` and artifact ${ref.id}`
@@ -348,10 +269,6 @@ export function innerRefProblem(
     ref.owner.kind === "issue"
       ? `issue ${ref.owner.issue}${documentArgument}`
       : `project ${ref.owner.project} and artifact ${ref.artifact}`;
-  // A part of an ask is what `reply_to_ask` answers, so a part's hint hands it the whole
-  // reference; the ask's own id would drop the part it names. The pin goes: `reply_to_ask`
-  // refuses a part pinned to a revision, since a reply answers the part whatever its text
-  // becomes.
   const partRef = ref.pin === undefined ? refText : refText.slice(0, -`@v${ref.pin}`.length);
   const fix =
     tool === "dispatch_comment" && itemKind === "ask"
@@ -381,13 +298,6 @@ const documentItemPattern =
 const versionedProjectItemPattern =
   /^dispatch:\/\/([A-Z][A-Z0-9]{1,9})\/artifact\/([^/@]+)@v\d+\/(ask|comment)\/([^/]+)$/;
 
-/**
- * The refusal of an ask or comment reference Dispatch does not address, naming the one it does,
- * or undefined for any other value: an item on an issue's document written through the document,
- * `dispatch://KEY/artifact/<slug>/comment/<id>` (Dispatch addresses it by its issue alone, and
- * its reference grammar has no such form, so a body citing it never links), and an item on a
- * project document written at a version, which an ask or comment does not have.
- */
 export function itemRefProblem(value: string): string | undefined {
   const throughDocument = value.match(documentItemPattern);
   if (throughDocument !== null) {

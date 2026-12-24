@@ -31,7 +31,7 @@
     }
   },
   "carried_approved": {
-    "id": 2,
+    "id": 3,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -62,7 +62,7 @@
     }
   },
   "plan_review_approved": {
-    "id": 4,
+    "id": 5,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -91,7 +91,7 @@
     }
   },
   "changes_requested": {
-    "id": 5,
+    "id": 7,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -122,7 +122,7 @@
     }
   },
   "carried_version": {
-    "id": 3,
+    "id": 4,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",
@@ -153,7 +153,7 @@
     }
   },
   "draft_created": {
-    "id": 7,
+    "id": 9,
     "issue_key": "READER-1",
     "artifact_id": null,
     "project": "READER",

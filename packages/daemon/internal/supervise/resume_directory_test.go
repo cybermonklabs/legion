@@ -1,13 +1,5 @@
 package supervise
 
-// A Resume the runtime refuses with runtime.ErrResumeDirectoryUnknown — a kept pod on another
-// image, made by an earlier release, that cannot show its Oh My Pi takes --resume-in-cwd — was
-// never sent: the same try forgets the session and spawns a fresh agent in its place, charged
-// nothing, with the cause SessionLossResumeDirectoryUnknown. That Spawn carries
-// runtime.SpawnSpec.InPlaceOfResume, so the runtime installs the current plugin pair into the
-// kept pod and the fresh agent registers on this daemon's contract: no stale-plugin relaunch,
-// which would be another Resume the runtime refuses, follows it, and nothing is charged.
-
 import (
 	"context"
 	"errors"
@@ -19,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// keptOldPod stands the rig for a Kubernetes daemon that knows a plugin pair, launching into a kept
-// pod that cannot show its Oh My Pi takes --resume-in-cwd. Such a daemon can relaunch a stale
-// process onto its plugin (Deps.PluginRelaunchable: internal/daemon's prepare sets it where the
-// runtime is tmux or a pair is known, and the spec builder gives the pair only where one is), so a
-// registration on an older plugin is refused and relaunched (staleRegistration) rather than kept.
-// Every Resume is recorded and answered runtime.ErrResumeDirectoryUnknown, having started nothing,
-// as the Sandbox runtime's relaunch answers it (resumeDirectoryUnknown).
 func keptOldPod(h *harness) {
 	h.deps.PluginRelaunchable = true
 	h.rt.OnResume = func(context.Context) error {
@@ -34,11 +19,6 @@ func keptOldPod(h *harness) {
 	}
 }
 
-// wantFreshInPlaceOfResume is what one refused resume comes to, from the runtime's call numbered
-// from on: the Resume refused, then one Spawn in the same try that resumes nothing and carries
-// InPlaceOfResume, built for a claim that knows its session was forgotten for that cause; the
-// workflow told once of that cause; the session forgotten; and the claim's budgets as they were.
-// resumed says whether the Resume named the recorded file or the id.
 func (r *byIDRig) wantFreshInPlaceOfResume(from int, resumed func(fake.Call) bool, abandoned string, failures int) fake.Call {
 	r.t.Helper()
 	r.wantNoSpawnWhileRecorded()
@@ -63,9 +43,6 @@ func (r *byIDRig) wantFreshInPlaceOfResume(from int, resumed func(fake.Call) boo
 	return starts[1]
 }
 
-// wantNoLoop is what follows the fresh agent's registration on the daemon's own contract: the
-// registration is taken, no start of any kind follows it, nothing is charged, and a stale-plugin
-// pass afterwards decides nothing.
 func (r *byIDRig) wantNoLoop(failures int) {
 	r.t.Helper()
 	from := len(r.rt.Calls())
@@ -89,24 +66,16 @@ func (r *byIDRig) wantNoLoop(failures int) {
 	}
 }
 
-// resumedFile is whether call is a Resume of the harness's recorded session file.
 func resumedFile(call fake.Call) bool {
 	return call.Method == "Resume" && call.Spec.ResumeSessionFile == sessionFile && call.Spec.ResumeSession == ""
 }
 
-// The whole route, for a stale-plugin relaunch of a claim on another plugin contract that resumes
-// its recorded file, for a claim that records a session and no file (a resume by the id), and for
-// a new claim's fresh Spawn into an old pod, whose agent registers on the image's older plugin and
-// is relaunched onto the current one: each refused Resume becomes one uncharged Spawn in place of
-// it, which installs the current pair, and once that agent registers on the current contract no
-// Resume, charge or further forget follows. A regression that dropped the pair from that Spawn
-// would register the fresh agent stale, and the stale relaunch's refused Resume would loop, each
-// pass charged, until the claim failed.
 func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t *testing.T) {
+	t.Parallel()
 	t.Run("a stale-plugin relaunch of a claim that records a file", func(t *testing.T) {
 		r := newByIDRig(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
 		r.reach(StateIdle)
-		r.m.deps.PluginContract++ // the daemon now speaks a later contract than the claim's plugin
+		r.m.deps.PluginContract++
 		keptOldPod(r.harness)
 		from := len(r.rt.Calls())
 
@@ -117,7 +86,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 	})
 
 	t.Run("a claim that records a session and no file", func(t *testing.T) {
-		const seeded = 2 // one below the harness's limit of three, so a charge would fail the claim
+		const seeded = 2
 		r := newByIDRig(t, byIDQueued(seeded), keptOldPod)
 		from := len(r.rt.Calls())
 
@@ -127,10 +96,6 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r.wantNoLoop(seeded)
 	})
 
-	// The fresh agent of a new claim loads the old image's plugin and registers on its older
-	// contract. The registration is recorded, refused, and relaunched at once, uncharged
-	// (staleRegistration), and that relaunch's Resume of the just-registered session is the one
-	// the runtime refuses.
 	t.Run("a new claim's fresh Spawn into an old pod", func(t *testing.T) {
 		r := newByIDRig(t, queuedClaim(), keptOldPod)
 		r.launch()

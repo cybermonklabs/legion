@@ -13,22 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// phaseEntryAwaitingVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const phaseEntryAwaitingVersion = 20261118073048
 
-// 20261118073048 keeps on a resume's entry the wait it answers (record.PhaseRow.EntryAwaiting)
-// where 20261114061900 kept the mark that the entry's task is sent as written. An entry the
-// release before marked is a resume's whose wait that release never kept: it reads back holding
-// the empty wait, so the sweep's reach keeps its root and a send of it again renders the resume
-// from the record (workflow.Engine.SendArchitectStart). Every other row reads back holding none,
-// and the mark's column is gone. A wait written after it reads back as it was written, through a
-// store reopened as a daemon restart reopens it.
-//
-// The way back the header carries puts the mark back as the release before reads it, set on the
-// entries that hold a wait and on no other, and run a second time it changes nothing. Migrate then
-// runs this file again, and each entry the way back marked holds the empty wait: the wait itself
-// is what a rollback costs.
 func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMarkBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,10 +26,8 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'planning', 3, 'in_progress', 'A', 1)`,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-209', 'LEGION-209', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'B', 1)`,
-		// The architect's entry 2, which the resume of a person's answer raised and marked.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task, entry_verbatim)
 			values ('LEGION-208', 'architect', '', '', 0, '', 2, '` + resumed + `', true)`,
-		// A phase worker's entry and an architect entry the derivation wrote, neither marked.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task)
 			values ('LEGION-208', 'planner', 'legion-LEGION-208-planner', '', 0, '', 1, 'Plan the change.')`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task)
@@ -71,28 +55,25 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 				other.role, other.issue, row.Entry, row.EntryAwaiting)
 		}
 	}
-	entries := func(st *Store) map[record.PhaseRole]record.PhaseEntry {
+	entries := func(st *Store) map[string]record.PhaseEntry {
 		t.Helper()
-		var read map[record.PhaseRole]record.PhaseEntry
+		var read map[string]record.PhaseEntry
 		if err := TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			read, err = record.NewStore().PhaseEntries(ctx, tx, []string{"LEGION-208", "LEGION-209"})
+			read, err = record.NewStore().ArchitectEntries(ctx, tx, []string{"LEGION-208", "LEGION-209"})
 			return err
 		}); err != nil {
-			t.Fatalf("read the phase entries: %v", err)
+			t.Fatalf("read the architects' entries: %v", err)
 		}
 		return read
 	}
-	if read := entries(store); !read[record.PhaseRole{Issue: "LEGION-208", Role: claim.RoleArchitect}].Resumed ||
-		read[record.PhaseRole{Issue: "LEGION-208", Role: claim.RolePlanner}].Resumed ||
-		read[record.PhaseRole{Issue: "LEGION-209", Role: claim.RoleArchitect}].Resumed {
-		t.Fatalf("the phase entries after the migration = %+v, want the resumed architect's alone read as a resume's", read)
+	if read := entries(store); !read["LEGION-208"].Resumed || read["LEGION-209"].Resumed {
+		t.Fatalf("the architects' entries after the migration = %+v, want the resumed architect's alone read as a resume's", read)
 	}
 	if columnStands(t, store, "entry_verbatim") {
 		t.Fatal("phases.entry_verbatim stands after the migration, want it dropped: nothing reads it, and the wait replaced it")
 	}
 
-	// The resume of an answered root raises LEGION-209's architect entry 2 on a changes request.
 	answeredAt := time.Date(2026, 11, 18, 7, 0, 0, 0, time.UTC)
 	wait := record.Awaiting{GateVersion: 4, Artifact: "artifact-209", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByChanges,
 		AnsweredDetail: `version 4: "name the rollback path"`, AnsweredDocument: &record.AnsweredDocument{Version: 4},
@@ -109,8 +90,8 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 		if got.Entry != 2 || got.EntryAwaiting == nil || !sameWait(*got.EntryAwaiting, wait) {
 			t.Fatalf("the architect's row = entry %d, wait %+v; want entry 2 holding %+v, as it was put", got.Entry, got.EntryAwaiting, wait)
 		}
-		if !entries(st)[record.PhaseRole{Issue: "LEGION-209", Role: claim.RoleArchitect}].Resumed {
-			t.Fatal("the phase entry of the architect a resume raised is not read as a resume's, want it read so")
+		if !entries(st)["LEGION-209"].Resumed {
+			t.Fatal("the entry of the architect a resume raised is not read as a resume's, want it read so")
 		}
 	}
 
@@ -123,7 +104,6 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 			t.Fatalf("after run %d of the way back entry_awaiting stands: %t, entry_verbatim stands: %t; want the release before's column alone",
 				run, columnStands(t, store, "entry_awaiting"), columnStands(t, store, "entry_verbatim"))
 		}
-		// The release before reads its rows with this column named (record's Phases at that release).
 		marked := map[string]bool{}
 		rows, err := store.Pool().Query(ctx, `select issue || '/' || role, entry_verbatim from phases`)
 		if err != nil {
@@ -167,7 +147,6 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 	}
 }
 
-// columnStands is whether the phases table holds column.
 func columnStands(t *testing.T, store *Store, column string) bool {
 	t.Helper()
 	var stands bool
@@ -178,8 +157,6 @@ func columnStands(t *testing.T, store *Store, column string) bool {
 	return stands
 }
 
-// sameWait is whether got is want, each moment of it read as an instant: a wait read back from
-// JSON keeps the instant of a moment and not always the location it was written in.
 func sameWait(got, want record.Awaiting) bool {
 	if !sameInstant(got.AnsweredAt, want.AnsweredAt) || !sameInstant(&got.Since.At, &want.Since.At) {
 		return false

@@ -1,5 +1,3 @@
-// Package report writes the quality report: report.json, which `quality runs` reads back, and the
-// Markdown summary of the lint job and the quality-report check.
 package report
 
 import (
@@ -19,38 +17,27 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// Schema names the layout of report.json. The JSON keys are the Go field names of Report and of
-// the types it holds, so renaming one of those fields is a new schema.
 const Schema = "legion-quality-report/v1"
 
-// SummaryLimit is the most bytes the summary takes: GitHub keeps 1 MiB of one step's job
-// summary, and this leaves a margin below it.
 const SummaryLimit = 1_000_000
 
-// CheckSummaryLimit is the most bytes the check run's summary takes. GitHub refuses a check run's
-// summary longer than 65,535 characters, and no character is shorter than one byte.
 const CheckSummaryLimit = 65_000
 
-// censusNames is the most paths with no class, and the most paths of one unknown class value, the
-// summary names.
 const censusNames = 20
 
-// Report is one run of the report over a pull request.
 type Report struct {
 	Schema         string
-	Base, Head     string // commit SHAs
-	PullRequest    int    // from GITHUB_EVENT_PATH; 0 off CI
+	Base, Head     string
+	PullRequest    int
 	Census         census.Census
-	CensusChanged  bool     // the change edits the census, the root .gitattributes
-	ChangedPins    []string // pin files the change edits
+	CensusChanged  bool
+	ChangedPins    []string
 	ChangedConfigs []string
 	Unread         []string
 	Notes          []string
 	Rows           []run.Row
 }
 
-// WriteJSON writes r to path as indented JSON, through a temporary file in the same directory,
-// so a reader never finds half a report. An empty Schema is written as Schema; another is refused.
 func WriteJSON(path string, r Report) (err error) {
 	if r.Schema == "" {
 		r.Schema = Schema
@@ -87,8 +74,6 @@ func WriteJSON(path string, r Report) (err error) {
 	return os.Rename(tmp.Name(), path)
 }
 
-// ParseJSON reads the bytes of a report.json that WriteJSON wrote, and refuses one of another
-// schema.
 func ParseJSON(data []byte) (Report, error) {
 	var r Report
 	if err := json.Unmarshal(data, &r); err != nil {
@@ -100,24 +85,16 @@ func ParseJSON(data []byte) (Report, error) {
 	return r, nil
 }
 
-// Failed reports whether the report failed, which its exit status says: a FAILED row or a census
-// that fails (census.Census.Failed). A new finding never fails it.
 func Failed(r Report) bool {
 	return r.Census.Failed() || hasStatus(r, run.StatusFailed)
 }
 
-// The conclusions of the quality-report check run.
 const (
 	ConclusionSuccess = "success"
 	ConclusionNeutral = "neutral"
 	ConclusionFailure = "failure"
 )
 
-// Conclusion is the quality-report check's conclusion. It is failure when the report failed
-// (Failed): a FAILED row, whose tool could not read its input, ran past its deadline or was not at
-// its pin, or a census that fails. It is neutral when a row is PARTIAL and none is FAILED: a tool
-// ran and read some of the change but not all of it, so the report is neither clean nor failed.
-// Otherwise it is success; a new finding never changes it.
 func Conclusion(r Report) string {
 	switch {
 	case Failed(r):
@@ -132,8 +109,6 @@ func hasStatus(r Report, status string) bool {
 	return slices.ContainsFunc(r.Rows, func(row run.Row) bool { return row.Status == status })
 }
 
-// Unread lists each class of a changed path that no tool reads, as "class: reason". Each side's
-// paths are classed in one batch: a change against the empty tree adds every tracked path.
 func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 	paths := map[string][]string{}
 	for _, ch := range changes {
@@ -166,10 +141,9 @@ func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 	return out, nil
 }
 
-// line is one line of the summary.
 type line struct {
 	text    string
-	row     bool // a row of the tool table
+	row     bool
 	finding bool
 	opens   bool
 	closes  bool
@@ -177,18 +151,10 @@ type line struct {
 
 const closeDetails = "</details>"
 
-// Markdown is the summary: what the report read, a row for each tool in the order of
-// census.ToolNames, the changed classes no tool reads, and each tool's new and fixed findings.
-// No line sums two tools. Past limit bytes, it stops at a whole line, closes an open <details>,
-// and after a blank line, so no table or list takes it in, says that it stops there and how many
-// rows of the tool table and findings it left out.
 func Markdown(r Report, limit int) string {
 	return measure(summaryLines(r)).render(limit)
 }
 
-// Summaries is Markdown at SummaryLimit, for the job summary, and at CheckSummaryLimit, for the
-// check run, from one build of the summary's lines; a summary that fits CheckSummaryLimit is the
-// one string twice.
 func Summaries(r Report) (step, check string) {
 	m := measure(summaryLines(r))
 	step = m.render(SummaryLimit)
@@ -198,8 +164,6 @@ func Summaries(r Report) (step, check string) {
 	return step, m.render(CheckSummaryLimit)
 }
 
-// measured is the summary's lines with the bytes of the whole text, each line with its newline,
-// and the counts of tool rows and of findings among them.
 type measured struct {
 	lines                []line
 	size, rows, findings int
@@ -219,7 +183,6 @@ func measure(lines []line) measured {
 	return m
 }
 
-// render is the summary within limit bytes, as Markdown says.
 func (m measured) render(limit int) string {
 	var b strings.Builder
 	if m.size <= limit {
@@ -230,8 +193,6 @@ func (m measured) render(limit int) string {
 		}
 		return b.String()
 	}
-	// The reserve holds the closing </details>, the blank line before the notice, and the notice
-	// at the totals: a smaller count left out has no more digits.
 	reserve := len(closeDetails) + 2 + len(notice(m.rows, m.findings)) + 1
 	open, blank, rows, findings := false, true, 0, 0
 	for _, l := range m.lines {
@@ -265,8 +226,6 @@ func (m measured) render(limit int) string {
 	return b.String()
 }
 
-// notice says that the summary stops, and counts the rows of the tool table and the findings it
-// left out, which report.json in the artifact holds; its last line is the count of findings.
 func notice(rows, findings int) string {
 	return fmt.Sprintf("The summary stops here, at its limit: %d more rows of the tool table are in the artifact quality-report.\n"+
 		"%d more findings are in the artifact quality-report.", rows, findings)
@@ -285,8 +244,6 @@ func summaryLines(r Report) []line {
 		"Census: "+r.Census.Line()+".", "")
 	rows := ordered(r.Rows)
 	var notes []string
-	// Each list of paths names at most censusNames (someOf), so a census with thousands of paths
-	// with no class, as a tree with no .gitattributes has, still leaves room for the table.
 	if len(r.Census.Unclassified) > 0 {
 		notes = append(notes, "- No quality-class on "+someOf(r.Census.Unclassified)+"; `quality census` lists every such path.")
 	}
@@ -305,7 +262,6 @@ func summaryLines(r Report) []line {
 		notes = append(notes, "- The change edits the tool pin "+code(p)+": the counts do not include its effect.")
 	}
 	if r.CensusChanged {
-		// Each side's classes come from its own commit, so this edit's effect is in the counts.
 		notes = append(notes, "- The change edits the census, "+code(".gitattributes")+": each side reads its own commit's classes, so a changed file the edit moves out of a tool's class shows that file's base findings as Fixed.")
 	}
 	for _, p := range r.ChangedConfigs {
@@ -362,7 +318,6 @@ func summaryLines(r Report) []line {
 	return out
 }
 
-// ordered is the rows in the order of census.ToolNames, then any other tool in its given order.
 func ordered(rows []run.Row) []run.Row {
 	place := func(tool string) int {
 		if i := slices.Index(census.ToolNames, tool); i >= 0 {
@@ -375,8 +330,6 @@ func ordered(rows []run.Row) []run.Row {
 	return out
 }
 
-// someOf names the first censusNames of paths, each as a code span, and the count of the rest:
-// "`a`, `b` and 3 more".
 func someOf(paths []string) string {
 	shown := make([]string, 0, min(len(paths), censusNames))
 	for _, p := range paths[:min(len(paths), censusNames)] {
@@ -403,15 +356,12 @@ func tableRow(row run.Row) string {
 			fmt.Sprintf("%d → %d", row.Inputs[0], row.Inputs[1]),
 			fmt.Sprint(len(row.Delta.New)), fmt.Sprint(len(row.Delta.Fixed)), fmt.Sprint(len(row.Delta.Unchanged)), fmt.Sprint(row.Dropped))
 	} else {
-		// A tool that did not run read nothing: no count of its reads as clean.
 		cells = append(cells, "—", "—", "—", "—", "—")
 	}
 	cells = append(cells, duration(row.Elapsed))
 	return "| " + strings.Join(cells, " | ") + " |"
 }
 
-// findingText is "path:line rule message", with the anchor of a finding that names no line when
-// it says more than the message (a cycle).
 func findingText(f diag.Finding) string {
 	where := f.Path
 	if f.Line > 0 {
@@ -447,8 +397,6 @@ func orDash(s string) string {
 
 var htmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// cell is s as the text of one table cell: HTML and the column separator escaped, each line break
-// a <br>.
 func cell(s string) string {
 	s = htmlEscaper.Replace(strings.TrimRight(s, "\n"))
 	return strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\n", "<br>").Replace(s)
@@ -460,10 +408,8 @@ var markdownEscaper = strings.NewReplacer(
 	"\r\n", " ", "\n", " ",
 )
 
-// text is s as literal Markdown text on one line.
 func text(s string) string { return markdownEscaper.Replace(s) }
 
-// code is s as one Markdown code span, whatever backticks it holds; "" is a dash.
 func code(s string) string {
 	if s == "" {
 		return "—"

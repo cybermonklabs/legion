@@ -2,11 +2,16 @@ package reviewer
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -213,7 +218,7 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 	body := "The store keeps one row for each run, and the test waits for the store to answer."
 	for _, test := range []struct{ name, rewrite, reason string }{
-		{"the whole record", body + "\n\n" + askRecord().input(extra{readerWords: true}),
+		{"the whole record", body + "\n\n" + askRecord().message(extra{readerWords: true}),
 			`the rewrite holds "<text>", a tag of the record, which the text does not hold`},
 		{"the issue", body + "\n\n<issue key=\"PRJ-1\">\nShip the reviewer\n</issue>",
 			`the rewrite holds "<issue>", a tag of the record, which the text does not hold`},
@@ -260,11 +265,11 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 func TestRecordTagsAreTheTagsOfTheInput(t *testing.T) {
 	full := askRecord()
 	full.Project = "Project One"
-	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}}
+	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}, instructions: "Make it shorter."}
 	issue := Record{Text: Text{Kind: KindIssue, Title: "Land it", Body: "The spec."}}
 	opening := regexp.MustCompile(`<([a-z_]+)[\s>]`)
 	written := map[string]bool{}
-	for _, input := range []string{full.input(x), issue.input(extra{})} {
+	for _, input := range []string{full.message(x), issue.message(extra{})} {
 		for _, match := range opening.FindAllStringSubmatch(input, -1) {
 			written[match[1]] = true
 		}
@@ -370,5 +375,108 @@ func TestARewriteKeepsEachFenceLine(t *testing.T) {
 				t.Errorf("%s, %s: Preserve = %+v, want not applied: %s", test.name, kind, got, test.reason)
 			}
 		}
+	}
+}
+
+// A text that starts with a byte order mark is read past it, as its reader reads it: a fence on
+// its first line is a fence line, and the rewrite keeps that line byte for byte, the mark
+// included, so a rewrite that turns the block into prose, or drops the mark before the fence, is
+// not applied, while one that changes only the words in the block is. A second mark is the first
+// line's text, so the line behind two is no fence line and only the block's close is kept; the
+// kinds are those that keep no first line, which would weigh that line by a rule of its own. An
+// ask's one line behind the mark is a `Ref: ` line, kept byte for byte too.
+func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
+	block := ":::check{#c1 kind=\"ci\"}\nThe server builds at the head.\n:::\n"
+	text := "\ufeff" + block
+	const reason = `the rewrite drops or changes the line "\ufeff:::check{#c1 kind=\"ci\"}"`
+	for _, test := range []struct {
+		name, text, rewrite, reason string
+	}{
+		{"the words in the block", text, strings.Replace(text, "builds at the head.", "builds at each head of the branch.", 1), ""},
+		{"the block as prose", text, "\ufeffCheck c1: the server builds at the head.\n:::\n", reason},
+		{"the mark before the fence", text, strings.Replace(block, "builds at the head.", "builds at each head.", 1), reason},
+		{"the block behind two marks as prose", "\ufeff" + text, "Check c1: the server builds at the head.\n:::\n", ""},
+	} {
+		for _, kind := range []Kind{KindIssue, KindMessage, KindDocument} {
+			got := Preserve(Record{Text: Text{Kind: kind, Body: test.text}}, "", Text{Kind: kind, Body: test.rewrite})
+			if test.reason == "" {
+				if got != nil {
+					t.Errorf("%s, %s: Preserve = %v, want applied", test.name, kind, got)
+				}
+				continue
+			}
+			if got == nil || got.Rule != KeepFenceLines || got.Reason != test.reason {
+				t.Errorf("%s, %s: Preserve = %+v, want not applied: %s", test.name, kind, got, test.reason)
+			}
+		}
+	}
+	ask := Text{Kind: KindAsk, Body: "\ufeffRef: dispatch://PRJ-1/comment/c1"}
+	rewrite := Text{Kind: KindAsk, Body: "\ufeffRef: dispatch://PRJ-1/comment/c1 (the finding)"}
+	if got := Preserve(Record{Text: ask}, "", rewrite); got == nil || got.Rule != KeepRefLine ||
+		got.Reason != `the rewrite drops or changes the line "\ufeffRef: dispatch://PRJ-1/comment/c1"` {
+		t.Errorf("a rewrite of the Ref: line behind a byte order mark: Preserve = %+v, want not applied", got)
+	}
+}
+
+// Each rule of what a rewrite keeps has a sentence of its own, which a person who gave a Rewrite
+// instructions reads when the rule stops it. The rules are read from preserve.go, so a rule added
+// without a sentence fails here.
+func TestEachRuleOfWhatARewriteKeepsHasItsOwnSentence(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "preserve.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rules []Keep
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range group.Specs {
+			value := spec.(*ast.ValueSpec)
+			if named, ok := value.Type.(*ast.Ident); !ok || named.Name != "Keep" {
+				continue
+			}
+			for _, literal := range value.Values {
+				unquoted, err := strconv.Unquote(literal.(*ast.BasicLit).Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rules = append(rules, Keep(unquoted))
+			}
+		}
+	}
+	if len(rules) == 0 {
+		t.Fatal("preserve.go declares no rule of type Keep: the test read nothing")
+	}
+	seen := map[string]Keep{}
+	for _, rule := range rules {
+		sentence := rule.Sentence()
+		if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
+			t.Errorf("%s: sentence %q, want one sentence", rule, sentence)
+		}
+		if other, ok := seen[sentence]; ok {
+			t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
+		}
+		seen[sentence] = rule
+	}
+	if got := Keep("no_such_rule").Sentence(); got != "" {
+		t.Errorf("a rule preserve.go does not declare: sentence %q, want none", got)
+	}
+}
+
+// A rule that stops a rewrite with instructions is told as its sentence, then Preserve's reason
+// as a sentence of its own.
+func TestARuleThatStopsARewriteIsToldAsItsSentenceThenItsReason(t *testing.T) {
+	rewrite := pictureAsk()
+	rewrite.Options = slices.Clone(rewrite.Options)
+	rewrite.Options[1].Label = "Hold it"
+	got := Preserve(Record{Text: pictureAsk()}, "", rewrite)
+	if got == nil || got.Rule != KeepOptionLabels {
+		t.Fatalf("Preserve = %+v, want not applied for %s", got, KeepOptionLabels)
+	}
+	want := KeepOptionLabels.Sentence() + ` Option 2 has the label "Hold it" in the rewrite, and "Hold" in the ask.`
+	if told := got.Told(); told != want {
+		t.Errorf("Told = %q, want %q", told, want)
 	}
 }

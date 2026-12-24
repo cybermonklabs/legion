@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Owner-acceptance Git-history reads send the conflict worker a repository-scoped
+  Contents-read token. Dispatch renews the token when GitHub's expiry is within
+  one minute and reuses it before then.
+time: 2026-12-11T13:53:23Z
+custom:
+  Issue: pr8439-worker-token

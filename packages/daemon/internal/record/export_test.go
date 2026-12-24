@@ -1,6 +1,51 @@
 package record
 
-// JudgedTables is judgedTables for the external test package, which runs an admission judgement
-// (internal/blockers imports this package, so only record_test can call one) and holds its reads to
-// the list (TestAnAdmissionJudgementReadsOnlyTheJudgedTables).
 var JudgedTables = judgedTables
+
+var (
+	EmptyStore          = emptyStore
+	MigratedStore       = migratedStore
+	InTx                = inTx
+	Must                = must
+	IssueFixture        = issueFixture
+	ReadIssue           = readIssue
+	Written             = written
+	WrittenAll          = writtenAll
+	ForgetNothing       = forgetNothing
+	SameInstant         = sameInstant
+	SameProductionCheck = sameProductionCheck
+	ClosedIssueFixture  = closedIssueFixture
+	OutboxKeys          = outboxKeys
+	RowsText            = rowsText
+	PutRoot             = putRoot
+	ClaimRow            = claimRow
+	ClaimHeldBy         = claimHeldBy
+	PodWaitStart        = podWaitStart
+	AwaitsPodSince      = awaitsPodSince
+	QueueWaitingChecker = queueWaitingChecker
+	TaskOf              = taskOf
+	PlanGivenAt         = planGivenAt
+	OwnersPlan          = ownersPlan
+	PutPlan             = putPlan
+	ReadPlan            = readPlan
+	ChainIssue          = chainIssue
+	RecordOf            = recordOf
+	InLine              = inLine
+	KeysOf              = keysOf
+)
+
+const (
+	PodWaitIssue = podWaitIssue
+	PodWaitText  = podWaitText
+	PlanOwner    = planOwner
+	OtherOwner   = otherOwner
+	PlanIssue    = planIssue
+	PlanAuthor   = planAuthor
+	PlanStepOne  = planStepOne
+	Unrecorded   = unrecorded
+)
+
+func WithoutReadBy(pr PullRequest) PullRequest {
+	pr.readBy = ""
+	return pr
+}

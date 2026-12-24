@@ -1,16 +1,26 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-_PACKAGE = glob(
-    ["**"],
+_SRCS = glob(
+    [
+        "bin/**",
+        "extensions/**",
+        "scripts/**",
+        "src/**",
+        "test/**",
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+    ],
     exclude = [
+        "**/*.md",
         "**/*.test.ts",
-        "dist/**",
     ],
 )
 
-# What the plugin's pack reads beside the package: the prepack script, which bundles envoy.ts and
-# the Dispatch CLI, writes the notices and stages the skills, and the sources it bundles.
-_PACK_DATA = _PACKAGE + [
+_PACK_DATA = _SRCS + [
+    "README.md",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
@@ -20,150 +30,281 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
-# Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
-# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
-# the daemon's prompts.
+_PACKS = ["//:bun_install_inputs"]
+
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/pi-shared:test_support",
-    "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the package's test script (`bun run test`), with
-# LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
-# Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
-# passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
-# four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
-# NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
-# runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import,
-# reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
-# The retention regression's real role takeover preflight checks bin/envoy-channel.ts for
-# readability; the fixture exits at trap installation without running the server.
+_TIMEOUT = [
+    "--timeout",
+    "50000",
+]
+
+_ENVOY = "extensions/envoy.test.ts"
+
+_ENVOY_HOST_SWITCHES = "envoy OMP extension every host switch against every establishment stage "
+
+_ENVOY_A_ROWS = "envoy OMP extension a (?!person.s direct message )"
+
+_OMP = glob(["extensions/*-omp.test.ts"])
+
+_OMP_NATS = [
+    "extensions/card-answer-lists-omp.test.ts",
+    "extensions/card-delivery-omp.test.ts",
+    "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/live-stop-long-session-omp.test.ts",
+    "extensions/live-stop-omp.test.ts",
+    "extensions/session-surface-context-omp.test.ts",
+    "extensions/session-surface-omp.test.ts",
+    "extensions/tmux-place-omp.test.ts",
+]
+
+_OMP_PARTS = {
+    "extensions/card-answer-lists-omp.test.ts": {
+        "steering": "a person.s Send waits behind an earlier steer",
+        "resume": "after resume a direct Send opens a typed turn",
+        "commands": "a (held `[!/]`|silent `/`) Send",
+        "compatibility": "a host without typed input takes a person.s Send",
+    },
+    "extensions/card-delivery-omp.test.ts": {
+        "subagent": "a task subagent",
+        "interrupts": "an RPC abort",
+        "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
+    },
+    "extensions/session-surface-context-omp.test.ts": {
+        "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
+    },
+    "extensions/session-surface-omp.test.ts": {
+        "fresh_sessions": "a (switch to a model with no context window |Send reading .GIT_DIR. )",
+        "home_profile": "a Send of `!pwd -P`",
+        "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
+        "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
+    },
+    "extensions/stale-asks-lifecycle-omp.test.ts": {
+        "resume": "[(]a[)] ",
+    },
+}
+
+# resources:memory: the long-session case's processes held 1,139 MB at once (run 51343953782's
+# test-x86_64 (2), its leg's `ci-leg: machine` line at 14:26:39Z), with a tenth more.
+_OMP_MEDIUM = ["extensions/live-stop-long-session-omp.test.ts"]
+
+_MEDIUM_TIMEOUT = [
+    "--timeout",
+    "266000",
+]
+
 bun_test(
     name = "bun_test",
-    timeout = "long",
-    srcs = glob(["**/*.test.ts"]),
-    before = GEN_API,
-    data = _TEST_DATA + [
-        "//packages/claude-envoy:bin/envoy-channel.ts",
-    ],
-    env = {"LEGION_E2E": "1"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    size = "small",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _OMP + [
+            _ENVOY,
+            "extensions/role-topics.test.ts",
+            "scripts/prepack.test.ts",
+        ],
+    ),
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
 )
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the typecheck (`bun run typecheck`: contracts'
-# gen-api.ts, then tsc).
+bun_test(
+    name = "bun_test_envoy_host_switches",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^%s'" % _ENVOY_HOST_SWITCHES,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "bun_test_envoy_a_rows",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^%s'" % _ENVOY_A_ROWS,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "bun_test_envoy",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^(?!%s|%s)'" % (_ENVOY_HOST_SWITCHES, _ENVOY_A_ROWS),
+    ],
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+    tools = ["nats_servers"],
+)
+
+[bun_test(
+    name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
+    size = "medium" if src in _OMP_MEDIUM else "small",
+    srcs = [src],
+    bun_args = (_MEDIUM_TIMEOUT if src in _OMP_MEDIUM else _TIMEOUT) + rows,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    services = ["nats"] if src in _OMP_NATS else [],
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ] + (["resources:memory:1300"] if src in _OMP_MEDIUM else []),
+    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
+) for src in _OMP for part, rows in ([
+    (
+        "_" + name,
+        [
+            "-t",
+            "'^%s'" % pattern,
+        ],
+    )
+    for name, pattern in _OMP_PARTS[src].items()
+] + [(
+    "",
+    [
+        "-t",
+        "'^(?!%s)'" % "|".join(_OMP_PARTS[src].values()),
+    ],
+)] if src in _OMP_PARTS else [("", [])])]
+
+bun_test(
+    name = "bun_test_pack",
+    size = "small",
+    srcs = ["scripts/prepack.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
+    script = None,
+    tools = ["tar"],
+)
+
 bun_script_test(
     name = "typecheck",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
+    tools = ["node"],
 )
 
-# Job pi-envoy (unit pi-envoy/pi-envoy): the release's pack (scripts/pack-check.sh): the tarball
-# goes to the target's undeclared outputs, from which the job uploads pi-envoy-pr.
 bun_script_test(
     name = "pack",
+    size = "small",
     command = [
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
+    tools = ["tar"],
 )
 
-# The session-stall job's suites of this package: each starts the Envoy stack of
-# packages/envoy-client/test/envoy-stack.ts, whose natsd and listener the host go builds in
-# packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
-# //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). In the job they, and the role takeover
-# smoke below, start the natsd and listener the job links before Bazel runs
-# (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
+_STACK_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
-# pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
-# the script's own is the suite's guard: bun takes the
-# last `--timeout` of its command line (.github/workflows/ci-job-envoy-session-stall.yaml's
-# comment on its Bazel step says how it was sized). envoy.test.ts imports route-answers, so the
-# copy assembles the API document first, as for bun_test (GEN_API).
+_STACK_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    "LEGION_E2E_DISPATCH_STACK": "1",
+    "LEGION_E2E_ENVOY_STACK": "1",
+}
+
 bun_test(
     name = "bun_test_stall",
-    srcs = ["extensions/envoy.test.ts"],
-    before = GEN_API,
-    bun_args = [
-        "extensions/envoy.test.ts",
+    size = "medium",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
         "-t",
-        "\"NATS path freezes\"",
-        "--timeout",
-        "310000",
+        "'NATS path freezes'",
     ],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
-    env = {
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    overlay = API_GENERATED,
+    script = None,
+    tools = ["envoy_stack"],
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): role topics across a
-# relaunch (the test script on extensions/role-topics.test.ts).
 bun_test(
     name = "bun_test_role_topics",
+    size = "small",
     srcs = ["extensions/role-topics.test.ts"],
-    bun_args = ["extensions/role-topics.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
-    env = {
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tools = ["envoy_stack"],
 )
 
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the role takeover smoke
-# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd and the
-# listener with the host go as test/envoy-stack.ts does,
-# and drives each row with real clients: Oh My Pi Envoy extension instances
-# (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
-# channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on
-# PATH and the install's nats package. It runs outside the sandbox for its Go build, as the suites
-# above do.
-bun_script_test(
-    name = "smoke_role_takeover",
+[bun_script_test(
+    name = "smoke_role_takeover_" + group,
+    size = "small",
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
+        "--rows",
+        ",".join(rows),
     ],
-    data = _TEST_DATA + [
-        "//:go_work",
+    data = _STACK_DATA + [
         "//packages/claude-envoy:channel_server",
-        "//packages/envoy:envoy_stack_go_srcs",
+        "//packages/contracts:daemon_api_fixtures",
+        "//scripts/e2e/lib:host-tools.sh",
     ],
     directory = "",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    },
+    tools = [
+        "envoy_stack",
+        "jq",
     ],
-)
+) for group, rows in {
+    "claude_claims": [
+        "row1_claude",
+        "row4_handoff",
+    ],
+    "handbacks": [
+        "row7_handback_mark",
+        "row8_handback_frees",
+        "row10_live_restart",
+    ],
+    "no_instance": ["row9_no_instance"],
+    "omp_claims": [
+        "row1_omp",
+        "row2_fork",
+        "row3_move",
+    ],
+    "refusals": [
+        "row5_omp",
+        "row6_predecessor",
+        "row5_claude",
+    ],
+}.items()]
 
-# The modules the e2e drivers' typecheck compiles (scripts/e2e/dispatch-broker-clients.ts and
-# scripts/e2e/lib/dispatch-live-stop.ts import them), for //scripts/e2e/lib:typecheck.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
@@ -173,22 +314,49 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The shell library scripts/e2e/nats-callout-sessions.sh sources, which the scan of the e2e scripts
-# (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.
 filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
-exports_files(
-    ["package.json"],
-    visibility = ["//:__pkg__"],
+filegroup(
+    name = "callout_clients",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "extensions/envoy.ts",
+        "extensions/envoy-message-renderer.ts",
+        "extensions/envoy-whoami-command.ts",
+        "package.json",
+        "scripts/role-takeover/claude-client.ts",
+        "scripts/role-takeover/clients.sh",
+        "scripts/role-takeover/codex-client.ts",
+        "scripts/role-takeover/codex-probe.ts",
+        "scripts/role-takeover/host-stub.ts",
+        "scripts/role-takeover/omp-client.ts",
+        "test/stand-in-host.ts",
+        "//packages/pi-shared:test_support",
+        "//skills:skill_files",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
-# The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+filegroup(
+    name = "wss_test_support",
+    srcs = _SRCS + [
+        "//packages/pi-shared:srcs",
+        "//packages/pi-shared:test_support",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
@@ -198,27 +366,11 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
+workspace_sources(name = "tree")
 
-# The guides' layout target reads this package's architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

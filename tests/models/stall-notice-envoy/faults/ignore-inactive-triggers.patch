@@ -1,0 +1,21 @@
+diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -465,7 +465,7 @@
+   /// published and nothing else happens.
+   action applyHeadEvent(i: str): bool = all {
+     net.heads.get(i).length() > 0,
+-    val owing = env.reads and (subs.get(i) or rec.get(i).kept)
++    val owing = env.reads and (subs.get(i) or (gh.get(i).state != OPEN and rec.get(i).kept))
+     all {
+       rec' = if (owing) rec.set(i, observeTerminal({ ...owe(rec.get(i)), interest: if (subs.get(i)) 3 else 0 }, gh.get(i).state)) else rec,
+       inflight' = if (owing) inflight.set(i, inflight.get(i).foldl(List(), (l, a) => l.append({ ...a, stale: true }))) else inflight,
+@@ -480,7 +480,7 @@
+   action applyBaseEvent: bool = all {
+     net.bases.length() > 0,
+     val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
+-    val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
++    val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
+     all {
+       rec' = rec.keys().mapBy(i => if (known.contains(i)) { ...owe(rec.get(i)), interest: if (owing.contains(i)) 3 else 0 } else rec.get(i)),
+       inflight' = inflight.keys().mapBy(i =>

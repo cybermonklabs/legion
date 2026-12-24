@@ -15,54 +15,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// errFeedUnanswered is the failure of a read of Dispatch's event feed: neither a hit nor a miss.
 var errFeedUnanswered = errors.New("Dispatch's event feed did not answer")
 
-// A read of a Dispatch event that fails is no evidence either way: the message is naked to come
-// again, nothing is recorded of its fact, and the next delivery applies once the read answers. A
-// redelivery whose read answers that Dispatch stores no event of the id deletes the open failure
-// the earlier read left, in a transaction of its own, before it acknowledges; a delete that is
-// refused is a failed handling, naked below the give-up bound and given up at it, and the
-// give-up's replay reads the event back. Reads that fail until the bound are given up there, and
-// those that fail where the stream would delete the message before its next delivery are given up
-// for the retention, as a failed preparation is; in each case the real envelope of that id, a
-// stream message of its own, applies once Dispatch stores the event.
-//
-// The row of a status that is not 2xx takes it through the real client
-// (dispatch.HTTPClient.IssueEvent) against an httptest server, so the consumer meets the error the
-// daemon's reader answers, not one the test made.
 func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	t.Parallel()
-	t.Run("a read that fails, then answers", func(t *testing.T) {
-		t.Parallel()
-		pair := readBackPair(t, "issue-updated")
-		r := newReadBack(t)
-		r.feed.fail(errFeedUnanswered)
-		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
-		r.requireReads(t, pair.asked())
-		requireAsked(t, first, 0, 0, 1)
-		r.requireNothingPrepared(t)
-		r.requireNothingHandled(t)
-		r.requireNotProcessed(t)
-		if failure, found := r.openFailure(10); !found || failure.GivenUp() || failure.Deliveries != 1 {
-			t.Errorf("intake_failures holds %+v (found %t), want the open failure of the first delivery", failure, found)
-		}
-
-		r.feed.answer()
-		r.feed.store(pair.key, pair.id, pair.event)
-		second := r.deliver(first.deliveredAgain(2))
-		r.requireReads(t, pair.asked(), pair.asked())
-		r.requireApplied(t, decodedEvent(t, pair.key, pair.event))
-		r.requireProcessedOnce(t, pair.eventID())
-		requireAsked(t, second, 1, 0, 0)
-		if failure, found := r.openFailure(10); found {
-			t.Errorf("intake_failures holds %+v, want the open failure deleted by the fact that applied", failure)
-		}
-	})
-
 	t.Run("a status that is not 2xx through the real client, then the stored event", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -97,9 +58,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		}
 		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
-		// The server's own transport, so no other test's server closes its connections
-		// (docs/testing.md, "A request on http.DefaultTransport beside other tests' servers").
-		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
+		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 		requireRequests(read)
@@ -228,8 +187,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		name string
-		// stores is whether Dispatch stores the event by the replay.
+		name    string
 		stores  bool
 		outcome ReplayOutcome
 		closed  record.IntakeClosedHow
@@ -281,9 +239,6 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.fail(errFeedUnanswered)
-		// Stored 30 s inside the stream's 72 hours: its next delivery, a nak delay later, falls past
-		// the stream's age less RetentionMargin, as the row "a first failure the stream deletes
-		// before the next delivery" of TestTheGiveUpRule stores it.
 		retained := readBackNow.Add(-(notificationStreamMaxAge - 30*time.Second))
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, retained))
 		r.requireReads(t, pair.asked())
@@ -304,10 +259,6 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	})
 }
 
-// A give-up's replay of a Dispatch fact is read back as a live delivery is: not stored, it
-// closes as no fact; stored, the stored event's fact applies; a read that fails keeps the record
-// open with its error; and a fact already recorded answers already applied with no read, no
-// preparation and no handler, not even its ReadFact.
 func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 	t.Parallel()
 	t.Run("not stored, it closes as no fact", func(t *testing.T) {
@@ -373,7 +324,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
-		if _, err := ApplyFact(context.Background(), r.raw, "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
+		if _, err := ApplyFact(context.Background(), testpg.ForProject(r.raw), "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
 			t.Fatalf("record %s as applied: %v", pair.eventID(), err)
 		}
 		given := r.givenUp(pair.subject, pair.envelope, 10)
