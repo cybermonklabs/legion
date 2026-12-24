@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The pull request title rule (CONTRIBUTING.md): main takes squash merges, and the title becomes the
-# commit's subject. The private-names workflow calls check-pr-text.sh on the title GitHub serves.
+# commit's subject.
 #
 # Usage: check-pr-title.sh FILE, where FILE holds the title. Prints an error for each rule the
 # title breaks and exits 1; exits 0, printing nothing, for a title that keeps both.
