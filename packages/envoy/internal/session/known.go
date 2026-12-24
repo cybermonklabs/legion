@@ -141,12 +141,18 @@ func (k KnownSession) keyHolder() string {
 	switch {
 	case k.KeyThumbprint == "":
 		return ""
-	case k.KeyPrincipal != "" && k.KeyPrincipalThumbprint == k.KeyThumbprint:
+	case k.KeyPrincipalThumbprint == k.KeyThumbprint:
 		return k.KeyPrincipal
 	case k.PrincipalRecorded:
 		return k.Principal
 	}
 	return ""
+}
+
+func (k *KnownSession) keepUnknownHolder(head []byte) {
+	if kvchunk.IsManifest(head) && k.KeyThumbprint != "" && k.KeyPrincipal == "" {
+		k.KeyPrincipalThumbprint = k.KeyThumbprint
+	}
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -749,6 +755,7 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 				slog.String("session_id", sessionID), slog.String("scope", what), slog.String("error", err.Error()))
 			return nil
 		}
+		record.keepUnknownHolder(stored.Value)
 		entry, found, err := live(ctx)
 		if err != nil {
 			return fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
@@ -1063,6 +1070,7 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 	if err != nil {
 		return kvchunk.Written{}, false, fmt.Errorf("decode it: %w", err)
 	}
+	record.keepUnknownHolder(stored.Value)
 	lastSeen, write := next(record.LastSeen)
 	if !write {
 		return kvchunk.Written{}, false, nil

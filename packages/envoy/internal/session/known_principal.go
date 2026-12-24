@@ -202,9 +202,6 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	}
 	held := leaderRegistration(stored)
 	holder := held.keyHolder()
-	if kvchunk.IsManifest(stored.Value) && held.KeyPrincipal == "" {
-		holder = ""
-	}
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
 		keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
@@ -261,8 +258,9 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 		return 0, fmt.Errorf("decode the record: %w", err)
 	}
 	record.SessionID = sessionID
-	if holder := record.keyHolder(); holder != "" {
-		record.KeyPrincipal, record.KeyPrincipalThumbprint = holder, record.KeyThumbprint
+	record.keepUnknownHolder(stored.Value)
+	if record.KeyThumbprint != "" {
+		record.KeyPrincipal, record.KeyPrincipalThumbprint = record.keyHolder(), record.KeyThumbprint
 	}
 	record.Principal, record.PrincipalRecorded = "", false
 	buf, err := store.EncodeKeeping(record, unknown)
@@ -322,5 +320,6 @@ func leaderRegistration(stored bus.LeaderEntry) KnownSession {
 	}
 	var registration KnownSession
 	registration.keepRegistration(record)
+	registration.keepUnknownHolder(stored.Value)
 	return registration
 }
