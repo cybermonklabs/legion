@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The committed Dispatch OpenAPI entries for GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks match the generator again: their < and > characters are escaped as \u003c and \u003e, so `openapi --check` passes on main.'
+time: 2026-12-24T03:39:30.220334271Z
+custom:
+    Issue: pr13186
