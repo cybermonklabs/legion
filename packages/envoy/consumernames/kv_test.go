@@ -687,9 +687,20 @@ func checkClusterBucketSentinel(t *testing.T, replicas, first, end int) {
 			state, err = store.State(ctx)
 			return nil, 0, err
 		})
-		cancel()
 		if err != nil || state.Cutover != CutoverDone || state.Boundary != 7 {
+			cancel()
 			t.Fatalf("round %d: the sentinel read back as %+v (%v), want cutover done and boundary 7", round, state, err)
+		}
+		// Keep only one round's bucket alive, so shutdown need not snapshot every past round.
+		js, err := jetstream.New(conn)
+		if err != nil {
+			cancel()
+			t.Fatalf("round %d: open JetStream to remove the fixture bucket: %v", round, err)
+		}
+		err = js.DeleteKeyValue(ctx, config.Bucket)
+		cancel()
+		if err != nil {
+			t.Fatalf("round %d: delete the fixture bucket: %v", round, err)
 		}
 		conn.Close()
 	}
