@@ -29,6 +29,9 @@ structure State where
   failures : Table SessionId Failure := fun _ => none
   consumedFailures : Table SessionId Nat := fun _ => none
   nextSequence : Nat := 0
+  /-- R49: the attempt whose recorded failure exhausted each worker run, with
+  its sequence. Only that failure can become the architect's obligation. -/
+  exhausting : Table (IssueId × V3.RequestKey) (SessionId × Nat) := fun _ => none
 
 /-- The sequence is allocated on the actual failed-worker edge, not when
     Dispatch processes the failure. Reobservation never changes it. -/
@@ -175,13 +178,13 @@ inductive Step : State → TimedFleet.State → NativeFinalization.State → Par
       Step s f z .dispatch (.finalized key result owed)
         (s.markSource (.finalized key result) (x.key key.issue) owed) (openOwed t (x.key key.issue) owed) next
   -- R49/R62: a failed worker attempt becomes its architect's obligation only
-  -- once its run has failed its whole retry budget, and only once per run.
+  -- when its failure is the one that exhausted its run (recorded at the
+  -- failure edge), and only once.
   | session (s : State) (f : TimedFleet.State) (z : NativeFinalization.State)
       (attempt : SessionId) (seq owed : Nat) (key : EscalationKey) (run : IssueId × V3.RequestKey)
       (failure : s.failures attempt = some ⟨key, seq⟩)
       (unconsumed : s.consumedFailures attempt = none) (current : f.current key)
-      (ofRun : f.workerRun attempt = some run) (exhausted : f.workerRunExhausted run)
-      (once : ∀ other, f.workerRun other = some run → s.consumedFailures other = none)
+      (crossing : s.exhausting run = some (attempt, seq))
       (fresh : FreshOwed s f owed) :
       Step s f z .dispatch (.session attempt seq owed)
         { s.markSource (.session attempt seq) key owed with
@@ -263,6 +266,19 @@ theorem Step.sessionExactly {s f z p attempt seq owed next t z'}
     ∃ key, s.failures attempt = some ⟨key, seq⟩ ∧ f.current key ∧ t = openOwed f key owed := by
   cases step
   exact ⟨rfl, rfl, by assumption, by simp [put], _, by assumption, by assumption, rfl⟩
+
+/-- R49 and the owner's condition (2026-12-24 14:41Z): opening the
+architect's obligation for an exhausted run needs no launch availability.
+Its exhausting failure, unconsumed, for a current run, with a fresh
+obligation ID, is enough. -/
+theorem sessionEnabledAtExhaustion {s : State} {f : TimedFleet.State} {z : NativeFinalization.State}
+    {run : IssueId × V3.RequestKey} {attempt : SessionId} {seq owed : Nat} {key : EscalationKey}
+    (crossing : s.exhausting run = some (attempt, seq)) (failure : s.failures attempt = some ⟨key, seq⟩)
+    (unconsumed : s.consumedFailures attempt = none) (current : f.current key) (fresh : FreshOwed s f owed) :
+    ∃ next t, Step s f z .dispatch (.session attempt seq owed) next t z :=
+  ⟨_, _, .session s f z attempt seq owed key run failure unconsumed current crossing fresh⟩
+
+#print axioms sessionEnabledAtExhaustion
 
 private theorem openedOwed (f : TimedFleet.State) (key : EscalationKey) (owed : Nat) :
     ∃ d, (world (openOwed f key owed)).dispatch.obligations owed = some d ∧ d.key = key :=
@@ -388,9 +404,51 @@ def failedWorker (before after : TimedFleet.State) (edge : FailureEdge) (id : Se
         after.fleet.engine.failures id = some edge.cause then some ticket.key
     else none
 
+/-- R49: the failure that takes its run's count to the budget at this very
+edge is the run's exhausting source. At most one is recorded per run. -/
+def State.recordExhaustion (s : State) (before after : TimedFleet.State) (id : SessionId) : State :=
+  match after.workerRun id, s.failures id with
+  | some run, some failure =>
+    if ((before.fleet.engine.workerRetries run).getD {}).consecutive < before.workerBudget ∧
+        after.workerBudget ≤ ((after.fleet.engine.workerRetries run).getD {}).consecutive ∧
+        s.exhausting run = none then
+      { s with exhausting := put s.exhausting run (some (id, failure.sequence)) }
+    else s
+  | _, _ => s
+
+@[simp] theorem State.recordExhaustionFailures (s : State) (before after : TimedFleet.State) (id : SessionId) :
+    (s.recordExhaustion before after id).failures = s.failures := by
+  unfold State.recordExhaustion
+  split
+  · split <;> rfl
+  · rfl
+
+@[simp] theorem State.recordExhaustionConsumed (s : State) (before after : TimedFleet.State) (id : SessionId) :
+    (s.recordExhaustion before after id).consumedFailures = s.consumedFailures := by
+  unfold State.recordExhaustion
+  split
+  · split <;> rfl
+  · rfl
+
+@[simp] theorem State.recordExhaustionSources (s : State) (before after : TimedFleet.State) (id : SessionId) :
+    (s.recordExhaustion before after id).sources = s.sources := by
+  unfold State.recordExhaustion
+  split
+  · split <;> rfl
+  · rfl
+
+@[simp] theorem State.recordExhaustionReads (s : State) (before after : TimedFleet.State) (id : SessionId) :
+    (s.recordExhaustion before after id).reads = s.reads := by
+  unfold State.recordExhaustion
+  split
+  · split <;> rfl
+  · rfl
+
 def State.captureFailedWorker (s : State) (before after : TimedFleet.State) (edge : FailureEdge)
     (id : SessionId) : State :=
-  ((failedWorker before after edge id).map (s.recordWorkerFailure id)).getD s
+  match failedWorker before after edge id with
+  | some key => (s.recordWorkerFailure id key).recordExhaustion before after id
+  | none => s
 
 def State.captureFleet (s : State) (before after : TimedFleet.State) : TimedFleet.Event → State
   | .timeout id => s.captureFailedWorker before after .timeout id
@@ -527,9 +585,7 @@ theorem exactWorkerFailureAndDuty :
   have timed : TimedFleet.Step pendingFleet .daemon (.timeout 5) failedFleet :=
     .timeout _ _ ticket ⟨rfl, rfl, rfl⟩ (by decide)
   have opened : Step recordedFailure failedFleet {} .dispatch (.session 5 0 4) obligationState obligationFleet {} :=
-    .session _ _ _ _ _ _ key (0, ⟨0, 2⟩) rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ rfl
-      (by unfold TimedFleet.State.workerRunExhausted; decide)
-      (fun _ _ => rfl) ⟨rfl, rfl⟩
+    .session _ _ _ _ _ _ key (0, ⟨0, 2⟩) rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ rfl ⟨rfl, rfl⟩
   have delivery : Step obligationState obligationFleet {} .daemon (.delivery (.work 4) 1)
       received obligationFleet {} :=
     .delivery _ _ _ _ _ key ⟨_, rfl, rfl, rfl⟩ ⟨issue, rfl, rfl, Or.inl rfl⟩
@@ -543,8 +599,10 @@ The budget is read at boot (`Boots`), so these states differ from the
 budget-one fixture above only by the configured count and the slot and
 request the retry needs. Failure 1 is recorded and opens no obligation; the
 capped backoff then passes; a fresh attempt of the same request starts and is
-sent; failure 2 exhausts the run, which opens exactly one obligation of its
-architect. `exactWorkerFailureAndDuty` is the budget-one run. -/
+sent; failure 2 exhausts the run, so it is recorded as the run's exhausting
+source. Only that source opens the architect's obligation, once: the older
+failure 1 cannot open it, even out of order. `exactWorkerFailureAndDuty` is the
+budget-one run. -/
 
 private def req : V3.RequestKey := ⟨0, 2⟩
 private def work : V3.WorkRequest := ⟨2, 5⟩
@@ -596,8 +654,12 @@ theorem budgetTwoWorkerRun :
     TimedFleet.Step twoLate .daemon (.timeout 6) twoFailed2 ∧
     failureSequenceAt twoRecorded1 twoRecorded2 6 = some 1 ∧
     twoFailed2.workerRunExhausted (0, req) ∧
+    twoRecorded2.exhausting (0, req) = some (6, 1) ∧
+    (∀ owed next t z', ¬ Step twoRecorded2 twoFailed2 {} .dispatch (.session 5 0 owed) next t z') ∧
     Step twoRecorded2 twoFailed2 {} .dispatch (.session 6 1 4) twoOwed (openOwed twoFailed2 key 4) {} ∧
-    (∀ owed next t z', ¬ Step twoOwed (openOwed twoFailed2 key 4) {} .dispatch (.session 5 0 owed) next t z') := by
+    (∀ attempt seq owed next t z',
+      ¬ Step twoOwed (openOwed twoFailed2 key 4) {} .dispatch (.session attempt seq owed) next t z') := by
+  have exhausting : twoRecorded2.exhausting = put (fun _ => none) (0, req) (some (6, 1)) := rfl
   have tickets : twoTicked.fleet.engine.world.daemon.workerTickets =
       put (fun _ => none) 5 (some ⟨key, req, work, 5, 0⟩) := rfl
   have settled : ∀ other turn, twoTicked.fleet.engine.world.daemon.workerTickets other = some turn →
@@ -622,18 +684,14 @@ theorem budgetTwoWorkerRun :
     .retryWorker _ _ _ _ retryMove due rfl rfl, rfl,
     .send _ 6 retryTicket _ ⟨rfl, rfl, rfl⟩ sendMove, .tick _,
     .timeout _ _ retryTicket ⟨rfl, rfl, rfl⟩ (by decide), rfl,
-    by unfold TimedFleet.State.workerRunExhausted; decide,
-    .session _ _ _ _ _ _ key (0, req) rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ rfl
-      (by unfold TimedFleet.State.workerRunExhausted; decide) (fun _ _ => rfl) ⟨rfl, rfl⟩, ?_⟩
+    by unfold TimedFleet.State.workerRunExhausted; decide, rfl, ?_,
+    .session _ _ _ _ _ _ key (0, req) rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ rfl ⟨rfl, rfl⟩, ?_⟩
   · intro owed next t z' step
     cases step with
-    | session _ _ _ _ run _ _ _ ofRun exhausted _ _ =>
-      have same : twoFailed.workerRun 5 = some (0, req) := rfl
-      rw [same] at ofRun
-      cases ofRun
-      revert exhausted
-      unfold TimedFleet.State.workerRunExhausted
-      decide
+    | session _ _ _ _ run _ _ _ crossing _ =>
+      have none : twoRecorded1.exhausting = fun _ => none := rfl
+      rw [none] at crossing
+      exact absurd crossing (by simp)
   · rintro ⟨turn, found, _, _, late⟩
     have issued : twoRetriedFleet.engine.world.daemon.workerTickets 6 = some ⟨key, req, work, 6, 0⟩ := rfl
     rw [issued] at found
@@ -642,11 +700,23 @@ theorem budgetTwoWorkerRun :
     decide
   · intro owed next t z' step
     cases step with
-    | session _ _ _ _ run _ _ _ ofRun _ once _ =>
-      have same : (openOwed twoFailed2 key 4).workerRun 5 = some (0, req) := rfl
-      rw [same] at ofRun
-      cases ofRun
-      exact absurd (once 6 rfl) (by decide)
+    | session _ _ _ _ run _ _ _ crossing _ =>
+      rw [exhausting] at crossing
+      by_cases same : run = (0, req)
+      · subst same
+        simp [put] at crossing
+      · simp [put, same] at crossing
+  · intro attempt seq owed next t z' step
+    cases step with
+    | session _ _ _ _ run _ unconsumed _ crossing _ =>
+      have ex : twoOwed.exhausting = put (fun _ => none) (0, req) (some (6, 1)) := rfl
+      rw [ex] at crossing
+      by_cases same : run = (0, req)
+      · subst same
+        simp [put] at crossing
+        obtain ⟨rfl, rfl⟩ := crossing
+        exact absurd unconsumed (by decide)
+      · simp [put, same] at crossing
 
 #print axioms exactWorkerFailureAndDuty
 #print axioms budgetTwoWorkerRun
