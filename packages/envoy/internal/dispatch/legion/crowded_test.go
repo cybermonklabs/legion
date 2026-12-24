@@ -51,9 +51,21 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 	for _, project := range projects {
 		rig.publish(project, change(12, project+"-1", moved("phase", "testing")))
 	}
-	rig.waitFor(30*time.Second, func() bool {
-		return !slices.ContainsFunc(daemons, func(daemon *fakeDaemon) bool { return daemon.served() < 2 })
-	}, func() string { return "a slow project's gap read never began" })
+	readBound, stopReads := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stopReads()
+	for i, daemon := range daemons {
+		for {
+			count, changed := daemon.readProgress()
+			if count >= 2 {
+				break
+			}
+			select {
+			case <-changed:
+			case <-readBound.Done():
+				t.Fatalf("%s's gap read did not begin: %v", projects[i], readBound.Err())
+			}
+		}
+	}
 	for _, project := range projects {
 		for seq := 13; seq < 13+stateMaxWaiting+2; seq++ {
 			rig.publish(project, change(seq, project+"-1", moved("phase", "testing")))

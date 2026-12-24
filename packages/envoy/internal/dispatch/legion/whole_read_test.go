@@ -34,6 +34,7 @@ type fakeDaemon struct {
 	body          string
 	status        int
 	reads         int
+	readChanged   chan struct{}
 	delay         time.Duration
 	held          chan struct{}
 	refusals      int
@@ -59,6 +60,10 @@ func newFakeDaemon(t *testing.T, body string) *fakeDaemon {
 			body, status = refusalBody, daemon.refusalStatus
 		}
 		daemon.reads++
+		if daemon.readChanged != nil {
+			close(daemon.readChanged)
+			daemon.readChanged = nil
+		}
 		daemon.lag = nil
 		daemon.mu.Unlock()
 		if lag != nil {
@@ -116,10 +121,19 @@ func (d *fakeDaemon) served() int {
 
 func (d *fakeDaemon) awaitServed(t *testing.T, what string, n int) {
 	t.Helper()
-	testwait.Until(t, what, func() (int, bool) {
-		served := d.served()
-		return served, served >= n
+	testwait.UntilChanged(t, what, func() (int, bool, <-chan struct{}) {
+		count, changed := d.readProgress()
+		return count, count >= n, changed
 	})
+}
+
+func (d *fakeDaemon) readProgress() (int, <-chan struct{}) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.readChanged == nil {
+		d.readChanged = make(chan struct{})
+	}
+	return d.reads, d.readChanged
 }
 
 func (d *fakeDaemon) slows(delay time.Duration) {
