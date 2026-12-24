@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -172,6 +173,87 @@ func TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket(t *testing.T) {
 		if status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, "", time.Hour), ts.daemonRequest(t, newSigningKey(t))); status != want {
 			t.Fatalf("the first issuer's login %d after them = %d %s, want %d: the address's bucket of 2 is whole, and still a bucket", i+1, status, body, want)
 		}
+	}
+}
+
+func TestRestrictedPodRegistrationRefusesTheSameAccountFromAnUnlistedIssuer(t *testing.T) {
+	t.Parallel()
+	second := oidctest.New(t)
+	secondKey := second.PublishKey(t, "second-key")
+	account := ciphertest.ExchangeRolesAccount
+	ts := newProfiledTestServer(t, "", func(d *api.Deps) {
+		withNamedIssuers(t, second, []string{"first"})(d)
+		restrictPodIssuer(t, d, account, "first")
+	}, ciphertest.WithSecondCluster(second))
+	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
+	const session = "example-worker"
+	wrong := issuerToken(t, second, secondKey, account, "pod-from-second", registrationAudience)
+	status, body := ts.registerPodSession(t, registrar, wrong, session)
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "POD_ISSUER_NOT_LISTED" {
+		t.Fatalf("registration with the same account from the unlisted issuer = %d %s, want 403 POD_ISSUER_NOT_LISTED", status, body)
+	}
+	const uid = "pod-from-first"
+	listed := ts.audienceToken(t, account, uid, registrationAudience, time.Hour)
+	sibling := ts.accountToken(t, otherDaemonAccount, "", time.Hour)
+	status, body = ts.registerPodSession(t, sibling, listed, session)
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "POD_REGISTRAR_NOT_LISTED" {
+		t.Fatalf("registration by a same-service sibling = %d %s, want 403 POD_REGISTRAR_NOT_LISTED", status, body)
+	}
+	if got := ts.column(t, `select pod_uid from oauth_pod_sessions where session = $1`, session); len(got) != 0 {
+		t.Fatalf("the refused token wrote a registration: %v", got)
+	}
+	status, body = ts.registerPodSession(t, registrar, listed, session)
+	if status != http.StatusOK || decode[wirePodSession](t, body).PodUID != uid {
+		t.Fatalf("registration with the listed account and issuer = %d %s, want 200 naming %s", status, body, uid)
+	}
+}
+
+func restrictPodIssuer(t *testing.T, d *api.Deps, account, issuer string) {
+	t.Helper()
+	d.Enroll.PodEnrollmentRegistrars = map[string]string{account: daemonAccount}
+	listing, err := exchange.NewSet([]exchange.Listing{{
+		Principal: d.Enroll.Subjects.PodPrincipal(account), Issuers: []string{issuer},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Enroll.Policy = listing
+}
+
+func TestRestrictedPodEnrollmentRequiresTheExactRegistrarAndIssuer(t *testing.T) {
+	t.Parallel()
+	second := oidctest.New(t)
+	secondKey := second.PublishKey(t, "second-key")
+	const target = "system:serviceaccount:remote-work:review-worker"
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		withNamedIssuers(t, second, []string{"first"})(d)
+		service := d.Enroll.ServiceLogins[daemonAccount].Service
+		d.Enroll.ServicesByAccount[target] = service
+		restrictPodIssuer(t, d, target, "second")
+	})
+	for _, tt := range []struct {
+		name, registrar string
+		second          bool
+		want            int
+	}{
+		{"another registrar with the same service", otherDaemonAccount, true, http.StatusForbidden},
+		{"the exact registrar with a pod of another issuer", daemonAccount, false, http.StatusForbidden},
+		{"the exact pair and issuer", daemonAccount, true, http.StatusCreated},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			login, key := ts.mintServiceLauncherCredentialAs(t, tt.registrar)
+			uid := uuid.NewString()
+			token := ts.podToken(t, target, uid)
+			if tt.second {
+				token = issuedToken(t, second, secondKey, target, uid)
+			}
+			status, body := ts.launcher(t, key, login, http.MethodPost, "/v1/enrollments", map[string]any{
+				"kind": "pod", "runtime_id": uid, "thumbprint": thumbprintOf(t, newSigningKey(t)), "pod_token": token,
+			})
+			if status != tt.want || tt.want == http.StatusForbidden && decode[wireError](t, body).Code != "POD_NOT_LAUNCHED" {
+				t.Fatalf("enroll: %d %s; want %d", status, body, tt.want)
+			}
+		})
 	}
 }
 

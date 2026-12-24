@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "holder_state": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_seen": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "takeable_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "holder_state",
+    "last_seen",
+    "takeable_at"
+  ],
+  "type": "object"
+}

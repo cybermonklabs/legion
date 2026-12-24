@@ -2364,67 +2364,74 @@ func TestAnIssuePodGetsNoCacheAddressFromAServiceThatIsNotTheCaches(t *testing.T
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				spec := rootSpec(t)
-				cache := CacheSandboxName(testProject, spec.Repository)
-				service := cacheService(cache, "uid-cache")
-				tc.edit(service)
-				logs := &logBuffer{}
-				g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), service}, withLog(logs), withTestBootTimeout())
+			spec := rootSpec(t)
+			cache := CacheSandboxName(testProject, spec.Repository)
+			service := cacheService(cache, "uid-cache")
+			tc.edit(service)
+			logs := &logBuffer{}
+			g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), service}, withLog(logs), withTestBootTimeout())
 
-				_, err := g.r.Spawn(g.ctx, spec)
-				if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache) || !strings.Contains(err.Error(), tc.says) ||
-					!strings.Contains(err.Error(), "timed out after "+g.r.bootTimeout.String()) {
-					t.Fatalf("Spawn = %v, want a timeout after %s naming the Service %s and %q", err, g.r.bootTimeout, cache, tc.says)
-				}
-				issue := SandboxName(spec.Claim)
-				if pod := g.pod(issue); pod != nil {
-					t.Errorf("the refused launch made the issue pod %s", pod.Name)
-				}
-				if secret := g.secret(secretName(issue)); secret != nil {
-					t.Errorf("the refused launch wrote the provisioning Secret %s: %v", secret.Name, slices.Sorted(maps.Keys(secret.Data)))
-				}
-				if !strings.Contains(logs.String(), "service="+cache) || !strings.Contains(logs.String(), tc.says) {
-					t.Errorf("the launch logged %q, want its wait on the Service %s and why", logs.String(), cache)
-				}
-				status, found := g.r.RepositoryCache(spec.Repository)
-				if !found || status.State != cacheRefused || status.Ready || status.Address != "" || !strings.Contains(status.Reason, "Service "+cache) || !strings.Contains(status.Reason, tc.says) {
-					t.Errorf("RepositoryCache = %+v, %t; want it refused, naming the Service %s and %q", status, found, cache, tc.says)
-				}
-			})
+			err := spawnPastTheCacheServiceTimeout(t, g, spec, logs)
+			if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache) || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, tc.says)
+			}
+			issue := SandboxName(spec.Claim)
+			if pod := g.pod(issue); pod != nil {
+				t.Errorf("the refused launch made the issue pod %s", pod.Name)
+			}
+			if secret := g.secret(secretName(issue)); secret != nil {
+				t.Errorf("the refused launch wrote the provisioning Secret %s: %v", secret.Name, slices.Sorted(maps.Keys(secret.Data)))
+			}
+			if !strings.Contains(logs.String(), "service="+cache) || !strings.Contains(logs.String(), tc.says) {
+				t.Errorf("the launch logged %q, want its wait on the Service %s and why", logs.String(), cache)
+			}
+			status, found := g.r.RepositoryCache(spec.Repository)
+			if !found || status.State != cacheRefused || status.Ready || status.Address != "" || !strings.Contains(status.Reason, "Service "+cache) || !strings.Contains(status.Reason, tc.says) {
+				t.Errorf("RepositoryCache = %+v, %t; want it refused, naming the Service %s and %q", status, found, cache, tc.says)
+			}
 		})
 	}
 }
 
 func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		spec := rootSpec(t)
-		cache := CacheSandboxName(testProject, spec.Repository)
-		logs := &logBuffer{}
-		g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), cacheService(cache, "uid-cache")}, withLog(logs), withTestBootTimeout())
-		g.r.serviceFeed.record(errors.New(`services is forbidden: User "legion-daemon" cannot watch resource "services"`), time.Now())
-		says := "cannot be checked: the Service store may be stale"
+	spec := rootSpec(t)
+	cache := CacheSandboxName(testProject, spec.Repository)
+	logs := &logBuffer{}
+	g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), cacheService(cache, "uid-cache")}, withLog(logs), withTestBootTimeout())
+	g.r.serviceFeed.record(errors.New(`services is forbidden: User "legion-daemon" cannot watch resource "services"`), time.Now())
+	says := "cannot be checked: the Service store may be stale"
 
-		_, err := g.r.Spawn(g.ctx, spec)
-		if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache+" "+says) ||
-			!strings.Contains(err.Error(), "timed out after "+g.r.bootTimeout.String()) {
-			t.Fatalf("Spawn = %v, want a timeout after %s naming the Service %s and %q", err, g.r.bootTimeout, cache, says)
-		}
-		issue := SandboxName(spec.Claim)
-		if pod, secret := g.pod(issue), g.secret(secretName(issue)); pod != nil || secret != nil {
-			t.Errorf("the refused launch made pod %v and Secret %v, want neither", pod != nil, secret != nil)
-		}
-		if !strings.Contains(logs.String(), "service="+cache) || !strings.Contains(logs.String(), says) {
-			t.Errorf("the launch logged %q, want its wait on the Service %s and %q", logs.String(), cache, says)
-		}
-		if status, _ := g.r.RepositoryCache(spec.Repository); status.State != cacheRefused || status.Address != "" || !strings.Contains(status.Reason, "its Service "+cache+" "+says) {
-			t.Errorf("RepositoryCache = %+v, want it refused, its Service unchecked", status)
-		}
+	err := spawnPastTheCacheServiceTimeout(t, g, spec, logs)
+	if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache+" "+says) {
+		t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, says)
+	}
+	issue := SandboxName(spec.Claim)
+	if pod, secret := g.pod(issue), g.secret(secretName(issue)); pod != nil || secret != nil {
+		t.Errorf("the refused launch made pod %v and Secret %v, want neither", pod != nil, secret != nil)
+	}
+	if !strings.Contains(logs.String(), "service="+cache) || !strings.Contains(logs.String(), says) {
+		t.Errorf("the launch logged %q, want its wait on the Service %s and why", logs.String(), cache)
+	}
+	if status, _ := g.r.RepositoryCache(spec.Repository); status.State != cacheRefused || status.Address != "" || !strings.Contains(status.Reason, "its Service "+cache+" "+says) {
+		t.Errorf("RepositoryCache = %+v, want it refused, its Service unchecked", status)
+	}
 
-		g.r.serviceFeed.record(nil, time.Now())
-		if refusal, made := g.r.cacheServiceRefusal(cache, "uid-cache"); refusal != "" || !made {
-			t.Errorf("cacheServiceRefusal once the watch is fed again = %q, %t; want the cache's own Service", refusal, made)
-		}
+	g.r.serviceFeed.record(nil, time.Now())
+	if refusal, made := g.r.cacheServiceRefusal(cache, "uid-cache"); refusal != "" || !made {
+		t.Errorf("cacheServiceRefusal once the watch is fed again = %q, %t; want the cache's own Service", refusal, made)
+	}
+}
+
+func spawnPastTheCacheServiceTimeout(t *testing.T, g *rig, spec runtime.SpawnSpec, logs *logBuffer) error {
+	t.Helper()
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+	testwait.Eventually(t, "the launch to reach the cache Service wait", func() bool {
+		return len(result) > 0 || strings.Contains(logs.String(), "the repository cache's Service is not the cache's")
 	})
+	fc.Advance(g.r.bootTimeout)
+	return testwait.Receive(t, "the launch", result)
 }

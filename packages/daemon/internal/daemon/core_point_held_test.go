@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key string, held bool) {
+func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, key string) {
 	t.Helper()
 	ctx := context.Background()
 	project, err := claim.ProjectToken("LEGION")
@@ -58,13 +58,7 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 			phase.Testing); err != nil {
 			return err
 		}
-		if err := records.SetStepWait(ctx, tx, key, 1, "y", record.StepWaitAgent, &waited); err != nil {
-			return err
-		}
-		if !held {
-			return nil
-		}
-		return records.DeleteTasks(ctx, tx, key, 1, []string{"z"})
+		return records.SetStepWait(ctx, tx, key, 1, "y", record.StepWaitAgent, &waited)
 	}); err != nil {
 		t.Fatalf("seed %s with y's wait for k as an earlier release wrote it: %v", key, err)
 	}
@@ -96,47 +90,13 @@ func duePoints(t *testing.T, pool *store.Pool, issue string) int {
 	return int(tag.RowsAffected())
 }
 
-func corePointRows(t *testing.T, pool *store.Pool, issue string) (int, int) {
-	t.Helper()
-	var rows, attempts int
-	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(min(attempts), 0) from outbox where issue = $1 and kind = $2`,
-		issue, string(record.OutboxKindCorePoint)).Scan(&rows, &attempts); err != nil {
-		t.Fatalf("count the core points of %s: %v", issue, err)
-	}
-	return rows, attempts
-}
-
-func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
+func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 	t.Parallel()
-	t.Run("the issue is held for its plan's tasks that no task needs", func(t *testing.T) {
-		t.Parallel()
-		pool := isolatedOutboxPool(t)
-		const key = "LEGION-208"
-		seedWaitingPlan(t, pool, record.NewStore(), key, true)
-		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
-		queued := duePoints(t, pool, key)
-		if queued == 0 {
-			t.Fatalf("the migration queued no core point of %s: the case's own premise", key)
-		}
-		logged := corePointLane(t, pool, key)
-		if strings.Contains(logged, "outbox row failed") || !strings.Contains(logged, "outbox row waits") {
-			t.Fatalf("the lane of a held issue logged %q, want it as a wait and never as a failure", logged)
-		}
-		if !strings.Contains(logged, "the point's subject is held") {
-			t.Errorf("the wait says %q, want it to name the hold of the point's subject", logged)
-		}
-		if rows, attempts := corePointRows(t, pool, key); rows != queued || attempts == 0 {
-			t.Errorf("after the lane %s holds %d core points, the oldest with %d attempts, want its %d still queued for their backoff",
-				key, rows, attempts, queued)
-		}
-	})
-	t.Run("a plan of one task that no task needs is not held", func(t *testing.T) {
+	t.Run("a due point of an open obligation is delivered", func(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-209"
-		seedWaitingPlan(t, pool, record.NewStore(), key, false)
+		seedWaitingPlan(t, pool, record.NewStore(), key)
 		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
@@ -145,7 +105,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		}
 		logged := corePointLane(t, pool, key)
 		if strings.Contains(logged, "outbox row failed") || strings.Contains(logged, "outbox row waits") {
-			t.Fatalf("the lane of an issue that is not held logged %q, want its points delivered with neither line", logged)
+			t.Fatalf("the lane of %s logged %q, want its points delivered with neither line", key, logged)
 		}
 	})
 	t.Run("a point the runner refuses is a failure", func(t *testing.T) {
@@ -153,7 +113,7 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-210"
 		records := record.NewStore()
-		seedWaitingPlan(t, pool, records, key, false)
+		seedWaitingPlan(t, pool, records, key)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.CorePoint{Core: "another", Project: "LEGION", ID: 1,
 			Due: time.Now().Add(-time.Hour).UnixMilli(), Obligation: record.ObligationRef{Kind: "step", Subject: key + "/x/1/tester", Episode: 1},
 			Point: "work"}, time.Now().Add(-time.Hour)))

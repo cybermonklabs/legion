@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/history-landing.ts b/packages/dispatch/web/src/features/issue-page/history-landing.ts
+--- a/packages/dispatch/web/src/features/issue-page/history-landing.ts
++++ b/packages/dispatch/web/src/features/issue-page/history-landing.ts
+@@ -176,7 +176,7 @@
+   useEffect(() => {
+     const element = drawnHeading(heading.current, listDrawn);
+     if (element === null || headingLanding.settled()) return;
+-    if (!headingLanding.note()) landHeading(element);
++    headingLanding.note();
+   });
+   useEffect(() => {
+     const element = drawnHeading(heading.current, listDrawn);

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -76,7 +77,7 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 }
 
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {
-	commit, err := commitWithTrailers(reader, route, args, processEnvironment())
+	commit, err := commitWithTrailers(reader, route, args, clicmd.ProcessEnvironment())
 	if err == nil && commit.stdin != nil {
 		if err = ontoStandardInput(commit.stdin); err != nil {
 			err = fmt.Errorf("hand git the standard input kept for it: %w", err)
