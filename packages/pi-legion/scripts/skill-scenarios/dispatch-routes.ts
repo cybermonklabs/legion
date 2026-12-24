@@ -72,6 +72,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/approval-requests", ["summary"]],
   ["POST", "/artifacts/{id}/reviews", ["reason"]],
   ["POST", "/artifacts/{id}/versions", ["summary"]],
+  ["POST", "/asks/{id}/instructed-rewrites", ["instructions"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
   ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add"]],
   [

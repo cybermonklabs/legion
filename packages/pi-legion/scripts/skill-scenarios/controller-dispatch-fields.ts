@@ -168,6 +168,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
+      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+    ]),
+    fields: exclusions(["first_handling", "keys, selectors or scope codes"]),
+  },
+  {
+    match: routes([
       ["PATCH", "/api/v1/priorities/{id}"],
       ["PATCH", "/api/v2/priorities/{id}"],
     ]),
@@ -384,6 +391,46 @@ const SCOPED_BODY = [
       ],
       ["level line mode", "state or routing tags"]
     ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/me/push-subscriptions"],
+      ["POST", "/api/v2/me/push-subscriptions"],
+    ]),
+    fields: exclusions(
+      ["endpoint", "routing or membership"],
+      ["device_label keys.auth keys.p256dh", "keys, selectors or scope codes"]
+    ),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
+      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
+    ]),
+    fields: exclusions(["held", "state or routing tags"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/session-moves"],
+      ["POST", "/api/v2/session-moves/assign"],
+      ["POST", "/api/v2/session-moves/consume"],
+    ]),
+    fields: exclusions(["sandbox_uid", "references to other records"]),
+  },
+  {
+    match: routes([["POST", "/api/v2/session-moves"]]),
+    fields: exclusions(["registration_proof", "keys, selectors or scope codes"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/session-moves/assign"],
+      ["POST", "/api/v2/session-moves/consume"],
+    ]),
+    fields: exclusions(["person session_id", "attribution or recipients"]),
+  },
+  {
+    match: routes([["POST", "/api/v2/session-moves/assign"]]),
+    fields: exclusions(["generation", "timestamps and cursors"]),
   },
 ];
 

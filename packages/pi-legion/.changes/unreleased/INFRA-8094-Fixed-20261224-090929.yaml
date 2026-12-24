@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    The controller-p0 scorer classifies every string field of Dispatch's write routes again, so
+    its credential clause no longer fails on an unclassified field. `instructions` of
+    `POST /api/{v1,v2}/asks/{id}/instructed-rewrites` is person-written text and reaches the
+    credential judge. Machine values are excluded on their own routes alone: the push
+    subscription's `endpoint`, `keys.p256dh`, `keys.auth` and `device_label`, a delivery
+    accept's `first_handling`, a privacy store's `held`, and a session move's `sandbox_uid`,
+    `registration_proof`, `session_id`, `person` and `generation`.
+time: 2026-12-24T09:09:29Z
+custom:
+    Issue: INFRA-8094
