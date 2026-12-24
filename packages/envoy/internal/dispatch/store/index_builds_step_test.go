@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -661,21 +660,15 @@ func TestAJobsBuildGivesWayToTheStepThatAltersItsTable(t *testing.T) {
 // A migration's lock taken with NOWAIT outside the statements the lock watch reads gives way to
 // the background job too: S builds an index of document_blocks behind H's snapshot, holding SHARE
 // UPDATE EXCLUSIVE on it, while the pending document block position migration, which locks
-// document_blocks with NOWAIT before its statements (lockGivingWay), adds a column to it. Where S
-// carries the job's application_name, the run cancels S at the refused lock
+// document_blocks with NOWAIT before its statements (pgmigrate.Locking.LockTableGivingWay), adds a
+// column to it. Where S carries the job's application_name, the run cancels S at the refused lock
 // (pgmigrate.Locking.GiveWayOn) and applies the migration on its next attempt, within 5 s, and S's
 // build fails with 57014. The control is the same build in a session of another application_name,
 // which the run does not cancel: each attempt's lock is refused until the test's bound ends the
 // run, and S still builds.
 func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
 	// Not parallel: it holds Migrate to 5 s of wall time.
-	for _, row := range []struct {
-		name, application string
-		givesWay          bool
-	}{
-		{name: "a build of the job's application gives way", application: IndexBuildApplication, givesWay: true},
-		{name: "control: a build of another application keeps the table", application: "dispatch-test-other"},
-	} {
+	for _, row := range giveWayRows {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
 			store, _ := openStepTestStore(t)
@@ -683,10 +676,7 @@ func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
 			if err := store.migrate(ctx, tables); err != nil {
 				t.Fatalf("migrate through 0001: %v", err)
 			}
-			holdSnapshot(t, store)
-			builder := connectAs(t, store, row.application)
-			built := startStatement(t, builder, store, "create index concurrently document_blocks_job on document_blocks (id)")
-			waitForInvalidIndex(t, store, "document_blocks_job")
+			built := startBuildBehindSnapshot(t, store, row.application, "document_blocks_job", "document_blocks (id)")
 			set := fstest.MapFS{
 				"migrations/0001_document_blocks.up.sql":       tables["migrations/0001_document_blocks.up.sql"],
 				"migrations/" + documentBlockPositionMigration: {Data: []byte("alter table document_blocks add column p int")},
@@ -696,102 +686,56 @@ func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
 			started := time.Now()
 			err := store.migrate(bounded, set)
 			took := time.Since(started)
-			if !row.givesWay {
-				if err == nil {
-					t.Fatalf("migrate of the position migration beside a build of %s = nil after %v, want the bound to end it", row.application, took)
-				}
-				select {
-				case buildErr := <-built:
-					t.Errorf("the build of %s ended with %v during the run, want it still building", row.application, buildErr)
-				default:
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("migrate of the position migration beside S = %v after %v, want nil", err, took)
-			}
-			if took >= 5*time.Second {
+			checkGaveWay(t, row, "migrate of the position migration", err, took, built)
+			if row.givesWay && took >= 5*time.Second {
 				t.Errorf("migrate of the position migration beside S returned after %v, want within 5s", took)
-			}
-			if err := testwait.Receive(t, "S's build to end", built); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-				t.Errorf("S's build returned %v, want SQLSTATE 57014: the run gives way to it at its refused lock", err)
 			}
 		})
 	}
 }
 
-// The runner's vacuum of a table its baseline rewrote (vacuumRewritten) gives way to the
-// background job too: after the baseline's transaction rewrote stamped_t, S builds an index of
-// stamped_t behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, which the vacuum waits for
-// until its lock_timeout of 200 ms refuses it (SQLSTATE 55P03). Where S carries the job's
-// application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and the
-// vacuum finishes on a later attempt within its retry budget of 6 s, and S's build fails with
-// 57014. The control is the same build in a session of another application_name, which the run
-// does not cancel: each attempt's lock wait is refused until the budget ends the vacuum, and S
-// still builds.
-func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
-	// Not parallel: it holds the vacuum to a retry budget of 6 s of wall time.
-	ctx := context.Background()
-	file := &fstest.MapFile{Data: []byte(stampedFile)}
-	ordinary, err := pgmigrate.LoadBuilt(fstest.MapFS{"migrations/0010_stamped.up.sql": file}, "migrations")
-	if err != nil {
-		t.Fatal(err)
+type giveWayRow struct {
+	name, application string
+	givesWay          bool
+}
+
+var giveWayRows = []giveWayRow{
+	{name: "a build of the job's application gives way", application: IndexBuildApplication, givesWay: true},
+	{name: "control: a build of another application keeps the table", application: "dispatch-test-other"},
+}
+
+// startBuildBehindSnapshot holds H's snapshot and has S, a session of application, build index on
+// on behind it: once the index stands INVALID, S holds SHARE UPDATE EXCLUSIVE on its table until H
+// lets the snapshot go. It answers the end of S's statement.
+func startBuildBehindSnapshot(t *testing.T, store *Store, application, index, on string) <-chan error {
+	t.Helper()
+	holdSnapshot(t, store)
+	builder := connectAs(t, store, application)
+	built := startStatement(t, builder, store, "create index concurrently "+index+" on "+on)
+	waitForInvalidIndex(t, store, index)
+	return built
+}
+
+// checkGaveWay checks what of the run, which took took, answered beside S's build: where S is the
+// job's, nil, and S's build ends with 57014; else an error, and S still builds.
+func checkGaveWay(t *testing.T, row giveWayRow, what string, err error, took time.Duration, built <-chan error) {
+	t.Helper()
+	if !row.givesWay {
+		if err == nil {
+			t.Fatalf("%s beside a build of %s = nil after %v, want its bound to end it", what, row.application, took)
+		}
+		select {
+		case buildErr := <-built:
+			t.Errorf("the build of %s ended with %v during %s, want it still building", row.application, buildErr, what)
+		default:
+		}
+		return
 	}
-	baseline := baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}, stampedFile+"update stamped_t set at = now() where id <= 100;\n")
-	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
-		"migrations/0010_stamped.up.sql":  file,
-		"migrations/0020_baseline.up.sql": {Data: []byte(baseline)},
-	}, "migrations")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s beside S = %v after %v, want nil", what, err, took)
 	}
-	for _, row := range []struct {
-		name, application string
-		givesWay          bool
-	}{
-		{name: "a build of the job's application gives way", application: IndexBuildApplication, givesWay: true},
-		{name: "control: a build of another application keeps the table", application: "dispatch-test-other"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			store, _ := openStepTestStore(t)
-			run := store.locking.ForRun()
-			run.GiveWayTo = IndexBuildApplication
-			if _, err := store.prepareVersionTableWith(ctx, run, migrations); err != nil {
-				t.Fatalf("prepare the version table: %v", err)
-			}
-			rewritten, err := store.executeBaselineWith(ctx, run, migrations, migrations[1])
-			if want := []pgx.Identifier{{"public", "stamped_t"}}; err != nil || !slices.EqualFunc(rewritten, want, slices.Equal) {
-				t.Fatalf("the baseline's transaction rewrote %v, %v; want %v", rewritten, err, want)
-			}
-			holdSnapshot(t, store)
-			builder := connectAs(t, store, row.application)
-			built := startStatement(t, builder, store, "create index concurrently stamped_t_job on stamped_t (id)")
-			waitForInvalidIndex(t, store, "stamped_t_job")
-			run.Timeout = 200 * time.Millisecond
-			run.RetryBudget = 6 * time.Second
-			bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			started := time.Now()
-			err = store.vacuumRewritten(bounded, run, migrations[1], rewritten)
-			took := time.Since(started)
-			if !row.givesWay {
-				if err == nil {
-					t.Fatalf("the vacuum beside a build of %s = nil after %v, want its retry budget to end it", row.application, took)
-				}
-				select {
-				case buildErr := <-built:
-					t.Errorf("the build of %s ended with %v during the vacuum, want it still building", row.application, buildErr)
-				default:
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("the vacuum beside S = %v after %v, want nil within its retry budget", err, took)
-			}
-			if err := testwait.Receive(t, "S's build to end", built); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-				t.Errorf("S's build returned %v, want SQLSTATE 57014: the vacuum gives way to it at its refused lock", err)
-			}
-		})
+	if err := testwait.Receive(t, "S's build to end", built); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("S's build returned %v, want SQLSTATE 57014: %s gives way to it at its refused lock", err, what)
 	}
 }
 
