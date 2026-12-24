@@ -409,26 +409,13 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				pwApplied(t, pool, admission, "api", "back", pwRouted(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect,
 					To: phase.Testing, Reason: "the checks must run again"}))
 			}},
-		{name: "the architect's retry of a held testing", key: spParent, child: spChild, seed: pwHeldFromTesting,
+		{name: "the operator's fresh restart of the tester", key: spParent, child: spChild, seed: pwFailedTestingEntry,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
-					Reason: "the runner is back"})
+				pwApplied(t, pool, admission, "api", "fresh-restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester, FreshSession: true})
 			}},
-		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTester,
+		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTestingEntry,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "api", "restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester})
-			}},
-		{name: "a todo on a root held from testing", key: spParent, child: spChild,
-			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-				spSeedParent(t, pool, spParent, phase.Held, true, func(held *record.Issue) {
-					held.Hold, held.Status, held.DispatchStatus, held.LastDispatchSeq = &record.Hold{From: phase.Testing}, "testing", "testing", 4
-				})
-				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-				return pwAdmission(t, 2)
-			},
-			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "dispatch", "todo", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 5,
-					Type: "issue.updated", Status: "todo", Title: spParent, Rank: spParent, HandedOver: true})
 			}},
 		{name: "the return of a held testing with its pull request open", key: spParent, returns: true, seed: returned(false), move: theChildDone},
 		{name: "the return of a held testing whose pull request merged during the wait", key: spParent, returns: true, seed: returned(true),
@@ -809,8 +796,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("every testing task of a parent asks for the base-merge run", func(t *testing.T) {
 		t.Parallel()
 		paths, kinds, rows := pnTestingPaths(t), pnParentKinds(), 0
-		if len(paths) != 11 {
-			t.Fatalf("the paths that write a testing task = %d, want 11", len(paths))
+		if len(paths) != 10 {
+			t.Fatalf("the paths that write a testing task = %d, want 10", len(paths))
 		}
 		for _, path := range paths {
 			for i, kind := range kinds {
@@ -824,8 +811,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				})
 			}
 		}
-		if rows != 29 {
-			t.Fatalf("the rows of the inventory = %d, want 29", rows)
+		if rows != 26 {
+			t.Fatalf("the rows of the inventory = %d, want 26", rows)
 		}
 	})
 

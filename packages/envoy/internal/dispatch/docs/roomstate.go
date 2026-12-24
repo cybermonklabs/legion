@@ -37,6 +37,7 @@ type roomState struct {
 	appendWaiters     int
 	idle              wakeSignal
 	parked            []parkedBytes
+	appendingParked   bool
 	shadow            *roomShadow
 	settle            clock.Timer
 	settleDue         time.Time
@@ -72,6 +73,7 @@ type documentUpdateClass struct {
 	resident       *residentLoad
 	observed       time.Time
 	instance       *roomInstance
+	admission      *schemaAdmission
 	landed         []guardedRange
 }
 
@@ -81,6 +83,8 @@ type queuedClass struct {
 	stored        atomic.Bool
 	shadowed      bool
 	shadowChanged bool
+	queuedAt      time.Time
+	committedAt   atomic.Int64
 }
 
 func (s *Service) lockState(room string) *roomState {
@@ -204,20 +208,23 @@ func (s *Service) unusedLocked(state *roomState) bool {
 	return state.liveWriter == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) &&
 		!state.unsettled && state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
 		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
-		len(state.parked) == 0 && state.retiring == nil
+		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
 }
 
 type parkedBytes struct {
-	update   []byte
-	instance *roomInstance
-	guarded  bool
+	update    []byte
+	instance  *roomInstance
+	seq       uint64
+	guarded   bool
+	origin    any
+	admission *schemaAdmission
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	class.update = update
-	queued := &queuedClass{documentUpdateClass: class}
+	queued := &queuedClass{documentUpdateClass: class, queuedAt: time.Now()}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
 	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {
