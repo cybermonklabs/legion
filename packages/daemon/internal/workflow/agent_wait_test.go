@@ -234,10 +234,10 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
+			keyedTask{id: "p", steps: []string{"implementer:p", "reviewer"}, state: record.TaskDone, place: stepPlace(2)},
 			keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
-			keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
+			keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 		assertSupportedPlan(t, pool, root.Key, root.Generation)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
@@ -249,6 +249,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 
+		taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 		taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
@@ -263,7 +264,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "y", TriggerTesterPassed, "")
 
 		tasks = tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
+		assertTask(t, tasks, "y", record.TaskDone, stepPlace(2))
 		assertWaits(t, tasks, "x", stepPlace(2), record.StepWaitNone)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleTester), "x")
 	})
@@ -364,14 +365,16 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "a", steps: []string{"implementer:k"}, needs: []string{"x"}, state: record.TaskWaiting},
-		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
-		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
+		keyedTask{id: "a", steps: []string{"implementer:k", "reviewer"}, needs: []string{"x"}, state: record.TaskWaiting},
+		keyedTask{id: "m", steps: []string{"implementer:k", "reviewer"}, state: record.TaskWaiting},
+		keyedTask{id: "p", steps: []string{"implementer:p", "reviewer"}, state: record.TaskDone, place: stepPlace(2)},
+		keyedTask{id: "x", steps: []string{"implementer", "tester"}, needs: []string{"p"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
 	assertSupportedPlan(t, pool, root.Key, root.Generation)
 	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "x")
+	taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -427,9 +430,11 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 		named := make([]string, 0, len(starts))
 		for _, start := range starts {
-			named = append(named, start.PlanTask)
+			if start.PlanTask == "a" || start.PlanTask == "m" {
+				named = append(named, start.PlanTask)
+			}
 		}
-		if len(starts) == 0 || slices.Contains(named, "a") || named[len(named)-1] != "m" {
+		if !slices.Equal(named, []string{"m"}) {
 			t.Fatalf("the implementer's starts after k's failure name %v, want m's and none of a's", named)
 		}
 	})
@@ -442,7 +447,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		mustTake(t, "k's completion", complete(t, pool, engine, "k-implemented", completed))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "m", record.TaskDone, stepPlace(1))
+		assertTask(t, tasks, "m", record.TaskRunning, stepPlace(2))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	})
 }
@@ -458,7 +463,7 @@ func TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim(t *testing.T) {
 	k := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "k")
 	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 
-	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.placedAt() != phase.Implementing {
+	if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].token != k || owners[0].scope.standsAt() != phase.Implementing {
 		t.Fatalf("the boot's owners of %s = %+v, want k's stored run claim once, at implementing", root.Key, owners)
 	}
 }

@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -31,11 +31,12 @@ import (
 // only the DialOptions among them.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
-// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
-// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
+// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
+// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -100,6 +101,7 @@ type connectOpts struct {
 	startCheck                  func(*Client) error
 	closedHook                  func()
 	closeSettleBound            time.Duration
+	credential                  nats.Option
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
@@ -770,17 +772,20 @@ type Client struct {
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
 // infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
-// environment names (credential), through the SOCKS5 proxy it names (socks5Proxy). A caller
+// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
+// environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
 // stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
 // reading ENVOY_ALLOW_REMOTE_NATS from environment too, which answers as os.LookupEnv does
 // (WithEnvironment), and a server URL nats.go would read other than as written (checkedNATSURLs).
 //
-// It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
-// connected (a core subscription made on it before then is sent once it connects),
-// WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
+// It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
+// of the one environment names and reads no credential variable, WithConnectInBackground, which
+// returns the connection before it has connected (a core subscription made on it before then is
+// sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
+// WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -796,7 +801,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 			return nil, err
 		}
 	}
-	credential, err := credential(environment)
+	credential, err := opts.connectCredential(environment)
 	if err != nil {
 		return nil, err
 	}
@@ -870,7 +875,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(opts.environment)
+	credential, err := opts.connectCredential(opts.environment)
 	if err != nil {
 		return nil, err
 	}
@@ -1096,9 +1101,9 @@ const streamSubjectsRead = 10 * time.Second
 
 const streamSubjectsRereadGap = 250 * time.Millisecond
 
-func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
+func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -1140,7 +1145,7 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 	c.retentionStepLogged(ctx, "envoy nats retention durable not created before the stream's ensure", func(ctx context.Context) error {
 		return c.createRetentionDurableFirst(ctx, js)
 	})
-	if err := c.ensureStream(ctx, js, defaultsAnUnsetCap, at); err != nil {
+	if err := c.ensureStream(ctx, js, consumerNamesOn(c, conn), defaultsAnUnsetCap, at); err != nil {
 		return err
 	}
 	if at == atStart {
@@ -2842,9 +2847,10 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 // the stream refused, as still in process, a send of the same call that nothing had answered
 // (ErrUnacknowledged).
 type StoredAck struct {
-	Sequence  uint64
-	Duplicate bool
-	Resent    bool
+	Sequence        uint64
+	Duplicate       bool
+	Resent          bool
+	copiedFileBytes int
 }
 
 // PublishStoredAck publishes item to the notification stream on subject, under Nats-Msg-Id msgID,
@@ -2886,23 +2892,14 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
 }
 
-// PublishStoredEachWithin retains the envelope only on the notification stream. A nonzero TTL
-// shortens its broker lifetime; a refusal of that TTL fails the publish.
-func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
-	header := nats.Header{nats.ExpectedStreamHdr: {Stream}}
-	if ttl != 0 {
-		header.Set("Nats-TTL", ttl.String())
-	}
-	msgID := ""
-	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
-		msgID = item.DedupeKey
-	}
-	ack, err := c.publishAckOnAs(ctx, item, true, header, msgID)
+func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
+	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
 	if err != nil {
 		return 0, err
 	}
 	if published != nil {
-		published(item.Topic, ack.Duplicate, ack.Resent)
+		published(item.Topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
 	}
 	return ack.Sequence, nil
 }
@@ -2955,7 +2952,12 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg)
+	ack, err := c.sendStoredWithin(ctx, msg)
+	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
+		// A file-backed JetStream record stores its 22-byte header, four-byte NATS header length and eight-byte checksum.
+		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
+	}
+	return ack, err
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3098,7 +3100,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
-	if msg.Header.Get(nats.ExpectedStreamHdr) == Stream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
@@ -3447,9 +3449,9 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
-	watch, read := c.watchConnectionWithin(ctx)
-	if !read {
-		return nil, reconnectWaitEnded(ctx)
+	watch, err := c.watchConnectionWithin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	conn := watch.conn
 	forward.Reply = conn.NewInbox()

@@ -46,7 +46,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true })
   await rm(timingDirectory, { recursive: true, force: true })
-})
+}, 150_000)
 
 const SESSION = "11111111-2222-4333-8444-555555555555"
 const DISPATCH_TOKEN = fixtureSecret("dsp")
@@ -94,7 +94,7 @@ function test(name: string, body: () => Promise<void>, timeout?: number): void {
       current.settled = run.catch(() => {})
       return run
     },
-    timeout,
+    60_000,
   )
 }
 

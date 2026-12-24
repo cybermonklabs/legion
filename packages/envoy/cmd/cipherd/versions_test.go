@@ -32,18 +32,15 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 		t.Errorf("the subcommand left %d tables behind, want a database it never migrated", tables)
 	}
 
-	migrated := storetest.DatabaseURL(t)
+	migrated := storetest.URL(t)
 	m, err := store.Open(ctx, migrated)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if err := m.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 0, versionsCommand)
 	if !strings.HasSuffix(strings.TrimSpace(out), "versions: ok") {
-		t.Errorf("control, a database this image migrated, does not read ok:\n%s", out)
+		t.Errorf("control, a database with the expected migrations, does not read ok:\n%s", out)
 	}
 
 	if _, err := m.Pool.Exec(ctx, "update broker_schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {

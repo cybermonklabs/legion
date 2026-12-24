@@ -9,7 +9,7 @@ import (
 
 func TestAMoveIntoTheOwnersStepEntersItThroughTheEnginesMove(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.carry("accept", func(s *workflow.State) { s.Tasks[0].At = 5 })
 	if n := r.count(`select count(*) from issues where key = $1 and phase = 'accepting'`, issueKey); n != 1 {
 		t.Errorf("issues standing at accepting = %d, want 1", n)
