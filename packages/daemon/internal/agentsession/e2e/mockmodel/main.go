@@ -96,7 +96,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt, step := req.promptAndStep()
-	if sid, ok := strings.CutPrefix(prompt, "e2e-resume: history-memory "); ok {
+	// Consecutive user content can share a message. The fixture's marker is its own final line,
+	// not any occurrence of these words elsewhere in the prompt.
+	lastLine := prompt[strings.LastIndexByte(prompt, '\n')+1:]
+	if sid, ok := strings.CutPrefix(lastLine, "e2e-resume: history-memory "); ok {
 		w.Header().Set("X-Legion-Mock-History-Session", sid)
 	}
 	a := m.scenario.answer(req.Model, prompt, step)

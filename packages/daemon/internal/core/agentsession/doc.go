@@ -28,8 +28,9 @@
 // returns once the executor's fenced tool_started committed or failed, so the driver reads no later
 // event before the call it runs has started or failed.
 //
-// Acquire. On acquire the driver decodes the newest checkpoint's core_state with Init (an empty
-// one is a new session: it then feeds Opened with the session's parent from the head row), feeds
+// Acquire. On acquire the driver decodes the newest checkpoint's core_state with Init, in the layout
+// the checkpoint records (an empty one is a new session: it then feeds Opened with the session's
+// parent from the head row), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
 // carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
 // kind as the event of the same name, compact_requested as ContextFull{Method}, and
@@ -45,8 +46,9 @@
 // holds no live or exited process of (no tool_started is in the log, so it never started), Attach
 // of each live or exited call (and KillTool under a cancel), MarkMayHaveRun of a started call the
 // executor holds no record of or the driver did not list, CallModel of a model step whose reply is
-// not in, EndTurn, Compact (while its boundary still splits no call and covers no unanswered input
-// of the open model call, as Compaction says), EndSession and PublishChildEnd.
+// not in, EndTurn, Compact (while its boundary still splits no call, covers no unanswered input
+// of the open model call and passes no event the model has not read, as Compaction says),
+// EndSession and PublishChildEnd.
 //
 // Turns. A wake Input starts a turn when none runs, and otherwise waits: it joins the running turn
 // at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
@@ -93,7 +95,10 @@
 // detect it again.
 //
 // Compaction. ContextFull asks for a checkpoint by its method. Step chooses CoversTo, the newest
-// seq that splits no call and covers no unanswered input of the open model call. No CoversTo lies
+// seq the model has read that splits no call and covers no unanswered input of the open model
+// call. The model has read the log up to State.Shown, the request_seq of the newest answered
+// reply: no CoversTo passes it, so a result no request has shown yet (a may_have_run warning
+// included) stays after the checkpoint word for word, and so does the newest reply. No CoversTo lies
 // between the reply that made a call (the last Reply before its ToolPlanned, whose seq the state
 // records as the call's Opened) and the call's result. While a model call is open, CoversTo stays
 // below the oldest input that call took whose reply is not in the log, so the next window never

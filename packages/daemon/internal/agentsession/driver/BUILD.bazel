@@ -49,6 +49,7 @@ go_test(
     name = "driver_test",
     size = "small",  # keep
     srcs = [
+        "compaction_test.go",
         "driver_test.go",
         "rig_test.go",
         "size_test.go",

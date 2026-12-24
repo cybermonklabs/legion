@@ -88,7 +88,7 @@ func TestSoftCompactionDiscardsTheWireCacheBeforeCallingTheModel(t *testing.T) {
 		}
 		return say("The task is still open."), nil
 	}
-	items, _, err := s.windowItems(event.MethodSoft, ev.Seq)
+	items, _, err := s.methods(0, s.imageEstimate(), nil)(t.Context(), event.MethodSoft, ev.Seq)
 	if err != nil || len(items) != 1 || calls != 1 {
 		t.Fatalf("soft compaction: %d items, %d model calls, %v", len(items), calls, err)
 	}

@@ -77,6 +77,12 @@ type session struct {
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
+	// fixedWarned is set once the driver has warned that the window's fixed part alone passes the
+	// recovery band.
+	fixedWarned bool
+	// shrinkWarned is set once the driver has warned that no method of the order finds anything to
+	// compact.
+	shrinkWarned bool
 	// scanned is the newest seq a catch-up read while a model call ran, which it fed nothing of:
 	// the next such read starts after it.
 	scanned int64
@@ -95,7 +101,9 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 
 // runSession takes sid's lease, rebuilds the session and drives it until it has no work left, then
 // releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
-// error the lease is kept until it runs out, so Wake's sweep yields the session again once it has.
+// error the lease is released too, so another driver can take the session at once (one of a later
+// release, say, for a checkpoint this one cannot read). The release notifies no driver, so a failed
+// session does not loop: a new notice, or Wake's next sweep at most a lease later, yields it again.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
 	// The database runs the lease from when Acquire's statement ran, at or after this.
 	taken := d.cfg.Clock.Now()
@@ -139,7 +147,6 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 		case ctx.Err() != nil:
 			return nil
 		}
-		release = false
 		return err
 	}
 	if err := s.resume(); err != nil {
@@ -223,7 +230,7 @@ func (s *session) resume() error {
 		if err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
-		if s.state, err = core.Init(cp.CoreState); err != nil {
+		if s.state, err = core.Init(cp.CoreStateVersion, cp.CoreState); err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
 		floor = cp.CoversToSeq
@@ -241,9 +248,6 @@ func (s *session) resume() error {
 	}
 	s.setup()
 	baseFacts.child = s.head.Spec.Parent != nil
-	for i := range s.window.Events {
-		s.window.Events[i].Raw = nil
-	}
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
 	// The live state reuses its call array; the window's replay base keeps its own.
@@ -535,7 +539,6 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
 	}
-	ev.Raw = nil
 	if !inWindow {
 		switch ev.Kind {
 		case event.KindCheckpoint:
@@ -716,16 +719,30 @@ func (s *session) catchUp() error {
 	return nil
 }
 
-// drain carries out the queued effects in order, stopping at the first that fails.
+// drain carries out the queued effects in order, stopping at the first that fails. A model call
+// or compaction waits in the queue while the other runs beside the loop.
 func (s *session) drain() error {
 	for len(s.queue) > 0 && !s.state.Lost {
 		eff := s.queue[0]
+		if s.model != nil && runsBeside(eff) {
+			return nil
+		}
 		s.queue = s.queue[1:]
 		if err := s.do(eff); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// runsBeside says whether eff starts a run beside the session's loop: a model call or a
+// compaction.
+func runsBeside(eff core.Effect) bool {
+	switch eff.(type) {
+	case core.CallModel, core.Compact:
+		return true
+	}
+	return false
 }
 
 // idle says whether the session has nothing to do until a new event: no turn, no call, no

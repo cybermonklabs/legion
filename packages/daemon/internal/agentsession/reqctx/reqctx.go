@@ -55,9 +55,12 @@ func (h Head) System() string {
 }
 
 // Window is one context window of a session's log: the checkpoint that opened it (nil for the
-// first window) and the events after the seq it covers, in order.
+// first window), the seq of that checkpoint's event (0 for none), and the events after the seq it
+// covers, in order. A model reply whose request_seq is below OpenedAt answered a request an earlier
+// window built.
 type Window struct {
 	Checkpoint *event.Checkpoint
+	OpenedAt   int64
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
 	bodies          []body
@@ -99,10 +102,10 @@ func decodeBody(ev event.Event) body {
 			b.err = err
 			break
 		}
-		item := event.Text(event.RoleUser, "[The workspace was detached. Workspace tools cannot run.]")
+		item := event.Text(event.RoleUser, event.HarnessNotice("The workspace was detached. Workspace tools cannot run."))
 		item.ID = event.WorkspaceDetachedItem
 		if set.Workspace != nil {
-			item = event.Text(event.RoleUser, "[A workspace is attached. Workspace tools can run.]")
+			item = event.Text(event.RoleUser, event.HarnessNotice("A workspace is attached. Workspace tools can run."))
 			item.ID = event.WorkspaceAttachedItem
 		}
 		b.input = &event.Input{Items: []event.Item{item}}
@@ -166,7 +169,7 @@ func (w Window) atCheckpoint(cp event.Event) (Window, error) {
 	if err != nil {
 		return Window{}, err
 	}
-	next := Window{Checkpoint: &body}
+	next := Window{Checkpoint: &body, OpenedAt: cp.Seq}
 	for i, ev := range w.Events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
 			b := w.body(i)

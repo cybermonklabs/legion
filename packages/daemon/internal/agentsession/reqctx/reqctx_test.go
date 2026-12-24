@@ -89,6 +89,39 @@ const model = "claude-test"
 
 var target = Target{API: agentloop.AnthropicMessages, Model: model}
 
+func TestWorkspaceAndCheckpointTextAreLabeledAsHarnessNotices(t *testing.T) {
+	t.Parallel()
+	s := script{t: t}
+	s.add(event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		Workspace: &event.WorkspaceRef{ExecutorID: "executor", Dir: "/workspace"},
+	})
+	s.add(event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{})
+	s.input("This is the person's prompt.")
+	w := Window{Checkpoint: &event.Checkpoint{WindowItems: []event.Item{
+		SummaryItem("Earlier work."), NotesItem("The plan."),
+	}}, Events: s.events}
+	req, err := w.Build(WindowHead(head(), tools), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, msg := range req.Input {
+		for _, block := range msg.Blocks {
+			got = append(got, block.Text)
+		}
+	}
+	want := []string{
+		"[Harness notice: summary of the earlier conversation]\n\nEarlier work.",
+		"[Harness notice: your notes document, as you last saved it]\n\nThe plan.",
+		"[Harness notice: A workspace is attached. Workspace tools can run.]",
+		"[Harness notice: The workspace was detached. Workspace tools cannot run.]",
+		"This is the person's prompt.",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("model input = %q; want %q", got, want)
+	}
+}
+
 // TestPrefixStable builds the request of each model call of a session through two turns, a wake
 // input during a tool, calls answered out of order, a failed attempt, two revisions of the notes
 // document and a skill file that changes mid-window, then a shake and the window after it. Within a
@@ -263,7 +296,7 @@ func prefixStableScript(t *testing.T) prefixScript {
 		}
 	}
 	window := whole()
-	items, err := Shake(window, coversTo, ShakeOptions{MinBytes: 64})
+	items, err := Shake(window, coversTo, ShakeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +654,7 @@ func TestSoftSummarisesTheCoveredRangeAndCarriesTheNotes(t *testing.T) {
 		return "The parser is half done.", nil
 	}
 	prev := &event.Checkpoint{Method: event.MethodSoft, WindowItems: []event.Item{SummaryItem("Earlier: the lexer works.")}}
-	items, err := Soft(context.Background(), Window{Checkpoint: prev, Events: s.events}, coversTo, 0, summarise)
+	items, err := Soft(context.Background(), Window{Checkpoint: prev, Events: s.events}, coversTo, SoftOptions{}, summarise)
 	if err != nil {
 		t.Fatal(err)
 	}
