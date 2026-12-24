@@ -718,6 +718,7 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	t.Parallel()
 	const closeGrace = 200 * time.Millisecond
+	var forcedP584Queue sync.Once
 	for _, row := range []struct {
 		name  string
 		code  int
@@ -768,7 +769,8 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			held.hold(t)
 			flood(t, rig.owner.url, session, 1)
 			held.waitHeld(t, "the socket's write of the frame to wait at the gate")
-			flood(t, rig.owner.url, session, 1)
+			forcedP584Queue.Do(func() { t.Log("FORCED P584-queue") })
+			flood(t, rig.owner.url, session, 0)
 			testwait.Until(t, "the socket to hold a frame behind the one it is writing", func() (int, bool) {
 				frames, _ := socket.held()
 				return frames, frames > 1
