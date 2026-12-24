@@ -520,10 +520,11 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 	return l.retryLockTimeouts(ctx, "a runner's step on its version table", "table", table, lockTimedOut, attempt)
 }
 
-// RetryTableLockTimeouts runs attempt, a runner's statement on table outside any migration and
-// outside a transaction, such as a vacuum, as RetryVersionTableLockTimeouts runs a step on the
-// version table: again after the same pauses, while it fails with a lock timeout and the run's
-// retry budget holds. what names the statement in its log lines.
+// RetryTableLockTimeouts runs attempt, a runner's statement on table, as
+// RetryVersionTableLockTimeouts runs a step on the version table: again after
+// the same pauses while PostgreSQL reports lock_not_available and the run's
+// retry budget holds. A transactional attempt must roll back before returning.
+// what names the statement in its log lines.
 func (l Locking) RetryTableLockTimeouts(ctx context.Context, what, table string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, what, "table", table, lockTimedOut, attempt)
 }

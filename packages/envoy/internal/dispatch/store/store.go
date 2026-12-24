@@ -718,10 +718,16 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
 }
 
+const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
+
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+	attempt := func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, locking, migrations, migration)
-	})
+	}
+	if migration.Name == documentBlockPositionMigration {
+		return locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
+	}
+	return locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 }
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
@@ -753,6 +759,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
+		}
+		if migration.Name == documentBlockPositionMigration {
+			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+				return executeError{err}
+			}
 		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
