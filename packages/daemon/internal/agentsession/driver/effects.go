@@ -39,10 +39,7 @@ func (s *session) do(eff core.Effect) error {
 		for i, id := range e.Kill {
 			killed[i] = string(id)
 		}
-		if err := s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)}); err != nil {
-			return err
-		}
-		return s.stopToolScopes(int(e.Turn))
+		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
 	case core.MarkMayHaveRun:
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
@@ -60,7 +57,7 @@ func (s *session) do(eff core.Effect) error {
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
 			Reason: e.Reason})
 	case core.EndSession:
-		if err := s.stopToolScopes(0); err != nil {
+		if err := s.stopToolScopes(); err != nil {
 			return err
 		}
 		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
@@ -75,12 +72,12 @@ func (s *session) do(eff core.Effect) error {
 
 // stopToolScopes includes normally exited calls and workspace executors replaced
 // since they started. The session's current workspace alone cannot name them.
-func (s *session) stopToolScopes(turn int) error {
-	return s.d.stopToolScopes(s.ctx(), s.id, s.lease.epoch, turn)
+func (s *session) stopToolScopes() error {
+	return s.d.stopToolScopes(s.ctx(), s.id, s.lease.epoch)
 }
 
-func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64, turn int) error {
-	ids, err := d.cfg.Log.ToolExecutors(ctx, sid, turn)
+func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	ids, err := d.cfg.Log.ToolExecutors(ctx, sid)
 	if err != nil {
 		return fmt.Errorf("find workspace executors with tool calls: %w", err)
 	}
@@ -88,11 +85,11 @@ func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64,
 		callCtx, cancel := d.cfg.Clock.WithTimeout(ctx, DefaultExecutorCallTimeout)
 		ex, err := d.cfg.CurrentExecutor(callCtx, id)
 		if err == nil {
-			err = ex.Kill(callCtx, executor.Kill{Session: sid, Epoch: epoch, Turn: turn, All: turn == 0})
+			err = ex.Kill(callCtx, executor.Kill{Session: sid, Epoch: epoch, All: true})
 		}
 		cancel()
 		if err != nil {
-			d.cfg.Logger.Warn("driver: could not confirm tool namespace cleanup", "session", sid, "turn", turn, "executor", id, "error", err)
+			d.cfg.Logger.Warn("driver: could not confirm tool namespace cleanup", "session", sid, "executor", id, "error", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -185,7 +182,6 @@ func (s *session) runTool(call core.CallID) error {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
-	run.Turn = plan.Turn
 	if len(s.d.cfg.ToolSecrets) != 0 {
 		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
 		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
@@ -371,6 +367,9 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 // killTool kills a workspace call's process group, through the executor that started it, else
 // the workspace's. A driver-side call has none.
 func (s *session) killTool(call core.CallID) error {
+	if s.callStatus(call) == core.Done {
+		return nil
+	}
 	plan, ok := s.planned[call]
 	if !ok || plan.Placement == event.PlacementDriver {
 		return nil

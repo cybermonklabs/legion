@@ -71,7 +71,6 @@ type Record struct {
 	GroupRemaining   []ProcessRef        `json:"group_remaining,omitempty"`
 	OutputIncomplete bool                `json:"output_incomplete,omitempty"`
 	Namespace        bool                `json:"namespace,omitempty"`
-	Turn             int                 `json:"turn,omitempty"`
 	Background       []BackgroundProcess `json:"background,omitempty"`
 	Published        bool                `json:"published,omitempty"`
 }

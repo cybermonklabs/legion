@@ -57,7 +57,7 @@ func (e *Executor) Shutdown() error {
 
 // stopScopes is called with the session command slot held. A normally exited
 // call can still own an active namespace, so it must not be ignored here.
-func (e *Executor) stopScopes(sid uuid.UUID, turn int) error {
+func (e *Executor) stopScopes(sid uuid.UUID) error {
 	var result error
 	entries, err := readSessionRecords(e.cfg.Dir, sid)
 	if err != nil {
@@ -65,7 +65,7 @@ func (e *Executor) stopScopes(sid uuid.UUID, turn int) error {
 	}
 	for _, path := range entries {
 		rec, err := toolwrap.ReadRecord(path)
-		if err == nil && rec != nil && (turn == 0 || rec.Turn == turn) {
+		if err == nil && rec != nil {
 			if rec.Namespace {
 				err = e.stopNamespaceRecord(path, rec)
 			} else if rec.State != toolwrap.StateExited || len(rec.GroupRemaining) != 0 {

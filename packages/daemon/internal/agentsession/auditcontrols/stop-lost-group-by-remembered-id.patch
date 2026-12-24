@@ -36,4 +36,4 @@
 +		}
  		return err
  	}
- 	if k.Call == "" && !k.All && k.Turn <= 0 {
+ 	if k.All == (k.Call != "") {

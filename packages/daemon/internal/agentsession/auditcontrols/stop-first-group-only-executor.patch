@@ -10,13 +10,10 @@ diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packag
  	activeNamespaces map[callKey]toolwrap.Record // survives the loss of this executor's record directory
  	lostErr          error
  }
-@@ -823,6 +825,19 @@
- 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
- 		return err
+@@ -822,6 +824,16 @@
+ 	if k.All {
+ 		return e.stopScopes(k.Session)
  	}
-+	if k.Call == "" {
-+		return nil
-+	}
 +	e.killedMu.Lock()
 +	if e.killed[k.Session] {
 +		e.killedMu.Unlock()
@@ -27,6 +24,6 @@ diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packag
 +	}
 +	e.killed[k.Session] = true
 +	e.killedMu.Unlock()
- 	if k.Call == "" {
- 		if k.All {
- 			return e.stopScopes(k.Session, 0)
+ 	path := recordPath(e.cfg.Dir, k.Session, k.Call)
+ 	rec, err := toolwrap.ReadRecord(path)
+ 	if err != nil || rec == nil {

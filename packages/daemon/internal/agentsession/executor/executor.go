@@ -126,17 +126,14 @@ type Run struct {
 	Deadline  time.Duration     `json:"deadline"`
 	Env       map[string]string `json:"env,omitempty"`
 	SecretEnv []string          `json:"secret_env,omitempty"`
-	Turn      int               `json:"turn,omitempty"`
 }
 
-// Kill is the driver's command to end a call's process group, for a cancel.
+// Kill stops the named call, or every call in the session when All is set.
 type Kill struct {
 	Session uuid.UUID `json:"session"`
 	Call    string    `json:"call"`
 	Epoch   int64     `json:"epoch"`
-	// With no Call, stop every call from this turn; zero selects the entire session.
-	Turn int  `json:"turn,omitempty"`
-	All  bool `json:"all,omitempty"`
+	All     bool      `json:"all,omitempty"`
 }
 
 // Reconcile asks where each of a session's unfinished calls stands.
@@ -554,7 +551,6 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, File: prog.File, Env: environ(r.Env),
 		Dir: r.Dir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
 		SecretEnv: r.SecretEnv,
-		Turn:      r.Turn,
 	}
 	if err := os.MkdirAll(sessionDir(e.cfg.Dir, r.Session), 0o700); err != nil {
 		return fmt.Errorf("executor: %w", err)
@@ -695,7 +691,7 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 				e.activeNamespaces = make(map[callKey]toolwrap.Record)
 			}
 			e.activeNamespaces[key] = toolwrap.Record{Session: spec.Session, Call: spec.Call, Namespace: true,
-				Supervisor: spec.NamespacePID, SupervisorStart: spec.NamespaceStart, Turn: spec.Turn}
+				Supervisor: spec.NamespacePID, SupervisorStart: spec.NamespaceStart}
 			e.mu.Unlock()
 		}
 	}
@@ -812,8 +808,8 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
-	if k.Call == "" && !k.All && k.Turn <= 0 {
-		return errors.New("executor: stop requires a call, a turn, or the entire session")
+	if k.All == (k.Call != "") {
+		return errors.New("executor: stop requires either a call or the entire session")
 	}
 	if k.Call != "" {
 		if err := validCall(k.Call); err != nil {
@@ -823,11 +819,8 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
 		return err
 	}
-	if k.Call == "" {
-		if k.All {
-			return e.stopScopes(k.Session, 0)
-		}
-		return e.stopScopes(k.Session, k.Turn)
+	if k.All {
+		return e.stopScopes(k.Session)
 	}
 	path := recordPath(e.cfg.Dir, k.Session, k.Call)
 	rec, err := toolwrap.ReadRecord(path)
@@ -945,7 +938,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 		return out, err
 	}
 	if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
-		if err := e.stopScopes(r.Session, 0); err != nil {
+		if err := e.stopScopes(r.Session); err != nil {
 			return out, err
 		}
 	}

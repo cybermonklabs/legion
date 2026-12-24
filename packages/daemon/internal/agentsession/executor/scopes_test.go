@@ -64,7 +64,7 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 				pid=$(cat detached)
 				while [ "$(cat /proc/$pid/comm 2>/dev/null)" != sleep ]; do sleep 0.01; done
 				case "$MODE" in normal) exit 0;; *) exec sleep 30;; esac`
-			spec := toolwrap.Spec{Session: uuid.New(), Call: "detached", Epoch: 1, Turn: 3,
+			spec := toolwrap.Spec{Session: uuid.New(), Call: "detached", Epoch: 1,
 				Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
 				Argv: []string{"/bin/sh", "-c", script}, Env: []string{"PATH=/usr/bin:/bin", "MODE=" + mode},
 			}

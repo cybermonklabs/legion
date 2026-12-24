@@ -143,7 +143,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 				return errors.Join(err, fmt.Errorf("read session after recording fault: %w", check))
 			}
 			if head.QuarantineReason != "" {
-				if stop := d.stopToolScopes(bound, sid, epoch, 0); stop != nil {
+				if stop := d.stopToolScopes(bound, sid, epoch); stop != nil {
 					return errors.Join(err, stop)
 				}
 			}

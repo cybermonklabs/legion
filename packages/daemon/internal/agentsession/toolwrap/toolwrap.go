@@ -48,7 +48,6 @@ type Spec struct {
 	Grace          int64     `json:"grace_ms"`
 	NamespacePID   int       `json:"namespace_pid,omitempty"`
 	NamespaceStart uint64    `json:"namespace_start,omitempty"`
-	Turn           int       `json:"turn,omitempty"`
 }
 
 // Ready is a line of toolwrap's on its standard output: first the held tool's pid, which is also
@@ -254,7 +253,6 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		Supervisor: os.Getpid(), SupervisorStart: self,
 		PID: cmd.Process.Pid, PGID: cmd.Process.Pid, Start: start, Output: spec.Output,
 	}
-	w.rec.Turn = spec.Turn
 	if spec.NamespacePID > 0 {
 		// The executor must never signal a namespace-local process number.
 		w.rec.Namespace = true
