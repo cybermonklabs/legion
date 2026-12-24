@@ -240,6 +240,7 @@ text_reader_files(
 
 bun_test(
     name = "bun_test_text_readers",
+    size = "small",
     timeout = "short",
     srcs = ["text-readers.test.ts"],
     bun_args = ["scripts/text-readers.test.ts"],

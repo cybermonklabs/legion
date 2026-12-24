@@ -32,6 +32,7 @@ go_binary(
 
 go_test(
     name = "cmd_test",
+    size = "small",
     srcs = ["drive_test.go"],
     data = glob(["testdata/**"]),
     embed = [":cmd_lib"],

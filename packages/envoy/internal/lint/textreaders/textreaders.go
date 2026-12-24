@@ -86,7 +86,7 @@
 // By hand, the analyzer runs from packages/envoy once per tag set, with one empty GOCACHE across
 // them, since a vet result's key holds only the files the build compiles. Run the supplement too:
 //
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../.github/scripts/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ] && go test -count=1 ./internal/lint/textreaders/passless
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../bazel/go/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ] && go test -count=1 ./internal/lint/textreaders/passless
 //
 // (-textreaders runs this analyzer alone.) A census line that says nothing (an entry that admits
 // fewer reads than its count, or none, and a writer of messages.txt that holds no text of its
@@ -100,7 +100,7 @@
 // Run the analyzer's stale mode from packages/envoy in a build Job, followed by the supplement
 // (TEXT_READERS_STALE=1 also works with its direct go test):
 //
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../.github/scripts/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders -textreaders.stale "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ] && TEXT_READERS_STALE=1 go test -count=1 ./internal/lint/textreaders/passless
+//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && rc=0 && for flag in $(python3 ../../bazel/go/go_build_tags.py . linux "$(go env GOARCH)"); do GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" -textreaders -textreaders.stale "$flag" ./... || rc=1; done; rm -rf -- "$dir"; [ "$rc" -eq 0 ] && TEXT_READERS_STALE=1 go test -count=1 ./internal/lint/textreaders/passless
 //
 // In that mode, an entry whose file the module lacks, and a writer of messages.txt the module lacks
 // (os.Stat of its path under the module's directory), are reported by each pass of this package

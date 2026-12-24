@@ -10,7 +10,9 @@ import (
 
 var (
 	linuxNames = map[string]bool{"linux": true, "unix": true, "cgo": true, "gc": true,
-		"gccgo": false, "race": false, "msan": false, "asan": false, "ignore": false, "boringcrypto": false, "odatrace": false}
+		"gccgo": false, "race": false, "msan": false, "asan": false, "ignore": false, "boringcrypto": false, "odatrace": false,
+		"leanlink": false, "composed_review_hold_writer": false, "composed_v87_plan_writer": false,
+		"composed_v87_preplan_writer": false, "composed_v87_seal_writer": false}
 	knownOS = map[string]bool{"aix": true, "android": true, "darwin": true, "dragonfly": true, "freebsd": true, "hurd": true,
 		"illumos": true, "ios": true, "js": true, "linux": true, "nacl": true, "netbsd": true, "openbsd": true, "plan9": true,
 		"solaris": true, "wasip1": true, "windows": true, "zos": true}

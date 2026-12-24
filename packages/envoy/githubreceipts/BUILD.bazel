@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "githubreceipts_test",
+    size = "small",
     srcs = ["reader_test.go"],
     data = glob(["testdata/**"]),
     embed = [":githubreceipts"],

@@ -245,7 +245,7 @@ func TestEveryEntryHasItsClassEvidenceAndCount(t *testing.T) {
 // and linux, a platform's name, and no other.
 func TestLinuxBuildInputsAgreeWithTheTagSelector(t *testing.T) {
 	t.Parallel()
-	script := filepath.Join(testcheckout.Dir(t), "..", "..", "..", "..", "..", ".github", "scripts", "go_build_tags.py")
+	script := filepath.Join(testcheckout.Dir(t), "..", "..", "..", "..", "..", "bazel", "go", "go_build_tags.py")
 	command := exec.Command("python3", "-c", "import runpy, sys; print('\\n'.join(sorted(runpy.run_path(sys.argv[1])['NOT_TAGS'])))", script)
 	var stderr strings.Builder
 	command.Stderr = &stderr

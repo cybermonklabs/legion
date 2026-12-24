@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "horizontest_test",
+    size = "small",
     srcs = ["horizontest_test.go"],
     embed = [":horizontest"],
     deps = [

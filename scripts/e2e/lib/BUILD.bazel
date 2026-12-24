@@ -252,6 +252,7 @@ filegroup(
 
 harness_test(
     name = "dispatch_log_line_test",
+    size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",

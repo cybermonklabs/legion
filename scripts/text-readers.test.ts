@@ -300,19 +300,21 @@ const KIND_WITNESSES: Record<string, string | null> = {
   ".cjs": "packages/dispatch/e2e/tools/module-timing-preload.cjs",
   ".md": "AGENTS.md",
   ".mdx": "docs/site/src/content/docs/index.mdx",
-  ".jq": ".github/scripts/workflow-run-pages.jq",
+  ".jq": "packages/envoy/cmd/dispatch/ci-backfill-job.jq",
   ".json": "packages/envoy/loadtest/open-docs-2026-11-30.json",
   ".yaml": ".github/workflows/ci.yaml",
-  ".yml": ".github/actions/architecture-check/action.yml",
+  ".yml": ".github/actions/setup-bazel/action.yml",
 };
 const OTHER_WITNESSES = [
-  ".github/scripts/ci-log-command",
+  "packages/claude-envoy/bin/dispatch",
   "packages/daemon/cmd/legion/main.go",
   "packages/envoy/infra/aws/dispatch_service.go",
 ];
 
+const REPO_FILES = treeFiles(REPO_ROOT);
+
 test("the repository reads the server's lines through the shared readers, but for the reads TEXT_READERS admits", () => {
-  const files = treeFiles(REPO_ROOT);
+  const files = REPO_FILES;
   expect(files.size).toBeGreaterThan(10_000);
   expect(Object.keys(KIND_WITNESSES).sort()).toEqual([...READ_KINDS].sort());
   expect(
@@ -327,4 +329,4 @@ test("the repository reads the server's lines through the shared readers, but fo
   );
   expect(described(unadmitted)).toEqual([]);
   expect(stale).toEqual([]);
-}, 50_000);
+});
