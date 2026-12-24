@@ -3,6 +3,7 @@ import Engine.Proofs.R9BSilent.AbortRetirement
 import Engine.Proofs.R9.RunningArchitect
 import Engine.Proofs.R9.WakePendingResult
 import Engine.Proofs.Outbox.QueueEpoch
+import Engine.Proofs.Outbox.DrainAlignment
 import Engine.Proofs.R9A.AuthoredStart
 
 namespace Engine.V7.Contracts.Proofs.R9BDrain
@@ -45,7 +46,8 @@ theorem actualAbortRestoresIdleOrStaleReader (r : Runner Original) (input : Inpu
       have earlier : launch < m := by
         apply Classical.byContradiction
         intro bad
-        obtain rfl : launch = m := by omega
+        have exactLaunch : launch = m := by omega
+        subst launch
         have noLaunch : timedEvent (r.event m) = none := by
           rcases abort.2.1 with label | ⟨_, label⟩ <;> rw [label] <;> rfl
         rcases R9A.startWrittenHasLabel r m id ticket written with event | event <;>

@@ -37,7 +37,9 @@ theorem finalAbortRetiresExactReader (r : Runner Original) (daemon : DaemonServi
       have pinned : r.policy quiet = Original := by simp [Runner.policy]
       have step := RuleRunner.Step.retireOlder (rules := Original) (r.state quiet) reader _ row reading.2 found (Or.inr guard)
         (by intro bad; cases bad)
-      have move : RuleRunner.Step (r.policy quiet) (r.state quiet) .daemon (.retireOlder reader) _ := by
+      let out : RuleRunner.State := { r.state quiet with
+        fleet := NativeTiming.retireOlder (timed (r.state quiet)) reader ⟨key, .architect, .running⟩ }
+      have move : RuleRunner.Step (r.policy quiet) (r.state quiet) .daemon (.retireOlder reader) out := by
         rw [pinned]
         exact step
       refine ⟨quiet, later, _, move, ?_⟩
