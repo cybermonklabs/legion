@@ -1,8 +1,5 @@
 //go:build smoke
 
-// Package smoke exercises the Envoy listener image against a disposable NATS server.
-// Bazel loads both images from the test's inputs. Direct go test uses the image named by
-// ENVOY_SMOKE_IMAGE and the digest-pinned NATS image used by the hub.
 package smoke
 
 import (
@@ -76,7 +73,6 @@ func TestSmoke(t *testing.T) {
 	t.Parallel()
 	image := smokeImage(t)
 	net, natsAddress := startSmokeNATS(t)
-	// The listener copies buckets; it does not create them.
 	bustest.ProvisionURL(t, "nats://"+natsAddress+":4222", 1, bus.WithEnvironment(bridgeNATS))
 	baseURL, listener := startSmokeListener(t, net, image)
 
@@ -141,12 +137,6 @@ func TestSmoke(t *testing.T) {
 	})
 
 	t.Run("subscribe_and_verify", func(t *testing.T) {
-		// No port: this listener delivers nothing to a session's port and refuses a registration
-		// that names one (subscribeHandler). A session is registered only with a consumer of its
-		// own, which the delivery field asks for, and a notifications.team.<name> topic is one
-		// the stream stores: the route leaves out of the row a notifications. topic that neither
-		// this build nor the deployed stream captures, with a warning naming it, since nothing
-		// would be delivered on it.
 		subBody := `{"session_id":"ses_smoke_test","topics":["notifications.team.smoke"],"port":0,"self_subscribed":true,"delivery":{"consumer":true,"epoch":"smoke"}}`
 		resp, err := apiRequest(http.MethodPost, baseURL+"/v1/interests/subscribe", subBody)
 		if err != nil {
@@ -207,8 +197,6 @@ func assertImageNotices(t *testing.T, listener testcontainers.Container) {
 	}
 }
 
-// assertStartupMetrics reads the Prometheus type declarations and the two unlabelled gauge
-// samples we expect on an empty listener. The counter has no series until a message arrives.
 func assertStartupMetrics(t *testing.T, body io.Reader) {
 	t.Helper()
 	types := map[string]string{
@@ -292,8 +280,6 @@ func listSmokeSessions(t *testing.T, baseURL string) []listenerwire.SessionInfo 
 	return sessions
 }
 
-// smokeImage returns the already-built image. In Bazel it names the loader's tag; direct
-// go test must be given the image explicitly.
 func smokeImage(t *testing.T) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
@@ -316,7 +302,6 @@ func smokeImage(t *testing.T) string {
 
 const smokeNATSURL = "nats://nats:4222"
 
-// startSmokeNATS gives each test a fresh JetStream server and a private container network.
 func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer) (*testcontainers.DockerNetwork, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -328,7 +313,6 @@ func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer)
 			t.Fatal("Bazel did not set ENVOY_SMOKE_NATS_IMAGE to the declared image tag")
 		}
 	}
-	// Shared Docker network for container-to-container communication.
 	net, err := network.New(ctx)
 	if err != nil {
 		t.Fatalf("create network: %v", err)
@@ -364,17 +348,12 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 		capped(1, 512),
 		testbridge.NoPublish(),
 		testcontainers.WithEnv(map[string]string{
-			"NATS_URLS": smokeNATSURL,
-			// The listener owns ENVOY_NOTIFICATIONS on a NATS that is not its own container, as
-			// every deployed listener does; without this the connect refuses it
-			// (internal/bus/reach.go).
+			"NATS_URLS":               smokeNATSURL,
 			"ENVOY_ALLOW_REMOTE_NATS": "1",
 			"ENVOY_LISTEN_HOST":       "0.0.0.0",
 			"ENVOY_MACHINE_ID":        "smoke-test",
 			"PORT":                    "9020",
-			// A non-loopback bind refuses to start without a token; the smoke
-			// exercises the same bearer path a deployed listener requires.
-			"ENVOY_API_TOKEN": smokeAPIToken,
+			"ENVOY_API_TOKEN":         smokeAPIToken,
 		}),
 	)
 	testcontainers.CleanupContainer(t, listenerC)
@@ -415,7 +394,6 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 
 const smokeAPIToken = "smoke-api-token"
 
-// apiRequest calls a /v1 route with the listener's bearer; body is JSON when non-empty.
 func apiRequest(method, url, body string) (*http.Response, error) {
 	req, err := http.NewRequest(method, url, strings.NewReader(body))
 	if err != nil {
