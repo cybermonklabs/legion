@@ -77,6 +77,17 @@ fix_for() {
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+: > "$scratch/finding-fields"
+
+inventory_error() {
+  local message=$1 file=${2:-}
+  if [[ -n $file ]]; then
+    printf '::error file=%s::%s\n' "$file" "$message"
+  else
+    printf '::error::%s\n' "$message"
+  fi
+  printf '%s\0%s\0' "$file" "$message" >> "$scratch/finding-fields"
+}
 
 tracked=$(git ls-files)
 go_tests=$(grep -E '(^|/)[^/]*_test\.go$' <<< "$tracked" | grep -Ev '(^|/)(testdata|[._][^/]*)/' || true)
@@ -103,6 +114,8 @@ done <<< "$other_tests" > "$scratch/other"
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 read -r -d '' READ_GRAPH <<'PY' || true
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 import re
@@ -121,6 +134,14 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
+
+
+def record_errors(output, *, multiline=False):
+    with (scratch / "finding-fields").open("ab") as fields:
+        for message in re.split(r"(?m)^::error::", output)[1:]:
+            message = message.rstrip("\n") if multiline else message.split("\n", 1)[0]
+            fields.write(b"\0" + message.encode() + b"\0")
+
 
 try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
@@ -226,15 +247,31 @@ base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
 if any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
+    diagnostics = StringIO()
     try:
-        check_bun_timeouts(graph, scratch, base)
-    except SystemExit:
+        with redirect_stderr(diagnostics):
+            check_bun_timeouts(graph, scratch, base)
+    except SystemExit as error:
+        if error.code != 1:
+            raise
         (scratch / "bun-timeouts-failed").touch()
+    finally:
+        output = diagnostics.getvalue()
+        print(output, end="", file=sys.stderr)
+        record_errors(output, multiline=True)
 else:
     with open(scratch / "test-case-problems", "a") as case_problems:
         case_problems.write("Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout\n")
-if check_deadlines(graph):
+deadline_diagnostics = StringIO()
+with redirect_stdout(deadline_diagnostics):
+    deadline_status = check_deadlines(graph)
+output = deadline_diagnostics.getvalue()
+print(output, end="")
+record_errors(output)
+if deadline_status == 1:
     (scratch / "deadline-problems").touch()
+elif deadline_status != 0:
+    sys.exit(deadline_status)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
@@ -249,18 +286,16 @@ checked=$(cat "$scratch/go" "$scratch/other" | wc -l)
 missing=$(cat "$scratch/go-missing" "$scratch/other-missing" | wc -l)
 
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  inventory_error "$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/go-missing"
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  inventory_error "$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/other-missing"
 
 failed=0
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }
-  echo "::error::$missing of $checked test files are in no Bazel test target" \
-    "(Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$')," \
-    "Python $(count '\.py$')); $excluded_count more are excluded with a reason"
+  inventory_error "$missing of $checked test files are in no Bazel test target (Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$'), Python $(count '\.py$')); $excluded_count more are excluded with a reason"
   failed=1
 else
   echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
@@ -329,10 +364,10 @@ inners=$(jq -n '[inputs | select(.type == "RULE") | .rule | select(any(.attribut
 problems=$(wc -l < "$scratch/wrapper-problems")
 
 while IFS= read -r problem; do
-  echo "::error::$problem"
+  inventory_error "$problem"
 done < "$scratch/wrapper-problems"
 if [ "$problems" -gt 0 ]; then
-  echo "::error::$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
+  inventory_error "$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
   failed=1
 else
   echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
@@ -340,7 +375,7 @@ fi
 
 if [ -s "$scratch/graph-problems" ]; then
   while IFS= read -r problem; do
-    echo "::error::$problem"
+    inventory_error "$problem"
   done < "$scratch/graph-problems"
   failed=1
 else
@@ -349,7 +384,7 @@ fi
 
 if [ -s "$scratch/test-size-problems" ]; then
   while IFS= read -r problem; do
-    echo "::error::test size ratchet: $problem"
+    inventory_error "test size ratchet: $problem"
   done < "$scratch/test-size-problems"
   failed=1
 fi
@@ -358,7 +393,7 @@ while IFS= read -r finding; do
 done < "$scratch/test-size-inherited"
 if [ -s "$scratch/test-case-problems" ]; then
   while IFS= read -r problem; do
-    echo "::error::test case ratchet: $problem"
+    inventory_error "test case ratchet: $problem"
   done < "$scratch/test-case-problems"
   failed=1
 fi
@@ -367,6 +402,13 @@ if [ -f "$scratch/deadline-problems" ]; then
 fi
 if [ -e "$scratch/bun-timeouts-failed" ]; then
   failed=1
+fi
+if [[ -n ${LEGION_INVENTORY_FINDINGS:-} ]]; then
+  jq -Rsc '
+    split("\u0000") as $fields
+    | range(0; ($fields | length) - 1; 2) as $i
+    | {file: $fields[$i], message: $fields[$i + 1]}
+  ' < "$scratch/finding-fields" > "$LEGION_INVENTORY_FINDINGS"
 fi
 echo "test inventory: complete"
 exit "$failed"

@@ -17,11 +17,6 @@ SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
 SEED_COMMIT = "607d8300b40c2ad36fd842afed96257846ffc0b5"
 SEED_BLOB = "9efd4a811f7d05e89659c8e63db0dad21c999bea"
-BAZEL_FILE = re.compile(
-    r"(?:^|/)(?:BUILD|BUILD\.bazel|MODULE\.bazel|MODULE\.bazel\.lock|REPO\.bazel"
-    r"|WORKSPACE|WORKSPACE\.bazel|WORKSPACE\.bzlmod|\.bazelrc|\.bazelversion|\.bazelignore)$"
-    r"|\.(?:bzl|scl)$|\.MODULE\.bazel$"
-)
 
 
 @dataclass(frozen=True)
@@ -335,22 +330,7 @@ def base_exceptions(base, files):
     )
 
 
-def same_rules(base):
-    changes = subprocess.check_output(
-        ["git", "diff", "--name-status", "--no-renames", "-z", base, "--"], text=True
-    ).split("\0")[:-1]
-    untracked = subprocess.check_output(
-        ["git", "ls-files", "--others", "--exclude-standard", "-z"], text=True
-    )
-    return not untracked and all(
-        status == "M" and not BAZEL_FILE.search(path)
-        for status, path in zip(changes[::2], changes[1::2])
-    )
-
-
-def base_graph(base, graph, scratch):
-    if same_rules(base):
-        return graph
+def base_graph(base, scratch):
     tree = scratch.resolve() / "size-base"
 
     def worktree(action, *args):
@@ -486,7 +466,7 @@ def check(graph, scratch, *, check_cases=None):
                     )
             before, source = base_exceptions(base, files)
             if current.findings or head or before.keys() & budgets.keys():
-                old_graph = base_graph(base, graph, scratch)
+                old_graph = base_graph(base, scratch)
                 unknown = []
                 old_budgets = graph_budgets(old_graph, unknown)
                 old_rules = declarations(old_graph, old_budgets, before, unknown)

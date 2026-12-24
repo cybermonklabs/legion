@@ -350,7 +350,7 @@ class SizeRatchetTest(unittest.TestCase):
         size_ratchet.RC.write_text(f"{RC}# import %workspace%/bazel/other.bazelrc\n")
         self.check([rule(deadline=180)], row())
 
-    def test_reuses_head_graph_only_when_rule_inputs_are_unchanged(self):
+    def test_repository_rule_inputs_cannot_inherit_new_head_budget(self):
         self.base_graph.side_effect = self.read_base_graph
         with (
             tempfile.TemporaryDirectory(dir=self.work) as directory,
@@ -358,11 +358,11 @@ class SizeRatchetTest(unittest.TestCase):
         ):
             size_ratchet.EXCEPTIONS.parent.mkdir()
             files = {
+                "go.mod": "module example.invalid/fixture\n",
                 "BUILD.bazel": 'sh_test(name = "budget_test", srcs = ["t.sh"])\n',
-                "defs.bzl": "",
                 "t.sh": "",
                 str(size_ratchet.RC): RC,
-                str(size_ratchet.EXCEPTIONS): row(),
+                str(size_ratchet.EXCEPTIONS): "",
             }
             for path, content in files.items():
                 Path(path).write_text(content)
@@ -370,33 +370,17 @@ class SizeRatchetTest(unittest.TestCase):
             git("add", "-A")
             git("commit", "-q", "-m", "base")
             os.environ["LEGION_BASE_SHA"] = git("rev-parse", "HEAD")
-            graph = RuleGraph([rule(deadline=180)])
-            for name, content, queries in (
-                ("t.sh", "echo changed\n", 0),
-                ("BUILD.bazel", files["BUILD.bazel"] + "exports_files([])\n", 1),
-                ("defs.bzl", "X = 1\n", 1),
-                (str(size_ratchet.RC), RC + "test:ci --test_output=errors\n", 1),
-                ("new.sh", "", 1),
-                ("t.sh", None, 1),
+            head = RuleGraph([rule(size="medium", deadline=180)])
+            base = RuleGraph([rule(size="small", deadline=30)])
+            Path("go.mod").write_text(files["go.mod"] + "\ngo 1.27\n")
+            with (
+                patch.object(RuleGraph, "load", return_value=base) as query,
+                patch.object(size_ratchet, "base_exceptions", return_value=({}, "fixture")),
             ):
-                with self.subTest(path=name, content=content):
-                    path = Path(name)
-                    if content is None:
-                        path.unlink()
-                    else:
-                        path.write_text(content)
-                    try:
-                        with patch.object(RuleGraph, "load", return_value=graph) as query:
-                            size_ratchet.check(graph, self.work)
-                        self.assertEqual(
-                            (self.work / "test-size-problems").read_text(), ""
-                        )
-                        self.assertEqual(query.call_count, queries)
-                    finally:
-                        if name in files:
-                            path.write_text(files[name])
-                        else:
-                            path.unlink()
+                size_ratchet.check(head, self.work)
+            self.assertIn("unlisted test budget", (self.work / "test-size-problems").read_text())
+            self.assertEqual((self.work / "test-size-inherited").read_text(), "")
+            query.assert_called_once()
 
     def test_multiline_base_read_failure_marks_each_line_unknown(self):
         with patch.object(
