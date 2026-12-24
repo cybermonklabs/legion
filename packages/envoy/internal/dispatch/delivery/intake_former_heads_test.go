@@ -56,8 +56,6 @@ func (e prEvent) String() string {
 	return fmt.Sprintf("%s(%.4s, %s)", e.action, e.head, e.at.Format(time.TimeOnly))
 }
 
-// listed is the head of the last envelope delivered (deliverPayload), at which a case's list of
-// the pull request's commits ends.
 type formerHeadsRig struct {
 	t      *testing.T
 	ctx    context.Context

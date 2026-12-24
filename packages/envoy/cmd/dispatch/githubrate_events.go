@@ -30,7 +30,7 @@ var dispatchGitHubCallers = []string{
 	api.GitHubCaller,
 	api.GitHubProxyCaller,
 	api.ResultsCaller,
-	accesslog.HistoryCaller, // a pull request's history read, whichever part asked for it
+	accesslog.HistoryCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
 	string(githubreads.CIReconcile),

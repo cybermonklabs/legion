@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// pullRequestIncompleteStampVersion is the migration that stamps a pull_request_heads row an
-// incomplete write left with the read that left it: its id, its cause and its time.
 const pullRequestIncompleteStampVersion = 20261224055604
 
 // TestThePullRequestIncompleteStampMigration: after the migration, this build's incomplete write
@@ -70,7 +68,6 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			text(got.by), text(got.cause), got.at)
 	}
 
-	// The release before's upsert names no marker, no key column and no stamp.
 	const releaseBeforeUpsert = `
 		insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
@@ -82,7 +79,6 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 				case when excluded.attribution_complete then excluded.issue_key else stored.issue_key end,
 				excluded.event_at, excluded.checked_at, excluded.attribution_rule, excluded.attribution_complete),
 			attribution_source = case when excluded.attribution_complete then excluded.attribution_source else stored.attribution_source end`
-	// This build's incomplete write names its read's stamp.
 	const thisBuildsIncompleteWrite = `
 		insert into pull_request_heads as stored (repo, number, head_sha, base_ref, state, issue_key,
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,
@@ -93,7 +89,6 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 				attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at) =
 			(excluded.head_sha, excluded.event_at, null, false, null,
 				excluded.attribution_incomplete_by, excluded.attribution_incomplete_cause, excluded.attribution_incomplete_at)`
-	// This build's complete write of an at-risk source writes a fresh marker and clears the stamp.
 	const thisBuildsProvingWrite = `
 		insert into pull_request_heads as stored (repo, number, head_sha, base_ref, state, issue_key,
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,

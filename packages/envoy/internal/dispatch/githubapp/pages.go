@@ -488,8 +488,6 @@ type Commit struct {
 	Message string
 }
 
-// commitEntry is one commit as GitHub's pull request commit list and its comparison both hold
-// it, limited to the two fields a history read takes.
 type commitEntry struct {
 	SHA    string `json:"sha"`
 	Commit struct {
@@ -504,8 +502,6 @@ func appendCommits(commits []Commit, entries []commitEntry) []Commit {
 	return commits
 }
 
-// pullRequestCommitsPerPage is the most commits GitHub lists on one page of a pull request's
-// commits.
 const pullRequestCommitsPerPage = 100
 
 // PullRequestCommitList reads pull request number's commits as GitHub lists them, oldest first
@@ -576,7 +572,6 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 	if c == nil {
 		return nil, 0, ErrNoAppKey
 	}
-	// The three dots are the comparison's own syntax, as CommitOnBranch writes it.
 	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
 	what := fmt.Sprintf("the comparison of %s/%s %s...%s", owner, repo, base, head)
 	target, query, err := c.pageTarget(path, perPage)
@@ -664,11 +659,6 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 	return commits, int(read.Load()), nil
 }
 
-// readPagesSideBySide reads pages first to last through read, width of them (at least 1) under way
-// at once: it asks them in ascending order, the next as soon as a read under way ends. The first
-// read that fails ends the walk with its error: it cuts the reads under way through their context,
-// and no reader takes a page once it sees the cut. A ctx that ends before every page was read ends
-// it with the error of a read it cut, or with ctx's cause where no read under way failed.
 func readPagesSideBySide(ctx context.Context, first, last, width int, read func(ctx context.Context, page int) error) error {
 	walk, cut := context.WithCancel(ctx)
 	defer cut()

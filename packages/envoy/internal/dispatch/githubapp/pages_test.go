@@ -396,8 +396,6 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 	}
 }
 
-// comparePage is a compare page as GitHub answers it, counting total commits and holding count of
-// them from the from-th on, with files of fill bytes beside them.
 func comparePage(t testing.TB, total, from, count, fill int) string {
 	t.Helper()
 	type entry struct {
@@ -427,7 +425,6 @@ func comparePage(t testing.TB, total, from, count, fill int) string {
 	return string(body)
 }
 
-// comparePages is the pages of a history of total commits GitHub serves size to a page.
 func comparePages(t testing.TB, total, size int) []string {
 	t.Helper()
 	var pages []string
@@ -437,8 +434,6 @@ func comparePages(t testing.TB, total, size int) []string {
 	return pages
 }
 
-// wantWholeComparison fails t unless commits are the total commits comparePage numbers, oldest
-// first.
 func wantWholeComparison(t *testing.T, commits []Commit, total int) {
 	t.Helper()
 	if len(commits) != total {
@@ -469,18 +464,14 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 		return func(err error) bool { return err != nil && strings.Contains(err.Error(), words) }
 	}
 	for _, row := range []struct {
-		name  string
-		pages []string
-		// limit bounds each page's body; 0 is 16 MiB.
+		name       string
+		pages      []string
 		limit      int64
 		afterFirst error
-		// commits is how many commits a whole walk answers; failed says how a walk that is not
-		// whole fails, nil for a whole one.
-		commits int
-		failed  func(error) bool
-		calls   int
-		// told is what afterFirst was told, the total and the pages left, nil where it never ran.
-		told []int
+		commits    int
+		failed     func(error) bool
+		calls      int
+		told       []int
 	}{
 		{name: "a short history", pages: comparePages(t, 3, 250), commits: 3, calls: 1, told: []int{3, 0}},
 		{name: "a history of two pages", pages: comparePages(t, 300, 250), commits: 300, calls: 2, told: []int{300, 1}},
@@ -597,8 +588,6 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 						return
 					}
 				}
-				// A page stops counting before its answer is written, since the walk asks its next
-				// page only once it has read this one.
 				mu.Lock()
 				underWay--
 				mu.Unlock()
@@ -661,7 +650,6 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 	}
 }
 
-// pageNumbers is 1 to count.
 func pageNumbers(count int) []int {
 	numbers := make([]int, count)
 	for i := range numbers {
@@ -695,7 +683,6 @@ func TestAComparePageThatFailsEndsTheWalk(t *testing.T) {
 			<-r.Context().Done()
 			close(cut)
 		case 3:
-			// Refused only once page 2 is under way, so the refusal has a page beside it to cut.
 			select {
 			case <-underWay:
 			case <-r.Context().Done():

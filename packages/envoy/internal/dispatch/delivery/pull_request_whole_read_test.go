@@ -25,11 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The release before 20261224055601 writes no marker and no key column: each statement below is
-// its own text, frozen, as that release sends it while both builds serve one database.
 const (
-	// releaseBeforeUpsertHead is its upsertHeadQuery, the parameters as UpsertPullRequestHead
-	// binds them there, $14 its AttributionRuleVersion, 18, and $19 the row's read_via.
 	releaseBeforeUpsertHead = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
@@ -64,9 +60,7 @@ const (
 	where (excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at) and not (stored.state = 'merged' and not excluded.state = 'merged')
 	returning 1)
 	select exists (select from written)`
-	// releaseBeforeWalkMove is its walk's move of a head row (AttributePullRequests).
-	releaseBeforeWalkMove = `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`
-	// releaseBeforeFollowHeadIssue is its followHeadIssue.
+	releaseBeforeWalkMove        = `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`
 	releaseBeforeFollowHeadIssue = `
 	update delivery_pull_requests pr
 	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
@@ -83,8 +77,6 @@ const (
 	) followed
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
 		and pr.issue_key is distinct from $3::text`
-	// releaseBeforeStoreInputs is its StoreAttributionInputs; with " and not attribution_inputs_stale"
-	// added, its StoreGoneAttributionInputs' store.
 	releaseBeforeStoreInputs = `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
@@ -93,7 +85,6 @@ const (
 			attribution_head_repo = coalesce($11, attribution_head_repo),
 			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now()
 		where repo = $1 and number = $2 and updated_at = $10`
-	// releaseBeforeUpsertInputs is its upsertPullRequestRow.
 	releaseBeforeUpsertInputs = `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
@@ -131,15 +122,10 @@ const (
 			updated_at = now()
 		where delivery_pull_requests.partial or not excluded.partial
 	`
-	// releaseBeforeStamp is its MarkPullRequestHeadChecked's statement, $4 its
-	// AttributionRuleVersion, 18.
 	releaseBeforeStamp = `
 	update pull_request_heads set checked_at = $3, attribution_rule = $4
 	where repo = $1 and number = $2`
-	// releaseBeforeRule is its AttributionRuleVersion.
-	releaseBeforeRule = 18
-	// releaseBeforeRuleArm is the select of its ListStalePullRequestHeads that offers the rows an
-	// older rule judged, $1 its AttributionRuleVersion and $2 the room its pass leaves.
+	releaseBeforeRule    = 18
 	releaseBeforeRuleArm = `
 		select repo, number from pull_request_heads
 		where read_via is null
@@ -148,8 +134,6 @@ const (
 		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`
-	// releaseBeforeRecordAnswered is its RecordCommitPullAnswered's record, $4 whether the writer
-	// found the repository renamed and $5 CommitPullSettledFor past the writer's clock.
 	releaseBeforeRecordAnswered = `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
@@ -159,7 +143,6 @@ const (
 			end, answered = true`
 )
 
-// wholeReadRow is a head row as these tests read it: its attribution, its proof and its read.
 type wholeReadRow struct {
 	head, base, issue, source string
 	complete, marked, checked bool
@@ -184,15 +167,12 @@ func readWholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	return row
 }
 
-// keysAt reports whether the row holds keys read at head.
 func (r wholeReadRow) keysAt(head string) bool {
 	return r.keysHead != nil && *r.keysHead == head && r.trailers != nil && r.mentions != nil
 }
 
 func (r wholeReadRow) historyDecided() bool { return r.decided != nil && *r.decided }
 
-// historyWrite is a complete write of open pull request number at head and base, at, crediting issue
-// by source, that read the whole history where keys is set.
 func historyWrite(number int, issue *string, source attributionSource, head, base string, at time.Time, keys *commitKeys, decided bool) PullRequestHead {
 	write := attributedHeadRow(number, issue, source)
 	write.HeadSHA, write.BaseRef = head, base
@@ -201,9 +181,6 @@ func historyWrite(number int, issue *string, source attributionSource, head, bas
 	return write
 }
 
-// incompleteWrite is a write whose history read failed with no stored keys standing in for it
-// (headStandIn): it credits nobody, reads every other source, and carries checked as its
-// read time, nil where GitHub failed to answer now.
 func incompleteWrite(number int, head, base string, at time.Time, checked *time.Time) PullRequestHead {
 	write := attributedHeadRow(number, nil, sourceNone)
 	write.AttributionComplete = false
@@ -315,7 +292,6 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		}
 	})
 
-	// The delivery row of each pull request: this build stores its inputs with a fresh marker.
 	storedDelivery := func(number int) DeliveryPullRequest {
 		t.Helper()
 		merged := start
@@ -506,9 +482,6 @@ func TestTheCommitKeysFollowTheHeadAndBaseTheRowEndsWith(t *testing.T) {
 	})
 }
 
-// historyWhoseComparisonFails is pull request number of deliveryRepo, titled title, whose history of
-// 300 commits is past the 250 GitHub lists, so a history read reads its comparison, which GitHub
-// answers with fail.
 func historyWhoseComparisonFails(number int, title string, fail func(w http.ResponseWriter)) *servedHistory {
 	return &servedHistory{repo: deliveryRepo, number: number, base: fmt.Sprintf("%08x%032x", number, 0), title: title, branch: "topic",
 		history: historyOfLength(number, 300, func(i int) string { return fmt.Sprintf("step %d", i) }),
@@ -521,19 +494,16 @@ func historyWhoseComparisonFails(number int, title string, fail func(w http.Resp
 		}}
 }
 
-// answerServerError is GitHub's 500, a failure a later read may answer.
 func answerServerError(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusInternalServerError)
 	fmt.Fprint(w, `{"message":"Server Error"}`)
 }
 
-// answerValidationFailed is GitHub's 422, a refusal for good (commitReadRefusedForGood).
 func answerValidationFailed(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusUnprocessableEntity)
 	fmt.Fprint(w, `{"message":"Validation Failed"}`)
 }
 
-// answerTokenRateLimited is GitHub's rate limit on an installation's token.
 func answerTokenRateLimited(w http.ResponseWriter) {
 	w.Header().Set("X-RateLimit-Remaining", "0")
 	w.Header().Set("Retry-After", "60")
@@ -692,8 +662,6 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 			t.Error("#986, whose history GitHub refused for good, is offered to the reconcile again")
 		}
 	})
-	// whileLinked runs write, a write of h, while the test holds h's row, and links other to h's pull
-	// request while the write waits for that row's lock.
 	whileLinked := func(t *testing.T, h *servedHistory, write func() error) {
 		t.Helper()
 		holder, err := pool.Begin(ctx)
@@ -744,8 +712,6 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 			t.Error("#989, whose recheck a link overtook, owes the merge window no read")
 		}
 	})
-	// The refresh rechecks after its write (leaveUnreadIfOvertaken), which only leaves the row
-	// unread, so the row keeps the completeness its write stored.
 	t.Run("a refresh whose stand-in's recheck a link overtook", func(t *testing.T) {
 		h := historyWhoseComparisonFails(990, "The work", answerServerError)
 		client := served(t, h, trailerKeys)
@@ -876,7 +842,6 @@ func TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete(t *testing.T) {
 			for field, value := range row.edit {
 				payload[field] = value
 			}
-			// Each edit is a delivery of its own, since a delivery writes the head once.
 			delivery := fmt.Sprintf("the edit of #%d", row.number)
 			from := time.Now()
 			if _, err := intake.recordPullRequestHead(withDeliveryID(ctx, delivery), payload, row.number); err != nil {
@@ -1007,9 +972,6 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 			}
 		}
 	}
-	// Complete rows of a safe source an older rule judged, which the rule arm offers after every
-	// incomplete row; their reads are the oldest, so an order by read time alone would offer them
-	// first.
 	older := map[int]bool{}
 	for range 5 {
 		number++
@@ -1333,11 +1295,6 @@ func TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered(t *testing.T) {
 	}
 }
 
-// migrationBeforeWholeCommitList is the newest embedded migration below the three that mark the
-// rows a whole read wrote (wholeCommitListMigrations): the schema the release before serves. It
-// reads the versions from the files' names, since the isolated parts that call it build their
-// template within 60 s, and a load of the set (pgmigrate.Load parses every file) would spend what
-// their lock waits need.
 func migrationBeforeWholeCommitList(t *testing.T) int {
 	t.Helper()
 	names, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
@@ -1357,13 +1314,8 @@ func migrationBeforeWholeCommitList(t *testing.T) int {
 	return before
 }
 
-// wholeCommitListMigrations are the three migrations that mark the rows a whole read wrote, in the
-// order they apply, each of one table: commit_pull_reads, pull_request_heads,
-// delivery_pull_requests.
 var wholeCommitListMigrations = []int{20261224055601, 20261224055602, 20261224055603}
 
-// openBeforeTheWholeCommitList is a database of t's own that this tree's runner migrated through
-// migrationBeforeWholeCommitList.
 func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
 	before := migrationBeforeWholeCommitList(t)
@@ -1378,34 +1330,23 @@ func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Stor
 		})
 }
 
-// The release before's head write (upsertPullRequestHead) and its walk of the stored pull requests
-// (AttributePullRequests), statement by statement, as that release sends them while it serves
-// beside the three migrations, or beside their down files after an image rollback. This build's
-// head write and walk name the columns the migrations add, so neither runs on the schema before
-// them.
 const (
-	// releaseBeforeClaimHead is its claimEffect, for the head effect of a delivery.
 	releaseBeforeClaimHead = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
 		on conflict (delivery_id, effect) do nothing`
-	// releaseBeforeHoldsOf and releaseBeforeEndHolds are its endCommitPullReads.
 	releaseBeforeHoldsOf = `
 		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
 	`
-	releaseBeforeEndHolds = `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`
-	// releaseBeforeStoredSpelling is its storedHeadSpelling.
+	releaseBeforeEndHolds       = `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`
 	releaseBeforeStoredSpelling = `
 		select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
 	`
-	// releaseBeforeHeadIssue is its headIssueBefore.
 	releaseBeforeHeadIssue = `
 		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
 	`
-	// releaseBeforeInputsUnread is its attributionInputsUnread, which names no marker.
 	releaseBeforeInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale)`
 )
 
 var (
-	// releaseBeforeAttributionBefore is its attributionBefore.
 	releaseBeforeAttributionBefore = `
 		select h.repo is not null, h.issue_key, h.attribution_source, r.issue_key,
 			(select e.payload->>'source' from events e
@@ -1415,9 +1356,6 @@ var (
 		from (select $1::text as repo, $2::int as number) pr
 		` + followedHeadJoin("pr") + `
 		` + ownerRowJoin("pr")
-	// releaseBeforeWalkLocks, releaseBeforeWalkHeads and releaseBeforeWalkAgain are its
-	// lockStoredPullRequests: the pull requests' advisory locks, the head rows they follow, and the
-	// delivery rows read again under those locks.
 	releaseBeforeWalkLocks = `
 		select pg_advisory_xact_lock(key)
 		from (select distinct ` + refs.PullRequestHeadLockKeyOf("pr.repo") + ` as key
@@ -1436,8 +1374,6 @@ var (
 			` + ownerRowJoin("pr")
 )
 
-// releaseBeforeJudgement is the release before's judgement of a batch of stored rows, the walk's
-// first statement: its attributionBatchQuery is this build's with its own attributionInputsUnread.
 func releaseBeforeJudgement(t *testing.T) string {
 	t.Helper()
 	judgement := attributionBatchQuery()
@@ -1447,10 +1383,6 @@ func releaseBeforeJudgement(t *testing.T) string {
 	return strings.Replace(judgement, attributionInputsUnread, releaseBeforeInputsUnread, 1)
 }
 
-// seedWholeCommitListRun stores ACME-1; a hold of commit h1 of acme/widgets (commit_pull_reads),
-// which the head write ends; pull request 1 of acme/widgets with its inputs read
-// (delivery_pull_requests), which the walk judges; and a read of it a link owes the window
-// (pull_request_link_reads), which the park parks while no open or merged head row holds it.
 func seedWholeCommitListRun(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -1471,11 +1403,6 @@ func seedWholeCommitListRun(t *testing.T, ctx context.Context, pool *store.Pool)
 	}
 }
 
-// finishReleaseBeforeHeadWrite runs, in tx, the release before's head write of pull request 1 of
-// acme/widgets, open at h1 and credited complete to ACME-1 by its title, from where its claim and
-// the pull request's advisory lock are held to its commit, and rolls tx back where a statement
-// fails. Its statements after the upsert but the delivery row's copy (followHeadIssue) write
-// tables none of the three migrations changes.
 func finishReleaseBeforeHeadWrite(ctx context.Context, tx pgx.Tx) error {
 	defer tx.Rollback(ctx)
 	var held bool
@@ -1519,8 +1446,6 @@ func finishReleaseBeforeHeadWrite(ctx context.Context, tx pgx.Tx) error {
 	return tx.Commit(ctx)
 }
 
-// judgeAsTheReleaseBefore runs the release before's judgement in tx and answers whether its row of
-// pull request 1 of acme/widgets follows a head row.
 func judgeAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, judgement string) (bool, error) {
 	rows, err := tx.Query(ctx, judgement, AttributionResolveBatch)
 	if err != nil {
@@ -1533,7 +1458,6 @@ func judgeAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, judgement string) (
 		if err != nil {
 			return false, fmt.Errorf("judge the stored rows: %w", err)
 		}
-		// The row's repository, its number, and the repository of the head row it follows.
 		if values[0] == "acme/widgets" && values[1] == int32(1) && values[15] != nil {
 			follows = true
 		}
@@ -1544,11 +1468,6 @@ func judgeAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, judgement string) (
 	return follows, nil
 }
 
-// lockAsTheReleaseBefore runs, in tx, the release before's walk from its judgement to its reads
-// under its locks (lockStoredPullRequests), then commits, rolling tx back where a statement fails:
-// the statements of its writes after them take no lock that the three migrations wait for and that
-// their locks did not take. It reads the head rows again only where the judgement found one, as
-// that walk does.
 func lockAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, follows bool) error {
 	defer tx.Rollback(ctx)
 	drain := func(rows pgx.Rows, err error) error {
@@ -1573,8 +1492,6 @@ func lockAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, follows bool) error 
 	return tx.Commit(ctx)
 }
 
-// waitsBehind reports whether backend pid waits on a lock behind backend behind, or behind any
-// backend where behind is 0 (pg_blocking_pids).
 func waitsBehind(t *testing.T, ctx context.Context, pool *store.Pool, pid, behind int32) bool {
 	t.Helper()
 	var waits bool
@@ -1586,8 +1503,6 @@ func waitsBehind(t *testing.T, ctx context.Context, pool *store.Pool, pid, behin
 	return waits
 }
 
-// awaitWaitingBehind waits until backend pid waits behind behind (waitsBehind), and fails t where
-// done, the answer of what pid runs, comes first.
 func awaitWaitingBehind(t *testing.T, ctx context.Context, pool *store.Pool, what string, pid, behind int32, done <-chan error) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what+" to wait", what, done, func() (bool, bool) {
@@ -1596,8 +1511,6 @@ func awaitWaitingBehind(t *testing.T, ctx context.Context, pool *store.Pool, wha
 	})
 }
 
-// awaitQueuedBehind waits until a session of pool's database queues for mode on relation behind
-// backend holder, and fails t where done, the answer of that session's work, comes first.
 func awaitQueuedBehind(t *testing.T, ctx context.Context, pool *store.Pool, what, relation, mode string, holder int32, done <-chan error) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what+" to queue for "+relation, what, done, func() (bool, bool) {
@@ -1613,10 +1526,6 @@ func awaitQueuedBehind(t *testing.T, ctx context.Context, pool *store.Pool, what
 	})
 }
 
-// runWholeCommitListDownFiles runs the down files of wholeCommitListMigrations, the last first, as
-// an operator runs each (psql --single-transaction): one transaction a file, its statements in
-// order. before, where it is not nil, runs before each statement with the tables that statement
-// locks above ACCESS SHARE (pgmigrate.TouchedTables).
 func runWholeCommitListDownFiles(ctx context.Context, pool *store.Pool, before func(tables []string)) error {
 	for i := len(wholeCommitListMigrations) - 1; i >= 0; i-- {
 		names, err := fs.Glob(store.Migrations(), fmt.Sprintf("migrations/%d_*.down.sql", wholeCommitListMigrations[i]))
@@ -1634,7 +1543,6 @@ func runWholeCommitListDownFiles(ctx context.Context, pool *store.Pool, before f
 	return nil
 }
 
-// runDownFile runs the statements of down in one transaction (runWholeCommitListDownFiles).
 func runDownFile(ctx context.Context, pool *store.Pool, down string, before func(tables []string)) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -1652,8 +1560,6 @@ func runDownFile(ctx context.Context, pool *store.Pool, down string, before func
 	return tx.Commit(ctx)
 }
 
-// requireWholeCommitListApplied fails t unless schema_migrations records all three
-// wholeCommitListMigrations, where applied is true, or none of them.
 func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *store.Pool, applied bool) {
 	t.Helper()
 	var recorded int
@@ -1711,10 +1617,6 @@ func TestTheWholeCommitListDownFilesRunBesideAHeadWriteTheWalkAndThePark(t *test
 	requireWholeCommitListApplied(t, ctx, database.Pool, false)
 }
 
-// requireBesideAHeadWriteTheWalkAndThePark runs change, a schema change named what, beside the
-// release before's head write, walk and park as
-// TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark says, and fails t unless
-// all four finish and the head write's rows stand.
 func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context, pool *store.Pool, what string, change func() error) {
 	t.Helper()
 	seedWholeCommitListRun(t, ctx, pool)

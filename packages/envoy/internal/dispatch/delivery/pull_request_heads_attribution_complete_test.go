@@ -229,8 +229,6 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 	}
 }
 
-// readIncompleteStamp is the stamp acme/widgets' pull request number stores of the read that left
-// its attribution incomplete (attribution_incomplete_by, _cause and _at), zero for none.
 func readIncompleteStamp(t *testing.T, ctx context.Context, pool *store.Pool, number int) EarlierRead {
 	t.Helper()
 	var by, cause *string
@@ -244,8 +242,6 @@ func readIncompleteStamp(t *testing.T, ctx context.Context, pool *store.Pool, nu
 	return earlierReadOf(by, cause, at)
 }
 
-// sameRead is whether two stamps name one read: its id, its cause and its moment, in whatever
-// location each moment was read.
 func sameRead(got, want EarlierRead) bool {
 	return got.By == want.By && got.Cause == want.Cause && got.At.Equal(want.At)
 }
@@ -427,10 +423,8 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name             string
-		window, readOnly bool
-		// complete is whether the row is stored complete, and unnamed whether the read's context
-		// names no read: either stamp names no read.
+		name              string
+		window, readOnly  bool
 		complete, unnamed bool
 	}{
 		{name: "a results read's refresh"},
@@ -488,9 +482,7 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 		name    string
 		payload map[string]string
 		cause   error
-		// newer is whether the row holds an event newer than the envelope's, so the event-time guard
-		// refuses its write.
-		newer bool
+		newer   bool
 	}{
 		{"an intake's envelope whose body the listener cut", map[string]string{"body_truncated": "true", "head_repo": "acme/widgets"}, errEnvelopeBodyCut, false},
 		{"an intake's envelope that names no head repository", map[string]string{}, errNoHeadRepository, false},
@@ -523,8 +515,6 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 			wantLine(t, lines(), !row.newer, 193, "the delivery", row.cause.Error(), "")
 		})
 	}
-	// stored is an incomplete head row of pull request number, as an intake whose envelope's body
-	// was cut left it, unread.
 	stored := func(t *testing.T, ctx context.Context, pool *store.Pool, number int) PullRequestHead {
 		t.Helper()
 		head := attributedHeadRow(number, nil, sourceNone)
@@ -535,8 +525,6 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 		}
 		return head
 	}
-	// mintedStamp is the id of the read the stamp of pool's row of pull request number names, which
-	// must be one a pass or refresh minted.
 	mintedStamp := func(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
 		t.Helper()
 		stamp := readIncompleteStamp(t, ctx, pool, number)
@@ -568,7 +556,6 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 		r.logger = slog.New(slog.NewJSONHandler(logged, nil))
 		seedWindowRepository(t, ctx, r.pool)
 		seedLinkIssues(t, ctx, r.pool, 1)
-		// The fake holds no pull request #20, so GitHub answers 404 for it.
 		head := stored(t, ctx, r.pool, 20)
 		linkPull(t, ctx, r.pool, "LINK-1", head.URL)
 		if err := r.Refresh(ctx); err != nil {
@@ -582,7 +569,6 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 		wantLine(t, lines, true, 20, id, "Not Found", "")
 		refreshed := 0
 		for _, line := range lines {
-			// The refresh's own line is the one that counts the linked heads it read.
 			if _, counts := line["heads_read"]; counts {
 				refreshed++
 				if line["read_id"] != id {

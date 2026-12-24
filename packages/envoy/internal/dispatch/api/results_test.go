@@ -181,9 +181,6 @@ func writeHead(t *testing.T, database *store.Store, repo string, number int, sha
 	writeHeadOnBase(t, database, repo, number, sha, state, issueKey, "main")
 }
 
-// writeHeadOnBase's every write is trusted as this build's complete writes are: it writes a fresh
-// whole-read marker (attribution_whole_read_at), so the read takes the row's credit and reads none of
-// it again (api's results_unproven.go), and, since it may move the head or the base, no commit keys.
 func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number int, sha, state, issueKey, baseRef string) {
 	t.Helper()
 	var attributed *string
@@ -2405,21 +2402,11 @@ func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-// pullHeads is the list of a pull request's commits (GET /repos/{owner}/{repo}/pulls/{number}/commits)
-// a GitHub stand-in that scripts none answers: one commit, the pull request's head as the
-// stand-in's newest answer naming the pull request named it, with a message that names no issue,
-// as GitHub lists a pull request of one commit. A list that does not end at the pull request's
-// head is no whole history (delivery's fetchCommitMessagesWithToken), so an empty one would leave
-// every attribution that reads it incomplete.
 type pullHeads struct {
 	mu    sync.Mutex
 	heads map[string]string
 }
 
-// recording is next, a stand-in's handler, with p learning the head of each pull request one of
-// its answers names: an answer naming a commit's pull requests
-// (GET /repos/{owner}/{repo}/commits/{sha}/pulls) or one pull request
-// (GET /repos/{owner}/{repo}/pulls/{number}).
 func (p *pullHeads) recording(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -2462,8 +2449,6 @@ func (p *pullHeads) learn(repo string, body []byte) {
 	}
 }
 
-// commitList is the list of pull request number of repo's commits (pullHeads), and an empty one
-// where no answer of the stand-in named that pull request's head.
 func (p *pullHeads) commitList(repo, number string) string {
 	p.mu.Lock()
 	head := p.heads[strings.ToLower(repo)+"#"+number]

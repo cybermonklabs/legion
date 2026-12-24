@@ -498,9 +498,6 @@ func TestAReadWritesEachHeadRowOnce(t *testing.T) {
 	}
 }
 
-// storedRowsRecorder records the SQL of every statement run on the pool it traces, as
-// storetest.StatementRecorder does, and the pull request numbers each read of the stored rows a
-// commit-pulls read's histories stand in from (storedHistoryKeysQuery) asked for.
 type storedRowsRecorder struct {
 	storetest.StatementRecorder
 	mu    sync.Mutex
@@ -517,8 +514,6 @@ func (r *storedRowsRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn
 	return r.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
-// takeAsked is the numbers each read of the stored rows asked for since the last take, in the
-// order the reads started.
 func (r *storedRowsRecorder) takeAsked() [][]int32 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -527,9 +522,6 @@ func (r *storedRowsRecorder) takeAsked() [][]int32 {
 	return asked
 }
 
-// describeStoredHistories is a read of the stored rows (storedHistoryKeys) in short, by number:
-// each row's base branch, rule and proof, and the commit keys it holds with the head they were
-// read at.
 func describeStoredHistories(stored map[int]storedHistory) string {
 	rows := make([]string, 0, len(stored))
 	for _, number := range slices.Sorted(maps.Keys(stored)) {
@@ -543,8 +535,6 @@ func describeStoredHistories(stored map[int]storedHistory) string {
 	return "[" + strings.Join(rows, "; ") + "]"
 }
 
-// payloadAt is GitHub's answer for a pull request at the commit head on the branch base, as
-// storedHistory.keysFor reads it.
 func payloadAt(head, base string) pullRequestPayload {
 	var payload pullRequestPayload
 	payload.Head.SHA, payload.Base.Ref = head, base
@@ -649,9 +639,8 @@ func TestAReadReadsAgainTheStoredRowItsOwnWriteChanged(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name   string
-		stored PullRequestHead
-		// older is whether the stored row is judged by the rule before this build's.
+		name       string
+		stored     PullRequestHead
 		older      bool
 		write      func(context.Context, *ReadScope) error
 		head, base string
@@ -717,16 +706,12 @@ func TestAReadReadsAgainTheStoredRowItsOwnWriteChanged(t *testing.T) {
 	}
 }
 
-// holdStoredRowsRead counts the reads of the stored rows (storedHistoryKeysQuery) on the pool it
-// traces, and holds the first once it has read its rows: it closes reached, and the read returns
-// only once release is closed or its context ends.
 type holdStoredRowsRead struct {
 	reads            atomic.Int32
 	held             atomic.Bool
 	reached, release chan struct{}
 }
 
-// heldStoredRowsRead marks the context of the read holdStoredRowsRead holds.
 type heldStoredRowsRead struct{}
 
 func (h *holdStoredRowsRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1301,7 +1286,6 @@ func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
 		t.Fatalf("the control read answered %+v and %v, want #3", pulls.Heads, err)
 	}
 	failing := NewAttributor()
-	// Postgres refuses to divide by zero, so each run of the statement fails in the database.
 	failing.candidatesQuery += " limit 1/0"
 	_, err := read(failing)
 	var stored *StoreReadError

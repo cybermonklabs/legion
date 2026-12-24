@@ -143,8 +143,7 @@ func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
 	merged := map[string]any{"repo": parityRepo, "number": float64(51)}
 	for _, row := range []struct {
 		name, project string
-		// readBack is whether the read of 51's row after the refresh fails.
-		readBack bool
+		readBack      bool
 	}{
 		{name: "an after_merge check whose merge holds no merge commit", project: "MRG"},
 		{name: "an after_merge check whose merge holds no merge commit, and the read of its row after the refresh failing", project: "MRJ", readBack: true},
@@ -182,7 +181,6 @@ func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
 		writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
 		storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "merged", unheadedCommit, rig.issue)
 		rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
-		// The read of the heads answers after the request ended, as one under way at its end does.
 		rig.served.resultsReadContext = func(ctx context.Context, dependency string) context.Context {
 			if dependency == dependencyIssueHeads {
 				return context.WithoutCancel(ctx)
@@ -223,9 +221,6 @@ func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
 	})
 }
 
-// mergedReadBack is a part of the text of the statement a read sends to read a merged pull
-// request back by its number after its refresh (delivery.MergedPullRequestOf), and of no other
-// statement of the read.
 const mergedReadBack = "and number = $2 and state = 'merged'"
 
 // TestARefusedMergeRefreshNamesTheRefusedRead: m1, an after_merge check, compares with the branch

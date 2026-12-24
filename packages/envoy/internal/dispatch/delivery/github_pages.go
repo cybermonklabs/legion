@@ -70,16 +70,10 @@ func hasCallSlots(ctx context.Context) bool {
 
 type historyWidthKey struct{}
 
-// withHistoryWidth is ctx carrying width, at least 1: how many of a comparison's pages after page 1
-// a history read on ctx asks at once where ctx carries no call slots (comparePagesWide).
 func withHistoryWidth(ctx context.Context, width int) context.Context {
 	return context.WithValue(ctx, historyWidthKey{}, max(width, 1))
 }
 
-// takeCallSlot takes a call of the call slots ctx carries, its cap's first and then the pool's, so
-// a call that waits for its computation's cap holds none of the pool, waiting while every one is
-// taken, and answers the release of both; a context that carries none takes nothing. A wait whose
-// ctx ends takes neither and answers ctx's cause: what it took of the cap is given back.
 func takeCallSlot(ctx context.Context) (func(), error) {
 	slots, carries := ctx.Value(callSlotsKey{}).(callSlots)
 	if !carries {
@@ -182,9 +176,6 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 	})
 }
 
-// askRetryableGitHubPage's tries, the waits between them and the waits for a call slot are under
-// the GitHub deadline ctx carries (GitHubCall): a page whose last try GitHub answered 502 or 504
-// before a retry wait the deadline ended answers that status with no error.
 func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, bool, error)) ([]byte, int, http.Header, error) {
 	meter := historyMeterOf(ctx)
 	call, done := GitHubCall(ctx)

@@ -407,17 +407,6 @@ const intakeMessageTimeout = time.Minute
 
 const intakeMaxAckPending = 4
 
-// intakeHistoryWidth is how many of a comparison's pages after page 1 each history read of a
-// pull-request envelope asks at once (withHistoryWidth, handlePullRequestEnvelope). The head
-// write's cold read of the longest history a read takes whole, 9,999 commits, one under
-// githubCommitCap, costs 44 calls: 3 pages of its commit list, the pull request and its
-// comparison's page 1, one after another, and then 39 pages two at a time, 25 rounds of calls in
-// all, about 34 s at 1.37 s a page, about 6 s inside its history deadline
-// (intakeTuning.historyTimeout, 40 s). The merge completion's cold read of it, which reads no pull
-// request (completePullRequest), costs 43 calls in 24 rounds. That holds where GitHub serves a
-// comparison 250 commits a page (comparePageSize); 1.37 s is the slowest page #10241's reads
-// measured, not a figure GitHub states. Each message's read has its own two, so what the intake's
-// other messages read takes none of them.
 const intakeHistoryWidth = 2
 
 func (t *intakeTuning) ackWait() time.Duration {
@@ -744,9 +733,6 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-// completePullRequest returns the error of a history read that fails or is incomplete without
-// writing anything: completing the row from what was read would record its sessions and
-// commit-message keys short for good.
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
 	messages := read
 	if messages == nil {
@@ -822,33 +808,14 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
-// maxCommitPages bounds the walk of a pull request's commit list (fetchCommitMessagesWithToken):
-// GitHub's REST documentation says it lists pullRequestCommitListCap commits at most, three pages
-// of 100, so a list it names a page past five for is not the list it documents, and the read does
-// not take it whole by its count.
 const maxCommitPages = 5
 
-// pullRequestCommitListCap is the most commits GitHub's REST documentation says it lists of a pull
-// request (`GET /repos/{o}/{r}/pulls/{n}/commits`), so a list that long is whole only where the
-// pull request counts as many and the list ends at its head (fetchCommitMessagesWithToken).
 const pullRequestCommitListCap = 250
 
-// comparePageSize is the commits a history read asks of each page of a comparison
-// (githubapp.CompareCommitList). GitHub documents 100 at most, but answers 250 a page (#10241's
-// 6,829-commit history in 28 pages of 0.87 to 1.37 s each); the read sizes its pages from what
-// page 1 holds, so a GitHub that serves 100 costs more pages and never a cut history.
 const comparePageSize = 250
 
-// maxHistoryCommits bounds a history read: a comparison that counts more fails after its page 1
-// (errHistoryTooLong), which the same read meets again, and so does one that counts
-// githubCommitCap, where GitHub stops counting (errHistoryAtCap), so the longest history a read
-// takes whole is 9,999 commits. The longest history measured on cybermonklabs/legion is #10241's,
-// 6,829 commits.
 const maxHistoryCommits = 10_000
 
-// commitPageLimit bounds the body of one page of a pull request's commit list or of its
-// comparison, in place of githubapp's generic 1 MiB: the comparison's pages of #10241, 250 commits
-// each, measured up to 1,347,317 bytes, its page 1 with its files.
 const commitPageLimit = 16 << 20
 
 func sessionTrailers(messages []string) []string {

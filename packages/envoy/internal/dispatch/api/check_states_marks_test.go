@@ -106,8 +106,6 @@ func (r *marksRig) head(t *testing.T, repo string, number int, sha, state, issue
 		values ($1, $2, $3, $4, nullif($5, ''), now(), clock_timestamp())`, repo, number, sha, state, issue)
 }
 
-// movedHeadProof is the set list a row's write that moves its head adds, as this build's writes
-// do: a fresh whole-read marker, and no commit keys, since the keys were read at the head it left.
 const movedHeadProof = `attribution_whole_read_at = clock_timestamp(), attribution_commit_trailer_keys = null,
 	attribution_commit_keys = null, attribution_commit_keys_head = null, attribution_history_decided = null`
 

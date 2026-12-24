@@ -14,9 +14,6 @@ import (
 
 const deliveryTestParallelism = 4
 
-// lazyTemplatesEnv set to 1 builds Open's template only for a test that asks for it. The isolated
-// parts of BUILD.bazel set it: their cases open only historical templates (OpenFrom), and building
-// Open's eagerly spent part of their 60 s deadline.
 const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
 
 func TestMain(m *testing.M) {

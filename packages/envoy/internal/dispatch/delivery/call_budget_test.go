@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reservationHeld counts attributionBackfillCalls pages: a read's pages are the pull request, its
-// commit list's and its comparison's, as many as the two steps of its reservation take, which is at
-// most the pass's whole allowance.
 var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + attributionBackfillCalls*pageHeld() + githubapp.LimitRecordTimeout
 
 func pageHeld() time.Duration {
@@ -46,9 +43,6 @@ func TestLongReadsThatReachTheirSecondStepTogetherAnswerAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const reads, pagesLeft = 3, 68
 		budget := newCallBudget(attributionBackfillCalls)
-		// A try that waited would stay blocked in the bubble once the test goroutine ended, which
-		// synctest.Test ends in a panic rather than in the row's failure: with nothing reserved, a
-		// waiting reservation answers at once.
 		defer func() {
 			budget.mu.Lock()
 			budget.reserved = 0

@@ -738,10 +738,6 @@ const hangControlled: readonly HangKind[] = [
   "repository",
 ];
 
-// Event serving reads a head's CI from Dispatch's CI record alone. Cell 7 reads no check's answer
-// and counts the events around its first read, so it is fed nothing. Nor is a cell that plants a
-// failure on the head's check-runs read, or on the token it lists them with, since only legacy
-// serving, which a server keeps until `ci-lane serve`, makes that read.
 function feedsCIRecord(cell: Cell): boolean {
   return (
     cell.server === "head" &&
@@ -1551,14 +1547,8 @@ function primaryLimitOf(installation: number): {
   };
 }
 
-// Each answer of the planted key is the fault's: a failed lookup or mint is kept by nothing, so
-// each later ask of the token in the read asks GitHub again, and a fault spent before the read
-// ends would let a later ask answer.
 const appCallFaultCount = 1_000_000;
 
-// Inside githubapp's tokenExpirySlack, five minutes, so the client takes no minted token of the
-// planted installation as live and mints again at each ask, though the rate reading minted one as
-// the server started.
 const staleTokenLifetimeS = 60;
 
 const appCallJudge: Judge = { kind: "history", oracle: "c1-json" };
@@ -1569,9 +1559,6 @@ interface AppCallFault {
   readonly rule: AppCallRule;
 }
 
-// A linked repository's: the branch checks rest on the own repository alone, so the failure leaves
-// them to answer as the oracle does. The read asks for the repository's token once for its
-// repository read and once for the check runs of each of its heads.
 function appCallOf(call: AppCall, status: number, manifest: Manifest): AppCallFault {
   const repo = manifest.linked[0] ?? "";
   const installation = manifest.installations[repo] ?? 0;
@@ -2146,10 +2133,6 @@ async function prepareReread(
   await fixture(stack, "PATCH", `/__fixture/repos/${manifest.own}`, { commit_pulls: commitPulls });
 }
 
-// The rate reading's first pass mints a token of each installation as the server starts, and a
-// rate limit the planted call meets holds every later call the App's key signs. So each mint of
-// that pass, and the own repository's installation lookup, which a read of the second issue makes,
-// lands before the fault is set, and the limit holds no read of the own repository.
 async function prepareAppCall(stack: Stack, manifest: Manifest): Promise<string> {
   const installations = [
     ...Object.values(manifest.installations),
@@ -2844,10 +2827,6 @@ interface AppCallEvidence {
   readonly failed: ReadonlySet<string>;
 }
 
-// failed is every repository whose reads the planted failure reached: the planted one and, where
-// GitHub answered a rate limit, each linked repository the read had looked up no installation of
-// before the limit came, since the limit holds every later call the App's key signs. The own
-// repository's installation was looked up before the fault was set (prepareAppCall).
 function appCallEvidenceOf(
   call: AppCall,
   status: number,
@@ -2867,9 +2846,6 @@ function appCallEvidenceOf(
   return { failed, planted, requests };
 }
 
-// A failed discovery in any repository leaves every `before_merge` comparison of the issue unread,
-// as the pull request it missed could be a head of any of them; the branch checks rest on the own
-// repository, whose merges are known, and answer as the oracle does.
 function appCallAnswerProblems(
   answer: JsonValue,
   oracle: JsonValue,

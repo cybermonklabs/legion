@@ -1154,20 +1154,11 @@ func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number 
 	}
 }
 
-// sizedPageBytes is the bytes of each of the 28 pages of GitHub's comparison of
-// cybermonklabs/legion#10241's history at per_page=250 (6,829 commits, compare/059bc752...9a92c717).
-// Page 1 is GitHub's, 1,347,317 bytes. The pages after it are not measured: they repeat the bytes of
-// the 17 pages GitHub answered for the same pull request's comparison c2d56297...e96f11bd of 4,205
-// commits, its pages 2 to 16 and then 2 to 12, and end with its last page.
 var sizedPageBytes = []int{1_347_317,
 	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960,
 	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343,
 	359_029}
 
-// sizedHistory is the sized case served as pull request number of acme/widgets, merged: 6,829
-// commits, whose links, cited issue, branch, body and commits name no issue, the first of them
-// naming a session, with the comparison's pages each as long as GitHub's measured
-// (sizedPageBytes) and 250 to a page, unless pageSize says fewer.
 func sizedHistory(number, pageSize int) *servedHistory {
 	return &servedHistory{repo: "acme/widgets", number: number, merged: true, base: strings.Repeat("0", 40),
 		title: "feat: a long history", branch: "topic", pageSize: pageSize, pageBytes: sizedPageBytes,
@@ -1238,8 +1229,6 @@ func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			// The backfill's read begins at the second read of the pull request: the head pass's refresh
-			// reads it first, and its history read takes that read's count, base and head.
 			backfill := -1
 			for i, what := range served {
 				if what == "pull" && i > 0 {

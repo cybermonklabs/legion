@@ -50,8 +50,6 @@ func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nats.conf")
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
-	// Binding clients to 127.0.0.1 also restricts monitoring when the public config omits its host.
-	// Keep the task's bind addresses, changing only the ports and store for this fixture.
 	server := cmdtest.Start(t, "the task's NATS server", exec.Command(binary, "-c", path, "-p", "-1", "-js", "-sd", filepath.Join(dir, "store"), "-m", "-1"))
 	server.WaitForOutput(t, "Server is ready")
 	log := server.Output.String()

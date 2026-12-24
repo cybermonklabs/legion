@@ -41,9 +41,6 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-// mergedColumns are every column readMerged reads but the last, whether the row is proven, which
-// mergedRow adds over the relation itself and a read that finds rows by a link answers true
-// (mergeInQuery).
 const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule, ` +
 	`attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at`
 

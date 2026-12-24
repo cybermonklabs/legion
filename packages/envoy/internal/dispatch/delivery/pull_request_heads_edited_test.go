@@ -49,7 +49,6 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	)
 	fake := newFakeGitHub(t)
 	var calls, commitReads atomic.Int32
-	// listed is the head GitHub lists the commits up to: the head of the envelope being handled.
 	var listed atomic.Pointer[string]
 	fake.handle("GET /repos/acme/widgets/pulls/"+strconv.Itoa(number)+"/commits", func(w http.ResponseWriter, _ *http.Request) {
 		commitReads.Add(1)

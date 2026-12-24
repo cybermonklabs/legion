@@ -431,8 +431,6 @@ func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 	const number = 4205
 	base := fmt.Sprintf("%040d", 0)
 	step := func(i int) string { return fmt.Sprintf("step %d", i) }
-	// trailed is a history of 300 commits whose commit older is an older commit, outside the newest
-	// 250, whose commit newer is one of the newest 250, and the trailers each carries.
 	trailed := func(older, newer string) []githubapp.Commit {
 		return historyOfLength(number, 300, func(i int) string {
 			switch {
@@ -477,18 +475,12 @@ func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name    string
-		history *servedHistory
-		// known says the caller holds the pull request's count, base and head.
-		known bool
-		// read says how the read ends: whole answers history's messages and no error.
-		read func(error) bool
-		// trailers is the commit trailer keys a whole history names, in commit order.
-		trailers []string
-		// refused is commitReadRefusedForGood of the read's error.
-		refused bool
-		// pull, list and compare are the requests the fake served; calls is what the read counts,
-		// a page asked again after GitHub's timeout counted once.
+		name                string
+		history             *servedHistory
+		known               bool
+		read                func(error) bool
+		trailers            []string
+		refused             bool
 		pull, list, compare int32
 		calls               int
 	}{
@@ -592,21 +584,6 @@ func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 	}
 }
 
-// capturedHistory is a history in the commits GitHub's comparison of cybermonklabs/legion#10593
-// answered on its first and last pages, as testdata holds them: page 1, its 250 oldest commits,
-// then page 10, its 42 newest, a history of 292 commits from the pull request's base to its head,
-// whose page 1 is padded to the bytes GitHub's page 1 measured (1,055,087, over 1 MiB). Captured
-// on 2026-12-20 with
-//
-//	gh api repos/cybermonklabs/legion/pulls/10593
-//	gh api -i 'repos/cybermonklabs/legion/pulls/10593/commits?per_page=100&page=3'
-//	gh api -i 'repos/cybermonklabs/legion/compare/<base.sha>...<head.sha>?per_page=250&page=1'
-//	gh api -i 'repos/cybermonklabs/legion/compare/<base.sha>...<head.sha>?per_page=250&page=10'
-//
-// and cut to the fields the history read decodes, each commit message replaced by neutral text of
-// its length; page 1's files are left out, their 37,549 bytes and the page's whole length kept as
-// files_bytes and page_bytes. GitHub's list page 3 held 50 commits and named no next page, the
-// last of them the pull request's head, which page 10's last commit is too.
 func capturedHistory(t *testing.T) *servedHistory {
 	t.Helper()
 	type page struct {

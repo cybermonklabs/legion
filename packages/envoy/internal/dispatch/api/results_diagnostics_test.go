@@ -22,49 +22,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// results_diagnostics_test.go holds what a results read writes of each read of its own that
-// failed and left a check not known: for each producer of a not-known answer, a line at Info or
-// above whose log_id is the request line's, naming the dependency that failed by the key table's
-// names (results_dependency_keys_test.go), the repository and the commit, number or branch it was
-// read for, and its error. Each row plants its failure on a Dispatch of its own whose lines go to a
-// JSON logger of its own (testServerOptions.logger), and reads the lines' fields, never their
-// wording. Two reads of two issues at once each name their own cause under their own log_id alone.
-// A recorded result's read-through that GitHub never answers ends at the same GitHub deadline as a
-// results read (TestARecordedResultsReadThroughEndsAtItsGitHubDeadline).
-//
-// A not-known answer that rests on an earlier read's failure names that read too: its log_id
-// (earlier_log_id), when it was made (earlier_at) and its error (earlier_error). The rows of a
-// cached refused read of a repository, an earlier request's unseen hold of a branch, a stored row
-// an earlier read left incomplete, another request's failed claim, a claim another request's
-// history read behind unattributedPast failed, the recheck after another request's completion and
-// a merge time the current rule already offered make that earlier read first, and assert that the
-// later read's line names it; TestAStoredIncompleteRowNamesTheReadThatLeftIt makes it on another
-// Dispatch of the same database.
-
-// causeWant is the line of a cause a row wants: its dependency, the fields that name the read it
-// failed, by their JSON values, and a part of its error.
 type causeWant struct {
 	dependency string
 	fields     map[string]any
 	errorPart  string
 }
 
-// earlierWant is the earlier read a row wants its cause line to name: the read's log_id, the
-// window its moment falls in, and a part of its error.
 type earlierWant struct {
 	id        string
 	from, to  time.Time
 	errorPart string
 }
 
-// earlierAt is the earlier read id made at at, whose error holds errorPart.
 func earlierAt(id string, at time.Time, errorPart string) earlierWant {
 	return earlierWant{id: id, from: at, to: at, errorPart: errorPart}
 }
 
-// wantEarlier asserts that lines hold a line at Info or above whose log_id is logID, naming want and
-// the earlier read earlier: its earlier_log_id, an earlier_at in earlier's window, which a stored
-// moment's microseconds cut no later than its start, and an earlier_error holding its part.
 func wantEarlier(t *testing.T, lines []map[string]any, logID string, want causeWant, earlier earlierWant) {
 	t.Helper()
 	for _, line := range causeLines(lines, logID, want) {
@@ -84,15 +57,11 @@ func wantEarlier(t *testing.T, lines []map[string]any, logID string, want causeW
 		logID, want.dependency, want.fields, want.errorPart, earlier.id, earlier.from, earlier.to, earlier.errorPart, strings.Join(written, "\n"))
 }
 
-// diagnosticsRig is a discoveryRig whose server writes its lines, the request lines among them, as
-// JSON to a log of its own.
 type diagnosticsRig struct {
 	*discoveryRig
 	logged *logtest.Buffer
 }
 
-// newDiagnosticsRig is a diagnosticsRig of project, whose server configure sets more of the
-// options of, where configure is not nil.
 func newDiagnosticsRig(t *testing.T, appKey, project string, configure func(*testServerOptions)) *diagnosticsRig {
 	t.Helper()
 	logged := &logtest.Buffer{}
@@ -106,8 +75,6 @@ func newDiagnosticsRig(t *testing.T, appKey, project string, configure func(*tes
 	return &diagnosticsRig{discoveryRig: rig, logged: logged}
 }
 
-// legacyServing runs the server in legacy serving, where a results read lists a head's check runs
-// at GitHub, with configure's options too.
 func legacyServing(configure func(*testServerOptions)) func(*testServerOptions) {
 	return func(options *testServerOptions) {
 		options.stagedCI = true
@@ -117,8 +84,6 @@ func legacyServing(configure func(*testServerOptions)) func(*testServerOptions) 
 	}
 }
 
-// another is a rig of a second issue of parityRepo on the same Dispatch, whose Verification
-// document is verification.
 func (r *diagnosticsRig) another(t *testing.T, project, verification string) *diagnosticsRig {
 	t.Helper()
 	other := *r.discoveryRig
@@ -127,8 +92,6 @@ func (r *diagnosticsRig) another(t *testing.T, project, verification string) *di
 	return &diagnosticsRig{discoveryRig: &other, logged: r.logged}
 }
 
-// readLogged is one read of the rig's issue's results by caller, its request line's log_id, and
-// every line the server wrote from the read's start.
 func (r *diagnosticsRig) readLogged(t *testing.T, caller discoveryCaller, what string) (issueResults, string, []map[string]any) {
 	t.Helper()
 	mark := r.logged.Len()
@@ -137,8 +100,6 @@ func (r *diagnosticsRig) readLogged(t *testing.T, caller discoveryCaller, what s
 	return read, r.logID(t, lines), lines
 }
 
-// readEarlier is one read of the rig's issue's results by caller, made as the earlier read a later
-// read names: its request line's log_id and the moment of the results clock it read at.
 func (r *diagnosticsRig) readEarlier(t *testing.T, caller discoveryCaller, what string) (string, time.Time) {
 	t.Helper()
 	at := r.clock.now()
@@ -146,9 +107,6 @@ func (r *diagnosticsRig) readEarlier(t *testing.T, caller discoveryCaller, what 
 	return id, at
 }
 
-// beside is a second Dispatch on the rig's database, of the rig's identity and on its clock,
-// reading the rig's issue: a stand-in of its own, and its server's lines as JSON in a log of its
-// own.
 func (r *diagnosticsRig) beside(t *testing.T) *diagnosticsRig {
 	t.Helper()
 	logged := &logtest.Buffer{}
@@ -166,8 +124,6 @@ func (r *diagnosticsRig) beside(t *testing.T) *diagnosticsRig {
 	}
 }
 
-// logID is the log_id the request line of the last read of the rig's issue's results among lines
-// names.
 func (r *diagnosticsRig) logID(t *testing.T, lines []map[string]any) string {
 	t.Helper()
 	path := "/api/v1/issues/" + r.issue + "/results"
@@ -185,8 +141,6 @@ func (r *diagnosticsRig) logID(t *testing.T, lines []map[string]any) string {
 	return ""
 }
 
-// causeLines is each line of lines at Info or above that names the dependency and logID, and
-// whose fields are want's.
 func causeLines(lines []map[string]any, logID string, want causeWant) []map[string]any {
 	var found []map[string]any
 	for _, line := range lines {
@@ -205,7 +159,6 @@ func causeLines(lines []map[string]any, logID string, want causeWant) []map[stri
 	return found
 }
 
-// wantCause asserts that lines hold a line at Info or above whose log_id is logID, naming want.
 func wantCause(t *testing.T, lines []map[string]any, logID string, want causeWant) {
 	t.Helper()
 	if len(causeLines(lines, logID, want)) > 0 {
@@ -219,7 +172,6 @@ func wantCause(t *testing.T, lines []map[string]any, logID string, want causeWan
 		logID, want.dependency, want.fields, want.errorPart, strings.Join(written, "\n"))
 }
 
-// wantNotKnown asserts that check reads not known: its pass, a result, or its CI.
 func wantNotKnown(t *testing.T, read issueResults, check string) {
 	t.Helper()
 	answered := checkOf(t, read, check)
@@ -234,8 +186,6 @@ func wantNotKnown(t *testing.T, read issueResults, check string) {
 	t.Errorf("%s reads known (pass %s), want it not known for the planted failure", check, passText(answered.PassStands))
 }
 
-// wantReadFailed asserts that check reads unknown for read_failed: its pass, one of its subjects,
-// or a result's commit.
 func wantReadFailed(t *testing.T, read issueResults, check string) {
 	t.Helper()
 	answered := checkOf(t, read, check)
@@ -256,10 +206,6 @@ func wantReadFailed(t *testing.T, read issueResults, check string) {
 	t.Errorf("%s reads pass %s at %v, want it unknown for %s", check, passText(stands), subjectTexts(stands), model.ReasonReadFailed)
 }
 
-// holdUntilGivenUp makes GitHub hold each request of key until the client gives it up, as a
-// request GitHub never answers is, or until t ends: a request no read waits on any longer, as an
-// installation lookup or a grant read the client shares between its callers is, ends there, so
-// the stand-in's close does not wait out the client's own bound.
 func holdUntilGivenUp(t *testing.T, rig *diagnosticsRig, matches func(r *http.Request, key string) bool) {
 	ended := make(chan struct{})
 	testcleanup.Add(t, func() { close(ended) })
@@ -275,7 +221,6 @@ func holdUntilGivenUp(t *testing.T, rig *diagnosticsRig, matches func(r *http.Re
 	})
 }
 
-// answerWith makes GitHub answer each request matches picks with answer.
 func answerWith(rig *diagnosticsRig, answer discoveryAnswer, matches func(r *http.Request, key string) bool) {
 	rig.github.holds(func(w http.ResponseWriter, r *http.Request, key string) bool {
 		if !matches(r, key) {
@@ -286,11 +231,6 @@ func answerWith(rig *diagnosticsRig, answer discoveryAnswer, matches func(r *htt
 	})
 }
 
-// answersCappedHistory makes GitHub answer pull request 62 of parityRepo, open at head, as a pull
-// request whose branch is longer than GitHub counts: its read and its comparison count 10,000, the
-// cap GitHub's counts stop at, its commit list is the newest 250 of those 10,000, and its
-// comparison lists the 10,000, oldest first, 250 a page, none naming an issue. A read that took the
-// counts as whole would read every page and credit the pull request to nobody.
 func answersCappedHistory(rig *discoveryRig, head string) {
 	const capped, perPage = 10_000, 250
 	commits := make([]map[string]any, capped)
@@ -322,8 +262,6 @@ func answersCappedHistory(rig *discoveryRig, head string) {
 	})
 }
 
-// failRead makes the server's read of dependency fail, as a database read that does not answer
-// fails (server.resultsReadContext).
 func failRead(rig *diagnosticsRig, dependency string) {
 	rig.served.resultsReadContext = func(ctx context.Context, read string) context.Context {
 		if read != dependency {
@@ -335,10 +273,6 @@ func failRead(rig *diagnosticsRig, dependency string) {
 	}
 }
 
-// loopParentChain makes the resolve of rig's issue's repository fail where a results read makes
-// it, in the Verification document's own query (verificationDocumentOfRead): the issue and a second
-// issue of its project, neither naming a repository, are each other's parent, so the walk up the
-// chain reaches the depth cap with no repository (refs.IssueRepoTerms' too_deep).
 func loopParentChain(t *testing.T, rig *diagnosticsRig) {
 	t.Helper()
 	ctx := context.Background()
@@ -362,8 +296,6 @@ func loopParentChain(t *testing.T, rig *diagnosticsRig) {
 	}
 }
 
-// clearRepository leaves rig's issue resolving to no repository: neither the issue nor its project
-// names one.
 func clearRepository(t *testing.T, rig *diagnosticsRig) {
 	t.Helper()
 	ctx := context.Background()
@@ -381,32 +313,18 @@ func clearRepository(t *testing.T, rig *diagnosticsRig) {
 	}
 }
 
-// discoveryTooMany is GitHub's secondary rate limit: 429 with a Retry-After.
 var discoveryTooMany = discoveryAnswer{
 	status: http.StatusTooManyRequests,
 	header: map[string]string{"Retry-After": "60"},
 	body:   `{"message":"You have exceeded a secondary rate limit."}`,
 }
 
-// diagnosticsTimeout is how long a row's GitHub client waits for an answer before it gives the
-// request up, where the row plants a timeout: long past any answer the stand-in gives under load,
-// and short enough that a read's three tries of a page end within seconds.
 const diagnosticsTimeout = 2 * time.Second
 
-// githubDeadlineCause is the cause of every GitHub call of a results read its GitHub deadline cut.
 var githubDeadlineCause = errResultsGitHubDeadline.Error()
 
-// stoppedDeadline is the results read's GitHub deadline (testServerOptions.resultsGitHubDeadline)
-// of the rows in which GitHub never answers one route, whose GitHub client keeps production's bound
-// of one call (githubapp.RequestTimeout): below that bound, so the deadline rather than the client
-// ends even a route a read asks once, and so far below a page's three tries, as production's 40 s
-// is below its 20 s three times.
 const stoppedDeadline = 4 * time.Second
 
-// storeTimelessMerge stores #52 of parityRepo merged into main and credited to the rig's issue with
-// no time of its merge: a row an incomplete write left credited by its branch, which no history can
-// change, judged by the rule before this build's, so a read orders it after asking GitHub for its
-// time once (fillMergeTimes).
 func storeTimelessMerge(t *testing.T, rig *diagnosticsRig) {
 	t.Helper()
 	if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `
@@ -419,17 +337,13 @@ func storeTimelessMerge(t *testing.T, rig *diagnosticsRig) {
 	}
 }
 
-// briefToken is GitHub minting an installation token that expires inside the client's slack of its
-// expiry, which the client never hands out from its cache, so each read mints a token of its own.
 func briefToken() discoveryAnswer {
 	return discoveryAnswer{status: http.StatusCreated,
 		body: fmt.Sprintf(`{"token":"ghs_brief","expires_at":%q}`, time.Now().Add(time.Minute).Format(time.RFC3339))}
 }
 
-// mints picks GitHub's mint of an installation token.
 func mints(_ *http.Request, key string) bool { return strings.HasPrefix(key, parityToken) }
 
-// The commits of the branch rows: a commit main carries, at which d1 holds a pass.
 const diagnosticsOnMain = "cacacacacacacacacacacacacacacacacacacaca"
 
 // TestEachNotKnownAnswerNamesItsCause plants, for each producer of a not-known answer, its failure,
@@ -442,8 +356,6 @@ const diagnosticsOnMain = "cacacacacacacacacacacacacacacacacacacaca"
 func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
-	// unheaded is an issue whose k1 and k3 hold a pass and a fail at the head of pull request 41,
-	// open, and k1 passes at two commits no head names.
 	unheaded := func(t *testing.T, project string, configure func(*testServerOptions)) *diagnosticsRig {
 		t.Helper()
 		rig := newDiagnosticsRig(t, appKey, project, configure)
@@ -454,7 +366,6 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 		rig.recordUnheaded(t)
 		return rig
 	}
-	// onMain is an issue whose d1 holds a pass at diagnosticsOnMain, which main carries.
 	onMain := func(t *testing.T, project string, configure func(*testServerOptions)) *diagnosticsRig {
 		t.Helper()
 		rig := newDiagnosticsRig(t, appKey, project, configure)
@@ -484,20 +395,12 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 	}
 
 	for _, row := range []struct {
-		name   string
-		caller discoveryCaller
-		// plant builds the row's Dispatch with its failure in place, and answers it and the check
-		// its failure leaves not known. plantEarlier, where a row sets it in plant's place, also
-		// makes the earlier read the failure rests on, and answers that read as the row's line
-		// must name it.
+		name         string
+		caller       discoveryCaller
 		plant        func(t *testing.T) (*diagnosticsRig, string)
 		plantEarlier func(t *testing.T) (*diagnosticsRig, string, earlierWant)
 		want         causeWant
-		// bound, where a row sets it, is how long the row's dependency takes to fail without the
-		// results read's GitHub deadline: the client's bound of one call, which a page's tries pass,
-		// or the check runs' ciReadDeadline. The read must answer before it, and its check read
-		// unknown for read_failed.
-		bound time.Duration
+		bound        time.Duration
 	}{
 		{name: "the discovery's read of the repository answers 500",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
@@ -535,13 +438,9 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				rig.record(t, passAtHead, "k1", "pass", headCommit)
 				rig.namesUnattributedPull()
 				rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
-				// The record's read-through stores the row without its attribution, stamped with
-				// the record's request and its moment, a moment of the wall clock.
 				mark, from := rig.logged.Len(), time.Now()
 				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 				earlier := earlierWant{id: rig.logID(t, logtest.JSONLines(t, rig.logged.String()[mark:])), from: from, to: time.Now(), errorPart: "PR #62"}
-				// GitHub now names no pull request for the commit, so this read's own ask fails
-				// nothing: the stored row alone leaves the result not known.
 				rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("[]"))
 				rig.clock.advance(time.Minute)
 				return rig, "k1", earlier
@@ -737,11 +636,6 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			want: causeWant{dependencyOnBranch, map[string]any{"repo": parityRepo, "branch": "main", "commit": diagnosticsOnMain}, "canceled"}},
 		{name: "the repository's default branch an earlier read found the App cannot read",
 			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
-				// The earlier read is refused, the App's lasting answer, which this process holds
-				// for every later read (delivery.Branches.branchOf). A 5xx cannot be met from the
-				// hold by another request: a read whose newest read of the repository failed asks
-				// GitHub again (DefaultBranchOf), so only a refusal is a cached read another
-				// request believes.
 				rig := unheaded(t, "CEH", nil)
 				rig.github.answer(parityRepository+" of "+parityRepo, discoveryRefused)
 				id, at := rig.readEarlier(t, discoveryWriter, "the writer's read the App is refused the repository in")
@@ -1001,13 +895,6 @@ func TestARecordedResultsReadThroughEndsAtItsGitHubDeadline(t *testing.T) {
 	}
 }
 
-// recheckAfterAnotherCompletion: read B, a writer's, has fetched the pull requests GitHub names for
-// its result commit, pull request 62 with its history read failing, and waits before the stored
-// heads when read A, a writer's, joins B's fetch (commitPullFlights), stores B's answer with its
-// attribution incomplete and completes its claim. A asks GitHub nothing, and its line names B's
-// read, B's log_id, the moment B's fetch landed and B's history error. B, refused the claim, reads
-// the stored heads again for that completion and finds the row incomplete under its own stamp: its
-// line names its own history read of 62, not itself as an earlier read.
 func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
 	rig := newDiagnosticsRig(t, appKey, "CEL", nil)
 	rig.upload(t, siblingChecks)
@@ -1090,8 +977,6 @@ func TestAStoredIncompleteRowNamesTheReadThatLeftIt(t *testing.T) {
 	}
 }
 
-// unreadRunsCommit is the head of the subject whose check runs GitHub fails to answer
-// (TestANotKnownSubjectsCheckRunFailureWritesItsCause).
 const unreadRunsCommit = "cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb"
 
 // TestANotKnownSubjectsCheckRunFailureWritesItsCause: a check compares with two open heads of the
@@ -1171,17 +1056,12 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 	})
 }
 
-// twoReadsAtOnce: two reads of two issues of one Dispatch, under way at once, each with a failed
-// discovery of its own commit, get two log_ids, and each read's cause is named under its own
-// log_id and under no other.
 func twoReadsAtOnce(t *testing.T, appKey string) {
 	first := newDiagnosticsRig(t, appKey, "CEF", nil)
 	first.upload(t, parityBeforeMergeCheck)
 	first.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 	second := first.another(t, "CEG", parityBeforeMergeCheck)
 	second.record(t, passAtSecond, "k1", "pass", secondUnheadedCommit)
-	// Each discovery waits at GitHub until the other has arrived, so the two reads are under way
-	// at once, and then fails: 502 for the first issue's commit, 500 for the second's.
 	arrived := map[string]chan struct{}{unheadedCommit: make(chan struct{}), secondUnheadedCommit: make(chan struct{})}
 	failures := map[string]discoveryAnswer{unheadedCommit: discoveryBadGateway, secondUnheadedCommit: discoveryServerError}
 	other := map[string]string{unheadedCommit: secondUnheadedCommit, secondUnheadedCommit: unheadedCommit}

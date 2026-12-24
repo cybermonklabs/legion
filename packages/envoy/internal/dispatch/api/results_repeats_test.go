@@ -18,24 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// repeatsCommits is how many results TestAColdReadWritesEachPullRequestOnce records, each at a
-// commit of its own, and repeatsPulls how many merged pull requests GitHub names for them, each
-// for repeatsCommits/repeatsPulls of the commits.
 const (
 	repeatsCommits = 12
 	repeatsPulls   = 4
 )
 
-// mergedUpsertStatements is how many statements UpsertPullRequestHead sends to write a merged pull
-// request's row whose attribution a read completed, over the row stored for it: the transaction's
-// begin and commit, the row's lock with the three statements that keep, set and restore the
-// transaction's statement timeout around it (store.ExecLockWait), the read of its head commit's
-// holds (endCommitPullReads), its stored spelling, the issue it credits before the write, the
-// attribution's candidates read again under the lock, the upsert, the batch that unparks the owed
-// link read, the lifetime's close, the merge's branch answer and the delivery row's issue.
 const mergedUpsertStatements = 15
 
-// The statements of a results read the tests below count, each by a part of its text.
 const (
 	upsertStatement     = "insert into pull_request_heads as stored"
 	sweepStatement      = "from commit_pull_reads where not_before <= $1 for update skip locked"
@@ -47,8 +36,6 @@ const (
 	branchCommitRead    = "from branch_commits"
 )
 
-// repeatsRig is a Dispatch holding readThroughStandIn's App key, on a database whose statements
-// sent counts for a request marked countedRead, and whose results clock stands still.
 type repeatsRig struct {
 	handler  http.Handler
 	served   *server
@@ -68,20 +55,15 @@ func newRepeatsRig(t *testing.T) *repeatsRig {
 		githubAPIBase: standIn.upstream,
 		store:         database,
 		tracer:        sent,
-		// The caller is resolved on the untraced pool, so the counts are the read's own.
-		identity: headerIdentity(database),
+		identity:      headerIdentity(database),
 	})
 	return &repeatsRig{handler: handler, served: served, database: database, sent: sent, fake: standIn.fake, clock: standingResultsClock(served)}
 }
 
-// repeatsPullHead is merged pull request number's head, which no result is recorded at.
 func repeatsPullHead(number int) string { return fmt.Sprintf("%040x", 0x900+number) }
 
-// repeatsMergedAt is when each merged pull request of the rig merged, and GitHub's updated_at of it.
 var repeatsMergedAt = time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
 
-// storeMergedPull stores merged pull request number of parityRepo as a complete write credits it
-// to issue by its branch, with the facts GitHub's answer of mergedPullAnswer names.
 func (r *repeatsRig) storeMergedPull(t *testing.T, issue string, number int) {
 	t.Helper()
 	merged, checked, commit := repeatsMergedAt, repeatsMergedAt, fmt.Sprintf("%040x", 0xa00+number)
@@ -95,8 +77,6 @@ func (r *repeatsRig) storeMergedPull(t *testing.T, issue string, number int) {
 	}
 }
 
-// mergedPullAnswer is GitHub's answer for a commit behind merged pull request number of repo,
-// whose branch names issue: the pull request storeMergedPull stores, at its head.
 func mergedPullAnswer(repo string, number int, issue string) string {
 	at := repeatsMergedAt.Format(time.RFC3339)
 	return fmt.Sprintf(`[{"number":%d,"title":"Part %d of the work","body":"","html_url":"https://github.com/%s/pull/%d",
@@ -106,8 +86,6 @@ func mergedPullAnswer(repo string, number int, issue string) string {
 		"legion/"+strings.ToLower(issue), repeatsPullHead(number), repo, fmt.Sprintf("%040x", 0xb00+number), repo)
 }
 
-// countedResults reads issue's results through handler as alice, on a request sentStatements
-// counts (countedRead).
 func countedResults(t *testing.T, handler http.Handler, issue string) issueResults {
 	t.Helper()
 	response := countedGet(t, handler, "/api/v1/issues/"+issue+"/results")
@@ -117,7 +95,6 @@ func countedResults(t *testing.T, handler http.Handler, issue string) issueResul
 	return decodeBody[issueResults](t, response)
 }
 
-// countSent is how many of statements hold part.
 func countSent(statements []string, part string) int {
 	count := 0
 	for _, statement := range statements {
@@ -191,15 +168,6 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 			t.Errorf("the cold read sent %d %s, want %d", count.got, kind, count.want)
 		}
 	}
-	// readItself is the statements of the read that no read-through sends: the sight gate's read of
-	// the caller's project access (holdToSight), the issue, its Verification document, that
-	// document's version and checks, the results and their retractions, the records read before any
-	// base, and four reads of the issue's repository and heads, which the read makes again after
-	// planning and after the read-through clear its memos.
-	// githubCalls is the read's calls of GitHub, the repository's own and each commit's pull
-	// requests, before each of which the client reads the rate limit GitHub last gave it.
-	// eventsRead is the one read of whether GitHub's pull_request deliveries arrive
-	// (holdsUntilHeadMoves), which the first answer naming a pull request headed elsewhere makes.
 	const readItself, githubCalls, eventsRead = 12, 1 + repeatsCommits, 1
 	want := readItself + githubCalls + repeatsPulls*mergedUpsertStatements + 1 + repeatsPulls + 1 +
 		repeatsCommits + repeatsCommits + repeatsPulls + eventsRead
@@ -234,8 +202,6 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 	}
 }
 
-// statementHeads is each statement's text on one line, cut to its first 120 bytes, for a failure
-// message.
 func statementHeads(statements []string) []string {
 	lines := make([]string, len(statements))
 	for index, statement := range statements {
@@ -325,9 +291,7 @@ func TestABranchAnswerIsReadOncePerKey(t *testing.T) {
 		t.Fatalf("the default branch of %s = %q, %v, %v, want main, readable", parityRepo, branch, readable, err)
 	}
 	for index, row := range []struct {
-		name string
-		// between is what the read does between its prefetch of the commit and the walk's
-		// application of that prefetch, and after, what it does once that application is done.
+		name           string
 		between, after func(ctx context.Context, commit string)
 		want           delivery.BranchAnswer
 	}{

@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The migrations that mark the rows a whole read of a pull request's commits wrote, one table
-// each: the commit_pull_reads answers; the pull_request_heads attributions, with the commit keys
-// of the history that proved a head row, taking an at-risk attribution no whole read wrote out of
-// trust; and the delivery_pull_requests attribution inputs.
 const (
 	commitPullReadsWholeAnswerVersion    = 20261224055601
 	pullRequestHeadsWholeReadVersion     = 20261224055602
@@ -167,7 +163,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Errorf("the check states owed after the migration = %v, want the issues the flip took trust from, [ACME-1 ACME-2]", got)
 	}
 
-	// The release before's upsert names no marker and no key column.
 	const releaseBeforeUpsert = `
 		insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
@@ -178,8 +173,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 			(excluded.head_sha, excluded.base_ref, excluded.state, excluded.issue_key, excluded.event_at,
 				excluded.checked_at, excluded.attribution_rule, excluded.attribution_complete),
 			attribution_source = excluded.attribution_source, title = excluded.title`
-	// This build's form writes a fresh marker beside a complete attribution, and the keys of the
-	// history it read with the head they were read at.
 	const thisBuildsUpsert = `
 		insert into pull_request_heads as stored (repo, number, head_sha, base_ref, state, issue_key,
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,
@@ -223,9 +216,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Errorf("#1 after the release before's stamp = %+v, want it incomplete at rule 18, offered once more", got)
 	}
 
-	// The delivery row's marker: this build writes it with the inputs; a write of other inputs
-	// that names none takes it away; the same inputs keep it; and a write of the marker alone logs
-	// no change.
 	deliveryMarked := func() bool {
 		t.Helper()
 		var marked bool
@@ -276,8 +266,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Errorf("delivery_pull_requests_attribution_unread = %s, want its predicate to take a row with no marker", definition)
 	}
 
-	// commit_pull_reads: this build's answer carries its marker; the release before's upsert of the
-	// same pair takes it away.
 	exec("this build records an answer", `
 		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at)
 		values ('acme/widgets', 'c1', now() + interval '1 hour', true, clock_timestamp())`)
@@ -294,7 +282,6 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		t.Error("the commit pulls row after the release before's upsert holds its marker, want it cleared: a settle of cut lists holds no read off GitHub")
 	}
 
-	// The keys of the history that proved a row.
 	type keys struct {
 		trailers, mentions []string
 		head               *string

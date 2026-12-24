@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// attributionReadLogMessage is the line a history read whose failure leaves a pull request's
-// attribution incomplete writes (attributeWithHistory), as this test matches it.
 const attributionReadLogMessage = "dispatch delivery: a pull request head is attributed without its commit messages"
 
 // TestAnAttributionReadLogsItsFailureThroughTheReadersLogger: a results read's commit-pulls read
@@ -33,8 +31,7 @@ func TestAnAttributionReadLogsItsFailureThroughTheReadersLogger(t *testing.T) {
 	}, longHistory(deliveryRepo, 841, ""))
 	const logID = "6f1c2b8e-0d4a-4c55-9b1e-8a3f7c2d9e10"
 	for _, row := range []struct {
-		name string
-		// reader is whether the CommitMessageReads carries a logger of its own.
+		name   string
 		reader bool
 	}{
 		{"a reader's logger", true},

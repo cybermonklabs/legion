@@ -22,41 +22,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// servedHistory is one pull request as a fake GitHub serves its history (serveHistory), in the
-// formats GitHub answered for cybermonklabs/legion#10593 (testdata/pull-10593*.json,
-// testdata/compare-10593-page-*.json): the pull request with its count of commits and its base and
-// head commits, its commit list, GitHub's newest 250 of them at most, 100 to a page, and the
-// comparison of its base and head, oldest first, 250 to a page, each page naming the next.
 type servedHistory struct {
-	repo   string
-	number int
-	// merged makes the pull request closed and merged; it is open otherwise.
-	merged bool
-	base   string
-	// history is the pull request's whole history, oldest first; its last commit is the head.
-	history []githubapp.Commit
-	// commits is the count the pull request answers, len(history) where nil.
-	commits *int
-	// list is what the commit list answers, history's newest 250 where nil.
-	list []githubapp.Commit
-	// compared is what the comparison lists, history where nil; total is its total_commits,
-	// len(compared) where nil; status its status, ahead where empty; pageSize the commits a page of
-	// it holds, 250 where 0; pageBytes pads its page p with files to pageBytes[p-1] bytes, as long
-	// as GitHub's pages measured.
-	compared  []githubapp.Commit
-	total     *int
-	status    string
-	pageSize  int
-	pageBytes []int
-	// title and branch are the pull request's own.
+	repo          string
+	number        int
+	merged        bool
+	base          string
+	history       []githubapp.Commit
+	commits       *int
+	list          []githubapp.Commit
+	compared      []githubapp.Commit
+	total         *int
+	status        string
+	pageSize      int
+	pageBytes     []int
 	title, branch string
-	// fail answers a request itself where it says so: what is "pull", "list" or "compare", and page
-	// the page the request asked for.
-	fail func(w http.ResponseWriter, r *http.Request, what string, page int) bool
+	fail          func(w http.ResponseWriter, r *http.Request, what string, page int) bool
 }
 
-// historyCalls counts the requests a fake GitHub served for one pull request's history: its reads
-// of the pull request, of its commit list's pages and of its comparison's pages.
 type historyCalls struct {
 	pull, list, compare atomic.Int32
 }
@@ -65,8 +47,6 @@ func (c *historyCalls) total() int {
 	return int(c.pull.Load() + c.list.Load() + c.compare.Load())
 }
 
-// historyOfLength is n commits of pull request number, oldest first, whose i-th carries
-// message(i), each with a sha of its own.
 func historyOfLength(number, n int, message func(i int) string) []githubapp.Commit {
 	commits := make([]githubapp.Commit, n)
 	for i := range commits {
@@ -111,8 +91,6 @@ func (h *servedHistory) url() string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", h.repo, h.number)
 }
 
-// pullJSON is the pull request as GitHub answers it: alone (GET pulls/{n}), with its count of
-// commits, or in the list form of a commit's pull requests, which carries no count.
 func (h *servedHistory) pullJSON(listForm bool) map[string]any {
 	state := "open"
 	if h.merged {
@@ -144,13 +122,10 @@ func commitsJSON(commits []githubapp.Commit) []any {
 	return answer
 }
 
-// headCommitJSON is the commit list of a pull request whose one commit is its head, a commit whose
-// message names no issue, as GitHub answers it.
 func headCommitJSON(head string) []any {
 	return commitsJSON([]githubapp.Commit{{SHA: head, Message: "the work"}})
 }
 
-// requestedPage is the page r asks for, 1 where it names none.
 func requestedPage(r *http.Request) int {
 	page, err := strconv.Atoi(r.URL.Query().Get("page"))
 	if err != nil {
@@ -159,8 +134,6 @@ func requestedPage(r *http.Request) int {
 	return page
 }
 
-// writeListPage answers r, a read of a pull request's commit list, with its page of listed, 100
-// to a page, naming the next page while one is left.
 func writeListPage(t *testing.T, w http.ResponseWriter, r *http.Request, listed []githubapp.Commit) {
 	t.Helper()
 	page := requestedPage(r)
@@ -172,9 +145,6 @@ func writeListPage(t *testing.T, w http.ResponseWriter, r *http.Request, listed 
 	mustEncode(t, w, commitsJSON(listed[from:to]))
 }
 
-// serveHistory serves h on fake: the pull request, its commit list (and the one commit a
-// first-commit read asks for, per_page=1, which it does not count), its comparison, and the list
-// of a commit's pull requests for any commit, which names h alone. It counts what it served.
 func serveHistory(t *testing.T, fake *fakeGitHub, h *servedHistory) *historyCalls {
 	t.Helper()
 	calls := &historyCalls{}
@@ -234,9 +204,6 @@ func serveHistory(t *testing.T, fake *fakeGitHub, h *servedHistory) *historyCall
 	return calls
 }
 
-// paddedWithFiles is answer with a files list of 300 entries, as GitHub lists at most on a
-// comparison's page 1, whose patches bring the whole body to size bytes. It runs in a fake's
-// handler, so a miss fails the test with t.Error.
 func paddedWithFiles(t *testing.T, answer map[string]any, size int) []byte {
 	t.Helper()
 	const files = 300
@@ -265,7 +232,6 @@ func paddedWithFiles(t *testing.T, answer map[string]any, size int) []byte {
 	return body
 }
 
-// mustMarshal is v as JSON. It runs in a fake's handler too, so a failure is a t.Error.
 func mustMarshal(t *testing.T, v any) []byte {
 	t.Helper()
 	body, err := json.Marshal(v)
@@ -275,8 +241,6 @@ func mustMarshal(t *testing.T, v any) []byte {
 	return body
 }
 
-// noPageWaits is a page clock whose waits between a page's tries end at once, for a row that asks
-// a page GitHub fails at every try.
 type noPageWaits struct{}
 
 func (noPageWaits) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
