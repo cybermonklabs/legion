@@ -25,6 +25,7 @@ const tablesAtCore001 = {
 export const tables = {
   ...tablesAtCore001,
   outside_intervals: `host TEXT NOT NULL, session_id TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
+    state TEXT NOT NULL,
     PRIMARY KEY (host, session_id, start_at)`,
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
     PRIMARY KEY (host, session_id)`,
@@ -39,7 +40,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   interval_revisions: "host, session_id, revision",
   markers: "issue_key, id, at, kind, label, href, host, session_id",
   coverage: "source, host, through, state, detail, complete_through",
-  outside_intervals: "host, session_id, start_at, end_at",
+  outside_intervals: "host, session_id, start_at, end_at, state",
   session_work_coverage: "host, session_id, complete_through",
 };
 
@@ -88,6 +89,13 @@ const certifiedGeneration: Migration = {
   id: "core.007",
   sql: "ALTER TABLE generation ADD COLUMN certified_generation_id TEXT;",
 };
+const residualGaps: Migration = {
+  id: "core.009",
+  sql: `
+    ALTER TABLE outside_intervals ADD COLUMN state TEXT NOT NULL DEFAULT 'outside_classifier';
+    UPDATE generation SET certified_generation_id = NULL;
+  `,
+};
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
@@ -95,6 +103,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     transcriptCoverage,
     sessionWorkCoverage,
     certifiedGeneration,
+    residualGaps,
     ...migrations,
   ];
   const ids = new Set<string>();

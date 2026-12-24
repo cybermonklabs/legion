@@ -11,9 +11,16 @@ const timePartsSchema = z.strictObject({
   stalled: count,
   interrupted: count,
   outsideClassifier: count,
+  residualGap: count,
   unknown: count,
 });
 export type TimeParts = z.infer<typeof timePartsSchema>;
+
+export interface WorkStateDuration {
+  state: string;
+  classifier: string | null;
+  ms: number;
+}
 
 export const workTimeClassification: {
   readonly classifierVersion: string;
@@ -28,24 +35,33 @@ export const workTimeClassification: {
     parked: "waiting",
     stalled: "stalled",
     interrupted: "interrupted",
-    outside_classifier: "outsideClassifier",
   },
 };
 
-export function workTimeParts(states: Record<string, number> | null): TimeParts | null {
-  if (states === null) return null;
+export function workTimeParts(rows: readonly WorkStateDuration[]): TimeParts | null {
+  if (rows.length === 0) return null;
   const parts: TimeParts = {
     work: 0,
     waiting: 0,
     stalled: 0,
     interrupted: 0,
     outsideClassifier: 0,
+    residualGap: 0,
     unknown: 0,
   };
-  const { stateToPart } = workTimeClassification;
-  for (const [state, duration] of Object.entries(states)) {
-    const part = Object.hasOwn(stateToPart, state) ? stateToPart[state] : undefined;
-    parts[part ?? "unknown"] += duration;
+  const { classifierVersion, stateToPart } = workTimeClassification;
+  for (const { state, classifier, ms } of rows) {
+    if (classifier === null && state === "outside_classifier") {
+      parts.outsideClassifier += ms;
+    } else if (classifier === null && state === "residual_gap") {
+      parts.residualGap += ms;
+    } else {
+      const part =
+        classifier === classifierVersion && Object.hasOwn(stateToPart, state)
+          ? stateToPart[state]
+          : undefined;
+      parts[part ?? "unknown"] += ms;
+    }
   }
   return parts;
 }

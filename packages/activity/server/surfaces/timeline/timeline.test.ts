@@ -6,6 +6,7 @@ import {
   summarySchema,
   timelineSchema,
   transcriptSchema,
+  workTimeClassification,
 } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -18,12 +19,14 @@ const minute = 60_000;
 const span = { from: t, to: t + 4 * minute, observedAt: t + 4 * minute + 1_000 };
 const header = { "Tailscale-User-Login": "operator@example.com" };
 const window = "from=2025-01-01T00:01:00.000Z&to=2025-01-01T00:03:00.000Z";
+const { classifierVersion } = workTimeClassification;
 const classifiedParts = {
   work: 60_017,
   waiting: 0,
   stalled: 59_983,
   interrupted: 0,
   outsideClassifier: 0,
+  residualGap: 0,
   unknown: 0,
 };
 
@@ -148,7 +151,7 @@ function fixture(): Sources {
         from: t + 1,
         to: t + 2 * minute + 17,
         state: "model",
-        classifier: "v1",
+        classifier: classifierVersion,
         revision: "1",
       };
       yield {
@@ -157,7 +160,7 @@ function fixture(): Sources {
         from: t + 2 * minute + 17,
         to: t + 4 * minute,
         state: "stalled",
-        classifier: "v1",
+        classifier: classifierVersion,
         revision: "1",
       };
       yield {
@@ -166,7 +169,7 @@ function fixture(): Sources {
         from: t,
         to: t + 4 * minute,
         state: "tool",
-        classifier: "v1",
+        classifier: classifierVersion,
         revision: "1",
       };
     },
@@ -525,7 +528,7 @@ test("measures certified sessions on a pending host without counting stale inter
   };
   sources.intervals = async function* () {
     for (const [host, sessionId, state, to] of sessions) {
-      yield { host, sessionId, from: t, to, state, classifier: "v1", revision: "1" };
+      yield { host, sessionId, from: t, to, state, classifier: classifierVersion, revision: "1" };
     }
   };
   sources.transcriptSpans = async function* () {
@@ -560,6 +563,7 @@ test("measures certified sessions on a pending host without counting stale inter
         stalled: 0,
         interrupted: 0,
         outsideClassifier: 40_000,
+        residualGap: 0,
         unknown: 0,
       },
       partialWorkSessions: 2,
@@ -632,15 +636,15 @@ test("measures certified sessions on a pending host without counting stale inter
   }
 });
 
-test("uses the recorded end for ended sessions and the window end for open sessions", async () => {
+test("reports partial live work past the proven frontier even with an observed session end", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   const now = spyOn(Date, "now").mockReturnValue(span.to);
   sources.memberships = async function* () {
     for (const [issueKey, host, endedAt] of [
-      ["DEMO-1", "good", t + 230_000],
-      ["DEMO-2", "good", null],
-      ["DEMO-2", "lag", t + 200_000],
+      ["DEMO-1", "good", t + 225_000],
+      ["DEMO-2", "good", t + 225_000],
+      ["DEMO-2", "lag", t + 199_999],
       ["ELSE-1", "unknown", span.to],
     ] as const) {
       yield {
@@ -658,7 +662,7 @@ test("uses the recorded end for ended sessions and the window end for open sessi
   sources.intervalRevisions = async function* () {
     yield { host: "good", sessionId: "same", revision: "1", certified: true };
     yield { host: "lag", sessionId: "same", revision: "1", certified: true };
-    yield { host: "unknown", sessionId: "same", revision: "1", certified: false };
+    yield { host: "unknown", sessionId: "same", revision: "1", certified: true };
   };
   sources.intervals = async function* () {
     yield {
@@ -667,7 +671,7 @@ test("uses the recorded end for ended sessions and the window end for open sessi
       from: t,
       to: t + 210_000,
       state: "model",
-      classifier: "v1",
+      classifier: classifierVersion,
       revision: "1",
     };
     for (const host of ["lag", "unknown"]) {
@@ -676,8 +680,8 @@ test("uses the recorded end for ended sessions and the window end for open sessi
         sessionId: "same",
         from: t,
         to: span.to,
-        state: "tool",
-        classifier: "v1",
+        state: host === "unknown" ? "tool_work" : "tool",
+        classifier: classifierVersion,
         revision: "1",
       };
     }
@@ -750,16 +754,17 @@ test("uses the recorded end for ended sessions and the window end for open sessi
         stalled: 0,
         interrupted: 0,
         outsideClassifier: 25_000,
+        residualGap: 0,
         unknown: 200_000,
       },
-      partialWorkSessions: 1,
+      partialWorkSessions: 2,
       activityThrough: "2025-01-01T00:03:20.000Z",
     };
     expect(rolling.totals).toMatchObject(mixed);
     expect(rolling.density).toEqual([0, 0, 0, 2]);
     expect(rolling.issues.rows.find(({ key }) => key === "DEMO-1")).toMatchObject({
       sessions: 1,
-      partialWorkSessions: 0,
+      partialWorkSessions: 1,
     });
     expect(rolling.issues.rows.find(({ key }) => key === "DEMO-2")).toMatchObject(mixed);
     expect(rolling.issues.rows.find(({ key }) => key === "DEMO-100")).toMatchObject({
@@ -783,18 +788,24 @@ test("uses the recorded end for ended sessions and the window end for open sessi
       {
         host: "lag",
         timeByState: { tool: 200_000 },
-        partialWorkSessions: 0,
+        partialWorkSessions: 1,
         activityThrough: "2025-01-01T00:03:20.000Z",
       },
     ]);
     const endedDetail = `${root}&issue=DEMO-1&generation=${id}`;
     const endedRoles = rolesSchema.parse(await get("timeline/roles", endedDetail));
-    expect(endedRoles.roles).toMatchObject([{ role: "worker", partialWorkSessions: 0 }]);
+    expect(endedRoles.roles).toMatchObject([{ role: "worker", partialWorkSessions: 1 }]);
     const ended = sessionsSchema.parse(
       await get("timeline/sessions", `${endedDetail}&role=worker`)
     );
     expect(ended.sessions.rows).toMatchObject([
-      { host: "good", endedAt: "2025-01-01T00:03:50.000Z", partialWorkSessions: 0 },
+      {
+        host: "good",
+        endedAt: "2025-01-01T00:03:45.000Z",
+        timeByState: { model: 210_000, outside_classifier: 25_000 },
+        partialWorkSessions: 1,
+        activityThrough: "2025-01-01T00:03:55.000Z",
+      },
     ]);
     const historical = summarySchema.parse(await get("overview", root, window));
     expect(historical.totals).toMatchObject({
@@ -804,15 +815,23 @@ test("uses the recorded end for ended sessions and the window end for open sessi
     const all = timelineSchema.parse(await get("timeline", "scope=all"));
     expect(all.totals).toMatchObject({
       sessions: 3,
-      timeByState: mixed.timeByState,
-      partialWorkSessions: 2,
+      timeByState: { ...mixed.timeByState, tool_work: 240_000 },
+      partialWorkSessions: 3,
       activityThrough: null,
     });
     expect(all.density).toEqual([0, 0, 0, 3]);
     expect(all.issues.rows.find(({ key }) => key === "ELSE-1")).toMatchObject({
       sessions: 1,
-      timeByState: null,
-      timeByPart: null,
+      timeByState: { tool_work: 240_000 },
+      timeByPart: {
+        work: 240_000,
+        waiting: 0,
+        stalled: 0,
+        interrupted: 0,
+        outsideClassifier: 0,
+        residualGap: 0,
+        unknown: 0,
+      },
       partialWorkSessions: 1,
       activityThrough: null,
     });
@@ -822,7 +841,7 @@ test("uses the recorded end for ended sessions and the window end for open sessi
   }
 });
 
-test("preserves native time and reports only witnessed time outside the classifier", async () => {
+test("sums mixed classifiers by raw state but only interprets supported labels", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   sources.intervals = async function* () {
@@ -832,7 +851,16 @@ test("preserves native time and reports only witnessed time outside the classifi
       from: t + minute - 9,
       to: t + minute + 20_000,
       state: "model",
-      classifier: "r6",
+      classifier: classifierVersion,
+      revision: "1",
+    };
+    yield {
+      host: "good",
+      sessionId: "same",
+      from: t + minute + 20_000,
+      to: t + minute + 30_000,
+      state: "model",
+      classifier: "r7",
       revision: "1",
     };
     yield {
@@ -855,18 +883,29 @@ test("preserves native time and reports only witnessed time outside the classifi
     const response = await handle(
       new Request(`http://localhost/api/overview?root=DEMO-1&${window}`, { headers: header })
     );
+    expect(response.status).toBe(200);
     const data = summarySchema.parse(await response.json());
     expect(data.totals.timeByState).toEqual({
-      model: 20_000,
+      model: 30_000,
       stalled: 10_000,
-      outside_classifier: 90_000,
+      outside_classifier: 50_000,
+      residual_gap: 30_000,
+    });
+    expect(data.totals.timeByPart).toEqual({
+      work: 20_000,
+      waiting: 0,
+      stalled: 0,
+      interrupted: 0,
+      outsideClassifier: 50_000,
+      residualGap: 30_000,
+      unknown: 20_000,
     });
     expect(data.receipt.coverage).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           source: "intervals",
           host: "good",
-          detail: expect.stringContaining("r6, r7"),
+          classifierVersions: [classifierVersion, "r7"],
         }),
       ])
     );

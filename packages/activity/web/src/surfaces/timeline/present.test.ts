@@ -12,6 +12,7 @@ test("active effort uses grouped work rather than summing all measured time", ()
     stalled: 3_600_000,
     interrupted: 3_600_000,
     outsideClassifier: 3_600_000,
+    residualGap: 0,
     unknown: 0,
   };
   const states = {
@@ -35,6 +36,7 @@ test("partial work preserves positive effort but does not turn missing time into
     stalled: 3_600_000,
     interrupted: 0,
     outsideClassifier: 0,
+    residualGap: 0,
     unknown: 0,
   };
   expect(activeEffortLabel({ ...parts, work: 3_600_000 }, 1)).toBe("1 h recorded");
@@ -81,6 +83,7 @@ function renderIssueInspector(initialTab: ComponentProps<typeof Inspector>["init
             stalled: 0,
             interrupted: 0,
             outsideClassifier: 0,
+            residualGap: 0,
             unknown: 3_600_000,
           },
           partialWorkSessions: 1,

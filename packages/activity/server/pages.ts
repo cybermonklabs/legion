@@ -2,7 +2,7 @@ import { z } from "zod";
 import { type Page, pageSize, type Window, windowSchema } from "../shared/contract";
 import { HttpError, type RouteContext } from "./http";
 import type { ReadModel } from "./model";
-import { readSelection, type SelectionRead } from "./selection";
+import { readSelection, type SelectionRead, staleGeneration } from "./selection";
 
 export const identifier = z.string().min(1);
 export const cursorParameter = {
@@ -73,6 +73,7 @@ export function readPage<T, Output>(
       const { generation, scope, window } = read.receipt;
       const pageSelection = JSON.stringify([url.pathname, scope, window, identifiers]);
       if (cursor) {
+        if (cursor[0] !== generation) throw staleGeneration();
         const { from, to } = selection.window;
         const duration = Date.parse(to) - Date.parse(from);
         if (

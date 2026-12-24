@@ -143,3 +143,35 @@ test("a selection callback cannot hand back a promise", async () => {
     close();
   }
 });
+
+test("an explicit current generation does not make an older cursor valid", async () => {
+  const { writer, reader, close } = await fixture();
+  try {
+    const rows = Array.from({ length: pageSize + 1 }, (_, i) => String(i));
+    const { next } = readPage(
+      reader,
+      { url, selection },
+      position,
+      [],
+      ({ page }) =>
+        page(
+          rows,
+          (row) => row,
+          (row) => row
+        ),
+      "first"
+    );
+    if (next === null) throw new Error("Expected a cursor for the second page.");
+    const nextUrl = new URL(url);
+    nextUrl.searchParams.set("cursor", next);
+    expect(
+      readPage(reader, { url: nextUrl, selection }, position, [], ({ after }) => after, "first")
+    ).toBe(String(pageSize - 1));
+    writer.db.run("UPDATE generation SET id = 'second'");
+    expect(() =>
+      readPage(reader, { url: nextUrl, selection }, position, [], () => null, "second")
+    ).toThrow(expect.objectContaining({ code: "stale_generation" }));
+  } finally {
+    close();
+  }
+});

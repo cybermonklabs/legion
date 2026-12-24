@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt } from "../../../shared/contract";
-import type { Summary } from "../../../shared/timeline";
+import type { Summary, WorkStateDuration } from "../../../shared/timeline";
 import { activityResolutionMs, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { type Bindings, iso, type SelectionRead } from "../../selection";
@@ -83,9 +83,10 @@ export class TimelineRead {
       activityThrough,
     } of this.all<CoverageCounts>(
       `${base}, ${transcriptCoverage}
+      -- The last observed event is not proof that the session has ended.
       SELECT rowKey, count(*) AS sessions,
         count(*) FILTER (
-          WHERE w.complete_through IS NULL OR w.complete_through < min($to, coalesce(p.ended_at, $to))
+          WHERE h.transcript_through IS NULL OR w.complete_through IS NULL OR w.complete_through < $to
         ) AS partialWorkSessions,
         CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
       FROM population p LEFT JOIN transcript_coverage h USING (host)
@@ -122,32 +123,34 @@ export class TimelineRead {
         if (key) key.buckets[row.bucket] = row.count;
       }
     }
-    const stateTotals = new Map<string, [string, number][]>();
-    for (const row of this.all<{ rowKey: string; state: string; ms: number }>(
+    const stateTotals = new Map<string, WorkStateDuration[]>();
+    for (const row of this.all<WorkStateDuration & { rowKey: string }>(
       `${base}, measured AS MATERIALIZED (
         SELECT p.rowKey, p.host, p.session_id, min($to, w.complete_through) AS work_to
         FROM population p JOIN verified_work_coverage w USING (host, session_id)
         WHERE w.complete_through > $from
       )
-      SELECT p.rowKey, i.state, sum(min(i.end_at, p.work_to) - max(i.start_at, $from)) AS ms
+      SELECT p.rowKey, i.state, i.classifier, sum(min(i.end_at, p.work_to) - max(i.start_at, $from)) AS ms
       FROM measured p JOIN intervals i USING (host, session_id)
-      WHERE i.start_at < p.work_to AND i.end_at > $from GROUP BY p.rowKey, i.state
+      WHERE i.start_at < p.work_to AND i.end_at > $from GROUP BY p.rowKey, i.state, i.classifier
       UNION ALL
-      SELECT p.rowKey, 'outside_classifier' AS state,
+      SELECT p.rowKey, i.state, NULL AS classifier,
         sum(min(i.end_at, p.work_to) - max(i.start_at, $from)) AS ms
       FROM measured p CROSS JOIN outside_intervals i USING (host, session_id)
-      WHERE i.start_at < p.work_to AND i.end_at > $from GROUP BY p.rowKey`,
+      WHERE i.start_at < p.work_to AND i.end_at > $from GROUP BY p.rowKey, i.state`,
       values
     )) {
       const entries = stateTotals.get(row.rowKey);
-      if (entries) entries.push([row.state, row.ms]);
-      else stateTotals.set(row.rowKey, [[row.state, row.ms]]);
+      if (entries) entries.push(row);
+      else stateTotals.set(row.rowKey, [row]);
     }
     for (const [key, entries] of stateTotals) {
       const measures = result.get(key);
       if (measures) {
-        measures.timeByState = Object.fromEntries(entries);
-        measures.timeByPart = workTimeParts(measures.timeByState);
+        const raw = new Map<string, number>();
+        for (const { state, ms } of entries) raw.set(state, (raw.get(state) ?? 0) + ms);
+        measures.timeByState = Object.fromEntries(raw);
+        measures.timeByPart = workTimeParts(entries);
       }
     }
     return result;
@@ -158,8 +161,7 @@ export class TimelineRead {
       `WITH ${this.scoped} SELECT count(*) AS count FROM scoped`
     );
     const measures = this.metrics(
-      `SELECT '' AS rowKey, host, session_id,
-        CASE WHEN count(*) = count(ended_at) THEN max(ended_at) END AS ended_at
+      `SELECT '' AS rowKey, host, session_id
       FROM memberships JOIN scoped USING (issue_key) WHERE ${overlap}
       GROUP BY host, session_id`,
       {},
@@ -187,7 +189,7 @@ export class TimelineRead {
 
   issueMeasures(keys: string[]): Map<string, Measures> {
     return this.metrics(
-      `SELECT m.issue_key AS rowKey, host, session_id, ended_at
+      `SELECT m.issue_key AS rowKey, host, session_id
       FROM memberships m JOIN json_each($keys) k ON k.value = m.issue_key WHERE ${overlap}`,
       { keys: JSON.stringify(keys) },
       true
@@ -225,7 +227,7 @@ export class TimelineRead {
 
   roles(issue: string): Map<string, Measures> {
     return this.metrics(
-      `SELECT COALESCE(role, $unknown) AS rowKey, host, session_id, ended_at
+      `SELECT COALESCE(role, $unknown) AS rowKey, host, session_id
       FROM memberships WHERE issue_key = $issue AND ${overlap} ORDER BY rowKey`,
       { issue, unknown: unrecordedRole },
       true
@@ -250,13 +252,11 @@ export class TimelineRead {
 
   sessionMeasures(rows: Membership[]): Map<string, Measures> {
     return this.metrics(
-      `SELECT json_extract(value, '$[0]') AS rowKey, json_extract(value, '$[0][0]') AS host,
-      json_extract(value, '$[0][1]') AS session_id, json_extract(value, '$[1]') AS ended_at
+      `SELECT value AS rowKey, json_extract(value, '$[0]') AS host,
+      json_extract(value, '$[1]') AS session_id
       FROM json_each($keys)`,
       {
-        keys: JSON.stringify(
-          rows.map(({ host, sessionId, endedAt }) => [[host, sessionId], endedAt])
-        ),
+        keys: JSON.stringify(rows.map(({ host, sessionId }) => [host, sessionId])),
       },
       true
     );

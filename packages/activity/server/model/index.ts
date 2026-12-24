@@ -128,18 +128,24 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       SELECT host, session_id, max(start_at, ?1) AS lo, min(end_at, ?2) AS hi FROM stage_spans
       WHERE start_at < ?2 AND end_at > ?1
     ), ranges AS (
-      SELECT s.host, s.session_id, max(s.lo, i.start_at) AS lo, min(s.hi, i.end_at) AS hi
+      SELECT s.host, s.session_id, max(s.lo, i.start_at) AS lo, min(s.hi, i.end_at) AS hi, 1 AS classified
       FROM spans s JOIN stage_intervals i USING (host, session_id)
       WHERE i.start_at < s.hi AND i.end_at > s.lo
-      UNION ALL SELECT host, session_id, lo, lo FROM spans
-      UNION ALL SELECT host, session_id, hi, hi FROM spans
+      UNION ALL SELECT host, session_id, lo, lo, 0 FROM spans
+      UNION ALL SELECT host, session_id, hi, hi, 0 FROM spans
     ), gaps AS (
       SELECT host, session_id, lo, max(hi) OVER (
         PARTITION BY host, session_id ORDER BY lo, hi
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-      ) AS previous_end FROM ranges
+      ) AS previous_end,
+      min(lo) FILTER (WHERE classified = 1) OVER (PARTITION BY host, session_id) AS first_classified,
+      max(hi) FILTER (WHERE classified = 1) OVER (PARTITION BY host, session_id) AS last_classified
+      FROM ranges
     )
-    SELECT host, session_id, previous_end, lo FROM gaps WHERE previous_end < lo`);
+    SELECT host, session_id, previous_end, lo,
+      CASE WHEN previous_end > first_classified AND lo < last_classified
+        THEN 'residual_gap' ELSE 'outside_classifier' END
+    FROM gaps WHERE previous_end < lo`);
   const revision = db.query("INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?)");
   const certifySessions = db.query(`INSERT INTO stage_session_work_coverage
     SELECT r.host, r.session_id, max(c.through) FROM stage_interval_revisions r

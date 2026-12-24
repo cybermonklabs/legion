@@ -11,6 +11,7 @@ const timeByPart = {
   stalled: 720_000,
   interrupted: 0,
   outsideClassifier: 0,
+  residualGap: 0,
   unknown: 0,
 };
 

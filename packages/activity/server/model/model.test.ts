@@ -419,3 +419,31 @@ test("an incremental publish retains only unchanged interval proofs", async () =
     model.close();
   }
 });
+
+test("retains separate interval gaps inside and outside the classifier's span", async () => {
+  const model = openModel(":memory:");
+  const data = source();
+  data.transcriptSpans = async function* () {
+    yield { host: "sample", sessionId: "one", from: 0, to: 100 };
+  };
+  data.intervals = async function* () {
+    yield { host: "sample", sessionId: "one", from: 10, to: 20, state: "model", classifier: "v1" };
+    yield { host: "sample", sessionId: "one", from: 40, to: 80, state: "model", classifier: "v1" };
+  };
+  try {
+    await model.refresh(data, first, signal());
+    expect(
+      model.db
+        .query(
+          "SELECT start_at AS lo, end_at AS hi, state FROM outside_intervals ORDER BY start_at"
+        )
+        .all()
+    ).toEqual([
+      { lo: 0, hi: 10, state: "outside_classifier" },
+      { lo: 20, hi: 40, state: "residual_gap" },
+      { lo: 80, hi: 100, state: "outside_classifier" },
+    ]);
+  } finally {
+    model.close();
+  }
+});
