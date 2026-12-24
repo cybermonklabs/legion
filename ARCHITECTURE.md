@@ -79,8 +79,6 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/test-fixtures/ARCHITECTURE.md`: the private helpers that the Bun tests of the other packages share.
 
-- `packages/atefake/ARCHITECTURE.md`: a local Agent Substrate Control service for actor runtime and session owner tests.
-
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
   `scripts/pi-plugin-prepack.sh` puts each skill in exactly one Oh My Pi plugin, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`; a Legion pane installs both plugins, and any other session has only the skills of `@sjawhar/pi-envoy`.
   A skill links into another as `skill://<name>/<path>`, never by a relative path: each plugin's skills install on their own, so a relative link out of one dangles.
@@ -107,8 +105,7 @@ Each package below belongs to one part or is shared by several; its line names t
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds `packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools` with one version of each dependency.
-  The test-only `packages/atefake` module has its own workspace so the Agent Substrate fork does not raise dependency versions in shipped modules.
+  The root `go.work` binds the Go modules (`packages/daemon`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
@@ -134,4 +131,8 @@ The root notes are:
 - `.dispatch/architecture/release-engineering.md`: the cross-package CI and release automation.
 
 When a component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
+Write `depends_on` on one line, giving each edge its kind, as in `{a: build, b: runtime}` or `{}`.
+An edge is `build` where the note's code imports or may import the target's code.
+An edge is `runtime` where the component reaches the target only as it runs: events, HTTP calls, a deploy, a wire contract.
+An edge of both kinds is `build`.
 `AGENTS.md`, "Architecture", says when an `ARCHITECTURE.md` changes.

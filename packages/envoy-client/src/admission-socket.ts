@@ -10,6 +10,8 @@ export interface AdmissionStatus {
   readonly mailbox_attached: boolean;
 }
 
+export const UNAVAILABLE = `${JSON.stringify({ error: "status_unavailable" })}\n`;
+
 export class AdmissionGate {
   #opening: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
 
@@ -113,7 +115,7 @@ export async function serveAdmissionSocket(
         }
         const snapshot = lifecycle?.readStatus === undefined ? status() : await lifecycle.readStatus();
         if (snapshot === undefined) {
-          socket.end();
+          socket.end(UNAVAILABLE);
           return;
         }
         if (close) admission.close();

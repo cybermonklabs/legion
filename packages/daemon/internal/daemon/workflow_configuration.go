@@ -28,8 +28,8 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		ActorWakes: cfg.Runtime.Name == "actors",
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
-		TaskPluginFloor: api.TaskPluginFloor(),
+		Linger:     cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		TaskPluginFloor:     api.TaskPluginFloor(),
 		LaunchFailureLimit:  cfg.LaunchFailureLimit,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),

@@ -30,6 +30,7 @@ go_library(
 go_test(
     name = "shimwire_test",
     srcs = [
+        "adopt_test.go",
         "agentpreload_test.go",
         "chunks_test.go",
         "dedupe_test.go",
@@ -49,4 +50,5 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shimwire/shimwire_test.tsv",
 )

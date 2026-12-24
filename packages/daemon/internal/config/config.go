@@ -145,7 +145,6 @@ type Config struct {
 	Warnings                    []string
 }
 
-// APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
 func (c *Config) APITLSRequested() bool {
 	return c.TLSCertFile != "" || c.TLSKeyFile != ""
 }

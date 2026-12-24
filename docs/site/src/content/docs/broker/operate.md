@@ -1748,8 +1748,8 @@ the traded token: a `GET`, or with `--method POST`, `PUT`, `PATCH` or `DELETE` a
 refuses `github-actions` (exit 2), as it refuses `kubernetes`, since the broker mints no launcher
 credential for a workflow run.
 
-No setting turns on a read trade. An ordinary exchange may ask for the scope `read` (`scope=read`), except when trading a job entry or the actor pilot.
-Its token keeps the identity the same trade would have had
+No setting turns on a read trade. Every trade the exchange takes but a job entry's may ask for
+the scope `read` (`scope=read`), and its token keeps the identity the same trade would have had
 and writes nothing ([Concepts](/legion/broker/concepts/#sessions-and-enrollment)). Such a trade may name a cut
 (`as_of`), an RFC 3339 time with at most six fractional digits, no later than the trade. The broker
 refuses each of these with `400 invalid_request`, naming what is wrong:
@@ -2018,25 +2018,6 @@ That file is per user: change `BROKER_GOOGLE_OIDC_AUDIENCE` on a deployed broker
 with removing `agent-secrets/machine/google-exchange-audience` from each user's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
-
-## Bind the actor pilot
-
-Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
-The value `subject` is the account ID in Google's signed `sub` claim.
-Give the registrar a service login.
-The setting grants the dedicated account one fixed project and session.
-Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
-Do not list it in `BROKER_API_ACCOUNTS` or `BROKER_NATS_SERVICES`. The pilot audience enables the exchange only.
-If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
-
-The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.
-The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
-The answer carries `binding_id`, `owner` and `binding_generation`.
-To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
-
-To end a generation, the registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with that actor UID, session and generation. The broker refuses future mints and marks the issued tokens inactive.
-End the live binding before changing the configured actor UID, account, session, registrar or owner. The end request must match the live binding while the current settings still name it.
-Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
 
 ## Registered-session delegation
 

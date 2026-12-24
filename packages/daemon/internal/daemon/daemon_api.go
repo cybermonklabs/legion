@@ -98,6 +98,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
+	state := stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun)
+	if workflow != nil {
+		state.flowReasons = workflow.flowReadingReasons
+		state.flowVersion = workflow.flowSnapshotVersion
+	}
 	var workerStream http.Handler
 	tlsEnabled := cfg.APITLSRequested()
 	if tlsEnabled {
@@ -106,11 +111,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	actorAttribution, attributionErr := newActorAttributionHandler(st, s.runtime, p.project, cfg.Project, tlsEnabled)
 	if attributionErr != nil {
 		return attributionErr
-	}
-	state := stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun)
-	if workflow != nil {
-		state.flowReasons = workflow.flowReadingReasons
-		state.flowVersion = workflow.flowSnapshotVersion
 	}
 	actorDiagnostics, _ := s.runtime.(api.ActorDiagnostics)
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
@@ -140,6 +140,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ControllerRepository:    p.controllerRepository,
 		ControllerSkills:        p.controllerSkills,
 		ControllerLaunched:      keeper != nil,
+		ControllerRegistered:    s.recorder.Registered,
 		PluginRelaunchable:      p.pluginRelaunchable,
 		NoPluginInstall:         noPluginInstall(cfg),
 		Backend:                 cfg.BackendFor,

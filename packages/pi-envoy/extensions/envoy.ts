@@ -5015,7 +5015,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: () => sessionID,
     register: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
     schedule: (run, delayMs) => {
-      activeSessionContext?.setTimeout(run, delayMs);
+      const context = activeSessionContext;
+      if (context !== undefined) scheduleHousekeeping(context, run, delayMs);
       return undefined;
     },
     extraTick: () => extraTick?.(),
@@ -5066,8 +5067,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       outage: inboundOutage,
       counts: sent.counts,
       send: (topics, delivery) => {
-        if (admission !== undefined) sentEpoch = delivery.epoch;
         carried = topics;
+        if (admission !== undefined) sentEpoch = delivery.epoch;
         return send({
           sessionID: registeringFor,
           directory: sessionDirectory,
@@ -5141,7 +5142,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
       },
       log: (line) => logger.warn(`envoy: ${line}`),
-      stopping: () => shuttingDown || actorParked || sent.fenced(),
+      stopping: () => shuttingDown || sent.fenced() || actorParked,
     });
   };
 
@@ -5606,8 +5607,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface PassCause {
     readonly heartbeat?: boolean;
     readonly afterOutage?: boolean;
-    readonly afterActorPark?: boolean;
     readonly registeredSince?: number;
+    readonly afterActorPark?: boolean;
   }
 
   const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<boolean> =>
@@ -5654,7 +5655,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     let inboundFailure: unknown;
     const visit = registrations.visit();
-    const opening = inbound && (registrationState.inboundOpenVisit() !== visit || cause.afterActorPark === true);
+    const opening =
+      inbound && (registrationState.inboundOpenVisit() !== visit || cause.afterActorPark === true);
     if (
       opening ||
       (inbound &&

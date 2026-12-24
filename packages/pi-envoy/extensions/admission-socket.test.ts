@@ -8,7 +8,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
-import { AdmissionGate, serveAdmissionSocket } from "@legion/envoy-client/admission-socket";
+import { AdmissionGate, serveAdmissionSocket, UNAVAILABLE } from "@legion/envoy-client/admission-socket";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import { ledgerSeam, settle, useExtensionHarness } from "../test/extension-harness";
@@ -26,7 +26,7 @@ const response = z.object({
   mailbox_attached: z.boolean(),
 });
 
-async function request(path: string, command: string) {
+async function answer(path: string, command: string): Promise<string> {
   const socket = createConnection(path, () => socket.write(`${command}\n`));
   socket.setEncoding("utf8");
   try {
@@ -37,12 +37,14 @@ async function request(path: string, command: string) {
     });
     socket.once("end", () => resolve(body));
     socket.once("error", reject);
-    return response.parse(
-      JSON.parse(await settled(`the admission socket's ${command} response`, promise))
-    );
+    return await settled(`the admission socket's ${command} response`, promise);
   } finally {
     socket.destroy();
   }
+}
+
+async function request(path: string, command: string) {
+  return response.parse(JSON.parse(await answer(path, command)));
 }
 
 test("actor park refuses an open or busy host, and open waits for mailbox reattachment", async () => {
@@ -302,9 +304,11 @@ test(
       if (following === undefined) throw new Error("the host did not register a subscribe tool");
       const first = await until("the first subscription attempt", () => requests[0]);
       expect(first.topics).toContain(denied);
-      await session.reconnect();
-      const reconnect = await until("the reconnect's registration", () => requests[1]);
-      expect(reconnect.epoch).not.toBe(first.epoch);
+      // The session registers one request at a time, so the reconnect's renewal waits behind the
+      // attempt in flight, whose answer is now for an older epoch.
+      pushNatsStatus("reconnect");
+      await settle();
+      expect(requests).toHaveLength(1);
       expect((await request(socket, "status")).mailbox_attached).toBe(false);
 
       first.reply(
@@ -315,19 +319,25 @@ test(
       );
       const retry = await until(
         "the subscription attempt without the refused topic",
-        () => requests[2]
+        () => requests[1]
       );
       expect(retry.topics).not.toContain(denied);
-      expect(retry.epoch).toBe(reconnect.epoch);
+      expect(retry.epoch).not.toBe(first.epoch);
+      expect((await request(socket, "status")).mailbox_attached).toBe(false);
       retry.reply(undefined);
       await settled("the subscription tool to take the retry's answer", following);
       expect((await request(socket, "status")).mailbox_attached).toBe(true);
 
-      await session.reconnect();
-      const newest = await until("the next reconnect's registration", () => requests[3]);
-      expect(newest.epoch).not.toBe(reconnect.epoch);
-      reconnect.reply(undefined);
+      // The renewal the reconnect asked for follows the retry, at the same epoch.
+      const late = await until("the reconnect's own registration", () => requests[2]);
+      expect(late.epoch).toBe(retry.epoch);
+      pushNatsStatus("reconnect");
       await settle();
+      expect(requests).toHaveLength(3);
+      expect((await request(socket, "status")).mailbox_attached).toBe(false);
+      late.reply(undefined);
+      const newest = await until("the newest epoch's registration", () => requests[3]);
+      expect(newest.epoch).not.toBe(late.epoch);
       expect((await request(socket, "status")).mailbox_attached).toBe(false);
       newest.reply(undefined);
       await until(
@@ -618,14 +628,28 @@ test(
   })
 );
 
-test(
-  "admission refuses to report idle without the host's agent list",
-  withAdmissionSocket(async (socket) => {
-    await bootConsumer("admission-without-agents", { pendingWork: idleWork, listAgents: false });
-    await expect(request(socket, "status")).rejects.toThrow();
-    await expect(request(socket, "close")).rejects.toThrow();
-  })
-);
+// A host without the pending-work method or the agent list cannot say whether the actor is busy,
+// so every command gets the unavailable answer and admission stays open: the card still reaches
+// the host with its turn.
+for (const [missing, options] of [
+  ["pending-work method", {}],
+  ["agent list", { pendingWork: idleWork, listAgents: false as const }],
+] as const) {
+  test(
+    `admission refuses to report idle without the host's ${missing}`,
+    withAdmissionSocket(async (socket) => {
+      const session = await bootConsumer("admission-unavailable", options);
+      expect(await answer(socket, "status")).toBe(UNAVAILABLE);
+      expect(await answer(socket, "close")).toBe(UNAVAILABLE);
+      const inbox = session.relay(9, peer("still-admitted"));
+      await until("the host to write the card", () => session.replies(inbox).includes("done"));
+      const cards = session.cards("peer message still-admitted");
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.options).toMatchObject({ triggerTurn: true });
+      expect(await answer(socket, "open")).toBe(UNAVAILABLE);
+    })
+  );
+}
 
 test(
   "admission does not turn an unreadable timer into no wake deadline",
@@ -636,7 +660,7 @@ test(
     });
     expect((await request(socket, "status")).earliest_wakeup).toBeNull();
     earliestWakeup = "not a timestamp";
-    await expect(request(socket, "status")).rejects.toBeInstanceOf(SyntaxError);
-    await expect(request(socket, "close")).rejects.toBeInstanceOf(SyntaxError);
+    expect(await answer(socket, "status")).toBe(UNAVAILABLE);
+    expect(await answer(socket, "close")).toBe(UNAVAILABLE);
   })
 );

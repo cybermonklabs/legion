@@ -514,6 +514,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       const claim = deps.claim()
       if (claim === undefined) return {}
       const phaseWorker = claim.role !== "architect"
+      if (!phaseWorker && deps.env["LEGION_ACTOR_SUSPEND"] !== "1") return {}
       turnEvents += 1
       switch (event.event) {
         case "Stop": {

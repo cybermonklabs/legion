@@ -2071,7 +2071,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         throw error
       }
       await serialized(async () => {
-        if (shuttingDown) return
+        if (shuttingDown || actorParked) return
         if (handedOffFrom !== undefined) {
           await transferRole()
           sessionStderr(
