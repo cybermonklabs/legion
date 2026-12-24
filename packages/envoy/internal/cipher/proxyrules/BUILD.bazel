@@ -3,6 +3,10 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
+# gazelle:exclude lean
+# gazelle:exclude lean/**
+# gazelle:exclude lean_link_test.go
+
 workspace_sources(name = "tree")
 
 go_library(
@@ -21,22 +25,38 @@ go_test(
     size = "small",
     srcs = [
         "airlock_fuzz_test.go",
+        "airlock_profiles_fuzz_test.go",
         "airlock_test.go",
         "github_profile_test.go",
+        "lean_link_test.go",  # keep
+        "lean_print_table_test.go",
+        "lean_readme_test.go",
         "scope_test.go",
     ],
     args = [
         "-test.skip",
         anchored([
             "FuzzAirlock",
+            "FuzzKindProfiles",
+            "TestAirlockAgreesOnFixedSeeds",
+            "TestAirlockPreservesRequestBytes",
             "TestModelAgreesOnHostShapes",
+            "TestTheModelRefusesAHostlessEntry",
         ]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(
+        [
+            "testdata/**",
+            "lean/**",
+        ],
+        exclude = ["lean/lake-manifest.json"],
+    ),
     embed = [":proxyrules"],
     deps = [
+        "//packages/envoy/internal/cipher/modelbytes",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/leanwire",
     ],
 )
 
@@ -47,12 +67,11 @@ go_srcs(
     deps = [":proxyrules_test"],
 )
 
-# The runner builds and checks the Lean model and compares it with Go on the host-shape
-# rows and seed corpus, using a writable copy of its declared inputs.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
     size = "small",
+    timeout = "moderate",
     args = [
         "--",
         "bash",
@@ -67,6 +86,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
+    deadline = 300,
     tags = [
         "block-network",
         "cpu:16",
@@ -74,6 +94,7 @@ with_tools_test(
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
+        "cc",
         "git",
         "go",
         "jq",
@@ -85,9 +106,14 @@ with_tools_test(
 # keep
 filegroup(
     name = "manifest_paths",
-    srcs = ["airlock.go"] + glob([
+    srcs = [
+        "airlock.go",
+        "lean_link_test.go",
+        "scope.go",
+    ] + glob([
         "lean/**",
-        "testdata/fuzz/FuzzAirlock/**",
+        "testdata/fuzz/**",
+        "testdata/model-faults/*.patch",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

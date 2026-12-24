@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/cipher/policy/lean/README.md
++++ b/packages/envoy/internal/cipher/policy/lean/README.md
+@@ -61,7 +61,6 @@
+ | `ProjectRule` | evaluate.go | `projectRule` | |
+ | `Requester.ListsPrivate` | evaluate.go | `listsPrivate` | |
+ | `Set.Groups` | groups.go | `setGroups` | |
+-| `Set.Withholds` | profileset.go | `withholds` | |
+ | `Set.unservedError` | profileset.go | `unservedError` | |
+ | `notServed.Error` | profileset.go | `notServedError` | The error text. |
+ | `notServed.Unwrap` | profileset.go | `notServedError` | The wrapped sentinels, by identity. |

@@ -54,6 +54,7 @@ filegroup(
     srcs = _MANIFEST_READS + ["matrix-leg.sh"],
     visibility = [
         "//packages/daemon/internal/classify:__pkg__",
+        "//packages/envoy/internal/cipher/policy:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
     ],
@@ -179,6 +180,7 @@ filegroup(
 exports_files(
     ["matrix-leg.sh"],
     visibility = [
+        "//packages/envoy/internal/cipher/policy:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/ciphertoken:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",

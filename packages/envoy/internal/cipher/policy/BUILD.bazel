@@ -1,4 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/tools:defs.bzl", "with_tools_test")
+
+# gazelle:exclude lean
+# gazelle:exclude lean/**
+# gazelle:exclude evaluate_lean_link_test.go
 
 go_library(
     name = "policy",
@@ -48,6 +54,9 @@ go_test(
         "containers_test.go",
         "current_test.go",
         "duplicate_name_test.go",
+        "evaluate_lean_link_test.go",  # keep
+        "evaluate_lean_readme_test.go",
+        "evaluate_lean_test.go",
         "export_test.go",
         "federation_test.go",
         "github_installations_test.go",
@@ -92,6 +101,15 @@ go_test(
         "userdata_test.go",
         "value_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            "FuzzEvaluate",
+            "TestEvaluateAgreesOnFixedSeeds",
+            "TestTheCopysSpacesAreUnicodeIsSpace",
+            "TestTheLeanREADMENamesEvaluatesCallTree",
+        ]),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",
     data = [],  # keep
     embed = [":policy"],
@@ -103,6 +121,7 @@ go_test(
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups/groupstest",
+        "//packages/envoy/internal/cipher/modelbytes",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/policyrev",
@@ -125,10 +144,73 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/leanwire",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_kms//:kms",
         "@com_github_aws_aws_sdk_go_v2_service_kms//types",
         "@com_github_google_uuid//:uuid",
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
     ],
+)
+
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    deps = [":policy_test"],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_cipher_policy",
+    size = "small",
+    timeout = "moderate",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "cipher-policy",
+    ],
+    data = [
+        ":formal_model_go_srcs",
+        "//:MODULE.bazel",
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 300,
+    tags = [
+        "block-network",
+        "cpu:16",
+        "resources:memory:8000",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "cc",
+        "git",
+        "go",
+        "jq",
+        "lean",
+        "source_tree",
+    ],
+)
+
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = [
+        "evaluate.go",
+        "evaluate_lean_link_test.go",
+        "groups.go",
+        "policy.go",
+        "profiles.go",
+        "profileset.go",
+        "requesters.go",
+    ] + glob([
+        "lean/**",
+        "testdata/fuzz/FuzzEvaluate/**",
+        "testdata/mutants/evaluate-*.patch",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

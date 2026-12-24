@@ -1,0 +1,13 @@
+# readme-covers-row-deleted: the airlock copy's README loses the row of Covers, so it no longer
+# says which Lean definition copies it. The negative control of check v-copy. Caught by
+# TestTheLeanREADMENamesEveryFunction, which names Covers. Applied with patch -p1 from a copy.
+# must fail: TestTheLeanREADMENamesEveryFunction
+
+--- a/packages/envoy/internal/cipher/proxyrules/lean/README.md
++++ b/packages/envoy/internal/cipher/proxyrules/lean/README.md
+@@ -81,5 +81,4 @@
+ | `PathUnder` | airlock.go | `pathUnder` | |
+ | `prefixOK` | airlock.go | `prefixOK` | Tests byte prefixes and slash boundaries. |
+-| `Covers` | airlock.go | `covers` | |
+ | `Outside` | airlock.go | `outside` | |
+ | `hasMethodOverride` | airlock.go | `hasMethodOverride`, `methodOverrideHeaders` | |

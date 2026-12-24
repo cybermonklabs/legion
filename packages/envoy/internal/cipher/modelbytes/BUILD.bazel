@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "modelbytes",
+    srcs = ["compare.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/modelbytes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/leanwire"],
+)
+
+# keep
+filegroup(
+    name = "lean_source",
+    srcs = ["CipherBytes.lean"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

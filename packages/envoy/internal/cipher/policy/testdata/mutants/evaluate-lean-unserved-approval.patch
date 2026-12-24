@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
++++ b/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
+@@ -208,7 +208,7 @@
+     let err := unservedError s name
+     if r.restricted && (err.is .profileRefused || err.is .servedOnlyAsProfiles) then
+       .ok (denied "" reasonRestrictedMember)
+-    else .error err
++    else .ok { outcome := approval, approver := anyoneApprover, source := "", reason := "" }
+   | some secret =>
+     if r.restricted then .ok (denied secret.source reasonRestrictedMember)
+     else
