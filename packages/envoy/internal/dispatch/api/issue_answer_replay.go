@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -176,7 +177,7 @@ func readKeptConflictDetails(body []byte) (keptConflictDetails, error) {
 		return keptConflictDetails{}, fmt.Errorf("decode a kept issue conflict: %w", err)
 	}
 	switch wire.Code {
-	case "PARENT_STATUS_CONFLICT", "FOREIGN_CHILD_OPEN":
+	case apicode.ParentStatusConflict.Name(), apicode.ForeignChildOpen.Name():
 	default:
 		return keptConflictDetails{}, nil
 	}
@@ -204,9 +205,9 @@ func (details keptConflictDetails) hidesIssue(hides func(string) bool) bool {
 func (details keptConflictDetails) project(hides func(string) bool) (issues, reason []byte, err error) {
 	var text strings.Builder
 	switch details.code {
-	case "PARENT_STATUS_CONFLICT":
+	case apicode.ParentStatusConflict.Name():
 		text.WriteString("this change would leave a parent's status out of line with its children's.")
-	case "FOREIGN_CHILD_OPEN":
+	case apicode.ForeignChildOpen.Name():
 		text.WriteString("this issue has an open child of another project.")
 	}
 	var visible []json.RawMessage
@@ -222,7 +223,7 @@ func (details keptConflictDetails) project(hides func(string) bool) (issues, rea
 		}
 		fmt.Fprintf(&text, " %s (%s).", issue.Key, issue.Status)
 	}
-	if details.code == "PARENT_STATUS_CONFLICT" {
+	if details.code == apicode.ParentStatusConflict.Name() {
 		text.WriteString(" A closed issue has no open issue below it.")
 	} else {
 		text.WriteString(" It is accepted or closed only once each child is done or in icebox.")
