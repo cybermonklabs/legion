@@ -287,6 +287,7 @@ test("the margin of a document opened at its current name, not its slug, lists t
     artifacts: [...(issue.artifacts ?? []), notes],
   });
   seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, notes.id).queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, notes.id), [notesComment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
