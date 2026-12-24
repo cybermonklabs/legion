@@ -38,6 +38,7 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
 
 // If this test fails because it is brittle, delete it.
 test("a relay subscription the server ends with an error is told as an outage naming why, and the next heartbeat takes it again at a new epoch", async () => {
+  useRowGuard(30_000)
   const SESSION = "ses_relay_lost"
   const RELAY = deliverSubject(SESSION)
   const nats = new FakeNats()
@@ -108,13 +109,14 @@ test("a relay subscription the server ends with an error is told as an outage na
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)
 
 for (const lost of [
   { name: "rejected by a redial", flushTimeoutMs: undefined },
   { name: "timed out", flushTimeoutMs: 50 },
 ] as const) {
   test(`a relay subscription taken again behind a flush ${lost.name} is not confirmed: nothing asks for it until a flush confirms it`, async () => {
+    useRowGuard(30_000)
     const SESSION = "ses_relay_unconfirmed"
     const RELAY = deliverSubject(SESSION)
     const nats = new FakeNats()
@@ -189,10 +191,11 @@ for (const lost of [
     } finally {
       await session.shutdown()
     }
-  })
+  }, 30_000)
 }
 
 test("a connection closed for good between a /clear's deregistration and its registration tells the outage once, and the /clear completes on the new connection", async () => {
+  useRowGuard(30_000)
   jest.useFakeTimers()
   const SESSION = "ses_clear_closed"
   const NEXT = "ses_clear_closed_next"
@@ -275,7 +278,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)
 
 const WINDOW_ROW_MS = 30_000
 
@@ -486,6 +489,7 @@ test(
 )
 
 test("a registration queued behind a held listener call as the session shuts down tells no outage and registers nothing after the DELETE", async () => {
+  useRowGuard(30_000)
   const SESSION = "ses_relay_shutdown"
   const RELAY = deliverSubject(SESSION)
   const nats = new FakeNats()
@@ -539,4 +543,4 @@ test("a registration queued behind a held listener call as the session shuts dow
     held.resolve()
     await session.shutdown()
   }
-})
+}, 30_000)

@@ -2955,7 +2955,7 @@ test.each(permissionsKinds)(
       },
     ])
   },
-  150_000,
+  60_000,
 )
 
 const fixtureLines = (...path: string[]): string[] =>

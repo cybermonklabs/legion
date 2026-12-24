@@ -199,7 +199,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_lifecycle_model",
-    size = "medium",
+    size = "small",
     srcs = [_LIFECYCLE_MODEL],
     bun_args = _TIMEOUT,
     data = _TEST_DATA,

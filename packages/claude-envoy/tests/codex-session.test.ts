@@ -16,6 +16,7 @@ import type {
   RenderInboundResult,
 } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
   temporaryDirectories,
@@ -642,6 +643,7 @@ describe("the Codex live view", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
+    useRowGuard(15_000)
     const nats = new FakeNats()
     const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
     const subject = agentStreamControlSubject("s15")
@@ -674,7 +676,7 @@ describe("the Codex live view", () => {
     await Bun.sleep(1_500)
     expect(takes(renewed)).toBe(1)
     expect(nats.liveSubscriptions(renewed)).toBe(0)
-  })
+  }, 15_000)
 })
 
 const MESSAGE = "33333333-3333-4333-8333-333333333333"

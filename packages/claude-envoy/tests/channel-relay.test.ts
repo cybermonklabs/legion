@@ -266,6 +266,7 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
 }
 
 test("a relay subject the listener refuses is told as an outage naming why, and the heartbeat takes it again", async () => {
+  useRowGuard(30_000)
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
   const settings = await relaySettings(server)
@@ -321,9 +322,10 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)
 
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
+  useRowGuard(30_000)
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
   const settings = await relaySettings(server)
@@ -376,4 +378,4 @@ test("a reopen of the relay socket takes the relay subject again and registers a
   } finally {
     await session.shutdown()
   }
-})
+}, 30_000)

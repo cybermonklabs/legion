@@ -15,7 +15,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { watchRequest } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
-import { codexSession, ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
+import { codexSession, startReopenServer } from "./reopen-server"
 import { rowReleases } from "./row-release"
 
 const releases = rowReleases()
@@ -60,7 +60,7 @@ function lastSubagents(
 test(
   "a Codex server's live view runs a subagent its session's codex process started before the server did",
   async () => {
-    useRowGuard(ROW_TIMEOUT_MS)
+    useRowGuard(60_000)
     const run = await startReopenServer({
       sessionId: SESSION,
       args: ["--host", "codex"],
@@ -97,5 +97,5 @@ test(
       { id: CHILD, state: "pending" },
     ])
   },
-  ROW_TIMEOUT_MS,
+  60_000,
 )
