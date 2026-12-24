@@ -36,6 +36,32 @@ tool_harness_test(
     ],
 )
 
+tool_harness_test(
+    name = "epoch_gate_two_daemons_test",
+    size = "small",
+    src = "e2e/epoch-gate-two-daemons.sh",
+    data = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-legion:package.json",
+        "//scripts/e2e/lib:reads_stage1_skeleton",
+    ],
+    deadline = 60,
+    env = {
+        "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
+    services = ["postgres"],
+    tools = [
+        "jj",
+        "jq",
+        "postgresql",
+        "tmux",
+    ],
+)
+
 # keep
 with_tools_test(
     name = "nats_callout_sessions_test",
