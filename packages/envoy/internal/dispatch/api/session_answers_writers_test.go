@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -205,6 +206,7 @@ func (r answersReader) String() string {
 
 type answersRead struct {
 	items  map[model.SessionAnswerRef]json.RawMessage
+	since  time.Time
 	cursor string
 }
 
@@ -222,6 +224,10 @@ type writersRigOptions struct {
 	readers     []answersReader
 }
 
+// writersRig drives one session's writers and reads its answers as each reader: read is each
+// reader's last full read, and client the list a client holds that took its first full read and
+// has applied each after read since, with the cursor of the last (chained: no after read starts
+// from a full read's cursor but the first); last is each reader's last after read of a check.
 type writersRig struct {
 	*answersFixture
 	listener *writersListener
@@ -230,6 +236,8 @@ type writersRig struct {
 	document string
 	readers  []answersReader
 	read     map[answersReader]answersRead
+	client   map[answersReader]answersRead
+	last     map[answersReader]answersChange
 }
 
 type writersPost struct {
@@ -240,7 +248,8 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	t.Helper()
 	rig := &writersRig{
 		clock: cmp.Or[clock.Clock](options.clock, clock.Real()), session: cmp.Or(options.session, answersSession),
-		readers: options.readers, read: map[answersReader]answersRead{},
+		readers: options.readers, read: map[answersReader]answersRead{}, client: map[answersReader]answersRead{},
+		last: map[answersReader]answersChange{},
 	}
 	if rig.readers == nil {
 		rig.readers = []answersReader{{session: rig.session}, {session: answersOther}}
@@ -293,34 +302,43 @@ func compareAnswerRefs(a, b model.SessionAnswerRef) int {
 	return strings.Compare(a.Kind+" "+a.ID, b.Kind+" "+b.ID)
 }
 
-func (rig *writersRig) fullRead(t *testing.T, reader answersReader) answersRead {
-	t.Helper()
+func (reader answersReader) fullReadQuery(now time.Time) string {
 	query := url.Values{}
 	if reader.commandOutcomes {
 		query.Set("command_outcomes", "true")
 	}
 	if reader.sinceAgo != 0 {
-		query.Set("since", rig.clock.Now().Add(-reader.sinceAgo).UTC().Format(time.RFC3339Nano))
+		query.Set("since", now.Add(-reader.sinceAgo).UTC().Format(time.RFC3339Nano))
 	}
 	if reader.sinceAt != "" {
 		query.Set("since", reader.sinceAt)
 	}
-	encoded := query.Encode()
-	if encoded != "" {
-		encoded = "?" + encoded
+	if encoded := query.Encode(); encoded != "" {
+		return "?" + encoded
 	}
-	response := rig.answersRead(t, reader.session, encoded)
+	return ""
+}
+
+func (rig *writersRig) fullRead(t *testing.T, reader answersReader) answersRead {
+	t.Helper()
+	read := decodeFullRead(t, reader, rig.answersRead(t, reader.session, reader.fullReadQuery(rig.clock.Now())))
+	if read.cursor == "" {
+		t.Fatalf("the full read of %s carries no cursor", reader)
+	}
+	return read
+}
+
+func decodeFullRead(t *testing.T, reader answersReader, response *httptest.ResponseRecorder) answersRead {
+	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the full read of %s: status=%d body=%s", reader, response.Code, response.Body.String())
 	}
 	body := decodeBody[struct {
+		Since  time.Time         `json:"since"`
 		Items  []json.RawMessage `json:"items"`
 		Cursor string            `json:"cursor"`
 	}](t, response)
-	if body.Cursor == "" {
-		t.Fatalf("the full read of %s carries no cursor: %s", reader, response.Body.String())
-	}
-	return answersRead{items: itemsByRef(t, "the full read of "+reader.String(), body.Items), cursor: body.Cursor}
+	return answersRead{items: itemsByRef(t, "the full read of "+reader.String(), body.Items), since: body.Since, cursor: body.Cursor}
 }
 
 func (rig *writersRig) afterRead(t *testing.T, reader answersReader, cursor string) answersChange {
@@ -344,7 +362,8 @@ func (rig *writersRig) afterRead(t *testing.T, reader answersReader, cursor stri
 func (rig *writersRig) rebase(t *testing.T) {
 	t.Helper()
 	for _, reader := range rig.readers {
-		rig.read[reader] = rig.fullRead(t, reader)
+		full := rig.fullRead(t, reader)
+		rig.read[reader], rig.client[reader] = full, full
 	}
 }
 
@@ -368,32 +387,13 @@ const (
 
 func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) {
 	t.Helper()
-	cursors := make(map[answersReader]string, len(rig.readers))
 	for _, reader := range rig.readers {
-		before := rig.read[reader]
-		change := rig.afterRead(t, reader, before.cursor)
-		full := rig.fullRead(t, reader)
-		rebuilt := maps.Clone(before.items)
-		for _, ref := range change.removed {
-			if _, held := before.items[ref]; !held {
-				t.Errorf("I1 fails at %q for %s: the after read names %s %s removed, which the previous list %s does not hold",
-					step, reader, ref.Kind, ref.ID, describeItems(before.items))
-			}
-			delete(rebuilt, ref)
-		}
-		maps.Copy(rebuilt, change.changed)
-		if !maps.EqualFunc(rebuilt, full.items, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
-			t.Errorf("I1 fails at %q for %s: the after read from the previous cursor names changed %s and removed %v, "+
-				"which makes the previous list %s into %s; the full list is %s",
-				step, reader, describeItems(change.changed), change.removed, describeItems(before.items),
-				describeItems(rebuilt), describeItems(full.items))
-		}
-		rig.read[reader] = full
-		cursors[reader] = change.cursor
+		rig.last[reader] = rig.applyAfterRead(t, step, reader)
+		rig.requireClientHolds(t, step, reader, rig.fullRead(t, reader))
 	}
 	rig.catchUpAnswers(t)
 	for _, reader := range rig.readers {
-		again := rig.afterRead(t, reader, cursors[reader])
+		again := rig.applyAfterRead(t, step, reader)
 		if repeats == namesNothing {
 			if len(again.changed) != 0 || len(again.removed) != 0 {
 				t.Errorf("I2 fails at %q for %s: the second after read, with no write between it and the first and the catch-up pass "+
@@ -403,7 +403,7 @@ func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) 
 		}
 		rig.requireRepeat(t, step, "second", reader, again)
 		rig.catchUpAnswers(t)
-		third := rig.afterRead(t, reader, again.cursor)
+		third := rig.applyAfterRead(t, step, reader)
 		if repeats == repeatsWhileUnpublished {
 			rig.requireRepeat(t, step, "third", reader, third)
 			continue
@@ -413,6 +413,93 @@ func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) 
 				"names changed %s and removed %v; want nothing", step, reader, describeItems(third.changed), third.removed)
 		}
 	}
+}
+
+// applyAfterRead is reader's after read from its client's cursor, which the client applies: it
+// puts in each changed item and takes out each removed one, a delete of a key it does not hold
+// being no change, and goes on from the read's cursor. Each removed item must be one the list as
+// of the cursor held from no window's start (heldAt), whether or not the client holds it.
+func (rig *writersRig) applyAfterRead(t *testing.T, step string, reader answersReader) answersChange {
+	t.Helper()
+	client := rig.client[reader]
+	change := rig.afterRead(t, reader, client.cursor)
+	if len(change.removed) != 0 {
+		held := rig.heldAt(t, reader, client.cursor)
+		for _, ref := range change.removed {
+			if !held[ref] {
+				t.Errorf("I1 fails at %q for %s: the after read names %s %s removed, which the list as of its cursor did not hold from any start: %v",
+					step, reader, ref.Kind, ref.ID, slices.SortedFunc(maps.Keys(held), compareAnswerRefs))
+			}
+		}
+	}
+	items := maps.Clone(client.items)
+	for _, ref := range change.removed {
+		delete(items, ref)
+	}
+	maps.Copy(items, change.changed)
+	rig.client[reader] = answersRead{items: items, cursor: change.cursor}
+	return change
+}
+
+// heldAt is each item of reader's list as of the position cursor names, from no window's start:
+// the full read's own list (sessionanswers.ListAsOf) at that position, from the year 1.
+func (rig *writersRig) heldAt(t *testing.T, reader answersReader, cursor string) map[model.SessionAnswerRef]bool {
+	t.Helper()
+	position, err := sessionanswers.ParseCursor(cursor)
+	if err != nil {
+		t.Fatalf("parse %s's cursor %q: %v", reader, cursor, err)
+	}
+	viewer, err := rig.served.viewerOf(t.Context(), model.Actor{Kind: "user", ID: "alice", Credential: personCredential, Proven: true})
+	if err != nil {
+		t.Fatalf("resolve alice's viewer: %v", err)
+	}
+	_, items, err := sessionanswers.ListAsOf(t.Context(), rig.database.Pool, viewer, reader.session, position.ID, time.Time{},
+		rig.clock.Now().Add(-sessionAnswersOldest), reader.commandOutcomes)
+	if err != nil {
+		t.Fatalf("list %s as of %+v from no start: %v", reader, position, err)
+	}
+	held := make(map[model.SessionAnswerRef]bool, len(items))
+	for _, item := range items {
+		held[model.SessionAnswerRef{Kind: item.Kind, ID: item.ID}] = true
+	}
+	return held
+}
+
+// requireClientHolds holds reader's client list to full, a full read taken at the client's
+// cursor: the client holds each item full lists, as full renders it, and beyond them only items
+// from before full's since, which an after read named changed over its 7 days or which aged out
+// of the window with no event. Where the client's first full read took the default since and no
+// item of the client's dates before it, that is equality.
+func (rig *writersRig) requireClientHolds(t *testing.T, step string, reader answersReader, full answersRead) {
+	t.Helper()
+	rig.read[reader] = full
+	client := rig.client[reader].items
+	whole := true
+	for ref, item := range full.items {
+		whole = whole && bytes.Equal(client[ref], item)
+	}
+	for ref, item := range client {
+		if _, listed := full.items[ref]; !listed && !answerTime(t, item).Before(full.since) {
+			whole = false
+		}
+	}
+	if !whole {
+		change := rig.last[reader]
+		t.Errorf("I1 fails at %q for %s: the after read names changed %s and removed %v, which makes the client's list %s; "+
+			"the full list from %s is %s, and the client may hold beyond it only an item from before that start",
+			step, reader, describeItems(change.changed), change.removed, describeItems(client), full.since, describeItems(full.items))
+	}
+}
+
+func answerTime(t *testing.T, item json.RawMessage) time.Time {
+	t.Helper()
+	var timed struct {
+		At time.Time `json:"at"`
+	}
+	if err := json.Unmarshal(item, &timed); err != nil {
+		t.Fatalf("decode the time of %s: %v", item, err)
+	}
+	return timed.At
 }
 
 func (rig *writersRig) requireRepeat(t *testing.T, step, which string, reader answersReader, change answersChange) {
@@ -445,6 +532,74 @@ func (rig *writersRig) requireListedBy(t *testing.T, reader answersReader, post 
 	if _, ok := rig.read[reader].items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; ok != listed {
 		t.Errorf("%s's full read lists %s %s: %t, want %t", reader, post.kind, post.id, ok, listed)
 	}
+}
+
+func (rig *writersRig) requireHeldBy(t *testing.T, reader answersReader, post writersPost, held bool) {
+	t.Helper()
+	if _, ok := rig.client[reader].items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; ok != held {
+		t.Errorf("%s's client list holds %s %s: %t, want %t", reader, post.kind, post.id, ok, held)
+	}
+}
+
+func (rig *writersRig) requireRemovedBy(t *testing.T, reader answersReader, post writersPost) {
+	t.Helper()
+	if removed := rig.last[reader].removed; !slices.Contains(removed, model.SessionAnswerRef{Kind: post.kind, ID: post.id}) {
+		t.Errorf("%s's after read names %v removed, want %s %s among them", reader, removed, post.kind, post.id)
+	}
+}
+
+// fullReadAround takes reader's full read, as rebase does, with write committed between the read's
+// position and its list: the read runs on a server of one connection, and a transaction holds
+// comment_deliveries, which the list reads and the position does not, until the read's backend
+// queues behind it.
+func (rig *writersRig) fullReadAround(t *testing.T, reader answersReader, write func()) {
+	t.Helper()
+	ctx := t.Context()
+	handler, pid := oneConnectionHandler(t, rig.deps)
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds comment_deliveries: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `lock table comment_deliveries in access exclusive mode`); err != nil {
+		t.Fatalf("hold comment_deliveries: %v", err)
+	}
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/agents/"+reader.session+"/answers"+reader.fullReadQuery(rig.clock.Now()), nil, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		answered <- recorder
+	}()
+	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredEarly {
+		t.Fatalf("the full read of %s answered %d %s before its list queued behind comment_deliveries", reader, early.Code, early.Body.String())
+	}
+	write()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of comment_deliveries: %v", err)
+	}
+	full := decodeFullRead(t, reader, testwait.Receive(t, "the full read of "+reader.String(), answered))
+	if full.cursor == "" {
+		t.Fatalf("the full read of %s carries no cursor", reader)
+	}
+	rig.read[reader], rig.client[reader] = full, full
+}
+
+// receiptIDs are the ids of post's receipts, of either type, oldest first.
+func (rig *writersRig) receiptIDs(t *testing.T, post writersPost) []int64 {
+	t.Helper()
+	rows, err := rig.database.Pool.Query(context.Background(), `
+		select id from events
+		where type in ('comment.delivery', 'message.delivery') and coalesce(payload->>'comment_id', payload->>'message_id') = $1
+		order by id`, post.id)
+	if err != nil {
+		t.Fatalf("read the receipts of %s %s: %v", post.kind, post.id, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the receipts of %s %s: %v", post.kind, post.id, err)
+	}
+	return ids
 }
 
 func (rig *writersRig) runOutbox(t *testing.T, what string, done func() (string, bool)) {
@@ -1301,16 +1456,15 @@ func otherWriterRows() []answersWriterRow {
 		{name: "a targeted message written between a full read's position and its list, then refused by the relay", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.listener.answerSends(rig.session, sendRefused)
-			release := holdEventWrite(t, rig.database)
-			message := rig.issueMessage(t)
-			rig.rebase(t)
-			position := rig.position(t, answersReader{session: rig.session})
+			reader := answersReader{session: rig.session}
+			var message writersPost
+			rig.fullReadAround(t, reader, func() { message = rig.issueMessage(t) })
+			position := rig.position(t, reader)
 			if above := rig.count(t, `select count(*) from events where type = 'message.created' and payload->>'id' = $1 and id > $2`,
 				message.id, position.ID); above != 1 {
-				t.Fatalf("the event of message %s is at or below the full read's position %+v, want it above, past the held write", message.id, position)
+				t.Fatalf("the event of message %s is at or below the full read's position %+v, want it above, written after the position", message.id, position)
 			}
 			rig.requireListed(t, rig.session, message, false)
-			release()
 			rig.runOutbox(t, "the relay to refuse the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateFailed)
 			rig.checkListing(t, "the relay's refusal of the message", message, false)
@@ -1321,22 +1475,20 @@ func otherWriterRows() []answersWriterRow {
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
 			rig.checkListing(t, "the relay's sent settlement", message, true)
-			release := holdEventWrite(t, rig.database)
-			rig.replyTo(t, message, rig.session, sessionError)
+			reader := answersReader{session: rig.session}
+			rig.fullReadAround(t, reader, func() { rig.replyTo(t, message, rig.session, sessionError) })
 			rig.requireAttempts(t, message.id, model.DeliveryStateFailed)
-			rig.rebase(t)
-			position := rig.position(t, answersReader{session: rig.session})
+			position := rig.position(t, reader)
 			if above := rig.count(t, `select count(*) from events where type = 'message.delivery' and payload->>'message_id' = $1 and id > $2`,
 				message.id, position.ID); above != 1 {
 				t.Fatalf("message %s has %d receipts above the full read's position %+v, want its failure's one", message.id, above, position)
 			}
 			rig.requireListed(t, rig.session, message, true)
-			release()
 			rig.checkListing(t, "the session's error, after the full read's position", message, false)
 		}},
 		{name: "an edit that adds a first mention to a 4-day-old comment, under the default window and under a caller's since", run: func(t *testing.T) {
-			widened := answersReader{session: answersSession, sinceAgo: 5 * 24 * time.Hour}
-			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{{session: answersSession}, widened}})
+			reader, widened := answersReader{session: answersSession}, answersReader{session: answersSession, sinceAgo: 5 * 24 * time.Hour}
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{reader, widened}})
 			comment := rig.personComment(t, rig.issue, "The pool needs a resize.")
 			seedExec(t, rig.database, "age the comment by four days", `update comments set created_at = now() - interval '4 days' where id = $1`, comment.id)
 			rig.rebase(t)
@@ -1345,10 +1497,12 @@ func otherWriterRows() []answersWriterRow {
 			}, "alice")
 			rig.requireAttempts(t, comment.id, model.DeliveryStatePending)
 			rig.checkListing(t, "the edit that adds a mention", comment, false)
+			rig.requireHeldBy(t, reader, comment, true)
 			rig.requireListedBy(t, widened, comment, true)
 			rig.runOutbox(t, "the relay to send the mention", rig.settled(t, comment.id))
 			rig.requireAttempts(t, comment.id, model.DeliveryStateSent)
 			rig.checkListing(t, "the relay's sent settlement of the mention", comment, false)
+			rig.requireHeldBy(t, reader, comment, true)
 			rig.requireListedBy(t, widened, comment, true)
 		}},
 		{name: "a sent message edited as it crosses the oldest start a read takes", run: func(t *testing.T) {
@@ -1367,7 +1521,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.check(t, "the edit of the message past the oldest start")
 			rig.requireListedBy(t, oldest, message, false)
 		}},
-		{name: "an answer an older build's settlement retracted, which its block's return restores, older than the window the cursor carries", run: func(t *testing.T) {
+		{name: "an answer an older build's settlement retracted, which its block's return restores, older than the full read's since", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{{session: answersSession}}})
 			askID := rig.sessionAskBlock(t)
 			answered := rig.answerBlock(t, askID)
@@ -1392,6 +1546,194 @@ func otherWriterRows() []answersWriterRow {
 			}
 			rig.check(t, "the settlement's restoration of the answer")
 			rig.requireListedBy(t, after, answer, false)
+			rig.requireHeldBy(t, after, answer, true)
+		}},
+		{name: "a pending message a narrow full read leaves out, an idle after read, then the relay's refusal", run: func(t *testing.T) {
+			reader := answersReader{session: answersSession}
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{reader}})
+			rig.listener.answerSends(rig.session, sendRefused)
+			message := rig.pendingPost(t, model.SessionAnswerKindMessage)
+			var createdAt time.Time
+			if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from messages where id = $1`, message.id).Scan(&createdAt); err != nil {
+				t.Fatalf("read when message %s was written: %v", message.id, err)
+			}
+			narrow := answersReader{session: answersSession, sinceAt: createdAt.Add(time.Microsecond).UTC().Format(time.RFC3339Nano)}
+			rig.readers = []answersReader{reader, narrow}
+			rig.rebase(t)
+			rig.requireListedBy(t, reader, message, true)
+			rig.requireListedBy(t, narrow, message, false)
+			rig.check(t, "an idle after read")
+			rig.runOutbox(t, "the relay to refuse the message", rig.settled(t, message.id))
+			rig.requireAttempts(t, message.id, model.DeliveryStateFailed)
+			rig.checkListing(t, "the relay's refusal of the message the narrow full read left out", message, false)
+			rig.requireRemovedBy(t, reader, message)
+			rig.requireRemovedBy(t, narrow, message)
+			rig.requireHeldBy(t, narrow, message, false)
+		}},
+		{name: "a 4-day-old sent message an edit brings into the default reader's list, edited again once past the 7 days", run: func(t *testing.T) {
+			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+			reader := answersReader{session: answersSession}
+			rig := newWritersRig(t, writersRigOptions{clock: fake, readers: []answersReader{reader}})
+			message := rig.issueMessage(t)
+			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
+			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
+			seedExec(t, rig.database, "age the message by four days", `update messages set created_at = $2 where id = $1`,
+				message.id, fake.Now().Add(-4*24*time.Hour))
+			rig.rebase(t)
+			rig.requireListedBy(t, reader, message, false)
+			rig.write(t, http.MethodPatch, "/api/v1/messages/"+message.id, map[string]any{"body": "Please look at the pool again."}, "alice")
+			rig.check(t, "the edit of the 4-day-old message")
+			rig.requireListedBy(t, reader, message, false)
+			rig.requireHeldBy(t, reader, message, true)
+			fake.Advance(3*24*time.Hour + time.Hour)
+			rig.write(t, http.MethodPatch, "/api/v1/messages/"+message.id, map[string]any{"body": "Please look at the pool once more."}, "alice")
+			rig.check(t, "the edit of the message past the 7 days")
+			rig.requireRemovedBy(t, reader, message)
+			rig.requireHeldBy(t, reader, message, false)
+		}},
+		{name: "a sent message that ages past the 7 days with no event while the client holds it, then edited", run: func(t *testing.T) {
+			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+			oldest := answersReader{session: answersSession, sinceAgo: sessionAnswersOldest - time.Minute}
+			rig := newWritersRig(t, writersRigOptions{clock: fake, readers: []answersReader{oldest}})
+			message := rig.issueMessage(t)
+			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
+			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
+			seedExec(t, rig.database, "age the message to an hour inside the oldest start", `update messages set created_at = $2 where id = $1`,
+				message.id, fake.Now().Add(-sessionAnswersOldest+time.Hour))
+			rig.rebase(t)
+			rig.requireListedBy(t, oldest, message, true)
+			fake.Advance(2 * time.Hour)
+			rig.check(t, "an idle after read once the message aged past the 7 days")
+			rig.requireListedBy(t, oldest, message, false)
+			rig.requireHeldBy(t, oldest, message, true)
+			rig.write(t, http.MethodPatch, "/api/v1/messages/"+message.id, map[string]any{"body": "Please look at the pool again."}, "alice")
+			rig.check(t, "the edit of the message that aged out")
+			rig.requireRemovedBy(t, oldest, message)
+			rig.requireHeldBy(t, oldest, message, false)
+		}},
+		{name: "an accepted command its session fails with an outcome and then sends again, read while a writer holds the horizon between the two", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(answersSession)})
+			plain, outcomes := answersReader{session: answersSession}, answersReader{session: answersSession, commandOutcomes: true}
+			command := rig.directMessage(t, "/cost", "steer")
+			rig.runOutbox(t, "the relay to send the command", rig.settled(t, command.id))
+			rig.check(t, "the relay's sent settlement")
+			rig.accept(t, command)
+			rig.checkListing(t, "the session's acceptance", command, true)
+			rig.replyTo(t, command, rig.session, map[string]any{"error": "Canceled before handoff.", "command_outcome": "not_sent"})
+			rig.requireAttempts(t, command.id, model.DeliveryStateFailed)
+			failure := slices.Max(rig.receiptIDs(t, command))
+			if horizon, proven, err := rig.served.sinceHorizon(t.Context()); err != nil || !proven || horizon < failure {
+				t.Fatalf("the horizon after the failure is %d, proven %t (%v); want it proven at or above the failure's receipt %d", horizon, proven, err, failure)
+			}
+			release := holdEventWrite(t, rig.database)
+			rig.replyTo(t, command, rig.session, sessionReply)
+			rig.requireAttempts(t, command.id, model.DeliveryStateSent)
+			reply := slices.Max(rig.receiptIDs(t, command))
+			for _, reader := range rig.readers {
+				rig.last[reader] = rig.applyAfterRead(t, "the failure, read while a writer holds the horizon below the reply", reader)
+				position, err := sessionanswers.ParseCursor(rig.client[reader].cursor)
+				if err != nil || position.ID < failure || position.ID >= reply {
+					t.Fatalf("%s's after read under the held horizon answers %+v (%v), want a position at or above the failure's receipt %d and below the reply's %d",
+						reader, position, err, failure, reply)
+				}
+			}
+			rig.requireHeldBy(t, outcomes, command, true)
+			rig.requireHeldBy(t, plain, command, false)
+			release()
+			rig.check(t, "the reply, once the writer ended")
+			rig.requireListedBy(t, outcomes, command, true)
+			rig.requireListedBy(t, plain, command, true)
+		}},
+		{name: "a role mention beside another session's, its holder's reply, then the other session's error, read while a writer holds the horizon between the two", run: func(t *testing.T) {
+			holder, other := answersReader{session: answersSession}, answersReader{session: answersOther}
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{holder, other}})
+			role := legionclaim.RoleToken("ans", rig.issue, "reviewer")
+			comment := writersPost{kind: model.SessionAnswerKindComment, id: rig.post(t, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
+				"body": "Review this change.", "mentions": []map[string]any{{"target": "role:" + role}, {"target": "session:" + answersOther}},
+			}, "alice")}
+			rig.runOutbox(t, "the relay to keep the role's copy and send the other session's", rig.settled(t, comment.id))
+			attempt := func(target string) string {
+				var state, session string
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select state, coalesce(session_id, '') from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
+				`, comment.id, target).Scan(&state, &session); err != nil {
+					t.Fatalf("read the attempt of comment %s to %s: %v", comment.id, target, err)
+				}
+				return state + " " + session
+			}
+			if kept, sent := attempt("role:"+role), attempt("session:"+answersOther); kept != "queued " || sent != "sent "+answersOther {
+				t.Fatalf("the role's attempt is %q and the other session's %q, want it queued for no session and the other sent", kept, sent)
+			}
+			rig.check(t, "the relay's settlements")
+			rig.requireListedBy(t, holder, comment, false)
+			rig.requireListedBy(t, other, comment, true)
+			rig.listener.holdRole(role, rig.session)
+			rig.replyTo(t, comment, rig.session, map[string]any{"body": "Reviewed: one nit.", "target": "role:" + role})
+			if taken := attempt("role:" + role); taken != "sent "+rig.session {
+				t.Fatalf("the role's attempt after its holder's reply is %q, want it sent to %s", taken, rig.session)
+			}
+			replied := rig.count(t, `select max(id) from events`)
+			if horizon, proven, err := rig.served.sinceHorizon(t.Context()); err != nil || !proven || horizon < int64(replied) {
+				t.Fatalf("the horizon after the holder's reply is %d, proven %t (%v); want it proven at or above event %d", horizon, proven, err, replied)
+			}
+			release := holdEventWrite(t, rig.database)
+			rig.replyTo(t, comment, answersOther, map[string]any{"error": "No migration tool on this host.", "target": "session:" + answersOther})
+			if failed := attempt("session:" + answersOther); failed != "failed "+answersOther {
+				t.Fatalf("the other session's attempt after its error is %q, want it failed", failed)
+			}
+			failure := slices.Max(rig.receiptIDs(t, comment))
+			for _, reader := range rig.readers {
+				rig.last[reader] = rig.applyAfterRead(t, "the holder's reply, read while a writer holds the horizon below the other session's error", reader)
+				position, err := sessionanswers.ParseCursor(rig.client[reader].cursor)
+				if err != nil || position.ID < int64(replied) || position.ID >= failure {
+					t.Fatalf("%s's after read under the held horizon answers %+v (%v), want a position at or above the reply's event %d and below the error's receipt %d",
+						reader, position, err, replied, failure)
+				}
+			}
+			rig.requireHeldBy(t, holder, comment, true)
+			rig.requireHeldBy(t, other, comment, true)
+			release()
+			rig.check(t, "the other session's error, once the writer ended")
+			rig.requireListedBy(t, holder, comment, true)
+			rig.requireListedBy(t, other, comment, false)
+		}},
+		{name: "an event writer held open past the full read's wait on a process that has just started", run: func(t *testing.T) {
+			reader := answersReader{session: answersSession}
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{reader}})
+			rig.route(t, "session:"+rig.session)
+			message, mention := rig.issueMessage(t), rig.mention(t)
+			rig.runOutbox(t, "the relay to send both posts", rig.settled(t, message.id, mention.id))
+			answered := rig.ask(t, rig.session, "Which database backs the queue?")
+			rig.answer(t, answered, []string{"Postgres"}, "Postgres 18.", nil)
+			answer := writersPost{kind: model.SessionAnswerKindAnswer, id: answered}
+			rig.check(t, "the settled posts and the answer")
+			for _, post := range []writersPost{message, mention, answer} {
+				rig.requireListedBy(t, reader, post, true)
+			}
+			release := holdEventWrite(t, rig.database)
+			behind := rig.personComment(t, rig.issue, "The pool is resized.")
+			started, _ := oneConnectionHandler(t, rig.deps)
+			read := func() answersRead {
+				return decodeFullRead(t, reader, dispatchRequest(t, started, http.MethodGet, "/api/v1/agents/"+reader.session+"/answers", nil, "alice"))
+			}
+			held := read()
+			release()
+			settled := read()
+			if held.cursor != "" {
+				t.Errorf("the full read while an event writer holds the horizon carries cursor %q, want none", held.cursor)
+			}
+			if settled.cursor == "" {
+				t.Error("the full read once the event writer ended carries no cursor")
+			}
+			if !maps.EqualFunc(held.items, settled.items, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+				t.Errorf("the full read while an event writer holds the horizon lists %s; once the writer ended it lists %s",
+					describeItems(held.items), describeItems(settled.items))
+			}
+			for _, post := range []writersPost{message, mention, answer, behind} {
+				if _, listed := settled.items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; !listed {
+					t.Errorf("the full read once the event writer ended does not list %s %s", post.kind, post.id)
+				}
+			}
 		}},
 		{name: "the catch-up pass's row for an event an older build's outbox published, after a full read in its lag", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
@@ -1646,18 +1988,23 @@ func otherWriterRows() []answersWriterRow {
 // relay's settlements, a Retry, the session's error, reply, acceptance and withdrawal, a
 // successor's reply, the delivery sweep, the outbox's lookup path, adoption and abandoned-mention
 // settlement, the kept role copy's expiry and the catch-up pass - driven through its real route or
-// pass, keeps two invariants after each step, for every session the step addresses. I1: the full
-// list equals the previous full list with the after read's changed items put in and its removed
-// items taken out, each removed item one the previous list held and each item equal as rendered.
-// I2: a second after read with no write between names nothing, the catch-up pass run between the
-// two after reads, after the read that answered the cursor. Where the pass had not passed an event
-// when the cursor was answered - a lookup path's event, at the step that publishes it - the second
-// after read may name the event's item again, as the list holds it and with nothing removed, and
-// the third names nothing. An older build's event whose copy reached the session's subject while it
-// owes others holds every cursor's Unsettled until it is published, so until then each after read
-// may name its item again in the same way; once it is published the reads go quiet as above. A row
-// that stands in for an older build's data (an unmarked event, an attempt with no intent) takes a
-// fresh full read after that setup, since the setup is no writer of this build.
+// pass, keeps two invariants after each step, for every session the step addresses, as a client
+// reads them: one that takes a full read once and then only after reads, each from the cursor of
+// the one before. I1: the client's list after an after read is its list before it with the changed
+// items put in and the removed ones taken out, a delete of a key it does not hold being no change;
+// each removed item is one the list as of the read's cursor held from no window's start; and that
+// list holds each item a full read then lists, as rendered, and beyond them only items from before
+// that read's since, which an after read named changed over its 7 days or which aged out with no
+// event. I2: a second after read with no write between names nothing, the catch-up pass run between
+// the two after reads, after the read that answered the cursor. Where the pass had not passed an
+// event when the cursor was answered - a lookup path's event, at the step that publishes it - the
+// second after read may name the event's item again, as the list holds it and with nothing
+// removed, and the third names nothing. An older build's event whose copy reached the session's
+// subject while it owes others holds every cursor's Unsettled until it is published, so until
+// then each after read may name its item again in the same way; once it is published the reads go
+// quiet as above. A row that stands in for an older build's data (an unmarked event, an attempt
+// with no intent) takes a fresh full read after that setup, since the setup is no writer of this
+// build, and so does a row that changes its readers.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
 	rows := slices.Concat(relaySettlementRows(), attemptChangeRows(), otherWriterRows())
