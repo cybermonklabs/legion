@@ -13,7 +13,7 @@ import {
   fixtureReader,
   fixtureRoutes,
 } from "./read-pool.fixture";
-import { serviceEntry, serviceSettings, startService } from "./service.fixture";
+import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { createReader } from "./sources/store";
 import type { Sources } from "./sources/types";
 import {
@@ -176,8 +176,10 @@ test("main routes that fail to build stop the start before any read worker start
   await expect(
     start(settings, { ...entry, surfaces: [...entry.surfaces, failing] })
   ).rejects.toThrow("The probe main routes failed.");
-  const workers = Bun.spawnSync(["pgrep", "-P", String(process.pid), "-f", `${entry.path} --read`]);
-  expect(workers.stdout.toString()).toBe("");
+  const workers = childProcesses(process.pid)
+    .split("\n")
+    .filter((line) => line.includes(`${entry.path} --read`));
+  expect(workers).toEqual([]);
 }, 20_000);
 
 async function recordedPool(size: number, config: FixtureConfig) {
@@ -486,10 +488,7 @@ test("the service process exits on SIGTERM with its writer and read workers", as
     stdout: "pipe",
     stderr: "ignore",
   });
-  const children = () =>
-    Bun.spawnSync(["pgrep", "-P", String(service.pid), "-a"])
-      .stdout.toString()
-      .trim();
+  const children = () => childProcesses(service.pid);
   try {
     const lines = service.stdout.getReader();
     let printed = "";

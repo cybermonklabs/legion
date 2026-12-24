@@ -1,8 +1,38 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineRoute } from "./http";
 import { runService, type ServiceEntry, start } from "./index";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
+
+/** The child processes of `pid` with their command lines, one per line. Reads /proc directly:
+ * `pgrep` scans every process and takes seconds on a loaded box. */
+export function childProcesses(pid: number): string {
+  const read = (path: string) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  let tasks: string[] = [];
+  try {
+    tasks = readdirSync(`/proc/${pid}/task`);
+  } catch {
+    return "";
+  }
+  const children = new Set(
+    tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`).trim().split(/\s+/))
+  );
+  return [...children]
+    .filter(Boolean)
+    .map((child) => {
+      const command = read(`/proc/${child}/cmdline`).split("\0").join(" ").trim();
+      return command && `${child} ${command}`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
 
 /** Reads its read model while it builds its routes, as a surface that prepares statements does. */
 const eager: SurfaceModule = {

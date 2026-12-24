@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { serviceEntry, serviceSettings, startService } from "./service.fixture";
+import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
@@ -108,10 +108,7 @@ test("the service process exits on SIGTERM and stops the surface child processes
     stdout: "pipe",
     stderr: "ignore",
   });
-  const children = () =>
-    Bun.spawnSync(["pgrep", "-P", String(service.pid), "-a"])
-      .stdout.toString()
-      .trim();
+  const children = () => childProcesses(service.pid);
   try {
     const lines = service.stdout.getReader();
     let printed = "";
