@@ -10,18 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func reviewReportRound(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineWorkReportRequest) (*string, bool, error) {
+func reviewReportRound(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineWorkReportRequest) (*string, error) {
 	var round string
-	var decided bool
-	err := tx.QueryRow(ctx, `select round_id::text,report_id is not null from work_review_rounds
-		where issue_key=$1 and request_id=$2`, issue.Key, in.SessionRequestID).Scan(&round, &decided)
+	err := tx.QueryRow(ctx, `select round_id::text from work_review_rounds
+		where issue_key=$1 and request_id=$2`, issue.Key, in.SessionRequestID).Scan(&round)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return &round, decided && in.RoundID != nil && round == *in.RoundID, nil
+	return &round, nil
 }
 
 func sameReviewPullRequests(a, b []engineevent.EnginePullRequestHead, exact bool) bool {

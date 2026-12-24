@@ -157,7 +157,7 @@ func prepareReviewRounds(ctx context.Context, c *checkStatesSettler, issue strin
 					}
 				}
 			}
-			if move.state != "superseded" || len(got) == 0 || slices.ContainsFunc(got, func(pr engineevent.EnginePullRequestHead) bool { return !commitid.Valid(pr.Head) }) {
+			if move.state != "superseded" || len(got) == 0 {
 				continue
 			}
 			pending := uuid.NewString()
