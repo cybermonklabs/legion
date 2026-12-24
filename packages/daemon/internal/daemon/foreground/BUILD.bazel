@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "foreground_test",
+    size = "small",
     srcs = ["foreground_test.go"],
     embed = [":foreground"],
     race = "on",  # keep
