@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// One function answers the App of every role from the role's definition: Legion's roles and the
-// role acceptance by the switch, which nothing overrides; and a role of the issue's plan by its
-// type, the implement App for the type implementation and the review App for every other type, no
-// type among them. A role neither defines acts as no App. RoleApps.Of reads the plan of the claim's
-// own issue for every role that is not Legion's.
 func TestTheAppOfARoleIsItsDefinitions(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -40,13 +35,9 @@ func TestTheAppOfARoleIsItsDefinitions(t *testing.T) {
 	if !errors.Is(err, ErrRoleNotDefined) || err.Error() != want {
 		t.Fatalf("AppRoleFor(ghost) = %v; want an error that is ErrRoleNotDefined and reads %q", err, want)
 	}
-	// Every name of Legion's a claim can be on has an App of the switch, whatever a plan says of
-	// it. A name an issue pod uses for itself (claim.PodNames) is Legion's too, and no claim is on
-	// it, so it acts as no App.
 	for _, name := range plan.LegionNames() {
 		role := claim.Role(name)
 		want, baselineErr := AppRoleFor(role, Planned{})
-		// The plan's type disagrees with the builtin answer, whichever App that answer names.
 		typ := plan.TypeImplementation
 		if want == Implement {
 			typ = plan.TypeTesting

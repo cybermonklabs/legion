@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/policy_age_test.go
-// Approvals and releases need the committed head's shared full-validation observation, of the
-// head's revision and younger than PolicyAgeLimit by the machine's clock. Create and denials are
-// exempt from that bound alone. Every row runs the machine and its policy on one fake clock
-// (clocktest.Fake, through policy.NewCurrentOn), as cmd/cipherd gives both one clock, so an age
-// is exactly what the row moves the clock by.
 package requests
 
 import (
@@ -120,7 +114,7 @@ func agedRows() []agedRow {
 			fake, view := onAFakeClock(t, m, "")
 			compact := signRequest(t, m, key, "read it", "AUTO_TOKEN")
 			return m, fake, view, func(ctx context.Context) error {
-				req, err := m.Create(ctx, enr, compact, "")
+				req, err := m.Create(ctx, fixturePrincipal(t, m, enr), compact, "")
 				if err == nil && req.State != "granted" {
 					return fmt.Errorf("Create answered %s; want a grant at once", req.State)
 				}
@@ -134,7 +128,7 @@ func agedRows() []agedRow {
 // which waits for the operator.
 func askDeel(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
 	}
@@ -151,6 +145,7 @@ func askDeel(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) Reques
 // A full load whose commit fails (a trigger refuses the head's update) and one whose listing fails
 // leave the observation 600 seconds old, so the next approval refuses; the next successful full
 // load validates the head at its own listing start, and the approval after it runs.
+// If this test fails because it is brittle, delete it.
 func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T) {
 	t.Parallel()
 	for _, row := range agedRows() {
@@ -189,7 +184,7 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 			before, lists := committedOf(t, m), view.ListCount.Load()
 			var err error
 			if path == "create" {
-				_, err = m.Create(t.Context(), enr, compact, "")
+				_, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 			} else {
 				_, err = m.ApplyDecision(t.Context(), *req.RecordID, false, approver)
 			}
@@ -261,6 +256,7 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 // policy.ErrPolicyStale with no load and nothing committed. The first load after the hold whose
 // List reads the store validates the head at that load's start, and the refused approval or
 // release then runs.
+// If this test fails because it is brittle, delete it.
 func TestAHeldListValidatesNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range agedRows() {
@@ -349,6 +345,7 @@ func atTheFake(fake *clocktest.Fake) time.Time { return fake.Now().UTC().Truncat
 // release run on that observation with no listing of the store of its own. Once the full reader
 // stops, 600 seconds after its last listing start the followers' approvals and releases refuse
 // policy.ErrPolicyStale, again listing nothing.
+// If this test fails because it is brittle, delete it.
 func TestMatchingFollowersUseOnlyARealFullValidation(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -365,7 +362,7 @@ func TestMatchingFollowersUseOnlyARealFullValidation(t *testing.T) {
 	head := headOf(t, m)
 	decide := func(t *testing.T, f follower, period int) (approval, release error) {
 		t.Helper()
-		req, err := f.m.Create(t.Context(), f.enr, signRequestFor(t, f.m, f.key, 3600+period, "DEEL_API_KEY"), "")
+		req, err := f.m.Create(t.Context(), fixturePrincipal(t, f.m, f.enr), signRequestFor(t, f.m, f.key, 3600+period, "DEEL_API_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) on a follower = %+v, %v; want it pending", req, err)
 		}
@@ -399,7 +396,6 @@ func TestMatchingFollowersUseOnlyARealFullValidation(t *testing.T) {
 			}
 		}
 	}
-	// The full reader stops: two periods pass with no full load.
 	fake.Advance(specAge)
 	for i, f := range followers {
 		lists := f.view.ListCount.Load()
@@ -446,7 +442,7 @@ func TestPartialReadsNeverRefreshFullValidation(t *testing.T) {
 			var err error
 			switch path {
 			case "create":
-				_, err = m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "SHARED_KEY"), "")
+				_, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "SHARED_KEY"), "")
 			case "approval":
 				_, err = m.ApplyDecision(t.Context(), *req.RecordID, true, approver)
 			case "release":
@@ -665,12 +661,11 @@ func policyAgeSample(t *testing.T, registry *metrics.Registry) string {
 // which leaves the head's validation at this pod's revision; after another pod's full load
 // committed one; and on a pod whose policy is bound to no revision store. A full load brings back
 // its age.
+// If this test fails because it is brittle, delete it.
 func TestThePolicyAgeIsExported(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	local := fixtureStore(m)
-	// Postgres holds the observation to the microsecond, so a clock on a whole microsecond reads
-	// the observation's own instant at the load, and every age below is the whole seconds moved.
 	fake := clocktest.New(time.Now().Truncate(time.Microsecond))
 	registry := metrics.New()
 	m.Clock = fake

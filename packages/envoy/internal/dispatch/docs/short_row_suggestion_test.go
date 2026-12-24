@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A live document can hold a table row short, since a browser edit reaches the room as a tree and
-// not through the markdown parser, which pads every row it reads. Rejecting an insert, or
-// accepting a delete, that takes text out of such a row and cuts no cell pads every short row of
-// the table at its end, as the browser editor pads them: the row whose text changed and the short
-// row above it each keep their own cell first, and no row loses a cell.
 func TestASuggestionInsideAShortRowPadsEachShortRowAtItsEnd(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -52,10 +47,6 @@ func TestASuggestionInsideAShortRowPadsEachShortRowAtItsEnd(t *testing.T) {
 	}
 }
 
-// A reject whose insert ran from a paragraph into a table's header row takes a cell from that row,
-// which takes its empty cell at its start, where the cell the insert emptied stood, as the browser
-// editor's reject leaves it. A row the live document already held short below it is no row the
-// reject cut, and it takes its empty cell at its end.
 func TestRejectingAnInsertIntoTheHeaderRowPadsOnlyThatRowAtItsStart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

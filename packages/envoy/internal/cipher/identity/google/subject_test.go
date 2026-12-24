@@ -8,14 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
-// exchangeClaims is the claims a trade decided, which a machine's launcher subject reads nothing
-// of.
 func exchangeClaims() exchange.Claims { return exchange.Claims{} }
 
-// TestReadIdentityReadsGooglesClaimShapes: the one reading of a Google identity token's own
-// claims, which the provider decides on and its caller verifier reads the same token through. A
-// claim of another shape reads as absent, and a token minted off a Compute Engine instance reads as
-// carrying no instance rather than as a malformed one.
 func TestReadIdentityReadsGooglesClaimShapes(t *testing.T) {
 	whole := google.ReadIdentity(googleToken(pinnedAccount, true, cloudProject, instanceName))
 	if whole.Account != pinnedAccount || !whole.EmailVerified || !whole.Compute.Whole() || whole.Compute.Empty() {
@@ -35,18 +29,10 @@ func TestReadIdentityReadsGooglesClaimShapes(t *testing.T) {
 	}
 }
 
-// machineRead is what the provider's ReadSubject answers for a machine of account.
 func machineRead(account string) identity.Subject {
 	return identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: google.Kind, Address: account}, Principal: "google:" + account}
 }
 
-// TestMachineSubjectNamesOneMachineAndTheKeyItHolds: the subject the broker keys a machine's
-// launcher credential by. A machine is named by where it runs and by the key its proof
-// presented, so a copy of its Google identity token presented with another key asks for a
-// subject of its own and moves nothing of the machine's; two machines of one account are two
-// credentials; and two instances of one account presenting one key are two subjects, which the
-// live-key index refuses rather than letting them share a credential. Every one of them reads
-// its account and its key back, and a Kubernetes ServiceAccount reads as no machine at all.
 func TestMachineSubjectNamesOneMachineAndTheKeyItHolds(t *testing.T) {
 	p := listed(t)
 	onInstance := google.ReadIdentity(googleToken(pinnedAccount, true, cloudProject, instanceName))
@@ -84,11 +70,6 @@ func TestMachineSubjectNamesOneMachineAndTheKeyItHolds(t *testing.T) {
 	}
 }
 
-// TestPersonSubjectNamesOneSignInAndReadsItsMachineBack: a sign-in's subject tells one person's
-// sign-in on one box from every other — two people on one box, and one person on two boxes, are
-// four different strings — and the machine's account reads back out of it, which is what holds
-// the credential to a listed fleet on every call. No subject of any other kind reads as a
-// sign-in's, and a sign-in's never reads as a machine's, whose credential acts for nobody.
 func TestPersonSubjectNamesOneSignInAndReadsItsMachineBack(t *testing.T) {
 	p := listed(t)
 	const (
@@ -130,9 +111,6 @@ func TestPersonSubjectNamesOneSignInAndReadsItsMachineBack(t *testing.T) {
 	}
 }
 
-// TestReadSubjectReadsEveryShapeAsBefore: every shape of subject today's reader read, the
-// malformed ones included, reads the same kind and account: a provider that claimed too much
-// would turn a person's pod login into a machine's.
 func TestReadSubjectReadsEveryShapeAsBefore(t *testing.T) {
 	p := listed(t)
 	signInRead := func(account string) identity.Subject {
@@ -163,9 +141,6 @@ func TestReadSubjectReadsEveryShapeAsBefore(t *testing.T) {
 	}
 }
 
-// TestTheLauncherSubjectIsTodaysSpelling: a machine's trade mints its credential under its own
-// subject and host, and a person's sign-in under the sign-in's subject and the acting machine's
-// host, each as the exchange minted them before.
 func TestTheLauncherSubjectIsTodaysSpelling(t *testing.T) {
 	p := listed(t)
 	onInstance := googleToken(pinnedAccount, true, cloudProject, instanceName)

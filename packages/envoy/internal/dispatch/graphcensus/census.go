@@ -282,9 +282,9 @@ func (r *StoreReport) Refused() bool {
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with, the lock of the block history that follows it with the sizing
-// (openCensusSnapshot) and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// off` and `set local statement_timeout = 0` it opens with, the lock of the block history that
+// follows them with the sizing (openCensusSnapshot) and the savepoint the growth pass reads the
+// store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -476,6 +476,10 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 		if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 			_ = tx.Rollback(ctx)
 			return nil, "", fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, "", fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 		}
 		if !held || hooks.lockOff {
 			return tx, history, nil

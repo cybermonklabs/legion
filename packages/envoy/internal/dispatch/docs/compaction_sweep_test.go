@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A restart loses the compaction queue, and nothing reopens the documents it held: the sweep of the
-// service that replaces it folds a document whose rows came due while no process held it in a
-// queue, as a sweep that reads the database rather than any process's memory does. The rows older
-// than the tail fold into the fold point and the young row stays as written, byte for byte, and the
-// document reads as it did.
 func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,9 +43,6 @@ func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testi
 	}
 }
 
-// The sweep runs once an aligned hour across the processes that share the database, and across
-// their restarts: a second process's tick inside the hour the first one swept finds the hour served
-// and compacts nothing, however due a document is, and the duty record holds the first pass's hour.
 func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -91,10 +83,6 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	}
 }
 
-// The sweep compacts a document of a few rows by their age: one whose rows after the first are
-// older than compactMaxTailAge folds, and one whose two rows after the first are five minutes old -
-// past the tail, so a compaction would fold them, and fewer than compactMinRows - is left as stored
-// for the queue of whichever process writes or reads it next.
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionSweepLeavesADocumentWhoseRowsAreYoungerThanTheAgeRule(t *testing.T) {
 	t.Parallel()
@@ -114,9 +102,6 @@ func TestTheCompactionSweepLeavesADocumentWhoseRowsAreYoungerThanTheAgeRule(t *t
 	requireRowsAsStored(t, database, young, youngRows)
 }
 
-// The sweep's list of documents to compact names a document once an append gives it a row after
-// its first, and no other: a document of one row, or of none, has nothing a compaction could fold,
-// and the append of a document's first row names nothing.
 func TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -146,9 +131,6 @@ func TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow(t *testin
 	}
 }
 
-// A compaction takes its document off the sweep's list only when it leaves no row above its fold
-// point: one that folds every row, all of them old, takes it off, and one that leaves a row younger
-// than the tail above the fold point keeps it there until a later compaction folds that row too.
 func TestACompactionTakesItsDocumentOffTheSweepsListOnceNoRowStaysAboveTheFoldPoint(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -175,8 +157,6 @@ func TestACompactionTakesItsDocumentOffTheSweepsListOnceNoRowStaysAboveTheFoldPo
 	requireOwed(t, database, "nothing once the young row folded too")
 }
 
-// A document's deletion and its rebuild, which leaves it one row, each take it off the sweep's
-// list in their own transaction; the rebuilt document's next append names it again.
 func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -217,9 +197,6 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 	requireOwed(t, database, "the rebuilt document once an append follows its seed", rebuilt)
 }
 
-// The sweep takes off its list a document that holds no row after its first - one a prune left a
-// single row, one holding no row at all - and keeps a document whose rows after its first are too
-// young to be due, which it leaves as stored.
 func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -267,17 +244,6 @@ func requireOwed(t *testing.T, database *store.Store, what string, want ...strin
 	}
 }
 
-// Each run of the hourly sweep logs, on a line of its own, the documents whose rows it leaves as
-// stored because they do not fold at their fold point, with those rows and their bytes: those it
-// finds so (compactUnfoldable) and those it skips because the negative cache holds the same fold
-// point (knownUnfoldable). Its rows run in order over one fixture: a document whose rows do not
-// fold, built as TestACompactionSkipsAnUnfoldableLogUntilItChanges builds them, and one whose rows
-// fold. The first pass counts the one document, with its rows and bytes, and folds the other; a
-// second pass, which skips it without folding it again, counts it again with the same rows and
-// bytes; and once its rows are written again, the first holding the insert the later rows lean on,
-// so that they fold, a pass folds it and counts none. The negative cache knows the rows by their
-// fold point's row (its version and xmin), so the change writes every row again, as any rewrite of
-// a document's rows writes its fold point's.
 func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -303,19 +269,14 @@ func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
 
 	for _, row := range []struct {
 		name string
-		// change runs before the pass.
 		change          func(t *testing.T)
 		documents, rows int64
 		bytes           int64
-		// folds is how many times the unfoldable document's rows have been folded once the pass ends.
 		folds int
 	}{
 		{name: "the first sweep", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
 		{name: "a second sweep, which skips the document through knownUnfoldable", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
 		{name: "after the document's rows change and fold", change: func(t *testing.T) {
-			// Every row written again, the first holding "x" too, as the writer of
-			// unfoldableHistory wrote it before the later rows, which lean on it: the fold then
-			// parks none of them.
 			base := crdt.New(crdt.WithClientID(7))
 			text := base.GetText("t")
 			base.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
@@ -360,7 +321,6 @@ func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
 	}
 }
 
-// documentRowsAndBytes is how many doc_updates rows the document holds and their bytes.
 func documentRowsAndBytes(t *testing.T, database *store.Store, artifactID string) (rows, bytes int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -371,8 +331,6 @@ func documentRowsAndBytes(t *testing.T, database *store.Store, artifactID string
 	return rows, bytes
 }
 
-// unfoldableLines is each line the sweep logged of the documents whose rows do not fold, in order,
-// as its attributes.
 func unfoldableLines(logs *logtest.Recorder) []map[string]int64 {
 	var lines []map[string]int64
 	for _, record := range logs.Records() {
@@ -389,11 +347,6 @@ func unfoldableLines(logs *logtest.Recorder) []map[string]int64 {
 	return lines
 }
 
-// The hourly sweep is a timer that runs whether or not anything is due, so what it reads must not
-// grow with the documents that have nothing to fold: a pass over a database of many documents of one
-// row each and one due document reads that document's rows and no row of the others. A pass that
-// lists its candidates by reading every document's rows (a scan of doc_updates, by its heap or its
-// primary key) reads at least one row per document, every hour, on a table of production's size.
 func TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -463,9 +416,6 @@ func docUpdatesTuplesRead(t *testing.T, database *store.Store) int64 {
 	return last
 }
 
-// A document whose lock another holder has when the sweep reaches it is handed to the service's
-// compaction queue, not waited for: the pass goes on and compacts the next document, and the queue
-// compacts the busy one once its lock is free.
 func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

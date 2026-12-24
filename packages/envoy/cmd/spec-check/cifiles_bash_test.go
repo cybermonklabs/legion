@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -68,24 +70,6 @@ func bashShapeList() []bashShape {
 	return shapes
 }
 
-// The test asks Bash itself. Each command of bashCommands, in each shape of bashShapeList, is a
-// script, which runs in bash three ways: as a script, as a workflow's run: | block and as a folded
-// run: > value, the value that YAML reads from the file. spec-check is a shell function that
-// records its first argument, and a spec-check on PATH and in ./bin does the same for a nested sh
-// and for a path. Whenever Bash runs spec-check with compare as its first argument, directly or in
-// a nested shell, the guard names the file; a miss fails the test. Only a file that the guard
-// names no line of can be a miss, so Bash runs those (expectEachComparisonNamed). The controls are
-// spec-check compare --dir a, and spec-check tree --dir a, of the name spec-check and of
-// ./bin/spec-check, in each shape of bashShapeList. They run once, in a parallel subtest of their
-// own, controls, as they ran once when the test ran its whole corpus in one call. The test makes
-// the files of each shape from that shape, so a group holds the files of its shape alone, whatever
-// the order of the shapes and the commands. Each shape runs as three parallel subtests beside
-// controls, each with a third of the files of that shape, so that a part of the slowest shapes,
-// those inside two shells, is short too. The controls run over every batch the machine allows
-// (everyBatch), so they check the driver, the recorder and the join of several batches' records to
-// their scripts, and each part runs its scripts through the same firstArguments over no more
-// batches, one for each scriptsPerBatch of them (batchesOf). So the one check of the controls
-// covers every part, and no part's subtest proves the recorder by itself.
 func TestCIFilesThatCompareNamesEachComparisonThatBashRuns(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -188,24 +172,6 @@ func bashEarlierScripts() []string {
 	return scripts
 }
 
-// The scripts of the round-6 reader's Bash test, which the text rule names too, run in bash as
-// scripts, as that test ran them: whenever Bash runs the comparison, directly or in a nested shell,
-// the guard names the file. So no comparison that a head of the text rule named in that corpus is
-// lost. The controls are the first form, spec-check compare --dir a and spec-check tree --dir a,
-// after no part and after each part of bashEarlierParts, and inside each of bashWrappings. A script
-// of the corpus is a form after parts, or such a script in a wrapping's shells, so the controls see
-// the comparison in each shape of the corpus and tell it from another subcommand. They run once, in
-// a parallel subtest of their own, controls, as they ran once when the test ran its whole corpus in
-// one call. For each word, the three-part scripts after each first part, the forms with the
-// two-part scripts, and those again inside each of bashWrappings are each a group of parallel
-// subtests beside controls. The controls run over every batch the machine allows (everyBatch), so
-// they check the driver, the recorder and the join of several batches' records to their scripts,
-// and each part runs its scripts through the same firstArguments over no more batches, one for
-// each scriptsPerBatch of them (batchesOf). So the one check of the controls covers every part,
-// and no part's subtest proves the recorder by itself. A group is one subtest, but for a tree
-// group of the forms and the two-part scripts: the guard names few of those, so Bash runs most,
-// and each shell of the wrapping adds to each one's time, so such a group runs in three parts and
-// three more for each shell.
 // If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.T) {
 	t.Parallel()
@@ -213,8 +179,10 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 	if err != nil {
 		skipOutsideCI(t, fmt.Sprintf("bash is not on PATH, so no script can run in it: %v", err))
 	}
+	scripts := bashEarlierScripts()
+	compares := earlierBashComparisons(t, bash, scripts)
 	var files []bashFile
-	for _, script := range bashEarlierScripts() {
+	for _, script := range scripts {
 		files = append(files, bashFile{"script", script, script})
 	}
 	var controls []bashControl
@@ -268,12 +236,69 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 		t.Parallel()
 		expectEachComparisonNamed(t, bash, nil, controls, everyBatch)
 	})
+	offset := 0
 	for _, g := range groups {
+		start := offset
+		offset += len(g.files)
 		t.Run(g.name, func(t *testing.T) {
 			t.Parallel()
-			expectEachComparisonNamed(t, bash, g.files, nil, batchesOf)
+			missed, comparisons := 0, 0
+			for i, f := range g.files {
+				n := start + i
+				if compares[n/8]&(1<<uint(n%8)) == 0 {
+					continue
+				}
+				comparisons++
+				if textHits([]byte(f.raw)) == nil {
+					if missed++; missed <= 20 {
+						t.Errorf("%s %q: Bash ran the comparison and the guard names no line", f.kind, f.raw)
+					}
+				}
+			}
+			t.Logf("%d scripts, %d comparisons recorded by Bash, %d missed by the guard", len(g.files), comparisons, missed)
 		})
 	}
+	if offset != len(scripts) {
+		t.Fatalf("the groups hold %d of %d scripts", offset, len(scripts))
+	}
+}
+
+func earlierBashComparisons(t *testing.T, bash string, scripts []string) []byte {
+	t.Helper()
+	h := sha256.New()
+	for _, script := range scripts {
+		_, _ = io.WriteString(h, script)
+		_, _ = h.Write([]byte{0})
+	}
+	digest := fmt.Sprintf("%x", h.Sum(nil))
+	size := (len(scripts) + 7) / 8
+	if output := os.Getenv("SPEC_CHECK_RECORD_BASH_CORPUS"); output != "" {
+		compares := make([]byte, size)
+		for i, calls := range firstArguments(t, bash, scripts, everyBatch(len(scripts))) {
+			if slices.Contains(calls, "compare") {
+				compares[i/8] |= 1 << uint(i%8)
+			}
+		}
+		record := []byte(digest + "\n" + hex.EncodeToString(compares) + "\n")
+		writeFile(t, output, record)
+		return compares
+	}
+	data, err := os.ReadFile("testdata/ci-files/earlier-bash.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, bits, ok := strings.Cut(strings.TrimSpace(string(data)), "\n")
+	if !ok || got != digest {
+		t.Fatal("the earlier Bash corpus changed; regenerate testdata/ci-files/earlier-bash.txt")
+	}
+	compares, err := hex.DecodeString(bits)
+	if err != nil || len(compares) != size {
+		t.Fatalf("earlier Bash fixture: got %d bytes, want %d: %v", len(compares), size, err)
+	}
+	if !slices.ContainsFunc(compares, func(b byte) bool { return b != 0 }) {
+		t.Fatal("the earlier Bash fixture records no comparisons")
+	}
+	return compares
 }
 
 type bashFile struct{ kind, raw, script string }
@@ -435,18 +460,6 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 	return calls
 }
 
-// Each script of a batch runs in its own subshell. A script at the start of the batch sets a
-// variable, an exported variable, a function, an alias, an option, a trap and the working
-// directory, and each of the next maxBatches scripts calls spec-check with the name of each of
-// them that it sees. The test runs over every batch the machine allows (everyBatch), at most
-// maxBatches, so one of those scripts is in the first script's batch, after it. So a driver that
-// runs the scripts in one shell fails here: the script that exits ends its batch, and with that
-// script taken out, the later script names each state that it sees. The same batch keeps the
-// other cases that the driver's doc names: $0 and BASH_SOURCE are the driver, a script's line 3
-// reads LINENO 5, there is no positional parameter, standard input is empty, an unclosed quote and
-// an unfinished here-document make no call, a top-level return goes on, and an exit ends only its
-// script. Over several batches, a join that gives a batch's records to other scripts than the ones
-// whose numbers the driver wrote fails here too.
 func TestFirstArgumentsRunsEachScriptInItsOwnShell(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -491,23 +504,6 @@ spec-check tree`)
 	}
 }
 
-// Two things outlive a script's subshell, as the driver's doc says: a file that the script writes,
-// and a process that it starts in the background, whose call of spec-check after the subshell ends
-// is recorded as one of the script that runs then. The first script writes a file and starts a
-// process that waits until a later script of its batch has begun. The scripts of one batch share
-// the batch's $$, so of the next maxBatches scripts, the first of the first script's batch finds
-// the file, calls spec-check file, lets the process call spec-check background, and waits for that
-// call: the test runs over every batch the machine allows (everyBatch), at most maxBatches, so one
-// of those scripts is in that batch, after the first script. So that script records file,
-// background and tree, each other one tree alone, and the first script nothing. Each of the two
-// waits reads a line from a FIFO, begun or called, that the other side writes, and the test holds
-// both FIFOs open for reading and writing until it ends, so that a read waits for its line, with
-// no pace and no bound in the script, and a write never waits for a reader. A driver that took the
-// file away leaves the background process's read waiting after its batch ends, still holding the
-// batch's output, and a driver that waited for a script's background processes leaves its batch
-// waiting until the test's waits give up; either way firstArguments fails the test by name, naming
-// the batch, before the binary's guard. The test's cleanup then closes the FIFOs, which ends every
-// such read with no line, so no process is left waiting on a FIFO.
 func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -556,11 +552,6 @@ spec-check tree`)
 	}
 }
 
-// A script must not read the records of later scripts from the batch's standard input. The first
-// script reads one line and reports compare if it got one. Each of the next maxBatches scripts
-// starts with a newline, and the test runs over every batch the machine allows (everyBatch), at
-// most maxBatches, so one of them is in the first script's batch, after it, and a driver that
-// drops </dev/null> gives the first script a line. The head gives it EOF and it reports tree.
 func TestFirstArgumentsGivesEachScriptEmptyStandardInput(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")

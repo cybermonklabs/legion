@@ -1,141 +1,27 @@
-/** The layout rule's instrument (`packages/dispatch/web/src/AGENTS.md`, "Layout"): what a page
- *  breaks of the rule, read off the live DOM. `measureLayout` runs inside the page
- *  (`page.evaluate(measureLayout, { column })`), so it is self-contained: it closes over nothing
- *  and imports nothing, and every helper is declared inside it. It reads sideways only: a box cut
- *  at its bottom, or one that scrolls down, is no breach of the rule.
- *
- *  It reports five kinds of breach:
- *  - `page-scroll`: the document is wider than the viewport, so the page scrolls sideways. One
- *    breach for each outermost element that runs past the viewport's right edge with no ancestor
- *    to hold it - an element inside a box that clips or scrolls is that box's, never the page's,
- *    and one on a fixed layer adds nothing to the page's width.
- *  - `box-scroll`: a box whose `overflow-x` is `auto` or `scroll` holds content wider than
- *    itself, so the box scrolls sideways. It is exempt only when everything that runs past its
- *    edges is, or sits in, a code block (`pre`; a `code` in a line of prose is none), a data table
- *    (`table`, `role=table`, `role=grid`), a board's lanes (a box marked
- *    `data-layout-scroll="board"`) or one picture (`img`, `picture`, `video`, `canvas`) the box
- *    scrolls no further than (with its own padding), or when the box is a code block scrolling its
- *    own lines, a data table's own box, the board box or an issue map's own box (a box marked
- *    `data-layout-scroll="map"`). The map's mark excuses that box alone: a box around a map is held
- *    to the rule, as is a box inside one. Anything else that overflows - a row of chips next to a
- *    table, a strip of pictures narrow or wide, a picture pushed past the box by what stands beside
- *    it, an icon's `svg`, the box's own text - makes it a breach.
- *  - `clipped`: something is cut off at a side with no sign of it, in one of four ways.
- *    - An element runs past the left or right edge of the ancestor that clips it (`overflow-x`
- *      `hidden` or `clip`): only the outermost such element is reported, since its children are
- *      cut because it is. That ancestor's ellipsis excuses a plain `inline` element that draws
- *      in the ancestor's own lines - every element between them is `inline` too - whose text it
- *      stands in for, and nothing else: a span in a block or a flex item draws in that box's
- *      lines, which the ellipsis does not reach (`text-overflow` is not inherited), a chip
- *      (`inline-flex`), an `inline-block` or a block that runs past is pushed out of its row
- *      (point 2 of the rule), a picture loses the part the ellipsis does not stand in for, and an
- *      element's own ellipsis is cut away with the rest. A line clamp excuses only its last
- *      visible line, and only when it hides a line below the box: only then does it draw its
- *      ellipsis there.
- *    - A box that clips holds more than its width of its own content (`scrollWidth` past
- *      `clientWidth`), which is how a line of text is cut, with no `text-overflow: ellipsis`; or,
- *      for a line-clamped box, a line runs past its side that the clamp's ellipsis does not mark:
- *      one above its last visible line, or any line when the clamp hides none. A code block is
- *      such a box too: it may scroll its lines, not cut them.
- *    - An element that no ancestor clips, or its own text where it does not clip that text
- *      itself (`overflow-x: visible`), starts left of the viewport, where no scroll reaches.
- *    - An element on a fixed layer, which no ancestor clips, or its own text where it does not
- *      clip that text itself, runs past either side of the viewport: a fixed layer adds nothing
- *      to the page's width, so it is cut, not scrolled.
- *    Only the outermost element cut at the viewport is reported, and only one partly in view:
- *    one wholly outside it is not drawn at all. Skipped: a screen-reader-only element (a box of a
- *    pixel, an empty `clip`, `clip-path: inset(50%)`), what a picture holds and what a code block
- *    that clips or scrolls its own lines holds, which is that block's or that picture's to cut (a
- *    code block whose overflow is visible cuts nothing, so what it holds is read as any element),
- *    a picture's own drawing (an `svg` cuts what it draws past its box), and an element whose
- *    containing block is outside the ancestor, which does not clip it (an absolutely positioned
- *    element above its positioned ancestor, a fixed one).
- *  - `group-over-cap`: a group marked `data-layout-group` shows more entries than its
- *    `data-layout-max` (10 when unset), unless the reader opened it (`data-layout-open`). Each
- *    direct child the group draws is one entry, but for the one control marked
- *    `data-layout-more` that opens the rest. It is a breach too, however many it shows, when it
- *    declares a cap that is not a whole number from 1 to 10, or when more than one of its children
- *    is marked `data-layout-more`.
- *  - `capped-column`, read only when the caller asks (`column`): a content column narrower than
- *    the room it is laid out in by more than a pixel. The page's own region
- *    (`[data-testid="main-content"]`) is the first column: it must take all the room its parent
- *    leaves beside its siblings, navigation and each open panel that takes room. A column within
- *    it is a block a column lays out across its whole content box - a block container does, and
- *    so do a column flexbox and a grid of one track for an item they stretch - and its room is
- *    that content box, so a cap inside a card or a form is read as one at the page's top. An item
- *    such a flexbox or grid does not stretch - by its alignment, or by a margin on both sides,
- *    as auto margins centre it - is read only where its own maximum width in pixels holds it
- *    short of the room. Below the region's own columns, a block's left margin is an indent, not
- *    a cap. Only the outermost column that stops short is reported: what it holds is narrow
- *    because it is. An inline-level box, a table, a float, a positioned layer, the items of a
- *    row or of a grid of several tracks - Delivery's chart column from 1280 px is one, so only
- *    the blocks inside it are compared - and a picture, an icon, a media or embedded object, a
- *    form control or a legend drawn as a block keep their own widths. A column that runs past
- *    the region's content box is listed in the reading's `pastRoom`, and not walked into.
- *
- *  An element is read only where it draws (`checkVisibility`): the content of a closed
- *  `<details>` keeps a box in Chromium, and is no breach.
- *
- *  Each breach names its element by a `locator`, which a failing row prints: the nearest
- *  `data-testid`, `data-layout-group` or `aria-label` on the element or above it, else the
- *  element's path. An element inside the page's own region whose nearest such name is the
- *  region's is named by its path, so two unnamed blocks of one page are two breaches.
- *
- *  `elements` and `contentElements` count what it read, the page and the page's own region, so a
- *  caller can refuse a blank page: a page that drew nothing breaks nothing, and that is not a
- *  pass. `columns`, read with `column`, counts the columns compared with their room, so a caller
- *  can refuse a reading that compared none. `groups` names every `data-layout-group` on the page
- *  that shows one of its entries, so a caller can require the groups a page must mark: a hidden
- *  copy of a list marks nothing. */
 export interface LayoutBreach {
   readonly kind: "page-scroll" | "box-scroll" | "clipped" | "group-over-cap" | "capped-column";
-  /** A short CSS path to the element, the outermost of its four last parts first. */
   readonly where: string;
-  /** The numbers: widths and edges in CSS pixels, or the entry count and the cap. */
   readonly detail: string;
-  /** The element's own text, cut to 80 characters, so a reader can find it on the screen. */
   readonly text: string;
-  /** A stable locator a failing row names it by: the nearest `data-testid`, `data-layout-group`
-   *  or `aria-label` on its element or above it, else the element's path. A page-scroll breach is
-   *  named by the deepest element past the viewport, its cause. */
   readonly locator: string;
 }
 
-/** What a reading can break: the five kinds the measure reports, and a group the route must mark
- *  and the page does not. */
 export type LayoutBreachKind = LayoutBreach["kind"] | "group-missing";
 
-/** The viewport widths the layout rule holds a page to: a phone, a tablet, the wide layout's
- *  first width (`WIDE_LAYOUT_MIN_PX` in `e2e/review-routes.ts`), a laptop and a desktop. The rule
- *  holds at every width from 360 to 1920 px; these are the widths the test samples. */
 export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920] as const;
 
-/** The widths a page held to the column rule is read at beyond those: a wide desktop and a 4K
- *  screen, where a column held to a fixed width leaves the most room empty. */
 export const WIDE_WIDTHS = [2560, 3840] as const;
 
 export interface LayoutReading {
-  /** The width of the viewport the page was read at, in CSS pixels. */
   readonly viewport: number;
-  /** How many elements under `body` it read. */
   readonly elements: number;
-  /** How many of them are in the page's own region (`[data-testid="main-content"]`), the shell
-   *  around it left out: what a route's floor (`minElements`) is read against. */
   readonly contentElements: number;
-  /** The name of every `data-layout-group` on the page, once each. */
   readonly groups: readonly string[];
-  /** With `column`, how many columns within the page's own region it compared with their room:
-   *  none is a reading that saw no column of the page, whatever the region itself measured. */
   readonly columns?: number;
-  /** With `column`, each column that runs past the content box of the page's own region, by its
-   *  path and edges: a page's own negative margin, say. The walk goes no further into such a
-   *  column, so `judgeReading` fails a layout row on each, as `expectColumnFills` does. */
   readonly pastRoom?: readonly string[];
   readonly breaches: readonly LayoutBreach[];
 }
 
-/** What a reading reads beyond the rule's four kinds: with `column`, whether the page's content
- *  column fills the room the shell leaves it (`capped-column`). */
 export interface LayoutReadOptions {
   readonly column: boolean;
 }
@@ -148,18 +34,13 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   const CODE_OR_PICTURE = `pre, ${PICTURE_OR_ICON}`;
   const SCROLLS_FOR = "pre, table, [role='table'], [role='grid'], [data-layout-scroll='board']";
   const MAP_BOX = "[data-layout-scroll='map']";
-  /** A line's or a box's horizontal extent. */
   type Span = { readonly left: number; readonly right: number };
-  /** One pixel of slack on every edge: a box's edges are fractional, its scroll sizes whole. */
   const SLACK = 1;
 
   const label = (el: Element): string => {
     const id = el.id === "" ? "" : `#${el.id}`;
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const testId = el.getAttribute("data-testid");
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const name = el.getAttribute("aria-label");
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const group = el.getAttribute("data-layout-group");
     return (
       el.tagName.toLowerCase() +
@@ -191,7 +72,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     const named = el.closest(attributes.map((attribute) => `[${attribute}]`).join(", "));
     if (named !== null && named !== el && named.matches(REGION)) return path(el);
     for (const attribute of attributes) {
-      // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
       const value = named?.getAttribute(attribute);
       if (value !== null && value !== undefined) return `[${attribute}=${JSON.stringify(value)}]`;
     }
@@ -204,30 +84,18 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   const styleOf = (el: Element): CSSStyleDeclaration => styles.get(el) ?? getComputedStyle(el);
   const paddingX = (style: CSSStyleDeclaration): number =>
     Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
-  /** Whether `el` draws: not `display: none` and not hidden, by `visibility` or by a closed
-   *  `<details>` (whose content keeps a box in Chromium, so a box alone does not say it shows). */
   const shown = (el: Element): boolean =>
     el.getClientRects().length > 0 && el.checkVisibility({ visibilityProperty: true });
-  /** A screen-reader-only element is clipped to a pixel on purpose. */
   const visuallyHidden = (el: Element): boolean => {
     const box = el.getBoundingClientRect();
     return (
       (box.width <= SLACK && box.height <= SLACK) ||
-      // Cut to an empty `clip`: Tailwind's `sr-only` on a link that also takes a touch target's
-      // size, such as the shell's "Skip to content" until it is focused.
       styleOf(el).clip === "rect(0px, 0px, 0px, 0px)" ||
       styleOf(el).clipPath === "inset(50%)"
     );
   };
-  /** Whether `style` clamps its box's lines (`-webkit-line-clamp`), which draws its ellipsis on
-   *  the last visible line only. */
   const clamps = (style: CSSStyleDeclaration): boolean =>
     style.webkitLineClamp !== "none" && style.webkitLineClamp !== "";
-  /** What holds `el` sideways, read along its containing blocks: the nearest ancestor that clips
-   *  it (`overflow-x` other than `visible`), else `"fixed"` when it is, or sits on, a fixed layer,
-   *  else `"page"`. An ancestor between an absolutely positioned element and its containing block
-   *  - the nearest positioned, transformed, filtered or contained one - does not clip it, and
-   *  nothing above a fixed one does. */
   const holderOf = (el: Element): Element | "fixed" | "page" => {
     let style = styleOf(el);
     if (style.position === "fixed") return "fixed";
@@ -254,8 +122,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     const holder = holderOf(el);
     return typeof holder === "string" ? null : holder;
   };
-  /** Where the text directly inside `el` (not its children's) draws, from its leftmost to its
-   *  rightmost line, or `null` when `el` holds none. */
   const ownTextSpan = (el: Element): Span | null => {
     let left = Number.POSITIVE_INFINITY;
     let right = Number.NEGATIVE_INFINITY;
@@ -271,26 +137,16 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     }
     return left === Number.POSITIVE_INFINITY ? null : { left, right };
   };
-  /** Where `el`'s own text draws when `el` does not clip that text itself (`overflow-x:
-   *  visible`) and the text does not `fit`; else `null`. Text an element clips is that element's
-   *  own content, which the own-content pass reads. */
   const ownTextOutside = (el: Element, fits: (span: Span) => boolean): Span | null => {
     if (styleOf(el).overflowX !== "visible") return null;
     const span = ownTextSpan(el);
     return span === null || fits(span) ? null : span;
   };
-  /** Whether `el` is what a picture holds, or what a code block that clips or scrolls its own
-   *  lines holds: that picture's or that block's to cut. A code block whose overflow is visible
-   *  cuts nothing, so what it holds is cut, if at all, by the box that clips it. */
   const heldByCodeOrPicture = (el: Element): boolean => {
     const holder = el.parentElement?.closest(CODE_OR_PICTURE);
     if (holder === null || holder === undefined) return false;
     return holder.matches(PICTURE_OR_ICON) || styleOf(holder).overflowX !== "visible";
   };
-  /** Whether `el` and every element between it and `clipper` is `display: inline` (or draws no
-   *  box of its own, `display: contents`): only then does `el` draw in `clipper`'s own lines,
-   *  where `clipper`'s ellipsis stands. A span in a block, or in a flex item, draws in that box's
-   *  lines, and `text-overflow` is not inherited. */
   const inLinesOf = (el: Element, clipper: Element): boolean => {
     for (let at: Element | null = el; at !== null && at !== clipper; at = at.parentElement) {
       const display = styleOf(at).display;
@@ -298,12 +154,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     }
     return true;
   };
-  /** Whether line-clamped `box` cuts `node`'s text at its side with no sign. The clamp draws its
-   *  ellipsis on its last visible line, and only when it hides a line below the box
-   *  (`scrollHeight` past `clientHeight`): so a line above the last that runs past the box's side
-   *  is cut bare, and so is the last line when the clamp hides nothing. A line is read off the
-   *  text's own rects (a `Range`), and one below the box's bottom edge is the clamp's to hide,
-   *  not a sideways cut. */
   const clampCutsBare = (box: Element, node: Node): boolean => {
     const edge = box.getBoundingClientRect();
     const hidesALine = box.scrollHeight > box.clientHeight + SLACK;
@@ -338,8 +188,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     breaches.push({ detail, kind, locator, text: textOf(el), where: path(el) });
   };
 
-  // A page that scrolls sideways: the outermost elements past the viewport that no box holds. An
-  // element on a fixed layer adds nothing to the page's width; the viewport pass below reads it.
   const pageWidth = Math.max(root.scrollWidth, document.body.scrollWidth);
   if (pageWidth > viewport + SLACK) {
     const past = all.filter(
@@ -393,8 +241,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       const text = ownTextSpan(holder);
       return text !== null && runsPast(text);
     };
-    // An element runs past the box when its own box does, or when its content does: a block
-    // that does not clip holds text wider than itself, which is how a `pre` overflows.
     const overflowingDescendants = [...el.querySelectorAll("*")].filter((inner) => {
       if (!shown(inner) || clipperOf(inner) !== el) return false;
       const edges = inner.getBoundingClientRect();
@@ -408,9 +254,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
         textRunsPast(inner)
     );
     const ownText = textRunsPast(el);
-    // Exempt only what a code block, a data table or a board's lanes inside this box hold: a strip
-    // in a table's cell or a board's card is no table and no board scrolling in its own box. An
-    // issue map's mark excuses the box that carries it and no box around it or inside it.
     const isExemptOverflowSource = (inner: Element): boolean => {
       if (el.matches(MAP_BOX)) return true;
       const holder = inner.closest(SCROLLS_FOR);
@@ -449,9 +292,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     const within = (span: Span) =>
       span.right <= edge.right + SLACK && span.left >= edge.left - SLACK;
     if (within(box)) {
-      // A box's ellipsis stands in for its own inline text, not for a line of a block (or an
-      // `inline-block`) inside it: that line is cut bare, though the box's own-content pass below
-      // reads the box's ellipsis as the sign of a cut.
       if (clipStyle.textOverflow !== "ellipsis" || clamps(clipStyle) || inline) continue;
       const text = ownTextOutside(el, within);
       if (text === null) continue;
@@ -464,23 +304,12 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       );
       continue;
     }
-    // Inside a reported element, every descendant is cut because it is: not reported again. An
-    // element its clipper's ellipsis excuses is not reported, so what it holds is judged below.
     const parent = el.parentElement;
     if (parent !== null && parent !== clipper && reportedCut.has(parent)) {
       reportedCut.add(el);
       continue;
     }
     cutInside.add(clipper);
-    // An ellipsis stands in for inline text its box cuts, so only a plain `inline` element that
-    // draws in the box's own lines (`inLinesOf`) is excused by one. A span in a block or a flex
-    // item draws in that box's lines, which the ellipsis does not reach. A chip (`inline-flex`),
-    // an `inline-block` or a block that runs past the box is an element pushed out of its row
-    // (point 2 of the rule), whether the browser cuts it or hides it behind the box's ellipsis, a
-    // picture (`inline` too) loses what the ellipsis does not stand in for, and an element's own
-    // ellipsis is cut away with the rest. A line clamp excuses an inline element only where
-    // `clampCutsBare` finds no line of it cut bare. What an excused element holds is judged in its
-    // own right: a chip inside it is still pushed out.
     const picture = el.matches(PICTURE_OR_ICON);
     const markedByClipper =
       clipStyle.textOverflow === "ellipsis" || (clamps(clipStyle) && !clampCutsBare(clipper, el));
@@ -493,9 +322,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     );
   }
 
-  // A box that clips its own text, with no ellipsis to say so. A box whose cut elements were
-  // judged above is not read again: the cut is theirs. A line-clamped box is cut bare only where
-  // `clampCutsBare` says so. A code block is read as any box; a picture's own drawing is its own.
   for (const el of all) {
     const style = styleOf(el);
     if (style.overflowX !== "hidden" && style.overflowX !== "clip") continue;
@@ -506,21 +332,12 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     report("clipped", el, `its content is ${el.scrollWidth}px in a ${el.clientWidth}px box`);
   }
 
-  // An element cut at the viewport, which no ancestor clips: one that starts left of it, where no
-  // scroll reaches, and one on a fixed layer that runs past either side, since a fixed layer adds
-  // nothing to the page's width. Only the outermost such element, and only one partly in view:
-  // one wholly outside the viewport is not drawn at all. Where the element fits, its own text is
-  // read the same way, unless the element clips that text itself: then it is the element's own
-  // content, which the pass above reads.
   const cutAtViewport = new Set<Element>();
   for (const el of all) {
     if (!shown(el) || visuallyHidden(el) || heldByCodeOrPicture(el)) continue;
     const holder = holderOf(el);
     if (typeof holder !== "string") continue;
     const box = el.getBoundingClientRect();
-    // The page scrolls sideways under an element it holds, so its edges are read in the document,
-    // and it is partly on the page if any of it lies between the page's two edges; a fixed layer
-    // does not scroll, so its edges are read in the viewport.
     const shift = holder === "page" ? window.scrollX : 0;
     const extent = holder === "page" ? pageWidth : viewport;
     const onPage = (span: Span) => span.right + shift > 0 && span.left + shift < extent;
@@ -534,7 +351,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     if (boxCut) cutAtViewport.add(el);
     const parent = el.parentElement;
     if (parent !== null && cutAtViewport.has(parent)) continue;
-    // Text wholly off the page is not drawn, so it fits as much as text inside the viewport does.
     const text = boxCut
       ? null
       : ownTextOutside(el, (span) => {
@@ -555,21 +371,12 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     );
   }
 
-  // A group that shows more entries than its cap, unless the reader opened it with its "+N"
-  // control (`data-layout-open`): then it shows every entry by the reader's own choice. The
-  // group itself may draw no box (`display: contents`), so only its entries are asked whether
-  // they are shown, and a group that shows none of them marks nothing. A cap is a whole number
-  // from 1 to 10: a group that declares any other (`data-layout-max="11"`, "0", "abc") has raised
-  // or dropped the rule's cap, and is a breach however many entries it shows, opened or not. A
-  // group has one "+N" control: more children marked `data-layout-more` would each go
-  // uncounted, so the group is a breach for them too.
   const groups = new Set<string>();
   for (const group of document.querySelectorAll("[data-layout-group]")) {
     const entries = [...group.children].filter(
       (child) => shown(child) && !child.hasAttribute("data-layout-more")
     ).length;
     if (entries > 0) groups.add(group.getAttribute("data-layout-group") ?? "");
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const declared = group.getAttribute("data-layout-max");
     const max = declared === null ? 10 : Number(declared);
     if (declared !== null && !(/^\d+$/.test(declared) && max >= 1 && max <= 10)) {
@@ -601,7 +408,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   if (column) {
     let compared = 0;
     const past: string[] = [];
-    // The region's content box, which no column may run past on either side.
     const regionLeft =
       content === null
         ? 0
@@ -613,23 +419,13 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     const BLOCK_LEVEL = ["block", "flow-root", "list-item", "flex", "grid", "-webkit-box"];
     const BLOCK_CONTAINER = ["block", "flow-root", "list-item"];
     const STRETCH = ["normal", "stretch", "legacy"];
-    /** A picture, an icon, a media or embedded object, a form control or a fieldset's legend keeps
-     *  its own width even drawn as a block: it is the page's content, never its column. */
     const OWN_WIDTH = `${PICTURE_OR_ICON}, audio, embed, object, iframe, input, select, textarea, button, legend`;
     const inFlow = (style: CSSStyleDeclaration): boolean =>
       style.float === "none" && style.position !== "absolute" && style.position !== "fixed";
-    /** The boxes `box` lays out: its children, each wrapper that draws no box
-     *  (`display: contents`) replaced by the boxes it holds. */
     const laidOut = (box: Element): Element[] =>
       [...box.children].flatMap((child) =>
         styleOf(child).display === "contents" ? laidOut(child) : [child]
       );
-    /** How `box` places its in-flow block-level `child`: across its whole content box (a block
-     *  container does; so do a column flexbox and a grid of one track for an item they stretch),
-     *  as an item that flexbox or grid does not stretch, or by the child's own width (the items
-     *  of a row, or of a grid of several tracks). An item with a margin on both sides in such a
-     *  flexbox or grid is one it does not stretch: stretching leaves no margin an item did not
-     *  set, and an item whose side margins are `auto` is centred at its own width. */
     const placing = (box: Element, child: Element): "across" | "unstretched" | "own" => {
       const outer = styleOf(box);
       if (BLOCK_CONTAINER.includes(outer.display)) return "across";
@@ -650,10 +446,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       }
       return "own";
     };
-    /** Compares each column `box` lays out with `box`'s content box, and walks on into every
-     *  block that is not itself a column that stops short. Below the region's own columns, a
-     *  block's left margin is an indent its column gives it, not a cap: such a block that reaches
-     *  the room's right edge fills it. */
     const readColumns = (box: Element): void => {
       const room = box.clientWidth - paddingX(styleOf(box));
       for (const child of laidOut(box)) {
@@ -691,8 +483,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       }
     };
     if (content !== null && shown(content)) {
-      // The region takes all the room its parent leaves beside the siblings that stand beside it:
-      // navigation, and each open panel that takes room.
       let parent = content.parentElement;
       while (parent !== null && styleOf(parent).display === "contents") {
         parent = parent.parentElement;

@@ -24,6 +24,8 @@ go_library(
         "receipt.go",
         "records.go",
         "records_generated.go",
+        "role_chain.go",
+        "role_chain_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -49,6 +51,7 @@ go_test(
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
+        "role_chain_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
@@ -69,6 +72,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
@@ -83,18 +87,15 @@ go_test(
     ],
 )
 
-# The tests of native_test's //go:build natslive files, in its build with that tag. Each
-# starts its NATS server in the test process (internal/testnats), on localhost.
 # keep
 go_tagged_test(
     name = "native_natslive_test",
+    size = "small",
     of = "native_test",
-    deadline = 600,
+    deadline = 60,
     tag = "natslive",
 )
 
-# The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
-# read, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -102,6 +103,7 @@ filegroup(
         "envelope_generated.go",
         "frames_generated.go",
         "records_generated.go",
+        "role_chain_generated.go",
         "subjects_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],

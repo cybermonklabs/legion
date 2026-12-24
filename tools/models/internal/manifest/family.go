@@ -101,7 +101,6 @@ func quintGeneratorPinned() bool {
 	return err == nil && quintRowPattern.Match(row)
 }
 
-// GeneratorIsTool matches the validator's precedence when a repository file has a tool's name.
 func GeneratorIsTool(root, program string) bool {
 	if program == "quint" {
 		return quintGeneratorPinned()
@@ -110,10 +109,8 @@ func GeneratorIsTool(root, program string) bool {
 	return pin.path != "" && pin.valid(root)
 }
 
-// RelativePath reports whether a token can name a file relative to the scratch root.
 func RelativePath(path string) bool { return relative(path) }
 
-// CheckShardModule checks that the file declares the module and the holds passed to TLC.
 func CheckShardModule(path, module string, holds []Property) error {
 	source, err := ReadSource(path)
 	if err != nil {

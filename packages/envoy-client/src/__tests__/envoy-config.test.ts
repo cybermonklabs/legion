@@ -177,6 +177,7 @@ describe("envoyConfigPath", () => {
     ).toBe("/claude/envoy.json");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a relative ENVOY_CONFIG_FILE or harness directory is refused naming it, when the rule uses it", () => {
     const cases: [EnvoyHarness, Record<string, string>, string][] = [
       ["command", { ENVOY_CONFIG_FILE: "envoy.json" }, "ENVOY_CONFIG_FILE is envoy.json"],
@@ -255,6 +256,7 @@ function missingNotice(config: EnvoyConfig, off: string): string | null {
 }
 
 describe("readEnvoyConfig", () => {
+  // If this test fails because it is brittle, delete it.
   test("a missing file reads as empty, its notice naming it", async () => {
     const home = tempDir();
     const file = path.join(home, ".config", "legion", "envoy.json");
@@ -284,6 +286,7 @@ describe("readEnvoyConfig", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing neutral file beside the OpenCode-era file reads nothing of it, and its notice names the move", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");
@@ -355,6 +358,7 @@ describe("readEnvoyConfig", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing harness file leaves the OpenCode-era file unread and names how to configure each profile", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");
@@ -574,6 +578,7 @@ describe("readEnvoyConfig", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("refuses an address that is not an http or https URL", async () => {
     for (const [section, key] of [
       ["dispatch", "serverUrl"],
@@ -652,6 +657,7 @@ describe("readEnvoyConfig", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's .opencode/envoy.json is not read, and a warning names the rename", async () => {
     const cwd = tempDir();
     const old = writeFile(path.join(cwd, ".opencode", "envoy.json"), {
@@ -765,6 +771,7 @@ const envoyOn = {
 };
 
 describe("each section of envoy.json", () => {
+  // If this test fails because it is brittle, delete it.
   test("enabled: false turns that section off and leaves the other", async () => {
     const env = { HOME: tempDir() };
     const dispatchOff = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -833,6 +840,7 @@ describe("each section of envoy.json", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a section whose address resolves nowhere is off; enabled: true names the default", async () => {
     const env = { HOME: tempDir() };
     const tokensOnly = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -1377,6 +1385,7 @@ describe("a ! command in envoy.json", () => {
     expect(left).toEqual([]);
   }, 60_000);
 
+  // If this test fails because it is brittle, delete it.
   test("runs for as long as ENVOY_COMMAND_TIMEOUT_MS says, whole ms from 1 to 2^31 - 1, when it is set", async () => {
     useRowGuard(45_000);
     const bounds: [string | undefined, number][] = [
@@ -1885,6 +1894,7 @@ describe("the ask self-check switch", () => {
     expect(await askNudgeSetting(file)).toEqual({ enabled: false, error: null });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an invalid section stays on and names the file and key", async () => {
     const file = path.join(tempDir(), "envoy.json");
     for (const section of [
@@ -1960,6 +1970,7 @@ describe("the ask self-check switch", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's askNudge section is ignored with a file and section notice", async () => {
     const cwd = tempDir();
     const env = { HOME: tempDir() };

@@ -57,8 +57,6 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 	}
 }
 
-// Every prompt names why the daemon sends it: the cause its delivery holds, in this order, the
-// role's start where it holds none, and the retry it is of before it.
 func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 	implementing := Delivery{Phase: phase.Implementing}
 	for _, tc := range []struct {
@@ -198,7 +196,6 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 		select {}
 	}
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	// The child runs under the harness's wait, so a child that never crashes ends with the test.
 	ctx, cancel := context.WithTimeout(context.Background(), helperWait(t))
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashDuringPromptLeavesOutcomeUnknown$")
@@ -240,9 +237,6 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 	}
 }
 
-// imageRuntime is the fake runtime with a pod per issue, as the pod runtime has
-// (runtime.WorkerImageReader): images is what each issue's pod runs, and an issue it does not name
-// has no live pod.
 type imageRuntime struct {
 	*fake.Runtime
 	images map[string]string
@@ -253,9 +247,6 @@ func (r imageRuntime) WorkerImageReference(issue string) (string, bool) {
 	return image, found
 }
 
-// A registration on the pod runtime keeps its pod's image for the launch event, and one whose
-// pod's image is not read is taken all the same, its launch naming no image: the agent's plugin
-// sends a refused registration no second time.
 func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -303,8 +294,6 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	}
 }
 
-// workerFacts collects every worker event queued by a machine built from h.deps after the call; a
-// test whose machine is built already copies the hook to it (h.m.deps.WorkerEvent).
 func workerFacts(h *harness) func() []workerevent.Event {
 	var mu sync.Mutex
 	var events []workerevent.Event
@@ -321,10 +310,6 @@ func workerFacts(h *harness) func() []workerevent.Event {
 	}
 }
 
-// A role an issue's plan defines (runtime.SpawnSpec.PlanRole) runs the model that definition gives
-// it, and the launch keeps that selector for the lane's launch event (the store's
-// queueClaimWorker reads Claim.SessionRun.WorkerModel); its prompts name the plan role and a
-// reason, as every prompt does.
 func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing.T) {
 	const planned claim.Role = "code-checker"
 	h := newBareHarness(t)
@@ -356,7 +341,6 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 	}
 }
 
-// factsOf is each event of send as kind:reason-or-outcome, in the order the lane got them.
 func factsOf(events []workerevent.Event, send string) []string {
 	var facts []string
 	for _, event := range events {
@@ -367,15 +351,12 @@ func factsOf(events []workerevent.Event, send string) []string {
 	return facts
 }
 
-// The readings of a send (sendReading).
 const (
 	readDelivered    = "delivered"
 	readNotDelivered = "not delivered"
 	readUnknown      = "unknown"
 )
 
-// sendReading is order-free: a refusal or error other than timeout or closed means not delivered;
-// otherwise sent or confirmed means delivered; otherwise unknown.
 func sendReading(events []workerevent.Event, send string) string {
 	var took, refused bool
 	for _, fact := range factsOf(events, send) {
@@ -396,13 +377,10 @@ func sendReading(events []workerevent.Event, send string) string {
 	return readUnknown
 }
 
-// delivered is whether the contract reads send as delivered (sendReading).
 func delivered(events []workerevent.Event, send string) bool {
 	return sendReading(events, send) == readDelivered
 }
 
-// unknown is whether the contract reads send as unknown, a send nothing says ran or did not
-// (sendReading); it is false for a send the lane holds no fact of.
 func unknown(events []workerevent.Event, send string) bool {
 	return len(factsOf(events, send)) > 0 && sendReading(events, send) == readUnknown
 }

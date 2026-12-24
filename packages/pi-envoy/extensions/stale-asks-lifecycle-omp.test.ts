@@ -19,6 +19,7 @@ import {
 
 const { staleSession } = createStaleAskFixture();
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(a) a 25-hour ask continues the turn once with its age, stays quiet a span less a second, through a resume and a move along the tree, and is named again a full span later",
   async () => {

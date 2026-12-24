@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// oweCommentIndex marks the comment's blocks owed, as rebuild-refs and an older build's write
-// leave them: the reply that names one of its blocks has to index it before it can answer.
 func oweCommentIndex(t *testing.T, database *store.Store, commentID string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -26,7 +24,6 @@ func oweCommentIndex(t *testing.T, database *store.Store, commentID string) {
 	}
 }
 
-// oweMessageIndex is oweCommentIndex for a message.
 func oweMessageIndex(t *testing.T, database *store.Store, messageID string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -40,8 +37,6 @@ func oweMessageIndex(t *testing.T, database *store.Store, messageID string) {
 	}
 }
 
-// requireItemIndexed fails unless the item's block state is settled at body: owed_at cleared and
-// the body the index was read from the stored one, which is what the repair leaves behind.
 func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID, body string) {
 	t.Helper()
 	var sum string
@@ -71,8 +66,6 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// A session may reply only to a delivery whose attempt names it, and the attempt names it
-	// when the relay sends the intent the write committed (dispatch://INFRA-7343).
 	awaitIntentsSettled(t, database, mentioned.ID)
 	oweCommentIndex(t, database, mentioned.ID)
 

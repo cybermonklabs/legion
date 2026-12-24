@@ -10,8 +10,6 @@ import (
 
 func (b *Bot) watchGroups(ctx context.Context, repo string, now time.Time, state *outcomeState, runs map[string]groupRunRead) {
 	log := b.log().With("repo", repo)
-	// Continue after the last group visited, even across read failures. A prefix
-	// larger than the budget therefore cannot starve the groups behind it.
 	groups := slices.Sorted(maps.Keys(state.groups))
 	start, found := slices.BinarySearch(groups, state.afterGroup)
 	if found {

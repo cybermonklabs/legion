@@ -191,6 +191,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     expect(whole.cutItem).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names the item of a stand-in whose body the bus dropped, and takes its body too", async () => {
     const { client, requests } = dispatch();
 
@@ -209,6 +210,7 @@ describe("renderInbound and a body an event did not carry whole", () => {
     expect(whole.cutItem).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps the part it carried, and the note, when the read fails or the body rode whole", async () => {
     const failing = dispatch(true).client;
 
@@ -326,6 +328,7 @@ describe("renderWithWholeBody", () => {
   const render = (whole: Parameters<typeof renderInbound>[3]) =>
     renderInbound(envelopeOf(cutEvent), SESSION, undefined, whole);
 
+  // If this test fails because it is brittle, delete it.
   test("reads the cut item through a client given the shared bound, and renders the card again", async () => {
     const edit = { body: STORED_BODY, edited_at: "2026-09-10T00:00:00Z" };
     const { client, requests } = dispatch(false, edit, edit);

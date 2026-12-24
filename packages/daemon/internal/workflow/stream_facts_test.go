@@ -21,18 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestStreamFactsApplyNothingYet drives the durable consumer, the decoder and Engine.Apply together
-// over the messages of cipher's GitHub Event Streams subscriber. The record holds a read of its head
-// with the checks concluded and one review request open. Cipher's read of that head answering
-// `mergeable: true` and `clean`, read later, GitHub's merge_conflict event and cipher's unwatched
-// notice are each decoded and applied as a fact, and none of them changes the record (its
-// mergeability, merge state, HeadChecks, count of review requests and StateReadAt among it) or
-// queues a read of GitHub: nothing acts on them until their handlers come, behind their own switch.
-// A read applied as a mergeability fact would replace the record's evidence whole, the checks and
-// the count with it.
-//
-// Control: a synchronize of the same pull request, a move the engine owes a read for in every
-// phase, queues one through the same consumer and engine, so the recorder of reads sees one.
 func TestStreamFactsApplyNothingYet(t *testing.T) {
 	t.Parallel()
 	const head = "stream-head"
@@ -90,10 +78,6 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 	}
 }
 
-// streamPublisher runs the CAPTURE daemon's intake consumers over pool for sjawhar/legion, with
-// engine as their handler. It answers a publish that sends one envelope from source with payload
-// on subject, waits until the GitHub consumer has acknowledged it, and returns the envelope's
-// event id, the id ApplyFact marks a fact of a source other than a webhook delivery under.
 func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subject, source string, payload map[string]any) string {
 	t.Helper()
 	return streamPublisherWith(t, pool, engine, nil, intake.ConsumerSpec{
@@ -101,9 +85,6 @@ func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subj
 	})
 }
 
-// streamPublisherWith is streamPublisher for the consumers spec opens, whose index of linked pull
-// requests holds linked, so the events of those pull requests decode as the daemon's would once it
-// loaded them.
 func streamPublisherWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, linked []intake.LinkedPullRequest, spec intake.ConsumerSpec) func(subject, source string, payload map[string]any) string {
 	t.Helper()
 	js := testJetStream(t)
