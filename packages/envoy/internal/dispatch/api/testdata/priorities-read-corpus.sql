@@ -413,9 +413,13 @@ from corpus_issues i;
 -- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
 -- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
 -- parent the second writes: the parent's foreign key is deferred to the end of this file, which
--- checks every row then and makes the key immediate again. The rows, their order and every
--- trigger's writes are those of one write of them all.
-alter table issues alter constraint issues_parent_key_fkey deferrable initially deferred;
+-- checks every row then and makes the key immediate again. The corpus builder fills
+-- priority_members in batches after this script; issue_resolved is recomputed below.
+alter table issues
+  alter constraint issues_parent_key_fkey deferrable initially deferred,
+  disable trigger issues_priority_members_insert,
+  disable trigger issues_issue_resolved_insert;
+alter table priority_tuples disable trigger priority_tuples_priority_members;
 
 insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
                     closed_at, last_seq, claimed_by, claimed_at)
@@ -728,12 +732,14 @@ join corpus_vectors v on v.class = c.vector
 join events e on e.issue_key = c.key and e.seq = c.events
 where i.key = c.key;
 
--- The deferred triggers run here, in the order they would at commit: priority_members' and
--- issue_resolved's recomputes, issue_sessions', and the check of every issue's parent, deferred
--- above. Once none is left to run, the parent's key is made immediate again, as its migration
--- made it.
+-- Flush pending constraint triggers before changing the trigger definitions.
 set constraints all immediate;
-alter table issues alter constraint issues_parent_key_fkey not deferrable;
+alter table issues
+  alter constraint issues_parent_key_fkey not deferrable,
+  enable trigger issues_priority_members_insert,
+  enable trigger issues_issue_resolved_insert;
+alter table priority_tuples enable trigger priority_tuples_priority_members;
+select public.issue_resolved_recompute(array(select key from issues), false);
 
 drop view corpus_issue_rows;
 

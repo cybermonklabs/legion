@@ -11,8 +11,14 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,7 +30,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	ctx := context.Background()
 	reads := fieldsFillReads(t, corpus.database)
 
-	filled := newFieldsFillReader(t, corpus.database)
+	filled := newFieldsFillReader(t, corpus.database, nil)
 	requirePriorityMembersRead(t, filled.server, true, true, "the filled corpus")
 	want := map[string][]byte{}
 	for _, r := range reads {
@@ -44,7 +50,8 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 		t.Fatal("no row's fields differ from its issue's before the fill, so the fill has nothing to write")
 	}
 
-	filling := newFieldsFillReader(t, corpus.database)
+	readClock := clocktest.New(time.Now())
+	filling := newFieldsFillReader(t, corpus.database, readClock)
 	requirePriorityMembersRead(t, filling.server, true, false, "the corpus with its fields' record set back")
 	for _, r := range reads {
 		if got := filling.read(t, r.target, fieldsFillText(r.summary, false)); !bytes.Equal(got, want[r.target]) {
@@ -53,42 +60,22 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 		}
 	}
 
-	fillDone := make(chan error, 1)
-	go func() {
-		_, err := corpus.database.FillPriorityMembersFields(ctx)
-		fillDone <- err
-	}()
-	during := 0
-	for running := true; running; {
-		select {
-		case err := <-fillDone:
-			if err != nil {
-				t.Fatalf("FillPriorityMembersFields: %v", err)
-			}
-			running = false
-			continue
-		default:
+	readDuringFieldsFill(t, corpus.database, func() {
+		if left := fieldsDiffering(t, corpus.database); left == 0 || left >= nulled {
+			t.Fatalf("the first batch left %d differing rows, want between 0 and the initial %d", left, nulled)
 		}
 		for _, r := range reads {
-			if got := filling.read(t, r.target, ""); !bytes.Equal(got, want[r.target]) {
+			if got := filling.read(t, r.target, fieldsFillText(r.summary, false)); !bytes.Equal(got, want[r.target]) {
 				t.Fatalf("GET %s while the fill runs answers %d bytes, want %d byte for byte: %s",
 					r.target, len(got), len(want[r.target]), firstJSONDifference(got, want[r.target]))
 			}
-			during++
 		}
-	}
-	t.Logf("the server answered %d reads the same while the fill ran", during)
-	if during == 0 {
-		t.Fatal("no read was answered while the fill ran, so the test shows nothing of the answer during it")
-	}
+	})
 	if left := fieldsDiffering(t, corpus.database); left != 0 {
 		t.Fatalf("after the fill, %d rows of priority_members hold fields that are not their issue's, want 0", left)
 	}
 
-	testwait.Until(t, "the server to read the fill of the fields done and send the reads over the stored fields", func() (struct{}, bool) {
-		_, sent := filling.sent(t, reads[0].target)
-		return struct{}{}, sent == priorityReadQuery
-	})
+	readClock.Advance(fillRecordReread)
 	for _, r := range reads {
 		if got := filling.read(t, r.target, fieldsFillText(r.summary, true)); !bytes.Equal(got, want[r.target]) {
 			t.Errorf("GET %s over the stored fields after the fill answers %d bytes, want %d byte for byte: %s",
@@ -111,7 +98,7 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 	}
 
 	setMembershipDone(false)
-	walking := newFieldsFillReader(t, corpus.database)
+	walking := newFieldsFillReader(t, corpus.database, nil)
 	requirePriorityMembersRead(t, walking.server, false, false, "the corpus with the membership's record set back")
 	want := map[string][]byte{}
 	for _, r := range reads {
@@ -142,7 +129,7 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 		t.Errorf("%d rows of priority_members are of issues that are gone after the fill of the fields, want 0", gone)
 	}
 
-	stored := newFieldsFillReader(t, corpus.database)
+	stored := newFieldsFillReader(t, corpus.database, nil)
 	requirePriorityMembersRead(t, stored.server, true, true, "the corpus after the fill of the fields")
 	for _, r := range reads {
 		if got := stored.read(t, r.target, fieldsFillText(r.summary, true)); !bytes.Equal(got, want[r.target]) {
@@ -169,6 +156,49 @@ func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
 	return reads
 }
 
+func readDuringFieldsFill(t *testing.T, database *store.Store, read func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+
+	secondCommit := make(chan struct{})
+	release := make(chan struct{})
+	gate := storetest.NewStatementGate()
+	commits := 0
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		if data.SQL != "commit" {
+			return false
+		}
+		commits++
+		return commits == 2
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		close(secondCommit)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+
+	filler := &store.Store{Pool: storetest.Traced(t, database.Pool, gate, nil)}
+	fillDone := make(chan error, 1)
+	go func() {
+		_, err := filler.FillPriorityMembersFields(ctx)
+		fillDone <- err
+	}()
+	select {
+	case <-secondCommit:
+	case err := <-fillDone:
+		t.Fatalf("FillPriorityMembersFields ended before the second batch could commit: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("waiting for the second fields fill batch to commit: %v", ctx.Err())
+	}
+	read()
+	close(release)
+	if err := testwait.Receive(t, "the remaining fields fill batches to commit", fillDone); err != nil {
+		t.Fatalf("FillPriorityMembersFields: %v", err)
+	}
+}
+
 func resetFieldsFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -183,10 +213,12 @@ type fieldsFillReader struct {
 	server  *server
 }
 
-func newFieldsFillReader(t *testing.T, database *store.Store) fieldsFillReader {
+func newFieldsFillReader(t *testing.T, database *store.Store, readClock clock.Clock) fieldsFillReader {
 	t.Helper()
 	trace := &speedTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: database, tracer: trace, identity: headerIdentity(database), clock: readClock,
+	})
 	return fieldsFillReader{handler: handler, trace: trace, server: served}
 }
 
