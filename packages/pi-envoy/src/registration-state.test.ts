@@ -138,12 +138,7 @@ interface Harness {
   readonly hold: (role: string, id: string) => Promise<RoleClaimOutcome | undefined>;
 }
 
-function createHarness(
-  roleTopics: RoleTopicFollows = createRoleTopicFollows({
-    roleTopics: readRoleTopics(undefined),
-    follow: () => [],
-  })
-): Harness {
+function createHarness(roleTopics: Readonly<Record<string, RoleTopicFollows>> = {}): Harness {
   const notices: { readonly message: string; readonly level: string }[] = [];
   const warnings: { readonly message: string; readonly context: unknown }[] = [];
   const closedSubjects: string[] = [];
@@ -214,11 +209,20 @@ function createHarness(
     listSessions: notUsed("listSessions"),
   };
 
-  const record: RoleRecord = {
-    roleTopics,
-    notices: new Set(),
-    follow: () => [],
-    drop: () => undefined,
+  const records = new Map<string, RoleRecord>();
+  const roleRecord = (sessionID: string): RoleRecord => {
+    const known = records.get(sessionID);
+    if (known !== undefined) return known;
+    const record: RoleRecord = {
+      roleTopics:
+        roleTopics[sessionID] ??
+        createRoleTopicFollows({ roleTopics: readRoleTopics(undefined), follow: () => [] }),
+      notices: new Set(),
+      follow: () => [],
+      drop: () => undefined,
+    };
+    records.set(sessionID, record);
+    return record;
   };
   const state = createRegistrationState({
     client: () => client,
@@ -236,7 +240,7 @@ function createHarness(
       return control.subscribeTopic(topic, connect);
     },
     closeSubjects: (_sessionID, subjects) => closedSubjects.push(...subjects),
-    roleRecord: () => record,
+    roleRecord,
   });
 
   return {
@@ -1120,7 +1124,7 @@ describe("the deployment's role topics", () => {
         return [topic];
       },
     });
-    return { harness: createHarness(topics), topics };
+    return { harness: createHarness({ ses_a: topics }), topics };
   };
 
   test("a claim opens them, and only what the role alone wants is role-bound", async () => {
@@ -1179,7 +1183,7 @@ describe("the deployment's role topics", () => {
         return [topic];
       },
     });
-    const harness = createHarness(topics);
+    const harness = createHarness({ ses_a: topics });
     topics.open("alpha", "ses_a");
     await harness.hold("beta", "ses_a");
     expect(harness.closedSubjects).toEqual([ALERTS]);
@@ -1333,6 +1337,7 @@ describe("adoptClaimAfterSessionMoved", () => {
     expect(state.roleEndCount()).toBe(0);
     expect(closedSubjects).toEqual([]);
     expect(handBacks).toEqual([]);
+    expect(state.isRoleBound("ses_b", CONTROLLER_NOTICE)).toBe(true);
   });
 
   test("a claim that landed after the session moved is adopted under the id the listener names", async () => {

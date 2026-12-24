@@ -18,7 +18,11 @@ import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
-import { newestReplayState, REPLAY_STATE_ENTRY } from "../src/missed-messages";
+import {
+  CONSUMER_STATE_ENTRY,
+  newestReplayState,
+  REPLAY_STATE_ENTRY,
+} from "../src/missed-messages";
 import { peer } from "../test/consumer-delivery-session";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -50,6 +54,8 @@ const START_CADENCE_MS = 15_000;
 
 type Answer = "accept" | "unreached" | "unavailable" | "lost";
 
+type ToolAnswer = Answer | "written" | "refused";
+
 interface Registration {
   readonly sessionID: string;
   readonly topics: readonly string[];
@@ -68,6 +74,7 @@ interface OutageHost {
   readonly deleted: readonly Deleted[];
   readonly notes: readonly { readonly atMs: number; readonly message: string }[];
   readonly switchTo: (id: string, reason?: "resume" | "new") => Promise<unknown>;
+  readonly moveTo: (id: string) => void;
   readonly dropWrites: (drop?: (customType: string, data: unknown) => boolean) => void;
   readonly subscribe: (topics: readonly string[]) => Promise<unknown>;
   readonly start: () => Promise<unknown>;
@@ -191,6 +198,10 @@ async function withOutageHost<T>(
         failedAttempts.delete(id);
         return Promise.resolve(fixture.handlers.get("session_switch")?.({ reason }, context));
       },
+      moveTo: (id) => {
+        hostID = id;
+        failedAttempts.delete(id);
+      },
       dropWrites: (drop) => {
         dropped = drop;
       },
@@ -253,8 +264,8 @@ interface ToolTopics {
   readonly received: readonly Registration[];
   readonly unsubscribed: readonly string[];
   readonly unsubscribes: readonly Registration[];
-  readonly hold: (topic: string, answer?: () => Answer | Response) => HeldRegistration;
-  readonly answerAll: (topic: string, answer: Answer) => () => void;
+  readonly hold: (topic: string, answer?: () => ToolAnswer | Response) => HeldRegistration;
+  readonly answerAll: (topic: string, answer: ToolAnswer) => () => void;
   readonly tool: (name: string, parameters: Record<string, unknown>) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
   readonly reconnect: () => Promise<readonly Registration[]>;
@@ -289,11 +300,11 @@ async function withToolTopics<T>(
   const unsubscribes: Registration[] = [];
   const holds: {
     readonly topic: string;
-    readonly answer: () => Answer | Response;
+    readonly answer: () => ToolAnswer | Response;
     readonly released: PromiseWithResolvers<void>;
     at: number;
   }[] = [];
-  const answers = new Map<string, Answer>();
+  const answers = new Map<string, ToolAnswer>();
   const rows = new Map<string, readonly string[]>();
   const interestReads: string[] = [];
   const interestAnswers: string[] = [];
@@ -307,15 +318,19 @@ async function withToolTopics<T>(
   let claimAnswer = (sessionID: string, role: string): Response => claimGranted(sessionID, role);
   let heldClaim: { arrived: boolean; readonly released: PromiseWithResolvers<void> } | undefined;
   let frames = 0;
-  const answerTo = async (registration: Registration): Promise<Answer | Response> => {
+  const refusal = (topic: string): Response =>
+    Response.json(projectRefusal([topic], "topic_not_in_project"), { status: 403 });
+  const answerTo = async (registration: Registration): Promise<ToolAnswer | Response> => {
     const held = holds.find((each) => each.at === -1 && registration.topics.includes(each.topic));
     if (held !== undefined) {
       held.at = received.length - 1;
       await held.released.promise;
-      return held.answer();
+      const answer = held.answer();
+      return answer === "refused" ? refusal(held.topic) : answer;
     }
     for (const [topic, answer] of answers) {
-      if (registration.topics.includes(topic)) return answer;
+      if (registration.topics.includes(topic))
+        return answer === "refused" ? refusal(topic) : answer;
     }
     return "accept";
   };
@@ -330,12 +345,16 @@ async function withToolTopics<T>(
         answer: async (registration) => {
           received.push(registration);
           const answer = await answerTo(registration);
-          if (answer === "accept" || (answer instanceof Response && answer.ok)) {
+          if (
+            answer === "accept" ||
+            answer === "written" ||
+            (answer instanceof Response && answer.ok)
+          ) {
             rows.set(registration.sessionID, [
               ...new Set([...(rows.get(registration.sessionID) ?? []), ...registration.topics]),
             ]);
           }
-          return answer;
+          return answer === "written" ? "unavailable" : answer;
         },
         other: async (url, _timeline, init) => {
           const request = typeof init?.body === "string" ? JSON.parse(init.body) : {};
@@ -1960,34 +1979,70 @@ describe("envoy OMP extension", () => {
     );
 
     test.each([
-      ["on the wire at the switch and accepted after it", "wire", "accept"],
-      ["on the wire at the switch and answered 503 after it", "wire", "unavailable"],
+      ["on the wire at the switch and accepted after it", "wire", "accept", "switch", "accept"],
+      [
+        "on the wire at the switch and answered 503 while the switch runs, then accepted on the return",
+        "wire",
+        "unavailable",
+        "switch",
+        "accept",
+      ],
+      [
+        "on the wire at the switch and answered 503 once the session switched to has read its row and waits to register, then accepted on the return",
+        "wire",
+        "unavailable",
+        "read",
+        "accept",
+      ],
+      [
+        "on the wire at the switch and refused for its project while the switch runs (control)",
+        "wire",
+        "refused",
+        "switch",
+        "accept",
+      ],
       [
         "on the wire at the switch with its answer lost, and accepted on the return",
         "lost",
+        "lost",
+        "switch",
         "accept",
       ],
       [
         "on the wire at the switch with its answer lost, and answered 503 on the return",
         "lost",
+        "lost",
+        "switch",
         "unavailable",
       ],
-      ["never sent before the switch, and accepted on the return", "queued", "accept"],
-      ["never sent before the switch, and answered 503 on the return", "queued", "unavailable"],
+      [
+        "never sent before the switch, and accepted on the return",
+        "queued",
+        "accept",
+        "switch",
+        "accept",
+      ],
+      [
+        "never sent before the switch, and answered 503 on the return",
+        "queued",
+        "accept",
+        "switch",
+        "unavailable",
+      ],
     ] as const)(
-      "a topic a tool asked for that is still unsettled when the host leaves the session (%s) stays out of the session file's record and of the other session's registrations, and a return to the session carries it until an answer settles it",
-      (_case, at, answer) =>
+      "a topic a tool asked for that is still unsettled when the host leaves the session (%s) stays out of the session file's record and of the other session's registrations, and a return to the session carries it until an acceptance or a refusal naming it settles it",
+      (_case, at, first, released, back) =>
         inRow(() =>
           withToolTopics(
-            `tool-topic-away-and-back-${at}-${answer}`,
+            `tool-topic-away-and-back-${at}-${first}-${released}-${back}`,
             async (session) => {
               const id = session.host.context.sessionManager.getSessionId();
               const other = `${id}_b`;
-              session.answerAll(FIRST, at === "lost" ? "lost" : answer);
+              if (at === "lost") session.answerAll(FIRST, "lost");
               const held =
                 at === "queued"
                   ? session.hold(`notifications.agent.${id}`)
-                  : session.hold(FIRST, () => (at === "lost" ? "lost" : answer));
+                  : session.hold(FIRST, () => first);
               const holding = at === "queued" ? session.reconnect() : undefined;
               if (at === "queued") {
                 await until(
@@ -2005,36 +2060,54 @@ describe("envoy OMP extension", () => {
               }
               const remembered = session.remembered().includes(FIRST);
               const left = session.received.length;
+              const reads = session.interestReads.length;
               const switched = session.host.switchTo(other, "new");
+              if (released === "read") {
+                await until(
+                  "the interest read of the session switched to",
+                  rowProbe(() => session.interestReads.slice(reads).includes(other))
+                );
+              }
               await settle();
               held.release();
               await switched;
               await holding;
               const answered = await asking;
+              await settle();
               const byOther = session.received
                 .slice(left)
                 .filter(({ sessionID }) => sessionID === other);
-              if (at !== "wire") session.answerAll(FIRST, answer);
-              const back = session.received.length;
+              session.answerAll(FIRST, back);
+              const returned = session.received.length;
               await session.host.switchTo(id, "resume");
               await session.reconnect();
               const onReturn = session.received
-                .slice(back)
+                .slice(returned)
                 .filter(({ sessionID }) => sessionID === id);
+              const followed = (await session.followed()).includes(FIRST);
+              session.answerAll(FIRST, "accept");
+              const later = await session.reconnect();
+              const settledIt = first !== "refused";
               expect({
                 added: answered.details.added,
                 remembered,
                 registeredByOther: byOther.length > 0,
                 carriedByOther: byOther.some(({ topics }) => topics.includes(FIRST)),
                 carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
-                followed: (await session.followed()).includes(FIRST),
+                followed,
+                carriedLater: later.some(
+                  ({ sessionID, topics }) => sessionID === id && topics.includes(FIRST)
+                ),
+                noticed: session.notices(FIRST),
               }).toEqual({
                 added: [],
                 remembered: false,
                 registeredByOther: true,
                 carriedByOther: false,
-                carriedOnReturn: at !== "wire" || answer === "accept",
-                followed: answer === "accept",
+                carriedOnReturn: settledIt,
+                followed: settledIt,
+                carriedLater: settledIt,
+                noticed: 0,
               });
             },
             { transcripts: true, rows: true }
@@ -2079,34 +2152,117 @@ describe("envoy OMP extension", () => {
       )
     );
 
-    test(
-      "a topic whose tool's registration met a 503 stays out of the session file's record, so a return to the session after a switch away does not carry it",
-      inRow(() =>
-        withToolTopics(
-          "tool-topic-failed-return",
-          async (session) => {
-            const answerAgain = session.answerAll(FIRST, "unavailable");
-            const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
-            answerAgain();
-            const remembered = session.remembered().includes(FIRST);
-            const onReturn = await awayAndBack(session, "ses_tool_topic_failed_return_b");
-            expect({
-              added: answered.details.added,
-              remembered,
-              followed: (await session.followed()).includes(FIRST),
-              registeredOnReturn: onReturn.length > 0,
-              carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
-            }).toEqual({
-              added: [FIRST],
-              remembered: false,
-              followed: false,
-              registeredOnReturn: true,
-              carriedOnReturn: false,
-            });
-          },
-          { transcripts: true }
-        )
-      )
+    test.each([
+      ["answered 503 within its visit", "unavailable"],
+      [
+        "answered 503, then carried by a retry that is on the wire at the switch and accepted after it",
+        "retried",
+      ],
+      ["refused for its project (control)", "refused"],
+    ] as const)(
+      "a topic whose tool's registration was %s stays out of the session file's record until an answer settles it, and a return to the session after a switch away carries it until then",
+      (_case, answer) =>
+        inRow(() =>
+          withToolTopics(
+            `tool-topic-failed-return-${answer}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const answerAgain = session.answerAll(
+                FIRST,
+                answer === "refused" ? "refused" : "unavailable"
+              );
+              await session.tool("envoy_subscribe", { topics: [FIRST] });
+              answerAgain();
+              const remembered = session.remembered().includes(FIRST);
+              let onReturn: readonly Registration[];
+              if (answer === "retried") {
+                const retry = session.hold(FIRST);
+                const retrying = session.reconnect();
+                await until(
+                  "the retry's registration at the listener",
+                  rowProbe(() => retry.at() >= 0)
+                );
+                const switched = session.host.switchTo(`${id}_b`, "new");
+                await settle();
+                retry.release();
+                await switched;
+                await retrying;
+                const before = session.received.length;
+                await session.host.switchTo(id, "resume");
+                await session.reconnect();
+                onReturn = session.received
+                  .slice(before)
+                  .filter(({ sessionID }) => sessionID === id);
+              } else {
+                onReturn = await awayAndBack(session, `${id}_b`);
+              }
+              const kept = answer !== "refused";
+              expect({
+                remembered,
+                followed: (await session.followed()).includes(FIRST),
+                registeredOnReturn: onReturn.length > 0,
+                carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
+                rememberedAfterReturn: session.remembered().includes(FIRST),
+              }).toEqual({
+                remembered: false,
+                followed: kept,
+                registeredOnReturn: true,
+                carriedOnReturn: kept,
+                rememberedAfterReturn: kept,
+              });
+            },
+            { transcripts: true }
+          )
+        )()
+    );
+
+    test.each([
+      ["it names one of the two topics the registration carried", [FIRST]],
+      ["it names both topics the registration carried (control)", [FIRST, SECOND]],
+    ] as const)(
+      "a refusal of a tool's registration answered after the host left its session drops only the topics it names: %s",
+      (_case, refused) =>
+        inRow(() =>
+          withToolTopics(
+            `tool-topic-refused-away-${refused.length}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const held = session.hold(FIRST, () =>
+                Response.json(projectRefusal(refused, "topic_not_in_project"), { status: 403 })
+              );
+              const asking = session.tool("envoy_subscribe", { topics: [FIRST, SECOND] });
+              await until(
+                "the tool's registration at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              const carriedBoth = [FIRST, SECOND].every((topic) =>
+                session.received[held.at()]?.topics.includes(topic)
+              );
+              const switched = session.host.switchTo(`${id}_b`, "new");
+              await settle();
+              held.release();
+              await switched;
+              await asking;
+              const before = session.received.length;
+              await session.host.switchTo(id, "resume");
+              await session.reconnect();
+              const onReturn = session.received
+                .slice(before)
+                .filter(({ sessionID }) => sessionID === id);
+              const followed = await session.followed();
+              const kept = [FIRST, SECOND].filter((topic) => !refused.includes(topic));
+              expect({
+                carriedBoth,
+                carriedOnReturn: [FIRST, SECOND].filter((topic) =>
+                  onReturn.some(({ topics }) => topics.includes(topic))
+                ),
+                followed: [FIRST, SECOND].filter((topic) => followed.includes(topic)),
+                noticed: session.notices(FIRST),
+              }).toEqual({ carriedBoth: true, carriedOnReturn: kept, followed: kept, noticed: 0 });
+            },
+            { transcripts: true, rows: true }
+          )
+        )()
     );
 
     test(
@@ -2472,7 +2628,7 @@ describe("envoy OMP extension", () => {
       id: string,
       prepare: {
         readonly drop?: (customType: string, data: unknown) => boolean;
-        readonly answer?: Answer;
+        readonly answer?: ToolAnswer;
         readonly read?: "unknown";
       }
     ) => {
@@ -2698,9 +2854,9 @@ describe("envoy OMP extension", () => {
       never: {
         options: (id) => ({ transcripts: { [id]: [] }, rows: true }),
         run: async (session, id) => ({
-          got: await returnedWithOwn(session, id, { drop: () => true, answer: "unavailable" }),
+          got: await returnedWithOwn(session, id, { drop: () => true, answer: "refused" }),
           want: {
-            added: [OWN],
+            added: [],
             firstOnReturn: [agent(id)],
             carriedOther: false,
             followed: [],
@@ -2734,7 +2890,7 @@ describe("envoy OMP extension", () => {
         "unexpandable",
       ],
       [
-        "a topic the listener never stored, while every write of the session file was dropped (control)",
+        "a topic the listener refused for its project, while every write of the session file was dropped (control)",
         "never",
       ],
     ] as const)(
@@ -2796,6 +2952,442 @@ describe("envoy OMP extension", () => {
           )
         )
       )()
+    );
+
+    test.each([
+      ["the listener wrote it into the session's row and then answered 503", "written"],
+      ["the listener accepted it (control)", "accept"],
+    ] as const)(
+      "a topic a tool asked for keeps its follow and its delivery clock across a switch away and back when %s, so a frame stored before the return is shown",
+      (_case, answer) =>
+        inRow(() => {
+          const query = `switch-written-${answer}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              const answerAgain = session.answerAll(OWN, answer);
+              await session.tool("envoy_subscribe", { topics: [OWN] });
+              answerAgain();
+              const storedAt = new Date();
+              await session.host.switchTo(`${id}_b`, "new");
+              const got = await sixtySecondsOn(async () => {
+                const from = session.received.length;
+                await session.host.switchTo(id, "resume");
+                await session.reconnect();
+                return {
+                  carriedOnReturn: registrationsOf(session, id, from).some((topics) =>
+                    topics.includes(OWN)
+                  ),
+                  followed: (await session.followed()).includes(OWN),
+                  shown: await session.frame(OWN, `written-${id}`, storedAt),
+                };
+              });
+              expect(got).toEqual({ carriedOnReturn: true, followed: true, shown: 1 });
+            },
+            { transcripts: true, rows: true }
+          );
+        })()
+    );
+
+    test.each([
+      [
+        "a new switch away while that read waits, answered once the session switched to registers",
+        "new",
+        "registered",
+      ],
+      [
+        "a resume switch away while that read waits, answered once the session switched to registers",
+        "resume",
+        "registered",
+      ],
+      ["a new switch away while that read waits, answered while the switch runs", "new", "switch"],
+      ["no switch away (control)", undefined, undefined],
+    ] as const)(
+      "a session whose first recovery was still reading its row gets back the delivery clocks of its session file after %s",
+      (_case, reason, answered) =>
+        inRow(() => {
+          const query = `switch-cold-${reason ?? "none"}-${answered ?? "none"}`;
+          const id = idOf(query);
+          const next = `${id}_b`;
+          const fileClock = Date.now() - 120_000;
+          return withEnvoyTimings(SHORT_PASSES, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                const read = Promise.withResolvers<void>();
+                try {
+                  session.answerReads(id, [agent(id), OWN], read.promise);
+                  const reading = readOf(session, id);
+                  const starting = session.host.start();
+                  await reading();
+                  if (reason !== undefined) {
+                    const from = session.received.length;
+                    const switched = session.host.switchTo(next, reason);
+                    if (answered === "registered") {
+                      await until(
+                        "an accepted registration of the session switched to",
+                        rowProbe(() =>
+                          session.host.sent
+                            .slice(from)
+                            .some(({ sessionID, accepted }) => sessionID === next && accepted)
+                        )
+                      );
+                    } else {
+                      await settle();
+                    }
+                    read.resolve();
+                    await switched;
+                    await starting;
+                    session.answerReads(id, [agent(id), OWN]);
+                  } else {
+                    read.resolve();
+                    await starting;
+                  }
+                } finally {
+                  read.resolve();
+                }
+                const got = await sixtySecondsOn(async () => {
+                  if (reason !== undefined) await session.host.switchTo(id, "resume");
+                  await session.reconnect();
+                  return {
+                    followed: (await session.followed()).includes(OWN),
+                    between: await session.frame(
+                      OWN,
+                      `cold-between-${id}`,
+                      new Date(fileClock + 60_000)
+                    ),
+                    before: await session.frame(
+                      OWN,
+                      `cold-before-${id}`,
+                      new Date(fileClock - 60_000)
+                    ),
+                  };
+                });
+                expect(got).toEqual({ followed: true, between: 1, before: 0 });
+              },
+              {
+                transcripts: {
+                  [id]: [
+                    ...recorded([agent(id), OWN]),
+                    {
+                      type: "custom",
+                      customType: CONSUMER_STATE_ENTRY,
+                      data: { session_id: id, follows: { [OWN]: fileClock } },
+                    },
+                  ],
+                },
+                rows: true,
+                started: false,
+              }
+            )
+          );
+        })()
+    );
+
+    const WILD = "notifications.team.example.>";
+    const WILD_BASE = "notifications.team.example";
+    const WILD_SUBJECT = "notifications.team.example.x";
+    const pushRemoval = async (id: string, topics: readonly string[]) => {
+      const relay = natsState.controls.get(deliverSubject(id));
+      if (relay === undefined) throw new Error("the session's relay subject was never open");
+      const inbox = `_INBOX.removal.${id}`;
+      relay.push(
+        JSON.stringify({
+          source: "dispatch",
+          topic: agent(id),
+          payload: JSON.stringify({
+            issue_key: "LEGION-1",
+            type: "subscription.removed",
+            actor: { kind: "user", id: "alice" },
+            notify: true,
+            payload: { session_id: id, by: { kind: "user", id: "alice" }, topics },
+          }),
+        }),
+        inbox,
+        {
+          [RelayHeader.subject]: agent(id),
+          [RelayHeader.streamSeq]: "9001",
+          [RelayHeader.streamID]: TEST_STREAM_ID,
+          [RelayHeader.delivered]: "1",
+          [RelayHeader.storedAt]: new Date().toISOString(),
+        }
+      );
+      await until(
+        "the removal's frame answered done",
+        rowProbe(() =>
+          natsState.published.some(
+            ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === "done"
+          )
+        )
+      );
+    };
+
+    test.each([
+      [
+        "a wildcard unsubscribed, and its base subscribed again, while a return's row read waits",
+        "wildcard",
+      ],
+      [
+        "a topic a replayed subscription removal closed while the session file's writes were dropped",
+        "replayed",
+      ],
+      ["a wildcard unsubscribed before the switch away (control)", "control"],
+    ] as const)(
+      "a topic the session removed stays removed when its recovery reads it in the row again: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `switch-removed-${kind}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              const topic = kind === "replayed" ? OWN : WILD;
+              await session.tool("envoy_subscribe", { topics: [topic] });
+              if (kind === "replayed") {
+                session.host.dropWrites(() => true);
+                await pushRemoval(id, [OWN]);
+              }
+              if (kind === "control") await session.tool("envoy_unsubscribe", { topics: [WILD] });
+              await session.host.switchTo(`${id}_b`, "new");
+              const read = Promise.withResolvers<void>();
+              try {
+                session.answerReads(id, [agent(id), topic], read.promise);
+                const reading = readOf(session, id);
+                const returned = session.host.switchTo(id, "resume");
+                await reading();
+                if (kind === "wildcard") {
+                  await session.tool("envoy_unsubscribe", { topics: [WILD] });
+                  await session.tool("envoy_subscribe", { topics: [WILD_BASE] });
+                }
+                read.resolve();
+                await returned;
+              } finally {
+                read.resolve();
+              }
+              session.host.dropWrites();
+              const later = await session.reconnect();
+              const followed = await session.followed();
+              expect({
+                followed: [WILD_BASE, WILD, OWN].filter((each) => followed.includes(each)),
+                carriedLater: later.some(
+                  ({ sessionID, topics }) => sessionID === id && topics.includes(topic)
+                ),
+                shown: await session.frame(
+                  kind === "replayed" ? OWN : WILD_SUBJECT,
+                  `removed-${id}`
+                ),
+              }).toEqual({
+                followed: kind === "wildcard" ? [WILD_BASE] : [],
+                carriedLater: false,
+                shown: 0,
+              });
+            },
+            { transcripts: true, rows: true }
+          );
+        })()
+    );
+
+    test.each([
+      ["the child live, and a new switch away", "live", "new"],
+      ["the child ended before the switch, and a new switch away", "ended", "new"],
+      ["the child live, and a resume switch away", "live", "resume"],
+    ] as const)(
+      "a topic a task subagent followed before its parent keeps the parent's own delivery clock across a switch away and back: %s",
+      (_case, child, reason) =>
+        inRow(() => {
+          const query = `switch-child-clock-${child}-${reason}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              const relay = resolveSubagentTopicRelay(`/tmp/${id}/Scout.jsonl`, "ses_child");
+              if (relay === undefined) throw new Error("the parent has no child topic relay");
+              const target: SubagentTopicTarget = {
+                topics: new Map(),
+                open: () => true,
+                deliver: () => undefined,
+              };
+              const childSince = Date.now();
+              await relay.subscribe(target, [CHILD]);
+              await sixtySecondsOn(() => session.tool("envoy_subscribe", { topics: [CHILD] }));
+              if (child === "ended") await relay.unsubscribe(target, [CHILD]);
+              await session.host.switchTo(`${id}_b`, reason);
+              await session.host.switchTo(id, "resume");
+              await session.reconnect();
+              expect({
+                childEra: await session.frame(
+                  CHILD,
+                  `child-era-${id}`,
+                  new Date(childSince + 30_000)
+                ),
+                parentEra: await session.frame(
+                  CHILD,
+                  `parent-era-${id}`,
+                  new Date(childSince + 90_000)
+                ),
+              }).toEqual({ childEra: 0, parentEra: 1 });
+            },
+            { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
+          );
+        })()
+    );
+
+    test.each([
+      ["a delayed move to another role", "other"],
+      ["a delayed claim of the same role", "same"],
+      ["no move in flight (control)", "none"],
+    ] as const)(
+      "a role move answered after the session's hold continued into a fork leaves that hold with the fork: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `switch-late-move-${kind}`;
+          const id = idOf(query);
+          const next = `${id}_b`;
+          return withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                const held = kind === "other" ? [ROLE_TOPIC] : [ROLE_TOPIC, NOTICE];
+                if (kind !== "other") {
+                  await subscribeLegionNotice(id, NOTICE, session.host.context, ROLE);
+                }
+                const claim = kind === "none" ? undefined : session.holdClaim();
+                const moving =
+                  kind === "none"
+                    ? undefined
+                    : session.tool("envoy_role_set", {
+                        role: kind === "other" ? REVIEWER : ROLE,
+                      });
+                if (claim !== undefined) {
+                  await until(
+                    "the session's delayed claim at the listener",
+                    rowProbe(() => claim.arrived())
+                  );
+                }
+                const from = session.received.length;
+                const forkClaim = kind === "none" ? session.holdClaim() : undefined;
+                const switched = session.host.switchTo(next, undefined);
+                await until(
+                  "the fork's first registration",
+                  rowProbe(() => registrationsOf(session, next, from).length > 0)
+                );
+                const heldForkClaim = forkClaim ?? session.holdClaim();
+                claim?.release();
+                await moving?.then(
+                  () => undefined,
+                  () => undefined
+                );
+                await until(
+                  "the fork's claim at the listener",
+                  rowProbe(() => heldForkClaim.arrived())
+                );
+                const reconnected = await session.reconnect();
+                heldForkClaim.release();
+                await switched;
+                const followed = await session.followed();
+                expect({
+                  unsubscribedForFork: session.unsubscribes
+                    .filter(({ sessionID }) => sessionID === next)
+                    .flatMap(({ topics }) => topics),
+                  carriedWhileForkClaims: reconnected
+                    .filter(({ sessionID }) => sessionID === next)
+                    .map(({ topics }) =>
+                      [ROLE_TOPIC, NOTICE].filter((each) => topics.includes(each))
+                    ),
+                  followed: [ROLE_TOPIC, NOTICE, REVIEWS].filter((each) => followed.includes(each)),
+                }).toEqual({
+                  unsubscribedForFork: [],
+                  carriedWhileForkClaims: [held],
+                  followed: held,
+                });
+              },
+              { transcripts: true }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["a session that continues the hold", "continues"],
+      ["a session whose transcript records another role (control)", "other"],
+    ] as const)(
+      "a held role's topics and plugin notices reach a session the host moved to with no session event from its first registration, when it is %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `switch-moved-hold-${kind}`;
+          const id = idOf(query);
+          const next = `${id}_b`;
+          return withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                await subscribeLegionNotice(id, NOTICE, session.host.context, ROLE);
+                const from = session.received.length;
+                session.host.moveTo(next);
+                await session.host.run(() => SESSION_HEARTBEAT_MS);
+                await until(
+                  "the moved-to session's registration",
+                  rowProbe(() => registrationsOf(session, next, from).length > 0)
+                );
+                await settle();
+                const registrations = registrationsOf(session, next, from);
+                const carries = kind === "continues" ? [ROLE_TOPIC, NOTICE] : [];
+                expect({
+                  carrying: registrations.map((topics) =>
+                    [ROLE_TOPIC, NOTICE].filter((each) => topics.includes(each))
+                  ),
+                }).toEqual({ carrying: registrations.map(() => carries) });
+              },
+              { transcripts: kind === "other" ? { [next]: [roleClaim(REVIEWER)] } : true }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["an unsubscribe of the topic the child subscribes", "same"],
+      ["an unsubscribe of another topic (control)", "other"],
+    ] as const)(
+      "a task subagent's subscribe holds no topic turn across its registration, so %s answers while that registration waits at the listener",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `switch-child-turn-${kind}`;
+          const id = idOf(query);
+          return withToolTopics(
+            query,
+            async (session) => {
+              const relay = resolveSubagentTopicRelay(`/tmp/${id}/Scout.jsonl`, "ses_child");
+              if (relay === undefined) throw new Error("the parent has no child topic relay");
+              const target: SubagentTopicTarget = {
+                topics: new Map(),
+                open: () => true,
+                deliver: () => undefined,
+              };
+              const held = session.hold(CHILD);
+              const subscribing = relay.subscribe(target, [CHILD]);
+              await until(
+                "the child's registration at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              let answered = false;
+              const unsubscribing = session
+                .tool("envoy_unsubscribe", { topics: [kind === "same" ? CHILD : OTHER] })
+                .then(() => {
+                  answered = true;
+                });
+              await settle();
+              const answeredWhileHeld = answered;
+              held.release();
+              await subscribing;
+              await unsubscribing;
+              expect({ answeredWhileHeld }).toEqual({ answeredWhileHeld: true });
+            },
+            { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
+          );
+        })()
     );
 
     const passes: Record<
