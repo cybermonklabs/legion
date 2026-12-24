@@ -212,7 +212,6 @@ test("every narrowing that is no column opens from its page's one filter trigger
       spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
       spyOn(api, "getMyState").mockResolvedValue({}),
       spyOn(api, "listAgentMessages").mockResolvedValue([]),
-      spyOn(api, "listAgentPods").mockResolvedValue([]),
     ];
     const view = render(
       <MemoryRouter initialEntries={[path]}>
