@@ -20,9 +20,15 @@ A gh wrapper runs this command, never a person. It reads each call with legion g
 of gh's help, and refuses it, exit 2, without running gh, where legion gh refuses what the call
 is: gh run watch and gh pr checks --watch, each of which reads GitHub again and again until a
 run or a head's checks finish (the refusal names the Envoy topic that announces that end); a
-call of a gh alias, and gh alias set and import, since gh expands an alias to a command no
-reader of its arguments sees; and a call it cannot read. It runs the gh with every other
-call's arguments unchanged, an extension's call included. It chooses no repository.
+call of a gh alias, gh's default co included, and gh alias set and import, since gh expands an
+alias to a command no reader of its arguments sees; gh auth login, logout, refresh, switch and
+setup-git, gh config set, gh gist edit and gh agent-task; gh copilot and gh extension exec; an
+--editor, --attach or --recurse-submodules option; gh repo clone, gh repo fork or gh gist clone
+with a git flag after -- outside legion gh's allow-list; an option before the command's name
+other than -R/--repo and --help, and gh help given an option; and a call it cannot read. It
+runs the gh with every other call's arguments unchanged, an
+extension's call included, with gh's own and its extensions' update notices off. It chooses
+no repository.
 
   --real <gh>          run <gh>, the real gh (the pod's form: /usr/local/libexec/gh-real)
   --after <directory>  run the next gh on PATH after <directory>, the wrapper's own directory
@@ -56,6 +62,9 @@ func runGhGate(ctx context.Context, args []string, _, stderr io.Writer) int {
 		next, chain = pick.run, pick.chain
 	}
 	env := withVariable(os.Environ(), wrappedGhAt, chain.String())
+	// gh asks GitHub for a newer release of itself, and of each extension, once a day: a timed
+	// GitHub call that serves no task.
+	env = withVariable(withVariable(env, "GH_NO_UPDATE_NOTIFIER", "1"), "GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
 	read := ghRead(ghArgs)
 	if os.Getenv(wrappedGhRead) != read {
 		if err := ghGateRefusal(ctx, next, env, ghArgs); err != nil {
