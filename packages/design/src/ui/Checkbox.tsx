@@ -8,13 +8,15 @@ export type CheckboxProps = Omit<
   "children" | "className" | "nativeButton" | "render" | "style"
 > & {
   readonly label: string;
+  /** The label's weight: `medium` sets it at 500, as a choice's name above its description. */
+  readonly weight?: "normal" | "medium";
 };
 
-export function Checkbox({ label, id, onKeyDown, ...props }: CheckboxProps) {
+export function Checkbox({ label, id, onKeyDown, weight = "normal", ...props }: CheckboxProps) {
   const ownId = useId();
   const controlId = id ?? ownId;
   return (
-    <label className={CHOICE} htmlFor={controlId}>
+    <label className={weight === "medium" ? `${CHOICE} font-medium` : CHOICE} htmlFor={controlId}>
       <BaseCheckbox.Root
         {...props}
         className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary"

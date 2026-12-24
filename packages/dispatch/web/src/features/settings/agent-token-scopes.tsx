@@ -107,8 +107,9 @@ export function TokenScopeChoices<Id extends DispatchTokenScope>({
             aria-label={`${scope.label} (${subject})`}
             checked={chosen.includes(scope.id)}
             label={scope.label}
+            weight="medium"
           />
-          <p className={`pl-6 text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
+          <p className={`pl-6 text-xs ${textSecondaryOnSurface}`}>{scope.allows}</p>
         </div>
       ))}
     </div>

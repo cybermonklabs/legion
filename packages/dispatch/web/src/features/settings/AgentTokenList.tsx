@@ -1,4 +1,4 @@
-import { Button, TextButton } from "@legion/design/ui";
+import { Button, DisclosureButton, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentToken } from "../../api/types";
@@ -119,22 +119,6 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
   );
 }
 
-function EndedToggle({
-  count,
-  onToggle,
-  open,
-}: {
-  count: number;
-  onToggle: () => void;
-  open: boolean;
-}): ReactNode {
-  return (
-    <Button aria-expanded={open} onClick={onToggle} variant="ghost">
-      {`Ended tokens (${count})`}
-    </Button>
-  );
-}
-
 export interface TokenActions {
   readonly edit: (token: AgentToken) => void;
   readonly revoke: (token: AgentToken) => void;
@@ -160,7 +144,7 @@ function TokenButtons({
       <Button
         aria-label={`Edit ${token.name}`}
         onClick={actions === null ? undefined : () => actions.edit(token)}
-        variant="secondary-compact"
+        variant="link"
       >
         Edit
       </Button>
@@ -175,7 +159,7 @@ function TokenButtons({
               }
         }
         pending={actions?.revoking}
-        variant="secondary-compact"
+        variant="link-danger"
       >
         Revoke
       </Button>
@@ -226,7 +210,7 @@ function TokenRow({
       </TableCell>
       <TableCell align="right" wrap="nowrap">
         {}
-        <div className="flex items-center justify-end gap-1">
+        <div className="flex items-center justify-end gap-2">
           <TokenButtons actions={actions} live={live} token={token} />
         </div>
       </TableCell>
@@ -250,7 +234,7 @@ function TokenCard({
   const tight = useTightLine(line, `${tokenPrefix(token)} ${held.join(" ")}`);
   return (
     <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-4">
         <TextButton
           onClick={() => actions.edit(token)}
           title={`${token.name} · ${tokenPrefix(token)}`}
@@ -399,11 +383,9 @@ export function TokenList({
   for (const token of tokens) (isLive(token, now) ? live : ended).push(token);
   const toggle =
     ended.length === 0 ? null : (
-      <EndedToggle
-        count={ended.length}
-        onToggle={() => setEndedOpen((open) => !open)}
-        open={endedOpen}
-      />
+      <DisclosureButton onClick={() => setEndedOpen((open) => !open)} open={endedOpen}>
+        {`Ended tokens (${ended.length})`}
+      </DisclosureButton>
     );
   return (
     <div className="mt-6" data-token-list="" ref={box}>

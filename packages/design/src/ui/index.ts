@@ -55,6 +55,7 @@ export {
   DialogTrigger,
   type DialogTriggerProps,
 } from "./Dialog";
+export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export {
   Description,
   ErrorText,

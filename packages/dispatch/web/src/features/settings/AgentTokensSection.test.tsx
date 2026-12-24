@@ -1323,6 +1323,7 @@ test("live tokens stand first in the list's order, and ended ones below under a 
     expect(rowNames()).toEqual(["live-second", "live-fourth"]);
     const toggle = screen.getByRole("button", { name: "Ended tokens (2)" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector('svg[aria-hidden="true"]'), "the toggle's triangle").not.toBeNull();
     expect(screen.queryByText("revoked-first")).toBeNull();
 
     await user.click(toggle);
