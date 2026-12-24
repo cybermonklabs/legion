@@ -260,7 +260,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    files: ["packages/dispatch/web/src/features/agent-view/reasoning-body.tsx"],
     reach: '/agents/<SESSION>/live, `[data-testid="agent-reasoning"]`',
     reason:
       "The reasoning beside a turn is that same live transcript, stored nowhere and indexed from nowhere.",

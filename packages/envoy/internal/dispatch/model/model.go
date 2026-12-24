@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -1290,21 +1291,34 @@ type ArchitectureTreeTotals struct {
 
 // ArchitectureTreeComponent is one component with its counts and the issues
 // counted, each saying how it qualified. Source is the repository of the
-// source whose files define it.
+// source whose files define it. DependsOn is the ids of the components it
+// depends on, sorted, as clients from before the kinds read them; Dependencies
+// is the same edges in the same order, each with its kind.
 type ArchitectureTreeComponent struct {
-	ID        string                  `json:"id"`
-	Source    string                  `json:"source"`
-	Title     string                  `json:"title"`
-	Parent    *string                 `json:"parent"`
-	DependsOn []string                `json:"depends_on"`
-	Paths     []string                `json:"paths"`
-	External  bool                    `json:"external"`
-	Prose     string                  `json:"prose"`
-	Done      int                     `json:"done"`
-	Total     int                     `json:"total"`
-	OwnDone   int                     `json:"own_done"`
-	OwnTotal  int                     `json:"own_total"`
-	Issues    []ArchitectureTreeIssue `json:"issues"`
+	ID           string                       `json:"id"`
+	Source       string                       `json:"source"`
+	Title        string                       `json:"title"`
+	Parent       *string                      `json:"parent"`
+	DependsOn    []string                     `json:"depends_on"`
+	Dependencies []ArchitectureTreeDependency `json:"dependencies"`
+	Paths        []string                     `json:"paths"`
+	External     bool                         `json:"external"`
+	Prose        string                       `json:"prose"`
+	Done         int                          `json:"done"`
+	Total        int                          `json:"total"`
+	OwnDone      int                          `json:"own_done"`
+	OwnTotal     int                          `json:"own_total"`
+	Issues       []ArchitectureTreeIssue      `json:"issues"`
+}
+
+// ArchitectureTreeDependency is one depends_on edge of a component: the id of
+// the component it depends on, and the edge's kind, build or runtime, each as
+// notes.DependencyKind defines it.
+// Kind is null for an edge a build from before the kinds stored, until its
+// source is imported again.
+type ArchitectureTreeDependency struct {
+	ID   string  `json:"id"`
+	Kind *string `json:"kind" enum:"build,runtime"`
 }
 
 // ArchitectureTreeIssue is an issue counted for a component. Attached is how:
@@ -1432,8 +1446,7 @@ func RoleOfDocumentSlug(slug string) string {
 	return ""
 }
 
-// ArtifactReview is one human review of a document, pinned to the version it was
-// given on: an approval, or a request for changes with a reason. EventSeq is the
+// ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
 // ArtifactApproval.Seq, and the review list does not carry it.
@@ -1445,6 +1458,7 @@ type ArtifactReview struct {
 	Kind                string    `json:"kind"`
 	CarriesVersion      *int      `json:"carries_version"`
 	Actor               Actor     `json:"actor"`
+	ParentIssueKey      *string   `json:"parent_issue_key,omitempty"`
 	Reason              *string   `json:"reason"`
 	AskID               *string   `json:"ask_id"`
 	CreatedAt           time.Time `json:"created_at"`
@@ -1506,6 +1520,7 @@ type ArtifactReviewEventPayload struct {
 	Kind                string  `json:"kind"`
 	CarriesVersion      *int    `json:"carries_version"`
 	Actor               Actor   `json:"actor"`
+	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
 	Reason              *string `json:"reason"`
 	AskID               *string `json:"ask_id"`
 	ContentSHA256       *string `json:"content_sha256,omitempty"`
@@ -2067,17 +2082,17 @@ type ArtifactHumanEditedEventPayload struct {
 // the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded), which the blocks route
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
-	ID            string                `json:"id"`
-	BlockID       string                `json:"block_id,omitempty"`
-	Type          string                `json:"type"`
-	From          int                   `json:"from"`
-	To            int                   `json:"to"`
-	Token         string                `json:"token"`
-	References    BlockReferences       `json:"references"`
-	Attributes    []BlockAttributeValue `json:"attributes,omitempty"`
-	Table         *BlockTable           `json:"table,omitempty"`
-	Embedding     string                `json:"embedding,omitempty"`
-	DescendantIDs []string              `json:"-"`
+	ID            string                          `json:"id"`
+	BlockID       string                          `json:"block_id,omitempty"`
+	Type          string                          `json:"type"`
+	From          int                             `json:"from"`
+	To            int                             `json:"to"`
+	Token         string                          `json:"token"`
+	References    BlockReferences                 `json:"references"`
+	Attributes    []blockwire.BlockAttributeValue `json:"attributes,omitempty"`
+	Table         *BlockTable                     `json:"table,omitempty"`
+	Embedding     string                          `json:"embedding,omitempty"`
+	DescendantIDs []string                        `json:"-"`
 }
 
 // TextAsk is one entry of the asks member the text routes answer (GET
@@ -2104,80 +2119,6 @@ type TextAsk struct {
 	Answer             *string   `json:"answer,omitempty"`
 	CopiedFrom         string    `json:"copied_from,omitempty"`
 	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
-}
-
-// BlockAttributeValue is one attribute a typed block carries: the name its type declares it
-// under, the value the block holds, as its opening line writes it with no escape and no quotes
-// (pmdoc.TypedBlockAttributes), and the kind the block schema declares that attribute
-// (pmdoc.BlockAttributeSchema.Kind). A reader follows a block[] attribute's value as the block
-// references it holds, reads a minutes attribute's value as the whole number of minutes its JSON
-// number holds (MarshalJSON), and reads every other kind as text, rather than taking a value for a
-// pointer because it reads like one: a check's run may quote a dispatch:// URL.
-type BlockAttributeValue struct {
-	Name    string `json:"name"`
-	Value   string `json:"value"`
-	Kind    string `json:"kind"`
-	Minutes string `json:"-"`
-}
-
-type blockAttributeWire struct {
-	Name  string          `json:"name"`
-	Value json.RawMessage `json:"value"`
-	Kind  string          `json:"kind"`
-}
-
-// MarshalJSON writes the count a minutes attribute's producer read (Minutes) as the JSON number of
-// its value, so each route that lists a block's attributes gives the estimate as a number, and
-// every other value as the JSON string Value holds, as the fields say.
-func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
-	if v.Minutes == "" {
-		type fields BlockAttributeValue
-		return json.Marshal(fields(v))
-	}
-	return json.Marshal(blockAttributeWire{Name: v.Name, Value: json.RawMessage(v.Minutes), Kind: v.Kind})
-}
-
-// UnmarshalJSON reads what MarshalJSON writes: a value that is a JSON number is held as the text
-// of that number, so a Go reader of a route that lists a block's attributes holds a minutes value
-// as the decimal text of the number the route served. An absent value or a null is held as "".
-func (v *BlockAttributeValue) UnmarshalJSON(data []byte) error {
-	var wire blockAttributeWire
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	var text string
-	if len(wire.Value) > 0 {
-		if err := json.Unmarshal(wire.Value, &text); err != nil {
-			var number json.Number
-			if json.Unmarshal(wire.Value, &number) != nil {
-				return fmt.Errorf("attribute %q holds %s, which is neither a JSON string nor a JSON number", wire.Name, wire.Value)
-			}
-			text = number.String()
-		}
-	}
-	*v = BlockAttributeValue{Name: wire.Name, Value: text, Kind: wire.Kind}
-	return nil
-}
-
-// JSONSchemaBytes is the schema the OpenAPI emitter writes for this type, which jsonschema-go asks
-// a type that describes itself for (its RawExposer): MarshalJSON, not the fields, decides the JSON
-// type of the value. The bytes are built per call, since the emitter writes on the schema it takes.
-func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
-	return json.Marshal(map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name": map[string]any{"type": "string"},
-			"value": map[string]any{
-				"type": []any{"string", "integer"},
-				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
-					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
-					"as a JSON number",
-			},
-			"kind": map[string]any{"type": "string"},
-		},
-		"required":             []any{"name", "value", "kind"},
-		"additionalProperties": false,
-	})
 }
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
@@ -3735,6 +3676,8 @@ func EventBody(body string) (string, bool) {
 // embedded so the JSON stays flat, which is the shape every consumer reads.
 type CommentEventPayload struct {
 	Comment
+	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
+
 	BodyTruncated            bool     `json:"body_truncated,omitempty"`
 	ArtifactName             string   `json:"artifact_name"`
 	ProjectKey               string   `json:"project_key,omitempty"`
@@ -4469,30 +4412,23 @@ type GraphExcerpt struct {
 	Text    string `json:"text"`
 }
 
-// GraphEdgeKinds is every structural edge kind graph_edges emits: the kinds its arms over the
-// projections write, and the six the node and tuple store states with no projection row behind
-// them (graphstore.TupleChangedByRun and the four beside it, and graphstore.TupleAuthoredBy of an
-// interaction, a lens, a finding, a risk and a constraint), which the view answers from the tuples
-// alone. A typed block's `block[]` attribute makes edges of a kind named by the attribute
-// (pmdoc.LinkKinds), which is never one of these: a schema name equal to one would merge silently
-// with it in every reader.
-var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",
-	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by"}
-
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
-// it writes. SourceSeq is a mention's publication position in events.id; nil for structural
-// edges. A late index publishes an unlisted mention at the event its own transaction appends.
-// Block, on a document's read, names the document's block at the queried end: the block an
-// inbound edge points at, or the block that holds an outbound link.
+// it writes. DependencyKind is the kind of a depends_on edge between components, build or
+// runtime (graph_edges.dependency_kind), and absent on an edge a build from before the kinds
+// stored and on every edge of another kind. SourceSeq is a mention's publication position in
+// events.id; nil for structural edges. A late index publishes an unlisted mention at the event
+// its own transaction appends. Block, on a document's read, names the document's block at the
+// queried end: the block an inbound edge points at, or the block that holds an outbound link.
 type GraphEdge struct {
-	Kind      string        `json:"kind"`
-	Direction string        `json:"direction"`
-	Node      GraphNode     `json:"node"`
-	Block     *GraphNode    `json:"block,omitempty"`
-	Excerpt   *GraphExcerpt `json:"excerpt,omitempty"`
-	CreatedAt time.Time     `json:"created_at"`
-	SourceSeq *int64        `json:"source_seq"`
+	Kind           string        `json:"kind"`
+	DependencyKind string        `json:"dependency_kind,omitempty" enum:"build,runtime"`
+	Direction      string        `json:"direction"`
+	Node           GraphNode     `json:"node"`
+	Block          *GraphNode    `json:"block,omitempty"`
+	Excerpt        *GraphExcerpt `json:"excerpt,omitempty"`
+	CreatedAt      time.Time     `json:"created_at"`
+	SourceSeq      *int64        `json:"source_seq"`
 }
 
 // GraphReferences is the read of one node's edges, newest first. UnknownKinds lists the edge kinds
@@ -4584,10 +4520,18 @@ type Event struct {
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the
-// document or blocks the caller read.
+// document or blocks the caller read, and only at the count of deletes it read them at.
 type EditPrecondition struct {
-	Document string                  `json:"document,omitempty"`
-	Blocks   []EditBlockPrecondition `json:"blocks,omitempty"`
+	Document    string                  `json:"document,omitempty"`
+	Blocks      []EditBlockPrecondition `json:"blocks,omitempty"`
+	DeleteCount *int64                  `json:"-"`
+}
+
+// ChecksContent reports whether p holds a write to the content its caller read: a document token
+// or block tokens. A precondition that names only DeleteCount does not, nor does nil. One that
+// names nothing at all does, so the write refuses it for naming neither token.
+func (p *EditPrecondition) ChecksContent() bool {
+	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil)
 }
 
 // EditBlockPrecondition identifies one stable block and its canonical-content token.

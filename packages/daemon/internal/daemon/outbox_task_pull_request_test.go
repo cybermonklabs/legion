@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"strings"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -18,111 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func legionPullRequest(pull githubtest.PullRequest, task, head, base string) string {
-	switch {
-	case pull.Head != head || pull.Base != base:
-		return "it is of " + pull.Head + " against " + pull.Base + ", want of " + head + " against " + base
-	case pull.Title != "LEGION-208: "+task:
-		return "its title is " + pull.Title + ", want LEGION-208: " + task
-	case !strings.Contains("\n"+pull.Body+"\n", "\nDispatch: LEGION-208\n"):
-		return "its body holds no line Dispatch: LEGION-208"
-	case pull.OpenedWith != "implement-app-token-for-acme":
-		return "it was opened with " + pull.OpenedWith + ", want the implement App's token"
-	}
-	return ""
-}
-
-func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		tasks []plannedTask
-		task  string
-		want  bool
-	}{
-		{"a task with no implementation step and several needs that merges", []plannedTask{{id: "a"}, {id: "c"},
-			{id: "e", needs: []string{"a", "c"}, stepType: stepplan.TypeReview}}, "e", true},
-		{"a task with no implementation step and one need that does not merge", []plannedTask{{id: "a"},
-			{id: "d", needs: []string{"a"}, stepType: stepplan.TypeReview}, {id: "z", needs: []string{"d"}}}, "d", true},
-		{"a task with no implementation step, no needs and nothing ahead of its base", []plannedTask{{id: "a"},
-			{id: "b", stepType: stepplan.TypeReview}}, "b", false},
-		{"a task with an implementation step", []plannedTask{{id: "a"}, {id: "f", needs: []string{"a"}}}, "f", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newTaskBranchRig(t, tc.tasks...)
-			handler := &outboxFactHandler{}
-			rig.runner.handlers = []intake.Handler{handler}
-			for _, need := range rig.task(t, tc.task).Needs {
-				rig.github.Commit(t, rig.branch(t, need), map[string]string{need + ".txt": need + "\n"}, need)
-			}
-			main := rig.github.Head(t, "main")
-
-			rig.run(t, tc.task)
-
-			pulls := rig.github.PullRequests()
-			switch {
-			case tc.want && len(pulls) != 1:
-				t.Fatalf("the pull requests GitHub holds = %+v, want the one Legion opens for task %s", pulls, tc.task)
-			case tc.want:
-				if wrong := legionPullRequest(pulls[0], tc.task, rig.branch(t, tc.task), "main"); wrong != "" {
-					t.Fatalf("the pull request Legion opened for task %s = %+v: %s", tc.task, pulls[0], wrong)
-				}
-			case len(pulls) != 0:
-				t.Fatalf("the pull requests GitHub holds = %+v, want none for task %s", pulls, tc.task)
-			}
-			if facts := handler.facts(); len(facts) != 1 {
-				t.Fatalf("the row of task %s applied %#v, want the end of its join", tc.task, facts)
-			}
-			if len(rig.task(t, tc.task).Needs) == 0 {
-				if head := rig.github.Head(t, rig.branch(t, tc.task)); head != main {
-					t.Fatalf("task %s's branch stands at %s, want main's head %s: no commit made", tc.task, head, main)
-				}
-			}
-		})
-	}
-}
-
-func TestASinkWithNoImplementationStepGetsItsPullRequestFromLegion(t *testing.T) {
-	t.Parallel()
-	tasks := []plannedTask{{id: "d"}, {id: "e", needs: []string{"d"}, stepType: stepplan.TypeReview}}
-	t.Run("a branch diverged from its base", func(t *testing.T) {
-		t.Parallel()
-		rig := newTaskBranchRig(t, tasks...)
-		rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
-		rig.github.Commit(t, rig.branch(t, "d"), map[string]string{"d.txt": "d\n"}, "d")
-		rig.github.Commit(t, "main", map[string]string{"main.txt": "main moved\n"}, "main moved")
-
-		rig.run(t, "e")
-
-		pulls := rig.github.PullRequests()
-		if len(pulls) != 1 {
-			t.Fatalf("the pull requests GitHub holds = %+v, want the one Legion opens for task e", pulls)
-		}
-		if wrong := legionPullRequest(pulls[0], "e", "legion/LEGION-208.e", "main"); wrong != "" {
-			t.Fatalf("the pull request Legion opened = %+v: %s", pulls[0], wrong)
-		}
-
-		rig.run(t, "e")
-		if again := rig.github.PullRequests(); len(again) != 1 {
-			t.Fatalf("the pull requests GitHub holds after the row ran again = %+v, want the one", again)
-		}
-	})
-
-	t.Run("a branch with nothing its base lacks", func(t *testing.T) {
-		t.Parallel()
-		rig := newTaskBranchRig(t, tasks...)
-		rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
-		fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+rig.branch(t, "d"), rig.github.Head(t, "main"))
-
-		rig.run(t, "e")
-
-		if pulls := rig.github.PullRequests(); len(pulls) != 0 {
-			t.Fatalf("the pull requests GitHub holds = %+v, want none: e's branch holds nothing main lacks", pulls)
-		}
-	})
-}
 
 func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
@@ -156,21 +52,26 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			rig.run(t, sink)
-
-			pulls := rig.github.PullRequests()
-			if tc.withOwn && len(pulls) != 1 || !tc.withOwn && len(pulls) != 0 {
-				t.Fatalf("after the join: GitHub pull requests = %+v, want an own pull request: %t", pulls, tc.withOwn)
+			branch := rig.branch(t, sink)
+			head := rig.github.Head(t, rig.branch(t, input))
+			fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, head)
+			var ownNumber int
+			if tc.withOwn {
+				agent := githubrest.Client{Token: "preparation-agent", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse(issue.Repo))}
+				var pull githubrest.PullRequest
+				if err := agent.Post(ctx, "/pulls", map[string]string{"title": fmt.Sprintf("%s: %s", issue.Key, sink),
+					"head": branch, "base": "main", "body": "Dispatch: " + issue.Key}, &pull); err != nil || pull.Number == 0 {
+					t.Fatalf("open the agent's pull request: %+v, %v", pull, err)
+				}
+				ownNumber = pull.Number
 			}
 			const linkedNumber = 42
 			task := rig.task(t, sink)
-			head := rig.github.Head(t, rig.branch(t, sink))
 			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var own record.PullRequest
 				if tc.withOwn {
-					pull := pulls[0]
-					own = record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: pull.Number,
-						Branch: pull.Head, Base: pull.Base, HeadSHA: head, State: record.PullRequestOpen}
+					own = record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: ownNumber,
+						Branch: branch, Base: "main", HeadSHA: head, State: record.PullRequestOpen}
 					if !tc.lateOwn {
 						if err := rig.records.PutPullRequest(ctx, tx, own); err != nil {
 							return err
@@ -278,51 +179,5 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 				t.Fatalf("merging task state = %s, want %s", got.State, wantTask)
 			}
 		})
-	}
-}
-
-func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
-	t.Parallel()
-	rig := newTaskBranchRig(t, plannedTask{id: "d"}, plannedTask{id: "e", needs: []string{"d"}, stepType: stepplan.TypeReview})
-	handler := &outboxFactHandler{}
-	rig.runner.handlers = []intake.Handler{handler}
-	rig.github.Commit(t, rig.branch(t, "d"), map[string]string{"d.txt": "d\n"}, "d")
-	first := rig.task(t, "e").JoinAttempt
-	stale, err := rig.rowOf(taskBranchIssue.Generation, "e")
-	if err != nil {
-		t.Fatal(err)
-	}
-	asAFact(t, rig, "stop e", func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), "task e of LEGION-208 was stopped by its owner")
-	})
-
-	if err := rig.runner.execute(context.Background(), stale); err != nil {
-		t.Fatalf("the row of attempt 1 after the owner stopped e answered %v, want it finished without a retry", err)
-	}
-	if pulls := rig.github.PullRequests(); len(pulls) != 0 {
-		t.Fatalf("the pull requests GitHub holds after the row of attempt 1 ran = %+v, want none: e was stopped", pulls)
-	}
-	if facts := handler.facts(); len(facts) != 0 {
-		t.Fatalf("the row of attempt 1 applied %#v, want no fact", facts)
-	}
-
-	asAFact(t, rig, "start e again", func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-			return err
-		}
-		_, err := rig.records.WaitForJoin(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "e", time.Now())
-		return err
-	})
-	if attempt := rig.task(t, "e").JoinAttempt; attempt != first+1 {
-		t.Fatalf("premise: e's start again waits for join attempt %d, want one after the stale row's", attempt)
-	}
-	rig.run(t, "e")
-
-	pulls := rig.github.PullRequests()
-	if len(pulls) != 1 {
-		t.Fatalf("the pull requests GitHub holds after the row of attempt 2 ran = %+v, want the one Legion opens for task e", pulls)
-	}
-	if wrong := legionPullRequest(pulls[0], "e", "legion/LEGION-208.e", "main"); wrong != "" {
-		t.Fatalf("the pull request Legion opened = %+v: %s", pulls[0], wrong)
 	}
 }
