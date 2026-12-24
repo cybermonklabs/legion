@@ -1863,7 +1863,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 //
 // The limited-token gate sits just inside decideBrokerToken, whose decision it reads, and ahead
 // of the upgrade. The socket is no row of the table and no read, since a socket delivers whatever
-// its views carry, so it passes the gate its own route (liveSocketRoute), which refuses every cut
+// its views carry, so it passes the gate its own route (socketRoute), which refuses every cut
 // (RefusesCut), classes nothing as a read and states neither ResultsScope nor ApproveOnly.
 // A read-only token of every kind is answered 403 before a socket is ever opened for it:
 // AS_OF_TOKEN_NOT_SERVED for a token that carries a cut, since the socket holds no past answer,
@@ -1886,7 +1886,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // Every live socket's first check waits for the upgrade's own resolution of its caller
 // (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute(),
+	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(socketRoute(liveSocketPattern),
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
@@ -2836,7 +2836,7 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
 // routes are the exception (routeRow.CallerIntrospection). GET /ws/live and a broker-issued token
-// on GET /ws/doc/{room} pass a socket's route (liveSocketRoute, documentSocketRoute), which refuses
+// on GET /ws/doc/{room} pass a socket's route (socketRoute), which refuses
 // every cut and is no read. A personal bearer on the document socket passes that route as a read of
 // the present, so an otherwise eligible read-only personal bearer can join read-only. The gate
 // reads every credential that can be limited:
@@ -3035,17 +3035,11 @@ func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 // would be stale the day a row joins it.
 const readOnlyRefusal = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran"
 
-// liveSocketRoute is the route GET /ws/live passes the limited-token gate: it holds no past
-// answer, so it refuses every credential that carries a cut.
-func liveSocketRoute() apiRoute {
-	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: liveSocketPattern, RefusesCut: true}}
-}
-
-// documentSocketRoute is the route refuseDocumentSocketCredential passes the limited-token gate
-// for GET /ws/doc/{room}: it holds no past answer either, so it refuses every credential that
-// carries a cut, as the live socket's route does.
-func documentSocketRoute() apiRoute {
-	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: documentSocketPattern, RefusesCut: true}}
+// socketRoute is the route a socket at pattern passes the limited-token gate: a socket holds no
+// past answer, so it refuses every credential that carries a cut, and it classes nothing as a read
+// and states neither ResultsScope nor ApproveOnly.
+func socketRoute(pattern string) apiRoute {
+	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, RefusesCut: true}}
 }
 
 // cutText is a cut (model.Credential.Cut) as Dispatch writes it, in the answers of GET

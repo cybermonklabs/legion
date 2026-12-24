@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const documentSocketPattern = "/ws/doc/{room}"
-
 const docSocketCredentialRefusal = "the document socket takes a sign-in, a personal token with person, or a broker-issued DPoP token: nothing ran"
 
 func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
@@ -22,13 +20,14 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
+	pattern := documentSocketPath.Pattern()
+	room := s.holdUntilPrivate("GET "+pattern, s.documentSocketViewer, s.writeHandlerError,
 		s.seenDocumentSocket(socket))
 	checks := recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room))
-	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
+	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(pattern, observeUpgradeAuth(checks)))
 	decide := s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(s.refuseDocumentSocketCredential(caller))))
 	serve := s.paceRoomReads(s.trackBrokerSocketKept(s.timeAuth(decide)))
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
+	return accesslog.HandlerOn(pattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 type documentSocketReaderKey struct{}
@@ -84,9 +83,15 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 }
 
 // refuseDocumentSocketCredential applies the limited-token gate for the credential the upgrade
+// presents. A broker-issued token passes the socket's route (socketRoute), so each limited broker
+// token is answered as on GET /ws/live: the route refuses every cut, classes nothing as a read and
+// states neither ResultsScope nor ApproveOnly, so a token that carries a cut, an uncut read-only
+// token, a results-only token and an approve-only token are each refused before the upgrade. A
+// personal token passes that route as a read of the present, so an otherwise eligible read-only
+// personal token joins read-only and one that carries a cut is still refused.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	broker := s.refuseLimitedToken(documentSocketRoute(), next)
-	present := documentSocketRoute()
+	broker := s.refuseLimitedToken(socketRoute(documentSocketPath.Pattern()), next)
+	present := socketRoute(documentSocketPath.Pattern())
 	present.Read = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
 	personal := s.refuseLimitedToken(present, next)
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -323,7 +323,7 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-	documentName := http.MethodGet + " " + documentSocketPattern
+	documentName := http.MethodGet + " " + documentSocketPath.Pattern()
 	response = httptest.NewRecorder()
 	document.ServeHTTP(response, caller.presenting(t, http.MethodGet, room, token, nil))
 	if documentOpened != 0 {

@@ -224,7 +224,7 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 // without it runs its handler at the cut.
 func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 	t.Parallel()
-	if socket := liveSocketRoute(); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
+	if socket := socketRoute(liveSocketPattern); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
 		t.Fatalf("the live socket passes the gate %s %s refusing a cut %v, want GET /ws/live refusing it", socket.Method, socket.Pattern, socket.RefusesCut)
 	}
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
