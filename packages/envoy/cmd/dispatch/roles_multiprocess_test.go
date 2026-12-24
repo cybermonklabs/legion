@@ -2163,7 +2163,10 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	}
 	maps.Copy(env, devEmbedderOptions.Env)
 	maps.Copy(env, listener.quickSweepEnv())
-	for _, name := range []string{"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL"} {
+	for _, name := range []string{
+		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
+		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
+	} {
 		env[name] = "2s"
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()

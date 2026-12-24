@@ -19,7 +19,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		runner.startJob(jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
 	}
 	runner.startJob(jobSuggestionOutcomeSweep, func() {
-		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake, boot.SuggestionOutcomePeriod)
 	})
 	runner.startJob(jobCheckStates, func() {
 		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)

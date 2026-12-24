@@ -101,6 +101,7 @@ type bootConfig struct {
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
+	SuggestionOutcomePeriod       time.Duration
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
