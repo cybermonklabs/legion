@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // requireEveryGrantRevoked fails t unless every grant the broker made, g1 to g<asks>, was revoked.
@@ -119,10 +121,7 @@ func TestAStalledLogDoesNotHoldBackTheRevokeAtTheStop(t *testing.T) {
 		t.Fatal("the forwarder wrote no line about a grant")
 	}
 	r.stop()
-	deadline := time.Now().Add(stopBound / 2)
-	for time.Now().Before(deadline) && !slices.Contains(r.broker.revokedIDs(), "g1") {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Holds(stopBound/2, testwait.Poll, func() bool { return slices.Contains(r.broker.revokedIDs(), "g1") })
 	if revoked := r.broker.revokedIDs(); !slices.Contains(revoked, "g1") {
 		t.Fatalf("the broker saw revocations %v %s into a stop while the log stalled; want g1 revoked at once", revoked, stopBound/2)
 	}
@@ -156,10 +155,7 @@ func TestAnAskInFlightAtTheStopDoesNotKeepTheHeldGrantsLive(t *testing.T) {
 		t.Fatal("the forwarder made no renewal ask")
 	}
 	r.stop()
-	deadline := time.Now().Add(landedBound / 2)
-	for time.Now().Before(deadline) && !slices.Contains(r.broker.revokedIDs(), "g1") {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Holds(landedBound/2, testwait.Poll, func() bool { return slices.Contains(r.broker.revokedIDs(), "g1") })
 	if revoked := r.broker.revokedIDs(); !slices.Contains(revoked, "g1") {
 		t.Fatalf("the broker saw revocations %v %s into a stop with the renewal ask hanging; want g1, held and live for an hour, revoked at once, before the wait for the ask", revoked, landedBound/2)
 	}
@@ -179,10 +175,7 @@ func TestAnAskInFlightAtTheStopDoesNotKeepTheHeldGrantsLive(t *testing.T) {
 // aa1a419f), and a grant whose release fails is never revoked.
 func TestAGrantWhoseReleaseFailsIsStillRevoked(t *testing.T) {
 	r := newRig(t, func(_ *Config, b *fakeBroker) { b.valuesErr = errors.New("the broker's database is down") })
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && !slices.Contains(r.broker.revokedIDs(), "g1") {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Holds(3*time.Second, testwait.Poll, func() bool { return slices.Contains(r.broker.revokedIDs(), "g1") })
 	r.shutdown()
 	if r.broker.asks() == 0 {
 		t.Fatal("the forwarder made no ask")
@@ -198,10 +191,7 @@ func TestAGrantWhoseReleaseFailsIsStillRevoked(t *testing.T) {
 // aa1a419f), and the stop never revokes it.
 func TestARefusedGrantWhoseRevokeFailsIsRevokedAtTheStop(t *testing.T) {
 	r := newRig(t, func(_ *Config, b *fakeBroker) { b.asValue, b.revokeFailures = true, 1 })
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && r.broker.revokeAttempts() == 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Holds(3*time.Second, testwait.Poll, func() bool { return r.broker.revokeAttempts() > 0 })
 	if r.broker.revokeAttempts() == 0 {
 		t.Fatal("the forwarder tried no revocation of the grant it refused")
 	}
@@ -276,7 +266,11 @@ func TestAGrantInFlightAtTheStopIsRevokedWhenItLands(t *testing.T) {
 		t.Fatal("the forwarder made no ask")
 	}
 	r.stop()
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-r.stopped:
+		t.Fatal("the forwarder stopped with its ask in flight; want its stop to wait for the ask to land")
+	case <-time.After(200 * time.Millisecond):
+	}
 	close(gate)
 	select {
 	case <-r.stopped:
@@ -304,10 +298,7 @@ func TestAListenerThatFailsStillRevokesTheGrants(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- fwd.Serve(context.Background()) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && fwd.Current() == nil {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Holds(5*time.Second, testwait.Poll, func() bool { return fwd.Current() != nil })
 	if fwd.Current() == nil {
 		t.Fatal("the forwarder holds no grant")
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // echoServer accepts connections and echoes every line back, prefixed with name, until closed: the
@@ -492,10 +493,7 @@ func TestTheGrantIsRenewedBeforeItExpires(t *testing.T) {
 		cfg.RenewBefore = 2 * time.Second
 	})
 	first := r.awaitGrant()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && r.fwd.Current().ID == first.ID {
-		time.Sleep(50 * time.Millisecond)
-	}
+	testwait.Holds(5*time.Second, testwait.Poll, func() bool { return r.fwd.Current().ID != first.ID })
 	renewed := r.fwd.Current()
 	if renewed.ID == first.ID {
 		t.Fatalf("the forwarder still holds %s after its renewal was due", first.ID)
@@ -748,10 +746,7 @@ func TestAHostTheKindBindsWaitsForTheFirstGrant(t *testing.T) {
 // the grant.
 func TestANameReleasedAsAValueIsRefused(t *testing.T) {
 	r := newRig(t, func(_ *Config, b *fakeBroker) { b.asValue = true })
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && len(r.broker.revokedIDs()) == 0 {
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Holds(5*time.Second, testwait.Poll, func() bool { return len(r.broker.revokedIDs()) > 0 })
 	if revoked := r.broker.revokedIDs(); len(revoked) == 0 {
 		t.Fatal("the forwarder revoked nothing; want the grant that released a value revoked")
 	}

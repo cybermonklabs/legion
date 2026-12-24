@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Of a plan of several tasks, the notice that a task's pull request is missing names the topic of
-// the agent of that task's open implementer run (taskWorkerOf), not the role's first run.
-// The issue's tasks a and b stand at their implementer's steps under two
-// agents (impl-a and impl-b); b's implementer completed at head-b, and a's started since, so the
-// implementer's row now is a's, which names impl-a. Where GitHub shows no open pull request on b's
-// branch (intake.PullRequestMissing), and where b's pull request opens at another head than b's
-// completion (intake.PullRequestOpened, the workflow core's held notice, pullRequestAtAnotherHeadWords), the architect is told once,
-// in the notice kind pull-request-missing, to tell the implementer on impl-b's topic, and the
-// notice names impl-a's nowhere.
-//
-// The faults it catches are the notices naming another task's worker. In pullRequestMissing,
-// replace e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer) with the claim of the issue's first
-// open run the implementer works (e.store.OpenRuns), keeping its error handling.
-// The first subtest then names impl-a. The same mutation in the implementer the workflow core's
-// held notice names (pullRequestAtAnotherHeadWords) makes the second subtest name impl-a.
 func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "sjawhar/legion", "legion/LEGION-208.b"
@@ -49,7 +34,8 @@ func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) 
 			}
 			seedTasks(t, pool, root.Key, root.Generation,
 				running("a", []string{"implementer", "tester"}, []claim.Agent{"impl-a", "tester-a"}),
-				running("b", []string{"implementer", "reviewer"}, []claim.Agent{"impl-b", "reviewer-b"}))
+				running("b", []string{"implementer", "reviewer"}, []claim.Agent{"impl-b", "reviewer-b"}),
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
 			seedTaskBranch(t, pool, root.Key, "b", branch)
 			implA, implB := agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b")

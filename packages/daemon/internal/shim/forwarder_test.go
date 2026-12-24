@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestTheForwarderStartsOnceTheKeyExistsAndStopsWithTheShim: a shim told its role's GitHub
@@ -137,12 +138,13 @@ func TestAStaleEnrollmentIsRemovedBeforeKeygen(t *testing.T) {
 // waitFor waits up to ten seconds for the file at path to hold want, and answers what it holds.
 func waitFor(t *testing.T, path, want string) string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if data, err := os.ReadFile(path); err == nil && strings.Contains(string(data), want) {
-			return string(data)
-		}
-		time.Sleep(20 * time.Millisecond)
+	var data []byte
+	if testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		var err error
+		data, err = os.ReadFile(path)
+		return err == nil && strings.Contains(string(data), want)
+	}) {
+		return string(data)
 	}
 	return mustRead(t, path)
 }

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `envoy_subscribe` topic guide names Dispatch's subjects: an issue's
+  `dispatch.issue.<PROJECT>.<KEY>.>`; a Legion run's records, `plan.recorded` and `step.recorded`
+  (a step record's write, with the run's result and `returned_to`), on
+  `dispatch.record.<PROJECT>.<KEY>.>`, which are no events of the issue; a project document's and a
+  project's. It says the records are quiet, so an agent's plugin shows them only to a Legion
+  controller, and that a run's state is read at `GET /api/v2/issues/<KEY>/steps`.
+time: 2026-12-15T03:02:40Z
+custom:
+    Issue: dispatch-step-events

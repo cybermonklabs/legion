@@ -1,14 +1,10 @@
-// What the send route and the topic publish route answer a caller's repeat under the same
-// idempotency_key: the stream keeps the first copy and stores no second one, so the answer is
-// the copy the stream holds, with duplicate, and never the new envelope the route built for the
-// repeat, whose event_id no stored message carries.
-
 package main
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -24,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy is check c-send-repeat-stored-copy
-// and the send's half of c-first-send-unchanged. A session sends one message to a session under
-// one idempotency_key, the transport's UUID, which earns the publish a Nats-Msg-Id, and then sends
-// it again under that key with another body, as a sender whose answer was lost and whose text
-// changed does. The stream holds one copy. The repeat's answer is that copy, the first body
-// included, with duplicate; the first send's answer is that copy too, with no duplicate, and under
-// the sender limit it costs one.
 func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
@@ -56,28 +45,25 @@ func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 		repeat.requireUnnamed(t, "the repeated send")
 		rig.requireCount(t, sender, true)
 	})
+
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate, and costs nothing", func(t *testing.T) {
+		const sender, target = "ses_repeat_own_key_send", "ses_repeat_own_key_send_target"
+		rig.live(t, target, nil)
+		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
+		first := held(t, rig.sendFrom(t, sender, target, key))
+		repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
+		kept := heldCopy(t, rig.harness.client, contracts.LegacyAgentSubject(target))
+		first.requireHeld(t, "the first send", kept, false)
+		repeat.requireHeld(t, "the repeated send", kept, true)
+		repeat.requireUnnamed(t, "the repeated send")
+		rig.requireCount(t, sender, true)
+	})
 }
 
-// TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy is check
-// c-publish-repeat-stored-copy and the publish's half of c-first-send-unchanged. A session
-// publishes one message to a team topic under one idempotency_key, which the route makes the
-// minted dedupe key publish.<key>, and then publishes it again under that key with another body:
-// once with no sender limit, and once under a limit that counts the session. The stream holds one
-// copy each time, and the repeat's answer is that copy, the first body included, with duplicate,
-// and costs nothing. The first publish's answer is its stored copy, with no duplicate, and under
-// the limit it costs one.
 func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
 	topic := func() string { return "notifications.team.repeat-answer-" + id.New() }
-
-	t.Run("control: the first publish with no sender limit answers the copy the stream stored, with no duplicate", func(t *testing.T) {
-		rig.deps.senderLimit = nil
-		const sender = "ses_repeat_first_publish"
-		subject := topic()
-		first := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": uuid.NewString()}))
-		first.requireHeld(t, "the first publish", heldCopy(t, rig.harness.client, subject), false)
-	})
 
 	t.Run("control: the first publish under a sender limit answers the copy the stream stored, with no duplicate, and costs one", func(t *testing.T) {
 		rig.limit(4, 2)
@@ -113,19 +99,54 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		repeat.requireUnnamed(t, "the repeated publish")
 		rig.requireCount(t, sender, true)
 	})
+
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		const sender = "ses_repeat_own_key_publish"
+		subject := topic()
+		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
+		first := held(t, rig.publishFrom(t, sender, subject, key))
+		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
+		kept := heldCopy(t, rig.harness.client, subject)
+		first.requireHeld(t, "the first publish", kept, false)
+		repeat.requireHeld(t, "the repeated publish", kept, true)
+	})
+
+	storedTwice := func(t *testing.T, sender, subject string, fields map[string]any) {
+		t.Helper()
+		first := held(t, rig.publishFrom(t, sender, subject, fields))
+		again := maps.Clone(fields)
+		again["message"] = "the repeat's own body"
+		repeat := held(t, rig.publishFrom(t, sender, subject, again))
+		stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
+		if err != nil {
+			t.Fatalf("read what the stream holds on %s: %v", subject, err)
+		}
+		if len(stored) != 2 {
+			t.Fatalf("the stream holds %d copies on %s, want 2: an explicit dedupe_key's repeat is stored again", len(stored), subject)
+		}
+		for _, answer := range []heldAnswer{first, repeat} {
+			answer.requireStatus(t, "a publish under an explicit dedupe_key", http.StatusOK)
+			if answer.Duplicate {
+				t.Fatalf("a publish under an explicit dedupe_key answered duplicate; body %s", answer.raw)
+			}
+		}
+		if first.envelope.EventID == repeat.envelope.EventID {
+			t.Fatalf("the repeat answered the first publish's event %s, want its own", first.envelope.EventID)
+		}
+	}
+	t.Run("control: a repeat under an explicit dedupe_key of the caller's own form is stored again, with no duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		storedTwice(t, "ses_repeat_explicit_key_publish", topic(), map[string]any{"dedupe_key": "legion-outbox:" + id.New()})
+	})
+
+	t.Run("control: a state message published again under its outbox row's dedupe_key is stored again, with no duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		subject := "notifications.legion.repeat" + strings.ToLower(id.New()[:8]) + ".state"
+		storedTwice(t, "ses_repeat_state_publish", subject, map[string]any{"dedupe_key": "legion-outbox:" + id.New(), "payload": `{"events":[]}`, "keep": false, "handoff": false})
+	})
 }
 
-// TestARepeatWhoseStoredCopyCannotBeReadAnswers503 is check c-unreadable-copy. The listener's NATS
-// user may do everything but read a stored message of the notification stream (the publish of
-// $JS.API.STREAM.MSG.GET.<stream> is denied), so the server itself refuses the read of the copy a
-// repeat's duplicate verdict names. On the send route and on the topic publish route, the repeat
-// is then answered 503 with Retry-After: 1 and no envelope, and the stream still holds the one
-// copy. Once the server grants the read, the same repeat is answered 200 with the stored copy and
-// duplicate.
-//
-// The control is the first send and the first publish under the same denial: neither has a copy
-// to read back, so each answers 200 with no duplicate, and the denial is shown to touch only the
-// answer to a repeat.
 func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 	t.Parallel()
 	denied := listenerGrant("$JS.API.STREAM.MSG.GET." + bus.Stream)
@@ -183,8 +204,6 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 			if repeat.envelope.EventID != "" || repeat.Duplicate {
 				t.Fatalf("the %s repeated while the read is denied answered an envelope: %s", route.name, repeat.raw)
 			}
-			// The body names the stored copy it could not read, not a bus that did not answer or
-			// the publish's denial, and the record says the same (storedCopyUnreadablePrefix).
 			if !strings.HasPrefix(repeat.Error, "envoy: the stream already knows this message's id, and no stored copy of it was read: ") {
 				t.Fatalf("the %s repeated while the read is denied answered the error %q, want the unread stored copy's", route.name, repeat.Error)
 			}
@@ -206,21 +225,6 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 	})
 }
 
-// storedCopy answers the copy a duplicate verdict named only where the stream holds a copy of
-// this message at that very sequence. Two messages are stored on one topic under minted keys, and
-// each row asks for the first one's copy: at its own sequence it is answered whole; at sequence 0,
-// which names no copy, it is refused before any read (a nil client would panic on one); at the
-// second message's sequence, which holds another dedupe key, at a sequence past the topic's last
-// message, and at its own sequence once the stream no longer holds it (an operator's delete, where
-// the read finds the second message next), it is refused. Every refusal wraps
-// errStoredCopyUnread, which the routes answer 503.
-//
-// Two more rows hold the two guards to what they are for. The sequence guard: on a topic of its
-// own two copies carry one dedupe key, the second stored with no message id, and once the first
-// is deleted the read at its sequence finds the second, a copy with the same key the verdict did
-// not name, which is refused. The subject, not the envelope's topic: a role forward stored on a
-// holder's agent subject under the holder's own send key keeps its role topic, and it is the copy
-// a direct send under that key repeats, so it is answered.
 func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -262,7 +266,6 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	}
 	refused("at the first message's sequence once the stream no longer holds it", client, firstAck.Sequence)
 
-	// The sequence guard: the next copy on the subject carries the same dedupe key.
 	sameKeyTopic := "notifications.team.stored-copy-same-key-" + id.New()
 	sameKey := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, bus.PublishDedupePrefix+uuid.NewString())
 	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.ForwardMsgID(sameKey.DedupeKey, sameKeyTopic))
@@ -279,7 +282,6 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	}
 	refusedOn("at a deleted copy's sequence, the next copy carrying its dedupe key", sameKeyTopic, sameKey, client, keptAck.Sequence)
 
-	// The subject, not the topic: a role forward under a holder's own send key.
 	const holder, key = "ses_stored_copy_holder", "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6c"
 	subject := contracts.LegacyAgentSubject(holder)
 	send := contracts.AgentSendEnvelope(holder, key, contracts.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})
@@ -294,10 +296,6 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	}
 }
 
-// An answer's expects_reply is the answered envelope's, in the request's spelling where the two
-// agree: the request's own bytes for the envelope built from them, the old word "none" among
-// them, nothing where both say nothing, and the copy's own value in the one new vocabulary where a
-// repeat asked for another reply than the stored copy carries.
 func TestAnAnswersExpectsReplyIsTheAnsweredEnvelopesInTheRequestsSpelling(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -325,10 +323,6 @@ func TestAnAnswersExpectsReplyIsTheAnsweredEnvelopesInTheRequestsSpelling(t *tes
 	}
 }
 
-// A repeat answers the stored copy's expects_reply, as it answers the rest of the copy. The first
-// publish asks for no reply in the old word, "none", which the copy carries as no reply. A repeat
-// in the same word reads back "none"; a repeat that asks for a required reply, or says nothing,
-// reads the copy's false, since the answer names the stored message and not the request.
 func TestARepeatAnswersTheStoredCopysExpectsReply(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)

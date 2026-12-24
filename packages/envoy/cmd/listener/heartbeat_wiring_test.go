@@ -38,8 +38,6 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			stamp := clocktest.New(written)
 			sessionClock := clocktest.New(heartbeat)
 			timers := clocktest.New(start)
-			// The interest rows are stamped on a clock of their own (stamp), apart from the
-			// sessions', which is this row's subject; it weighs no role claim.
 			harness := newListenerDeliveryHarnessAt(t, setupPublishTestClient(t), sessionClock.Now, []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute), session.WithSessionMaxAge(3*24*time.Hour))
 			const id, topic = "ses_wired_heartbeat", "notifications.team.heartbeat"
 			if _, err := harness.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/work/heartbeat"}, []string{topic}); err != nil {
@@ -76,7 +74,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			timers.Advance(time.Minute)
 			timers.AwaitArmedAt(t, "the listener's interest reaper pass to finish", start.Add(2*time.Minute))
 			rr := httptest.NewRecorder()
-			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, nil, nil, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
+			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("GET stopped interest: %d %s; want 200", rr.Code, rr.Body.String())
 			}
@@ -100,6 +98,7 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 	start := time.Now().Truncate(time.Millisecond)
 	clk := clocktest.New(start)
 	harness := newListenerDeliveryHarnessAt(t, setupPublishTestClient(t), clk.Now, nil, session.WithSessionMaxAge(3*24*time.Hour), session.WithSessionLiveWindow(5*time.Minute), session.WithSessionGoneHorizon(time.Hour))
+	heartbeats := map[string]int64{}
 	for _, row := range []struct {
 		id, machine string
 		age         time.Duration
@@ -113,13 +112,20 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 		if err := harness.sessions.Put(row.id, session.SessionEntry{MachineID: row.machine, SelfSubscribed: true}); err != nil {
 			t.Fatal(err)
 		}
+		heartbeats[row.id] = start.Add(-row.age).UnixMilli()
 	}
 	clk.Set(start)
 	touches := knownTouchSessions(harness.sessions, "test-machine")
 	if err := touches.Ready(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	ids := touches.Sessions()
+	var ids []string
+	for _, listed := range touches.Sessions() {
+		ids = append(ids, listed.SessionID)
+		if listed.UpdatedAt != heartbeats[listed.SessionID] {
+			t.Errorf("machine touch lists %s with heartbeat %d; want its entry's %d", listed.SessionID, listed.UpdatedAt, heartbeats[listed.SessionID])
+		}
+	}
 	slices.Sort(ids)
 	if want := []string{"ses_wiring_live", "ses_wiring_unresponsive"}; !slices.Equal(ids, want) {
 		t.Fatalf("machine touch ids = %v; want %v", ids, want)
@@ -156,8 +162,8 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 			t.Fatalf("Read(%s) = %+v, %t, %v", id, record, found, err)
 		}
 		if slices.Contains(ids, id) {
-			if entry.Revision() <= revision || record.LastSeen != start.UnixMilli() || record.Principal != "bound@example.com" {
-				t.Errorf("%s was not touched with its principal kept: revision %d, record %+v", id, entry.Revision(), record)
+			if entry.Revision() <= revision || record.LastSeen != heartbeats[id] || record.Principal != "bound@example.com" {
+				t.Errorf("%s was not touched with its last heartbeat %d and its principal kept: revision %d, record %+v", id, heartbeats[id], entry.Revision(), record)
 			}
 		} else if entry.Revision() != revision {
 			t.Errorf("the sweep touched %s, outside this machine's not-gone sessions", id)

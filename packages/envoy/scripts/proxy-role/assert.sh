@@ -1,6 +1,5 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/proxy-role/assert.sh: the placeholder assertion of proxy-role-check.sh,
-# which its test (proxy-role-check.test.sh) drives on its own.
+# packages/envoy/scripts/proxy-role/assert.sh: the placeholder assertion of proxy-role-check.sh.
 
 # assert_placeholders_only <bundle root>: every hosts.yml under the root holds broker placeholders
 # alone, at least one hosts.yml is read, and no file under the root holds a GitHub token. It prints

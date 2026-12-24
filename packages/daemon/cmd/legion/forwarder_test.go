@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestForwarderRefusesAnIncompleteCall: every flag the forwarder needs, and the role's broker and
@@ -163,10 +164,13 @@ func TestForwarderAsksWithTheRolesKeyWritesTheBundleAndRevokesAtItsStop(t *testi
 			reason: "the implementer of ACME-1", ghDir: ghDir, defaultOwner: "acme-a", renames: []string{"acme-b/old=acme-a/new"}}, getenv, &stderr)
 	}()
 
-	time.Sleep(300 * time.Millisecond)
-	broker.mu.Lock()
-	early := len(broker.claims)
-	broker.mu.Unlock()
+	claimed := func() int {
+		broker.mu.Lock()
+		defer broker.mu.Unlock()
+		return len(broker.claims)
+	}
+	testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return claimed() > 0 })
+	early := claimed()
 	if early != 0 {
 		t.Fatalf("the forwarder asked %d times before the key was enrolled; want none", early)
 	}
@@ -174,13 +178,10 @@ func TestForwarderAsksWithTheRolesKeyWritesTheBundleAndRevokesAtItsStop(t *testi
 		t.Fatal(err)
 	}
 	hosts := filepath.Join(ghDir, "acme-b", ghconfig.HostsFile)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(hosts); err == nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		_, err := os.Stat(hosts)
+		return err == nil
+	})
 	for account, want := range map[string]string{"acme-a": "ph-a-grant-1", "acme-b": "ph-b-grant-1"} {
 		data, err := os.ReadFile(filepath.Join(ghDir, account, ghconfig.HostsFile))
 		if err != nil {

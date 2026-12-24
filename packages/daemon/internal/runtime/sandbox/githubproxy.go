@@ -171,7 +171,7 @@ func (r *Runtime) proxyRoute(spec runtime.SpawnSpec) (string, []ghrepo.Rename) {
 	dir, pairs := r.gitHubRoute(spec.Repository)
 	if spec.Role == claim.RoleController {
 		dir = ""
-		apps, err := podAppRoles(r.roleApps.Deployed, controllerPod{}.roles(r.issueRoles))
+		apps, err := podAppRoles(controllerPod{}.roles(r.issueRoles))
 		if owners := ghOwnerDirs(r.gitHubDirs(ghrepo.Repository{}, apps)); err == nil && len(owners) > 0 {
 			dir = slices.Min(owners)
 		}

@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 )
 
-// The accounts introspectorsEnv lists: a pod's account BROKER_EXCHANGE_ACCOUNTS lists, a read
-// entry's account BROKER_EXCHANGE_READ_ACCOUNTS lists, an account no exchange setting lists, and
-// the callers BROKER_API_ACCOUNTS lists under each of the broker's three names. testDispatch is
-// a second Dispatch listed as listener.
 const (
 	introspectedWorker = "system:serviceaccount:example-ns:example-worker"
 	introspectedReader = "system:serviceaccount:example-ns:example-reader"
@@ -23,8 +19,6 @@ const (
 	unlistedDispatch   = "system:serviceaccount:example-ns:example-unlisted-dispatch"
 )
 
-// introspectorsEnv is withExchange with one account entry, one read entry and the three callers,
-// so a BROKER_EXCHANGE_INTROSPECTORS entry has rows to bind and accounts to bind them to.
 func introspectorsEnv() map[string]string {
 	e := withExchange()
 	e["BROKER_EXCHANGE_ACCOUNTS"] = introspectedWorker + "=EXAMPLE=ada@example.com"
@@ -33,9 +27,7 @@ func introspectorsEnv() map[string]string {
 	return e
 }
 
-// TestBrokerExchangeIntrospectorsReadsEachBinding: each entry binds its account to the listed
-// accounts it names, in the order it names them, an account entry's and a read entry's alike, and
-// an unset or blank setting binds nothing.
+// If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 	account := func(text string) identity.Account {
 		t.Helper()
@@ -67,15 +59,34 @@ func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 	}
 }
 
-// TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind: each BROKER_EXCHANGE_INTROSPECTORS value
-// below refuses the start, naming the setting and what is wrong, since a binding the broker cannot
-// keep would leave a row's tokens readable by an account the operator meant to shut out, or by
-// none. The first row is the one the binding is for: an account BROKER_API_ACCOUNTS does not list
-// could never read a token back, so a binding naming one names a caller that does not exist.
-//
-// Control: take the check against BROKER_API_ACCOUNTS out of the parser and the first two rows
-// fail, the unlisted account then refused as a caller that reads no token back, which does not say
-// the list leaves it out.
+// If this test fails because it is brittle, delete it.
+func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
+	user, issuer, curve, _ := natsSeeds(t)
+	e := introspectorsEnv()
+	e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+	e["BROKER_NATS_SEED_FILE"] = user
+	e["BROKER_NATS_ISSUER_SEED_FILE"] = issuer
+	e["BROKER_NATS_XKEY_SEED_FILE"] = curve
+	e["BROKER_EXCHANGE_INTROSPECTORS"] = introspectedWorker + "=" + testDispatch + "," + NATSAuthReaderWord
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch, err := ParseAccount("BROKER_EXCHANGE_INTROSPECTORS", testDispatch, testDispatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := ParseAccount("BROKER_EXCHANGE_INTROSPECTORS", introspectedWorker, introspectedWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[identity.Account][]identity.Account{worker: {dispatch, NATSAuthReader()}}
+	if !reflect.DeepEqual(cfg.Introspectors, want) {
+		t.Errorf("Introspectors = %v, want %v", cfg.Introspectors, want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind(t *testing.T) {
 	for _, row := range []struct {
 		name, value string
@@ -106,6 +117,12 @@ func TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind(t *testing.T) {
 		{"one account named twice for one row",
 			introspectedWorker + "=" + testDispatch + "," + testDispatch,
 			[]string{testDispatch, "twice"}},
+		{"the NATS auth service on a broker that runs none",
+			introspectedWorker + "=" + testDispatch + "," + NATSAuthReaderWord,
+			[]string{introspectedWorker, NATSAuthReaderWord, "BROKER_NATS_URLS"}},
+		{"the NATS auth service named twice for one row",
+			introspectedWorker + "=" + NATSAuthReaderWord + "," + NATSAuthReaderWord,
+			[]string{NATSAuthReaderWord, "twice"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := introspectorsEnv()

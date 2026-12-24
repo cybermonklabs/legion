@@ -51,8 +51,8 @@ func TestTheGitHubProxyMapSettlesByRole(t *testing.T) {
 }
 
 // Each refusal of the github member names the key and the rule it breaks: a value that is no
-// mapping, a key of no name's shape (by its line alone), a key that is no Legion role nor a role
-// of the deployment (checkDeploymentRoleKeys) or names one twice, a list that is empty or holds no
+// mapping, a key of no name's shape (by its line alone), a key that is no Legion role
+// (checkDeploymentRoleKeys) or names one twice, a list that is empty or holds no
 // strings, a name the broker could hold no secret under (as written only where it has a key's
 // shape, by its number otherwise), and a name given twice.
 func TestTheGitHubProxyMapRefusesWhatNoRoleCouldAskFor(t *testing.T) {
