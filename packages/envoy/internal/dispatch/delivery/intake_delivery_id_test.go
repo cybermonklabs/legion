@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// publishDelivery publishes one envelope of GitHub's delivery on topic, a new message each time:
-// the same delivery seen again, as NATS's redelivery or Dispatch's redelivery sweep hands it back.
 func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery string, fields map[string]string) {
 	t.Helper()
 	payload, err := json.Marshal(fields)
@@ -32,7 +33,6 @@ func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery strin
 	}
 }
 
-// appliedEffects is each effect stored for delivery, with its count.
 func appliedEffects(t *testing.T, ctx context.Context, pool *store.Pool, delivery string) map[string]int {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select effect, count(*) from applied_deliveries where delivery_id = $1 group by effect`, delivery)
@@ -52,7 +52,6 @@ func appliedEffects(t *testing.T, ctx context.Context, pool *store.Pool, deliver
 	return effects
 }
 
-// count answers the one count statement reads.
 func count(t *testing.T, ctx context.Context, pool *store.Pool, statement string, args ...any) int {
 	t.Helper()
 	var n int
@@ -62,8 +61,6 @@ func count(t *testing.T, ctx context.Context, pool *store.Pool, statement string
 	return n
 }
 
-// deliveryGitHub is the GitHub of a merged pull request acme/widgets#42 whose title names issue,
-// and of a deploy run 78 on main whose production job succeeded.
 func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
@@ -101,21 +98,14 @@ func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 	return fake
 }
 
-// TestADeliverySeenAgainWritesNoSecondEffect: a merged pull request's delivery and a deploy run's
-// delivery, each handed to the intake twice, write each effect once: the pull request's head row
-// and its attribution event, its delivery row, its issue.deployed, the deploys recorded after it,
-// the run and its jobs. The second hand-over of a delivery writes nothing: the pull request's row
-// keeps the time of its first write.
 func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 950)
 	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	// A deploy the delivery timeline recorded before, which a stored attribution names as the one
-	// that shipped #42, and a production run it has not recorded yet.
 	seedDeployRun(t, ctx, pool, 76, base.Add(3*time.Hour), base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
@@ -143,9 +133,6 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	prTopic := contracts.GithubResourceSubject("acme", "widgets", "pr", "42")
 	runTopic := contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed")
 
-	// The run's delivery follows the pull request's, so each records a deploy of its own: the
-	// pull request's records run 77, and the run's records run 78. A record that finds no deploy
-	// to write writes nothing and leaves no marker.
 	publishDelivery(t, natsClient, prTopic, "delivery-pr", merge)
 	awaitAcknowledged(t, natsClient)
 	publishDelivery(t, natsClient, runTopic, "delivery-run", run)
@@ -198,9 +185,6 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	}
 }
 
-// TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain: a delivery whose head write fails, its merge's
-// branch seed among it, records no effect, and the same delivery handed back once the store can
-// take the write writes the head row and records the effect.
 func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -242,8 +226,7 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	}
 }
 
-// TestTheAppliedDeliveriesOlderThanSevenDaysArePruned: the reconcile's prune deletes the records of
-// effects applied more than AppliedDeliveriesKept ago and keeps the rest.
+// If this test fails because it is brittle, delete it.
 func TestTheAppliedDeliveriesOlderThanSevenDaysArePruned(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -263,5 +246,53 @@ func TestTheAppliedDeliveriesOlderThanSevenDaysArePruned(t *testing.T) {
 	}
 	if left := appliedEffects(t, ctx, pool, "recent"); left[effectRun] != 1 {
 		t.Fatalf("the recent record is gone: %v", left)
+	}
+}
+
+func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now()
+	sha := repairSHA(98)
+	for _, row := range []struct {
+		id      string
+		age     time.Duration
+		covered bool
+	}{
+		{"old-matched-raw", 8 * 24 * time.Hour, false},
+		{"old-unresolved", 8 * 24 * time.Hour, false},
+		{"old-applied-answer", 8 * 24 * time.Hour, true},
+		{"past-receipt-window-applied-answer", 25 * time.Hour, true},
+		{"live-applied-answer", 2 * time.Hour, true},
+		{"live-matched-raw", 2 * time.Hour, false},
+	} {
+		var answered int64
+		if row.covered {
+			answered = 1
+		}
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, answered_through)
+			values ($1, 1, $2, 'check_run', 91, '', 0, $3, 1, 1, $4, $5)`,
+			repairRepo, sha, row.id, now.Add(-row.age), answered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
+		values ('old-matched-raw', 'ci_check_run', $1), ('live-matched-raw', 'ci_check_run', $1)`, now.Add(-8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil || got != 2 {
+		t.Fatalf("pruned %d old claims, %v; want 2", got, err)
+	}
+	rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by delivery_guid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(left, []string{"live-applied-answer", "live-matched-raw", "old-unresolved"}) {
+		t.Fatalf("retained debts = %v, %v; want only receipts still replayable or unresolved", left, err)
+	}
+	if gaps := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered`); gaps != 1 {
+		t.Fatalf("uncovered debts = %d; want only the originally unresolved receipt", gaps)
 	}
 }

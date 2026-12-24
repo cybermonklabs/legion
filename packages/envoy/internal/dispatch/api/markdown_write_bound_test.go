@@ -12,17 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// boundSamples is how many times the bound test times each request; it keeps the least.
 const boundSamples = 3
 
-// boundTree is a tree the bound test sends to POST /api/v2/markdown-writes, as the request body it
-// sends.
 type boundTree struct {
 	name string
 	body []byte
 }
 
-// boundBody is the request body that sends doc to the Markdown write.
 func boundBody(t *testing.T, doc any) []byte {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"doc": doc})
@@ -32,8 +28,6 @@ func boundBody(t *testing.T, doc any) []byte {
 	return body
 }
 
-// renderOf is what pmdoc.Render writes for the tree that body, a request to the Markdown write,
-// sends.
 func renderOf(t *testing.T, body []byte) string {
 	t.Helper()
 	var sent struct {
@@ -53,8 +47,6 @@ func renderOf(t *testing.T, body []byte) string {
 	return markdown
 }
 
-// timedRequest serves one request of body to target as alice and answers its response and how long
-// the handler took. The request is built before the clock starts, so the time is the server's.
 func timedRequest(t *testing.T, handler http.Handler, target string, body []byte) (*httptest.ResponseRecorder, time.Duration) {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPost, target, json.RawMessage(body), "alice")

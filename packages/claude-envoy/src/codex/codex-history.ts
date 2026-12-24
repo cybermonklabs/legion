@@ -26,66 +26,36 @@ import {
   transcriptReader,
 } from "./codex-transcript"
 
-/**
- * "Load earlier turns" for a Codex session, from its rollout.
- *
- * The live view reads the rollout once, from its first line (`followRollout`). For each row it
- * draws, the rollout's index (`CodexRollout`) keeps where the row stands and where its words are,
- * never the words: the row's identity and place as the shared publisher took them, the line it
- * was read from by byte range and sha256 digest, and what the session knew as the row was drawn
- * (`CodexRowContext`). A history page reads only the lines of the rows it selects, each alone, with
- * a reader made as the live one was (`transcriptReader(inboxDeliveries(<the session's inbox>))`),
- * and draws each row with the live view's own projection (`codexRow`) and what the index kept. A
- * page whose line is no longer what the live view read, in a file replaced, cut short or written
- * over, is refused with the reason, never drawn from other words.
- */
-
-/** One completed line of the rollout: the byte it starts at, its length in bytes without its
- *  newline, and the sha256 of those bytes. */
 export interface RolloutLine {
   readonly start: number
   readonly bytes: number
   readonly digest: string
 }
 
-/** Where the live view's reader read a line: the line, which the reader reads alone
- *  (`transcriptReader`). */
 export interface RolloutRead {
   readonly line: RolloutLine
 }
 
-/** Which event of its line a row shows: its kind and id, a tool result's by its call's id. */
 export interface RowPick {
   readonly kind: CodexRowEvent["kind"]
   readonly id: string
 }
 
-/** Where a row the live view draws is in the rollout, and what the session knew as it was drawn. */
 export interface CodexRowSource {
   readonly read: RolloutRead
   readonly pick: RowPick
-  /** For Codex's note for a local file, the UserMessage that told it apart (`attachmentNote`). */
   readonly user?: { readonly read: RolloutRead; readonly id: string }
   readonly context: CodexRowContext
-  /** A tool result's tool, as the live view knew it from the call. */
   readonly toolName?: string
 }
 
-/** A row as the live view drew it: where it is, the place its message took, and the Dispatch
- *  message the live view drew it with. */
 interface DrawnRow extends CodexRowSource {
   readonly timestamp: number
   readonly dispatchMessageId: string | undefined
 }
 
-/**
- * One row of the index: the fields the shared publisher reads a row's identity and place from
- * (`agentStreamKey`), the Dispatch message the publisher keeps with the row, and where the row is.
- * It holds no words.
- */
 export interface CodexHistoryEntry {
   readonly role: CodexRowMessage["role"]
-  /** The place the publisher gave the row when it first took it. */
   readonly timestamp: number
   readonly streamId: unknown
   readonly id: unknown
@@ -95,10 +65,8 @@ export interface CodexHistoryEntry {
   readonly drawn: DrawnRow
 }
 
-/** Why a page cannot be drawn from the rollout as the live view read it. */
 class RolloutChanged extends Error {}
 
-/** Whether an event of each kind draws a row, by itself or as an item of a person's message. */
 const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   assistant: true,
   "attachment-notes": true,
@@ -119,8 +87,6 @@ function digestOf(body: Uint8Array): string {
   return createHash("sha256").update(body).digest("base64")
 }
 
-/** The words of `line`, read from `file` by its byte range, refused where its bytes are not the
- *  ones the live view read. */
 async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
   const body = Buffer.allocUnsafe(line.bytes)
   for (let used = 0; used < line.bytes; ) {
@@ -136,7 +102,6 @@ async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
   return decoder.decode(body)
 }
 
-/** The event of `events`, an item of a person's message among them, that `pick` names. */
 function picked(
   events: readonly CodexTranscriptEvent[],
   pick: RowPick,
@@ -164,27 +129,15 @@ function picked(
   return undefined
 }
 
-/**
- * The index of one session's rollout, which the live view keeps as it draws the rollout's rows
- * (`drawn`), and the history source the shared publisher builds the session's pages from
- * (`AgentStreamPublisher.attachHistory`). It holds one entry for each row the live view drew, in
- * the order it first drew them, each at the time the live view gave it, which a page orders by;
- * and the one file it was read from, and how far, so a page reads no other file's lines.
- */
 export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry, CodexRowMessage> {
   readonly #path: string
   readonly #inboxDirectory: string
   readonly #warn: (text: string) => void
-  /** Runs a page's read on the file the follower reads (`TranscriptFollower.withFile`). */
   readonly #withFile: TranscriptFollower["withFile"]
-  /** The file the lines were read from. */
   #file: { readonly dev: number; readonly ino: number } | undefined
-  /** The byte after the newline of the last line read: every line the index names is before it. */
   #end = 0
-  /** Why the index no longer names the rollout's lines, once it does not. */
   #changed: string | undefined
   readonly #entries: CodexHistoryEntry[] = []
-  /** Where each row's newest entry is in `#entries`, by the row's key. */
   readonly #latest = new Map<string, number>()
 
   constructor(
@@ -199,11 +152,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     this.#withFile = withFile
   }
 
-  /**
-   * Notes the completed line at `at`, which the session's reader read into `events`, and answers
-   * where it was read for the rows they draw: undefined for a line that draws none, and once the
-   * index no longer names the file's lines.
-   */
   line(at: TranscriptLineAt, events: readonly CodexTranscriptEvent[]): RolloutRead | undefined {
     if (this.#changed === undefined) {
       if (this.#file === undefined) {
@@ -214,18 +162,12 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
         this.#change("the rollout was cut short while the live view read it")
       }
     }
-    // Once the file changed, the end stays where the lines the index names end.
     if (this.#changed !== undefined) return undefined
     this.#end = at.start + at.body.length + 1
     if (!events.some((event) => DRAWS_ROWS[event.kind])) return undefined
     return { line: { bytes: at.body.length, digest: digestOf(at.body), start: at.start } }
   }
 
-  /**
-   * Keeps where the row `row` the live view just drew is (`source`): as a new entry for a row the
-   * index does not hold yet, else in place of that row's entry, which keeps its time and takes the
-   * row's newer words.
-   */
   drawn(row: CodexRow, source: CodexRowSource | undefined): void {
     if (this.#changed !== undefined) return
     if (source === undefined) {
@@ -290,9 +232,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     this.#warn(`a page of the Codex session's earlier turns was refused: ${reason}`)
   }
 
-  /** Hands `use` a reader of each selected entry's row from the rollout, through the file the
-   *  follower reads, which is the one the index was read from also after the rollout left its
-   *  path, and answers undefined, with the reason, where it can no longer read them. */
   async #withBodies<T>(
     use: (materialize: (entry: CodexHistoryEntry) => Promise<CodexRowMessage>) => Promise<T>,
     dispatchMessageIds: WeakMap<CodexRowMessage, string>,
@@ -300,7 +239,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     try {
       const read = await this.#withFile(async (file) => {
         const { dev, ino, size } = await file.stat()
-        // The live view may have seen the file change while this page waited for it.
         if (this.#changed !== undefined) throw new RolloutChanged(this.#changed)
         if (this.#file !== undefined && (dev !== this.#file.dev || ino !== this.#file.ino)) {
           throw new RolloutChanged("the rollout was replaced since the live view read it")
@@ -323,13 +261,10 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     return undefined
   }
 
-  /** Draws each entry's row again from its line in `file`, with the live view's own projection
-   *  and what the index kept of it, and refuses one the line no longer draws as it was drawn. */
   #rows(
     file: FileHandle,
     dispatchMessageIds: WeakMap<CodexRowMessage, string>,
   ): (entry: CodexHistoryEntry) => Promise<CodexRowMessage> {
-    // The reader is made as the live one was, and reads the inbox's records at each ask.
     const reader = transcriptReader(inboxDeliveries(this.#inboxDirectory))
     let last: { readonly line: RolloutLine; readonly events: CodexTranscriptEvent[] } | undefined
     const eventsAt = async ({ line }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
@@ -354,8 +289,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
         event === undefined
           ? undefined
           : codexRow(event, drawn.timestamp, drawn.context, drawn.toolName)
-      // The words are the line's, which its digest proves; the row, its sender and its Dispatch
-      // message must be the ones the live view drew.
       if (
         row === undefined ||
         row.message.role !== entry.role ||
@@ -374,25 +307,14 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
 }
 
 export interface RolloutFollowing {
-  /** The session's rollout, its `transcript_path`. */
   readonly path: string
-  /** The session's own inbox, which names each row this plugin delivered (`inboxDeliveries`). */
   readonly inboxDirectory: string
-  /** The live view the rollout is drawn into, which answers "Load earlier turns" from it. */
   readonly stream: CodexAgentStream | undefined
-  /** Takes each event, in rollout order, before the live view does. */
   readonly onEvent?: (event: CodexTranscriptEvent) => void
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
 
-/**
- * Reads the session's rollout at `path` from its first line, then each line Codex appends, with a
- * reader that names each row this plugin delivered from the session's own inbox. Each event of a
- * line goes to `onEvent` and to the live view with where it was read.
- * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
- * (`CodexRollout`), read through the file this follower reads.
- */
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
   const read = transcriptReader(inboxDeliveries(options.inboxDirectory))

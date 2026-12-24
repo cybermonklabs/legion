@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Two acts that one confirmation lets through record their uses in the order they commit. That can
-// be the reverse of the order they decided in: each act decides in a transaction of its own, and
-// the act that decided later can commit first. The record names the newest decision in both orders
-// (PodReleaseConfirmation.UsedAt, UsedAct). In decision order, the idle release's use and then the
-// left pod close's use leave the close's. In the reverse order, the update round's use commits
-// first, and the idle release's use, which decided before it, commits after it. The record keeps
-// the round's use. The idle release's use still answers that the confirmation let its act through,
-// because the confirmation holds. A record that names the older decision fails the step, and so
-// does a use of a holding confirmation that answers false.
 func TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -30,8 +21,9 @@ func TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder(t *testing.T
 	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
 		t.Fatalf("the read of pod-a that no path can read: %v", err)
 	}
-	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
+	result, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
 		By: PauseActor{Kind: PauseByOperator}, Reason: "The person read the reader evidence and lets the workspace go."})
+	confirmed, recorded := result.Confirmation, result.Recorded
 	if err != nil || !recorded {
 		t.Fatalf("the confirmation of pod-a recorded %t, %v; want it recorded", recorded, err)
 	}
@@ -79,22 +71,6 @@ func TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder(t *testing.T
 	}
 }
 
-// A read of a pod that found no reader can commit after a newer read of the same pod, as two acts
-// that read one pod at once can. The decline on record then keeps the newer read's check
-// (checked_at, pods.IdleDecline.CheckedAt), so a turn that started before the newer read does not
-// end the decline or its hold of the work:
-//
-//   - after_a_newer_read_that_found_work: a turn starts at +1m, a read at +2m finds commit C, and a
-//     read that began at 0 and found no reader commits after it. The decline keeps C, keeps the
-//     check of +2m, and holds the pod for C, since the turn came before the read that found C. A
-//     confirmation is refused;
-//   - after_a_newer_no_reader_read: reads that found no reader begin at 0, at +1h and at +30m, and
-//     commit in that order. The decline keeps its first moment and the check of +1h, so a turn at
-//     +45m is no turn after the last check.
-//     An earlier read saved after the first read leaves its original moment, act and evidence.
-//     The decline keeps the first read's moment and check until a newer read is saved.
-//
-// A check that moves back to the older read's moment fails its case.
 func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -132,7 +108,7 @@ func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T
 			t.Fatalf("the idle view's decline = %+v; want it checked at %s, the read that found C, and holding the pod for C: the turn at %s came before that read",
 				v.Declined, found, at.Add(time.Minute))
 		}
-		if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
+		if confirmed, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
 			By: PauseActor{Kind: PauseByOperator}, Reason: "The person read the reader evidence and lets the workspace go."}); !errors.Is(err, ErrPodReleaseNotNoReader) {
 			t.Fatalf("the confirmation of pod-a = %+v, %v; want it refused with %v while the decline keeps C", confirmed, err, ErrPodReleaseNotNoReader)
 		}
@@ -179,8 +155,6 @@ func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T
 	})
 }
 
-// Requests from the controller and operator can reach one fence in either order.
-// The first saved request keeps every field, including a use saved before the repeat.
 func TestTheFirstPodReleaseConfirmationSurvivesEitherRequestSaveOrder(t *testing.T) {
 	t.Parallel()
 	for _, controllerFirst := range []bool{false, true} {
@@ -204,7 +178,8 @@ func TestTheFirstPodReleaseConfirmationSurvivesEitherRequestSaveOrder(t *testing
 			if controllerFirst {
 				firstRequest, repeat = controller, operator
 			}
-			first, recorded, err := st.ConfirmPodRelease(ctx, "legion", firstRequest)
+			firstResult, err := st.ConfirmPodRelease(ctx, "legion", firstRequest)
+			first, recorded := firstResult.Confirmation, firstResult.Recorded
 			if err != nil || !recorded {
 				t.Fatalf("the first confirmation = %+v, recorded %t, %v", first, recorded, err)
 			}
@@ -215,7 +190,8 @@ func TestTheFirstPodReleaseConfirmationSurvivesEitherRequestSaveOrder(t *testing
 			if !first.UsedAt.Equal(at.Add(time.Minute)) || first.UsedAct != PodReleaseLeftPodClose {
 				t.Fatalf("the first confirmation = %+v; want its saved use before the repeat", first)
 			}
-			again, recorded, err := st.ConfirmPodRelease(ctx, "legion", repeat)
+			againResult, err := st.ConfirmPodRelease(ctx, "legion", repeat)
+			again, recorded := againResult.Confirmation, againResult.Recorded
 			if err != nil || recorded || !reflect.DeepEqual(again, first) {
 				t.Fatalf("the repeat = %+v, recorded %t, %v; want the first record unchanged: %+v", again, recorded, err, first)
 			}
@@ -226,9 +202,6 @@ func TestTheFirstPodReleaseConfirmationSurvivesEitherRequestSaveOrder(t *testing
 	}
 }
 
-// Every decline writer can save a read that began before a no-reader check already on record.
-// Its reason still describes that writer's result, but checked_at keeps the newest check.
-// An unread read, a read of different work and a read of the same work exercise each write.
 func TestAReadSavedAfterANewerNoReaderCheckCannotMoveThatCheckBack(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{pods.DeclineWorkspaceUnread, pods.DeclineUnpushedWork, "same_work"} {

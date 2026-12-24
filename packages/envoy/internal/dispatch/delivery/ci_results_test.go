@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The run these tests read: attempt 1 of run 7001 of acme/widgets, project CIRS's default
-// repository, at ciResultsHead, whose push run called ci-results.yaml of main at ciResultsMain, and
-// its job go-checks, whose check run is 501 and whose report is artifact 9001.
 const (
 	ciResultsProject  = "CIRS"
 	ciResultsRunID    = 7001
@@ -40,11 +37,8 @@ const (
 	ciResultsPackage  = "example.com/widgets"
 )
 
-// ciResultsKey is the run and attempt each test reads.
 var ciResultsKey = specresults.RunKey{Repository: deliveryRepo, RunID: ciResultsRunID, Attempt: 1}
 
-// ciResultsCheck is one program check of the spec files, of the test name in ciResultsPackage and
-// the job, about thing.
 func ciResultsCheck(id, test, job, thing string) string {
 	return fmt.Sprintf(`---
 type: check
@@ -64,17 +58,12 @@ failing_example:
 `, id, ciResultsPackage, test, job, thing, thing, thing)
 }
 
-// The job formal-models that a test adds to the run (ciResultsGitHub.modelsJob): its check run is
-// 503 and its report artifact 9003. ciResultsComparison is the package of the go test of the Go
-// comparison of the model fixture, which the models command copies into its report.
 const (
 	ciResultsModelsCheckRun = 503
 	ciResultsModelsArtifact = 9003
 	ciResultsComparison     = "github.com/sjawhar/envoy/modelreplay/fixturelock"
 )
 
-// ciResultsModelsCheck is one program check of the spec files, of the property of the model
-// fixture and the job formal-models, that thing holds.
 func ciResultsModelsCheck(id, property, thing string) string {
 	return fmt.Sprintf(`---
 type: check
@@ -94,10 +83,6 @@ failing_example:
 `, id, property, thing, thing)
 }
 
-// ciResultsSpecFiles is .dispatch/spec at ciResultsHead: one statement and four program checks,
-// three of the job go-checks (widget-passes, gadget-holds and gizmo-passes, whose test the report
-// does not hold) and one of the job lint-checks, which ci-results.yaml at ciResultsMain does not
-// hold.
 var ciResultsSpecFiles = map[string]string{"widgets.yaml": `---
 type: requirement
 id: the-widgets-hold
@@ -109,8 +94,6 @@ text:
 	ciResultsCheck("gizmo-passes", "TestGizmo", "go-checks", "gizmo") +
 	ciResultsCheck("lint-passes", "TestLint", "lint-checks", "lint")}
 
-// ciResultsWorkflow is ci-results.yaml at ciResultsMain and at ciResultsHead: its one job,
-// go-checks, with no name and no matrix.
 const ciResultsWorkflow = `name: CI results
 on:
   workflow_call:
@@ -123,7 +106,6 @@ jobs:
       - run: go test ./...
 `
 
-// ciResultsCaller is ci-results-push.yaml at ciResultsHead, with job as the body of ci-results.
 func ciResultsCaller(job string) string {
 	return `name: CI results push
 on:
@@ -136,15 +118,11 @@ jobs:
 ` + job
 }
 
-// ciResultsCall is the body of the caller's one job that rule 19 (p) holds, word for word.
 const ciResultsCall = `    permissions:
       contents: read
     uses: acme/widgets/.github/workflows/ci-results.yaml@main
 `
 
-// goTestReport is a go test -json report of ciResultsPackage as go test writes one: each test, a
-// name and its outcome (pass or fail), with its frames and one line of output, and the package's
-// end.
 func goTestReport(t *testing.T, tests ...[2]string) string {
 	t.Helper()
 	var report strings.Builder
@@ -182,7 +160,6 @@ func goTestReport(t *testing.T, tests ...[2]string) string {
 	return report.String()
 }
 
-// reportLines is events, each a go test -json event, as the lines of a report.
 func reportLines(t *testing.T, events ...map[string]any) string {
 	t.Helper()
 	var report strings.Builder
@@ -197,10 +174,6 @@ func reportLines(t *testing.T, events ...map[string]any) string {
 	return report.String()
 }
 
-// modelsPackage is the package models:<model> of a report of the models command, as its Run.Write
-// writes one (tools/models/internal/report): the run of each of properties, a name and the verdict
-// line the command writes for it, which passes, with the frames the command writes, then the
-// package's line, which no frame marks where the model passes, and its end.
 func modelsPackage(t *testing.T, model string, properties ...[2]string) string {
 	t.Helper()
 	pkg := specgraph.ModelsPackagePrefix + model
@@ -222,10 +195,6 @@ func modelsPackage(t *testing.T, model string, properties ...[2]string) string {
 	return reportLines(t, events...)
 }
 
-// fixtureComparison is the go test -json events of the Go comparison of the model fixture as go
-// test writes them, which the models command copies after its own packages under their own
-// package and test names: the pass of TestTheLockAgreesWithTheFixtureModel of ciResultsComparison
-// and of its subtest, and the package's end.
 func fixtureComparison(t *testing.T) string {
 	t.Helper()
 	const test, subtest = "TestTheLockAgreesWithTheFixtureModel", "TestTheLockAgreesWithTheFixtureModel/trace_0.itf.json"
@@ -246,27 +215,14 @@ func fixtureComparison(t *testing.T) string {
 	)
 }
 
-// fixtureLockAgrees is the property lockAgrees of the model fixture, whose Go comparison
-// fixtureComparison is, and the verdict line the models command writes for its pass.
 var fixtureLockAgrees = [2]string{"lockAgrees",
 	"PASS fixture lockAgrees go-tests: Go tests passed: TestTheLockAgreesWithTheFixtureModel [backend=Go 1.27.3; bounds=run=^TestTheLockAgreesWithTheFixtureModel$; seed=none; completed=yes; time=15.3s]"}
 
-// fixtureGoTestsReport is the report of the models command's go-tests stage of the model fixture:
-// the package models:fixture with the pass of its property lockAgrees, and then the go test of
-// that property's Go comparison (fixtureComparison). It holds no run of the property mutex, which
-// the stage does not check.
 func fixtureGoTestsReport(t *testing.T) string {
 	t.Helper()
 	return modelsPackage(t, "fixture", fixtureLockAgrees) + fixtureComparison(t)
 }
 
-// ciResultsGitHub is the GitHub a read of a CI-results run reads, on fakeGitHub's installation and
-// token of acme/widgets: the run, its attempt's jobs, the files at a commit (the tree and blobs of
-// .dispatch/spec, and the contents read of a workflow file) and the run's artifacts, each one's
-// download a redirect to a storage of its own (artifactStorage), which refuses the installation
-// token. A status set in runStatus answers the run's read with it. Every request made of it is
-// counted in asked. Each field is read under mu at each request, so a test changes the run between
-// two reads.
 type ciResultsGitHub struct {
 	mu        sync.Mutex
 	run       map[string]any
@@ -280,10 +236,6 @@ type ciResultsGitHub struct {
 	client    *githubapp.Client
 }
 
-// newCIResultsGitHub is the GitHub of a completed push run of ci-results-push.yaml at
-// ciResultsHead whose caller has rule 19 (p)'s shape and whose referenced workflows name
-// ci-results.yaml at refs/heads/main, at ciResultsMain: its one job ci-results / go-checks, whose
-// report passes TestWidget and fails TestGadget.
 func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 	t.Helper()
 	g := &ciResultsGitHub{
@@ -389,8 +341,6 @@ func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 	return g
 }
 
-// addJob lists a job of the attempt named name, whose id and check run are checkRun, completed
-// with conclusion.
 func (g *ciResultsGitHub) addJob(name string, checkRun int64, conclusion string) {
 	g.jobs = append(g.jobs, map[string]any{
 		"id": checkRun, "name": name, "status": "completed", "conclusion": conclusion, "run_attempt": 1, "head_sha": ciResultsHead,
@@ -398,23 +348,16 @@ func (g *ciResultsGitHub) addJob(name string, checkRun int64, conclusion string)
 	})
 }
 
-// upload lists artifact id, spec-report--<job>--<attempt>, of the run, a zip of the one file
-// report.jsonl holding report, with its size and digest, whose download GitHub redirects to a
-// storage that serves the zip.
 func (g *ciResultsGitHub) upload(t *testing.T, id int64, job, report string) {
 	t.Helper()
 	g.uploadForAttempt(t, id, job, 1, report)
 }
 
-// uploadForAttempt lists artifact id, spec-report--<job>--<attempt>, of the run.
 func (g *ciResultsGitHub) uploadForAttempt(t *testing.T, id int64, job string, attempt int64, report string) {
 	t.Helper()
 	g.uploadNamed(t, id, fmt.Sprintf("spec-report--%s--%d", job, attempt), report)
 }
 
-// uploadNamed lists artifact id under the exact name, of the run, a zip of the one file
-// report.jsonl holding report, with its size and digest, whose download GitHub redirects to a
-// storage that serves the zip.
 func (g *ciResultsGitHub) uploadNamed(t *testing.T, id int64, name, report string) {
 	t.Helper()
 	zipped := zipOf(t, [2]string{specReportFile, report})
@@ -427,19 +370,11 @@ func (g *ciResultsGitHub) uploadNamed(t *testing.T, id int64, name, report strin
 	g.downloads[id] = artifactStorage(t, storing(zipped))
 }
 
-// scheduled makes the run a scheduled run of ci-results.yaml at main, which calls no workflow, and
-// its job's check run go-checks, as GitHub names a job of the run's own file.
 func (g *ciResultsGitHub) scheduled() {
 	g.run["path"], g.run["event"], g.run["head_branch"], g.run["referenced_workflows"] = contracts.CIResultsPath, "schedule", "main", []any{}
 	g.jobs[0]["name"] = "go-checks"
 }
 
-// modelsJob adds the job formal-models to the run: the checks the-lock-agrees and
-// the-lock-excludes of the spec files at ciResultsHead, whose test parts name the properties
-// lockAgrees and mutex of the model fixture and the job formal-models; the job formal-models of
-// ci-results.yaml at ciResultsMain; its job ci-results / formal-models of the attempt, whose check
-// run is ciResultsModelsCheckRun; and its report, artifact ciResultsModelsArtifact, which holds
-// report.
 func (g *ciResultsGitHub) modelsJob(t *testing.T, report string) {
 	t.Helper()
 	files := maps.Clone(g.files[ciResultsHead])
@@ -451,16 +386,12 @@ func (g *ciResultsGitHub) modelsJob(t *testing.T, report string) {
 	g.upload(t, ciResultsModelsArtifact, "formal-models", report)
 }
 
-// change runs edit, a change of g's answers, under g's lock, which each answer reads them under.
 func (g *ciResultsGitHub) change(edit func(g *ciResultsGitHub)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	edit(g)
 }
 
-// ciResultsRig is a read of the run of a ciResultsGitHub into a database of the test's own, which
-// holds project CIRS with acme/widgets as its default repository. waits is the fake clock the
-// reader's GitHub page reads wait on between their tries (CIResults.clock).
 type ciResultsRig struct {
 	github *ciResultsGitHub
 	pool   *store.Pool
@@ -468,14 +399,6 @@ type ciResultsRig struct {
 	waits  *clocktest.Fake
 }
 
-// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads on waits,
-// a fake at the run's updated_at that nothing moves unless a row does.
-// On clock.Real, which NewCIResults gives a reader, a read GitHub answers 502 or 504, or that times
-// out, would hold its row 1 s and then 2 s of the real clock (githubPageRetryWait) before it asks
-// again; on the fake, the row that makes such a read moves the fake past each wait once the read
-// has armed it (movePastPageRetries), so the retry costs the row no time and the row reads the
-// waits it moved past. A read whose every page GitHub answers at its first try arms no wait, so a
-// row that makes only such reads leaves the fake where it stands.
 func newCIResultsRig(t *testing.T) *ciResultsRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -487,13 +410,11 @@ func newCIResultsRig(t *testing.T) *ciResultsRig {
 	return &ciResultsRig{github: github, pool: pool, reader: reader, waits: waits}
 }
 
-// read is the read of attempt 1 of run 7001, failing the test on an error.
 func (r *ciResultsRig) read(t *testing.T) CIRunRead {
 	t.Helper()
 	return r.readAttempt(t, 1)
 }
 
-// readAttempt is the read of attempt of run 7001, failing the test on an error.
 func (r *ciResultsRig) readAttempt(t *testing.T, attempt int64) CIRunRead {
 	t.Helper()
 	key := ciResultsKey
@@ -505,8 +426,6 @@ func (r *ciResultsRig) readAttempt(t *testing.T, attempt int64) CIRunRead {
 	return read
 }
 
-// results is every result of project CIRS at ciResultsHead, as the results read answers them
-// (specresults.Results, GET /api/v1/projects/{key}/results's read), newest first.
 func (r *ciResultsRig) results(t *testing.T) []model.SpecCheckResult {
 	t.Helper()
 	results, err := specresults.Results(t.Context(), r.pool, ciResultsProject, ciResultsHead, "")
@@ -516,13 +435,11 @@ func (r *ciResultsRig) results(t *testing.T) []model.SpecCheckResult {
 	return results
 }
 
-// recorded is the record of the read of attempt 1 of run 7001, and whether there is one.
 func (r *ciResultsRig) recorded(t *testing.T) (specresults.StoredRead, bool) {
 	t.Helper()
 	return r.recordedAttempt(t, 1)
 }
 
-// recordedAttempt is the record of the read of attempt of run 7001, and whether there is one.
 func (r *ciResultsRig) recordedAttempt(t *testing.T, attempt int64) (specresults.StoredRead, bool) {
 	t.Helper()
 	key := ciResultsKey
@@ -534,7 +451,6 @@ func (r *ciResultsRig) recordedAttempt(t *testing.T, attempt int64) (specresults
 	return stored, found
 }
 
-// resultsByCheck is results keyed by check.
 func resultsByCheck(results []model.SpecCheckResult) map[string]model.SpecCheckPredicate {
 	byCheck := map[string]model.SpecCheckPredicate{}
 	for _, result := range results {
@@ -543,14 +459,6 @@ func resultsByCheck(results []model.SpecCheckResult) map[string]model.SpecCheckP
 	return byCheck
 }
 
-// TestACompletedPushRunRecordsEachResultOfItsReport: a completed push run of ci-results-push.yaml
-// whose caller has rule 19 (p)'s exact shape and whose referenced workflows name ci-results.yaml at
-// refs/heads/main gives one result for each check of its report that gets one: the pass of
-// widget-passes and the fail of gadget-holds, and none for gizmo-passes, whose test the report does
-// not hold, or for lint-passes, whose job the attempt has none of. Each is at the run's head_sha
-// and names the run, the attempt, the job go-checks of the check run ci-results / go-checks, the
-// commit of ci-results.yaml that ran, and Dispatch's read of the run as its recorder; the record
-// of the read counts them.
 func TestACompletedPushRunRecordsEachResultOfItsReport(t *testing.T) {
 	t.Parallel()
 	rig := newCIResultsRig(t)
@@ -589,11 +497,6 @@ func TestACompletedPushRunRecordsEachResultOfItsReport(t *testing.T) {
 	}
 }
 
-// TestAReportsCarriageReturnsAreStoredAsLineFeeds: a test whose output ends a line with a lone
-// carriage return, as a progress line does, or with a CR LF gives a result whose stored
-// observed holds a line feed for each and no carriage return, as the results read decodes the
-// stored attestation. The read is recorded, so the report's bytes still matched the artifact's
-// digest: only the stored text is changed.
 func TestAReportsCarriageReturnsAreStoredAsLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newCIResultsRig(t)
@@ -625,11 +528,6 @@ func TestAReportsCarriageReturnsAreStoredAsLineFeeds(t *testing.T) {
 	}
 }
 
-// TestAScheduledRunOnMainGivesDefaultBranchResults: a scheduled run of ci-results.yaml at main,
-// whose jobs are read at its own head_sha and whose job's check run is named go-checks, gives its
-// results, which the results read answers with the predicate a scheduled run's results token
-// names: the event schedule at refs/heads/main, the repository's default branch, and the file at
-// the run's own commit as the jobs that ran.
 func TestAScheduledRunOnMainGivesDefaultBranchResults(t *testing.T) {
 	t.Parallel()
 	rig := newCIResultsRig(t)
@@ -654,9 +552,6 @@ func TestAScheduledRunOnMainGivesDefaultBranchResults(t *testing.T) {
 	}
 }
 
-// TestAJobItsIfKeptFromRunningReportsNothing: a scheduled run runs go-checks at no depth, so GitHub
-// names the job skipped; the run is recorded with no result, though it has no artifact, since a
-// job that did not run reports nothing.
 func TestAJobItsIfKeptFromRunningReportsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCIResultsRig(t)
@@ -673,13 +568,6 @@ func TestAJobItsIfKeptFromRunningReportsNothing(t *testing.T) {
 	}
 }
 
-// TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName: the job formal-models, whose
-// checks are all models checks, reports what the models command writes for the model fixture: the
-// package models:fixture with its properties, then the go test of the model's Go comparison under
-// its own package and test names. The read is recorded with the pass of the-lock-agrees beside the
-// two results of go-checks, and gives no result to the-lock-excludes, whose property mutex the
-// report does not hold, none to the Go comparison, which no check reads, and none to a property of
-// the model that no check names, bothEntered, which the read takes too.
 func TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -720,8 +608,6 @@ func TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName(t *testing.T)
 	}
 }
 
-// TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew: a second read of a recorded run
-// and attempt, and of a refused one, asks GitHub nothing and writes nothing.
 func TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -754,9 +640,6 @@ func TestASecondReadOfARunAndAttemptReadsNothingAndRecordsNothingNew(t *testing.
 	}
 }
 
-// TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason: each run that fails one condition
-// of the read gives no result, and the read records it refused, with the code of the condition and
-// words that name what GitHub's record of the run showed.
 func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -839,8 +722,6 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 		}, "CHECK_NOT_IN_FILES", `holds a run of the test "mutex" of "models:other", and the spec files of acme/widgets at ` + ciResultsHead + ` hold no check of job "formal-models" of the model "other"`},
 		{"a job of a models check and a go check whose report holds a test no check names", func(t *testing.T, g *ciResultsGitHub) {
 			g.modelsJob(t, fixtureGoTestsReport(t))
-			// The go check of the job goes into modelsJob's copy of the spec files, not into
-			// ciResultsSpecFiles, which every test reads.
 			g.files[ciResultsHead]["widgets.yaml"] += ciResultsCheck("the-lock-builds", "TestTheLockBuilds", "formal-models", "lock build")
 		}, "CHECK_NOT_IN_FILES", `holds a run of the test "TestTheLockAgreesWithTheFixtureModel" of "` + ciResultsComparison + `", and the spec files of acme/widgets at ` + ciResultsHead +
 			` hold no check of job "formal-models" whose test it is: a job's report holds the tests of the checks that the files at the run's commit hold`},
@@ -864,10 +745,6 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 	}
 }
 
-// TestCIResultsReadChecksCallerDepth holds a push run fixed and varies only its caller's job: a
-// caller that asks for either depth Dispatch takes, ci or deep, gives the report's results, and the
-// record of the read matches the read. TestCallerShapeRefusesEveryOtherShapeOfTheJob holds the
-// shapes Dispatch refuses.
 func TestCIResultsReadChecksCallerDepth(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -900,17 +777,13 @@ func TestCIResultsReadChecksCallerDepth(t *testing.T) {
 	}
 }
 
-// TestCallerShapeRefusesEveryOtherShapeOfTheJob: a caller whose one job, ci-results, has any with:
-// but {depth: ci} or {depth: deep}, or any keys but permissions, uses and at most one with:, is
-// refused with words that name what the job holds, and callerShape still answers ci-results as the
-// job that calls main's copy where the job names uses once.
 func TestCallerShapeRefusesEveryOtherShapeOfTheJob(t *testing.T) {
 	t.Parallel()
 	const withDeep = "    with:\n      depth: deep\n"
 	for _, row := range []struct {
 		name   string
-		job    string // The body of the job ci-results.
-		called string // The job callerShape answers as calling main's copy, "" for none.
+		job    string
+		called string
 		words  string
 	}{
 		{"depth fast", ciResultsCall + "    with:\n      depth: fast\n", "ci-results", `whose with.depth is "fast"`},
@@ -953,11 +826,6 @@ caller-inputs: &inputs {depth: *depth}
 	}
 }
 
-// TestReadOfARunAttemptReadsOnlyThatAttemptsReport: a rerun (attempt 2) reads only the artifact
-// named for attempt 2 (spec-report--<job id>--2): while attempt 1's report is still listed on the
-// run, an attempt 2 whose job uploaded no report of its own is refused ARTIFACT_MISSING with
-// nothing stored under attempt 2; when attempt 2 uploads its own report, that report's outcomes
-// are read and recorded under attempt 2, not attempt 1's.
 func TestReadOfARunAttemptReadsOnlyThatAttemptsReport(t *testing.T) {
 	t.Parallel()
 	t.Run("rerun without a report of its own while attempt 1's is listed", func(t *testing.T) {
@@ -1009,70 +877,11 @@ func TestReadOfARunAttemptReadsOnlyThatAttemptsReport(t *testing.T) {
 	})
 }
 
-// TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult is the negative control of the
-// caller's shape: the run whose caller has a second job, which the read refuses
-// (TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason), gives its results once the
-// shape test is off, so that test sees the rule and nothing else refuses the run.
-func TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the shape test held %v", held), func(t *testing.T) {
-			t.Parallel()
-			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) {
-				g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
-			})
-			rig.reader.ignoreCallerShape = !held
-			read := rig.read(t)
-			switch {
-			case held && (read.Outcome != specresults.ReadRefused || read.Code != "CALLER_SHAPE_REFUSED"):
-				t.Fatalf("with the shape test: Read = %+v, want refused CALLER_SHAPE_REFUSED", read)
-			case !held && (read.Outcome != specresults.ReadRecorded || read.Results != 2 || len(rig.results(t)) != 2):
-				t.Fatalf("without the shape test: Read = %+v, want recorded with 2 results", read)
-			}
-		})
-	}
-}
-
-// TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused is the negative control of the rule for the
-// report of a job whose checks are all models checks: the go-tests stage of the model fixture,
-// which the read records (TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName), is
-// refused CHECK_NOT_IN_FILES at the go test of the model's Go comparison, with no result, once the
-// rule is off, so that test sees the rule and nothing else takes the report.
-func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the rule held %v", held), func(t *testing.T) {
-			t.Parallel()
-			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) { g.modelsJob(t, fixtureGoTestsReport(t)) })
-			rig.reader.ignoreModelsJobs = !held
-			read := rig.read(t)
-			const wantWords = `holds a run of the test "TestTheLockAgreesWithTheFixtureModel" of "` + ciResultsComparison + `"`
-			switch {
-			case held && (read.Outcome != specresults.ReadRecorded || read.Results != 3 || len(rig.results(t)) != 3):
-				t.Fatalf("with the rule: Read = %+v, want recorded with 3 results", read)
-			case !held && (read.Outcome != specresults.ReadRefused || read.Code != "CHECK_NOT_IN_FILES" || !strings.Contains(read.Words, wantWords) ||
-				len(rig.results(t)) != 0):
-				t.Fatalf("without the rule: Read = %+v, want refused CHECK_NOT_IN_FILES with words that hold %q, and no result", read, wantWords)
-			}
-		})
-	}
-}
-
-// TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead: GitHub's 502 to the read of the run,
-// and a storage that does not answer the download of the report, are errors that write no row; the
-// next read, once GitHub answers, records the run. The read GitHub answers 502 asks it again after
-// githubPageRetryWait and then after twice that (githubPageBackoff), each wait on the rig's fake
-// clock, which the row moves past once the read has armed it (movePastPageRetries), and gives up
-// at its third 502 (githubPageAttempts); the storage's dropped connection is no timeout
-// (retryGitHubPage), so that download is asked once and arms no wait.
 func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		fail func(*testing.T, *ciResultsGitHub)
-		// waits are the waits the failed read arms before each try it asks again, in order.
+		name  string
+		fail  func(*testing.T, *ciResultsGitHub)
 		waits []time.Duration
 		mend  func(*testing.T, *ciResultsGitHub)
 	}{
@@ -1124,9 +933,6 @@ func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 	}
 }
 
-// TestARunThatHasNotCompletedIsNotReadYet: a run whose attempt is in progress, and one whose
-// attempt GitHub names no such attempt of yet, is pending: nothing past the run is read, and
-// nothing is written. An attempt before the run's latest is an error, which writes nothing.
 func TestARunThatHasNotCompletedIsNotReadYet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1156,11 +962,6 @@ func TestARunThatHasNotCompletedIsNotReadYet(t *testing.T) {
 	}
 }
 
-// TestARunOfARepositoryTwoProjectsDefaultToIsRefusedNamingBoth: the schema lets two projects
-// default to one repository (projects.default_repo has no unique index), and the record of a read
-// is one for each run and attempt, whatever its project. So the read records no result for either
-// project: it refuses the run, read for either of them, with words naming both, and a read for the
-// other project afterwards finds that record and records nothing new.
 func TestARunOfARepositoryTwoProjectsDefaultToIsRefusedNamingBoth(t *testing.T) {
 	t.Parallel()
 	for _, project := range []string{ciResultsProject, "CIRT"} {

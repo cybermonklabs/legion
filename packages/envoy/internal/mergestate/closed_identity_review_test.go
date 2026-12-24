@@ -20,7 +20,6 @@ func TestReviewClosedRetirementKeepsHeadSessionIdentityAcrossRestart(t *testing.
 	if !kept || !slices.Contains(r.Delivered["h"], "s1") || !slices.Contains(r.Told, "h") {
 		t.Fatalf("closed retirement forgot sent identity: kept=%t record=%+v", kept, r)
 	}
-	// A new listener on the same bucket has no in-memory receipt cache.
 	restarted, _, publisher := newTestListener(staticSubscribers{testPR: {"s1"}})
 	restarted.Bucket = b
 	restarted.Now = listener.Now

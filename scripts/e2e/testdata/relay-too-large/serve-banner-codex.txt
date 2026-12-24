@@ -1,0 +1,17 @@
+== serve
+Dispatch             http://127.0.0.1:51503
+Agents page          http://127.0.0.1:51503/agents
+the browser sends    X-Dispatch-User: live-delivery
+                     on every request, and is that person; nothing else signs it in
+                     (Dispatch runs DISPATCH_IDENTITY=header:X-Dispatch-User with
+                     DISPATCH_IDENTITY_HEADER_TRUSTED=1)
+the page is          /scratch/repo/packages/dispatch/web/dist, built from this checkout
+Codex session        01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a
+  CODEX_HOME         /scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home
+  transcript         /scratch/evidence/relay-fixtures/head/stack/sessions/codex/codex-home/sessions/2026/12/10/rollout-2026-12-10T05-30-20-01a25e6e-9d41-7a3c-8e52-6b1f0c4d2e7a.jsonl
+Dispatch issues      LIVE-1 (which no session follows) and LIVE-2 (direct messages)
+the session has      Dispatch on, at http://127.0.0.1:51503 with this run's agent token
+Dispatch database    session_delivery_2055_9b0692
+evidence             /scratch/evidence/relay-fixtures/head/stack
+stop it with         Ctrl-C, or kill 2055: the teardown stops every process and drops the database
+[05:30:43Z] serving; this run publishes nothing and judges nothing until it is stopped

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// markdownWriteInput is a client-built document tree. The production decoder validates its
-// nodes, marks, attributes, content rules and depth before the shared serializer reads it.
 type markdownWriteInput struct {
 	Doc json.RawMessage `json:"doc" required:"true"`
 }

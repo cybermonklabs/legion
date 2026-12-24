@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// quotedTree is a document of depth blockquotes, one inside another, around inner.
 func quotedTree(depth int, inner *Node) *Node {
 	node := inner
 	for range depth {
@@ -16,9 +15,6 @@ func quotedTree(depth int, inner *Node) *Node {
 	return &Node{Type: "doc", Children: []*Node{node}}
 }
 
-// quotedCode is a code block of lines one-letter lines inside maxNesting blockquotes, the deepest
-// a built tree may nest: each line is written behind every quote's `> `, so the markdown is about a
-// hundred times the code's text.
 func quotedCode(lines int) *Node {
 	text := strings.Repeat("x\n", lines-1) + "x"
 	return quotedTree(maxNesting, &Node{Type: "code_block", Children: []*Node{{Type: "text", Text: text}}})

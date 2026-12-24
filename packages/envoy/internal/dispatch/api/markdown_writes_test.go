@@ -59,7 +59,6 @@ func TestTheMarkdownWriteAnswersTheServersWritingOfATree(t *testing.T) {
 	}
 }
 
-// quotedDoc is a document of depth blockquotes, one inside another, around inner.
 func quotedDoc(depth int, inner map[string]any) map[string]any {
 	node := inner
 	for range depth {
@@ -68,8 +67,6 @@ func quotedDoc(depth int, inner map[string]any) map[string]any {
 	return map[string]any{"type": "doc", "content": []any{node}}
 }
 
-// innermostOfQuotes is the block inside the blockquotes doc opens one inside another at its start,
-// and how many there are.
 func innermostOfQuotes(doc *pmdoc.Node) (*pmdoc.Node, int) {
 	node, depth := doc.Children[0], 0
 	for node.Type == "blockquote" && len(node.Children) > 0 {

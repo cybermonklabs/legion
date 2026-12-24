@@ -354,7 +354,6 @@ test("a skipped read is visible in the packet, not just in the builder's return 
   ]);
 });
 
-/** `deps()` whose GitHub answers acme/app#4 with `issue` and its ARCHITECTURE.md with `file`. */
 function githubAnswering(issue: number, file: number): PacketDeps {
   const base = deps();
   return deps({
@@ -380,7 +379,6 @@ test("an ARCHITECTURE.md that answers 404 is absent when a read of its repositor
   expect(absent.skipped).toEqual([]);
   expect(readdirSync(absent.dir)).not.toContain("architecture-acme-app.md");
 
-  // The issue read of the same repository failed, so the 404 may be GitHub refusing access.
   const unread = await buildPacket(
     work({ entry_id: "arch-unread" }),
     githubAnswering(404, 404),
@@ -433,7 +431,6 @@ The pull request is https://github.com/acme/app/pull/9, and the earlier question
 dispatch://REC/artifact/daily-md/ask/01930000-0000-7000-8000-0000000000a1.
 `;
 
-/** `base`'s ctx, but `record show` shows `text`. */
 function showing(text: string, base: PacketDeps): RunCtx {
   return async (args, options) =>
     args[1] === "record" && args[2] === "show"
@@ -545,7 +542,6 @@ test("a cited ask whose answer carries another id is skipped and named, never wr
   const status = JSON.parse(readFileSync(join(other.dir, "packet-status.json"), "utf8"));
   expect(status.skipped).toEqual(other.skipped);
   expect(readdirSync(other.dir).filter((name) => name.startsWith("ask-"))).toEqual([]);
-  // Control: the same answer carrying the cited id is written as that ask.
   const own = await buildPacket(work({ entry_id: "ask-own", revision }), answering(cited), root);
   expect(own.skipped.some((s) => s.startsWith("ask "))).toBe(false);
   expect(readdirSync(own.dir).filter((name) => name.startsWith("ask-"))).toEqual([
@@ -585,7 +581,6 @@ test("a thread ctx could not resolve is named in skipped, not only in its file",
   const packet = await buildPacket(work({ entry_id: "fail-1" }), deps({ run }), root);
   expect(packet.skipped.some((s) => s.startsWith("thread-1.md ("))).toBe(true);
   expect(packet.skipped.find((s) => s.startsWith("thread-1.md ("))).toContain("source unreachable");
-  // Control: a thread that resolves is not skipped.
   const fine = await buildPacket(work({ entry_id: "fine-1" }), deps(), root);
   expect(fine.skipped.some((s) => s.startsWith("thread-"))).toBe(false);
 });
@@ -626,12 +621,10 @@ test("a cited pointer that starts with - never reaches ctx, and its thread read 
   expect(readFileSync(join(packet.dir, "thread-1.md"), "utf8")).toStartWith(
     `# ${FLAG_POINTER}\n\nerror: `
   );
-  // The packet is still built, and the judge reads the refusal among its skipped reads.
   const status = JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"));
   expect(
     status.skipped.filter((s: string) => s.startsWith(`thread-1.md (${FLAG_POINTER}): `))
   ).toHaveLength(1);
-  // Control: the record's other pointer still reaches ctx, as the last word of its argv.
   expect(resolves).toEqual(["ctx --json resolve --thread --newest 40 slack:C1/1700000000.000100"]);
   expect(packet.skipped.some((s) => s.startsWith("thread-2.md"))).toBe(false);
 });
@@ -648,7 +641,6 @@ test("a packet file's backtick runs cannot close its fence, so the next file's h
   const longest = Math.max(...[...notes.matchAll(/`+/g)].map((m) => m[0].length));
   expect(fence).toMatch(/^`+$/);
   expect(fence.length).toBeGreaterThan(longest);
-  // A markdown reader closes the fence at the first line of at least as many backticks alone.
   const closing = lines.findIndex(
     (line, i) => i > opening && /^ {0,3}`+[ \t]*$/.test(line) && line.trim().length >= fence.length
   );

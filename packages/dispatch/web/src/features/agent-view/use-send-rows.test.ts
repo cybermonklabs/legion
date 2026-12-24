@@ -63,8 +63,6 @@ test.each([
     const pressStep = order.indexOf("press");
     const reconnectStep = order.indexOf("reconnect replay");
     const echoStep = echoInReplay ? reconnectStep : order.indexOf("echo");
-    // The reconnect follows the first replay and supplies the older row with or after the echo.
-    // MID was emitted after the press but before its echo; either can reach the view first.
     if (
       reconnectStep < order.indexOf("initial replay") ||
       reconnectStep < echoStep ||
@@ -75,7 +73,6 @@ test.each([
     ) {
       continue;
     }
-    // A read that finished before the press cannot already contain the Send.
     const readIncludesSend = order.indexOf("stored read") > pressStep;
     orders++;
     const arrived = new Set<Event>();
@@ -130,7 +127,6 @@ test.each([
       }
       if (local.size === 0) continue;
       for (const [key, above] of previousSides) {
-        // `answerAbove` below gives the answer's side at every step.
         if (key !== answer.id && sides.has(key)) {
           expect(sides.get(key), `${context}: ${key}`).toBe(above);
         }
@@ -140,8 +136,6 @@ test.each([
       if (replay) expect(sides.get(lateReplay.id), context).toBe(true);
       if (arrived.has("reconnect replay")) expect(sides.get(reconnected.id), context).toBe(true);
       if (arrived.has("MID")) expect(sides.get(middle.id), context).toBe(true);
-      // Every row that arrives before the echo is drawn above the waiting Send. Lost echo
-      // (`belowLostEcho`): an answer that arrived before the echo moves below the Send at the echo.
       const answerAbove = step < echoStep;
       if (arrived.has("answer")) expect(sides.get(answer.id), context).toBe(answerAbove);
       previousSides = sides;
@@ -171,12 +165,10 @@ test("an empty ready press uses its echo before falling back to the empty anchor
   expect(withEcho.messages.map(messageKey)).toEqual([older.id, message.id]);
 });
 
-/** A ready view with one older row and a Send pressed after it, waiting for its turn. */
 function waitingSend() {
   const history = streamed("history", 10);
   const message: KeyedMessage = { content: "Send", id: sendRowId("press"), role: "user" };
   const waiting = new Map<string, TranscriptSend>([[message.id, { awaitsTurn: true, message }]]);
-  // Oh My Pi writes its context row (`envoy-answers-sent`) before the person's turn.
   const turn = { at: start + 583, id: "the Send's turn" };
   const taken = new Map<string, TranscriptSend>([[message.id, { message, stream: turn }]]);
   const ready = placeSendRows(null, [history], new Map(), new Set(), true);
@@ -205,12 +197,9 @@ test("a row that arrives after the Send's turn goes below the Send", () => {
   expect(answered.messages.map(messageKey)).toEqual([history.id, message.id, answer.id]);
 });
 
-/** A ready view with one older row and a Send the session took and answered. */
 function answeredSend() {
   const old = streamed("old", 10);
   const message: KeyedMessage = { content: "Send", id: sendRowId("m"), role: "user" };
-  // `sendRow` reads a Send's turn from the live conversation, so a Send whose turn frame left it
-  // reads as waiting again.
   const waiting = new Map<string, TranscriptSend>([[message.id, { awaitsTurn: true, message }]]);
   const turn = { at: start + 20, id: "the Send's turn" };
   const taken = new Map<string, TranscriptSend>([[message.id, { message, stream: turn }]]);
@@ -227,7 +216,6 @@ function answeredSend() {
 
 test("a Send the session took waits no more once the reconnect replay no longer holds its turn", () => {
   const { answered, later, message, next, reply, waiting } = answeredSend();
-  // The replay keeps only the conversation's newest entries.
   const replayedIds = new Set([reply.id, later.id]);
   const replayed = placeSendRows(answered, [reply, later], waiting, replayedIds, true);
   expect(replayed.messages.map(messageKey)).toEqual([message.id, reply.id, later.id]);
@@ -249,10 +237,8 @@ test("lost echo: an answer drawn above the waiting Send moves below it when the 
   const answer = streamed("answer to the Send", 600, "assistant");
   const rows = [history, context, answer];
 
-  // The Send's turn frame was lost live, so its answer arrives while the Send still waits.
   const arrived = placeSendRows(pressed, rows, waiting, new Set(), true);
   expect(arrived.messages.map(messageKey)).toEqual([history.id, context.id, answer.id, message.id]);
-  // The reconnect replay brings the turn.
   const replayedIds = new Set(rows.map(({ id }) => id));
   const settled = placeSendRows(arrived, rows, taken, replayedIds, true);
   expect(settled.messages.map(messageKey)).toEqual([history.id, context.id, message.id, answer.id]);
@@ -286,7 +272,6 @@ test("lost echo: an answer drawn above the waiting Send moves below it and stops
   const pressed = placeSendRows(pressedS1, [history], waiting, new Set(), true);
   expect(pressed.messages.map(messageKey)).toEqual([history.id, s1.id, s2.id]);
 
-  // S1's turn frame was lost live, so S1 still waits while the session takes S2.
   const taken = placeSendRows(pressed, [history], s2First, new Set(), true);
   expect(taken.messages.map(messageKey)).toEqual([history.id, s1.id, s2.id]);
   const arrived = placeSendRows(taken, rows, s2First, new Set(), true);
@@ -308,8 +293,6 @@ test("lost echo: an answer drawn above the waiting Send moves below it and stops
   ]);
 });
 
-/** A Send S1 and a later Aside A2 wait. Oh My Pi takes the later Aside before S1, and the frame of
- *  A2's turn is lost live, so A2 still waits when its reply arrives. */
 function lostAsideTurn() {
   const history = streamed("history", 10);
   const s1: KeyedMessage = { content: "S1", id: sendRowId("s1"), role: "user" };
@@ -362,7 +345,6 @@ test("lost echo: the answer to a later Aside taken first moves from above the wa
   ]);
   const s1Reply = streamed("reply-s1", 35, "assistant");
 
-  // The reconnect replay brings A2's turn while S1 still waits.
   const repaired = placeSendRows(arrived, rows, a2First, replayedIds, true);
   expect(repaired.messages.map(messageKey)).toEqual([history.id, s1.id, a2.id, a2Reply.id]);
   const s1Taken = placeSendRows(repaired, rows, bothTaken, new Set(), true);
@@ -380,8 +362,6 @@ test("lost echo: the answer to a later Aside taken first moves from above the wa
 test("lost echo: the answer to a later Aside taken first moves below the Aside when the replay brings both lost turns", () => {
   const { a2, a2Reply, arrived, bothTaken, history, replayedIds, rows, s1 } = lostAsideTurn();
 
-  // The frame of S1's turn, after the reply, is lost live too, so the reconnect replay brings both
-  // turns in one placement.
   const repaired = placeSendRows(arrived, rows, bothTaken, replayedIds, true);
   expect(repaired.messages.map(messageKey)).toEqual([history.id, s1.id, a2.id, a2Reply.id]);
 });
@@ -395,7 +375,6 @@ test("lost echo: the answer to a later Aside taken first moves below the Aside w
   const s1Reply = streamed("reply-s1", 35, "assistant");
   const answeredRows = [...rows, s1Reply];
 
-  // S1's turn reaches the view live while A2 still waits for its lost turn.
   const s1Live = placeSendRows(arrived, rows, s1First, new Set(), true);
   expect(s1Live.messages.map(messageKey)).toEqual([history.id, a2Reply.id, s1.id, a2.id]);
   const s1Answered = placeSendRows(s1Live, answeredRows, s1First, new Set(), true);
@@ -406,7 +385,6 @@ test("lost echo: the answer to a later Aside taken first moves below the Aside w
     s1Reply.id,
     a2.id,
   ]);
-  // The reconnect replay then brings A2's turn, earlier than S1's turn that the view already has.
   const replayedIds = new Set(answeredRows.map(({ id }) => id));
   const repaired = placeSendRows(s1Answered, answeredRows, bothTaken, replayedIds, true);
   expect(repaired.messages.map(messageKey)).toEqual([
@@ -421,8 +399,6 @@ test("lost echo: the answer to a later Aside taken first moves below the Aside w
   );
 });
 
-/** Sends S1 and S2 and a later Aside A3 wait. Oh My Pi takes S1, then the Aside before S2, and the
- *  frames of both turns are lost live, so both still wait when A3's reply arrives. */
 function lostTurnsAroundWaitingSend() {
   const history = streamed("history", 10);
   const s1: KeyedMessage = { content: "S1", id: sendRowId("s1"), role: "user" };
@@ -476,7 +452,6 @@ test("lost echo: the answer to a later Aside taken first moves below the Aside p
     [a3.id, a3Taken],
   ]);
 
-  // The reconnect replay brings the turns of S1 and A3 while S2 still waits.
   const repaired = placeSendRows(arrived, rows, s2Waiting, replayedIds, true);
   expect(repaired.messages.map(messageKey)).toEqual([history.id, s1.id, s2.id, a3.id, reply.id]);
 });
@@ -509,7 +484,6 @@ test("lost echo: the answer to a later Aside taken first moves below the Aside p
     [a3.id, a3Taken],
   ]);
 
-  // S2's turn, after the reply, reaches the view live while S1 and A3 still wait for theirs.
   const s2Arrived = placeSendRows(arrived, rows, s2Live, new Set(), true);
   expect(s2Arrived.messages.map(messageKey)).toEqual([history.id, reply.id, s1.id, s2.id, a3.id]);
   const repaired = placeSendRows(s2Arrived, rows, allTaken, replayedIds, true);
@@ -547,7 +521,6 @@ test.each([
     const drawn = placeSendRows(oneTaken, [history, row], taken, new Set(), true);
     expect(drawn.messages.map(messageKey)).toEqual([history.id, row.id, one.id, ...laterIds]);
     expect(drawn.awaiting).toEqual(new Set(laterIds));
-    // Only a take moves a drawn row across a Send, and `one` took its turn before the row was drawn.
     const reordered = placeSendRows(drawn, [history, corrected], taken, new Set(), true);
     expect(reordered.messages.map(messageKey)).toEqual([history.id, row.id, one.id, ...laterIds]);
   }
@@ -578,7 +551,6 @@ test("lost echo: a take carries a drawn row across a later Send taken live, whos
   const ready = placeSendRows(null, [history], new Map(), new Set(), true);
   const pressedS1 = placeSendRows(ready, [history], new Map([[s1.id, s1Waits]]), new Set(), true);
   const pressed = placeSendRows(pressedS1, [history], waiting, new Set(), true);
-  // S1's turn frame is lost live, so S1 still waits when the row arrives.
   const drawn = placeSendRows(pressed, [history, row], waiting, new Set(), true);
   expect(drawn.messages.map(messageKey)).toEqual([history.id, row.id, s1.id, s2.id]);
 
@@ -587,7 +559,6 @@ test("lost echo: a take carries a drawn row across a later Send taken live, whos
   const rows = [history, corrected];
   const reordered = placeSendRows(s2Arrived, rows, s2Live, new Set(), true);
   expect(reordered.messages.map(messageKey)).toEqual([history.id, row.id, s1.id, s2.id]);
-  // The reconnect replay brings S1's lost turn.
   const replayedIds = new Set(rows.map(({ id }) => id));
   const repaired = placeSendRows(reordered, rows, bothTaken, replayedIds, true);
   expect(repaired.messages.map(messageKey)).toEqual([history.id, s1.id, s2.id, row.id]);
@@ -598,7 +569,6 @@ test("lost echo: a take carries a drawn row across a later Send taken live, whos
 
 test("a Send the session takes as no turn of its own keeps its press placement", () => {
   const { history, message } = waitingSend();
-  // A BTW never becomes the session's turn, so its row does not wait for one.
   const btw = new Map<string, TranscriptSend>([[message.id, { message }]]);
   const newer = streamed("newer row", 560);
   const ready = placeSendRows(null, [history], new Map(), new Set(), true);
@@ -653,8 +623,6 @@ test("a row streamed while a Send waits for its turn goes below a later Aside on
     [one.id, steer],
     [aside.id, { awaitsTurn: true, message: aside }],
   ]);
-  // Oh My Pi takes an Aside at the next step boundary and releases steers one per step, so it can
-  // take the later Aside first.
   const asideTurn = { at: start + 20, id: "the Aside's turn" };
   const takenAside: TranscriptSend = { message: aside, stream: asideTurn };
   const asideFirst = new Map([
@@ -666,8 +634,6 @@ test("a row streamed while a Send waits for its turn goes below a later Aside on
     [one.id, { message: one, stream: steerTurn }],
     [aside.id, takenAside],
   ]);
-  // Oh My Pi writes its context row (`envoy-answers-sent`) before the Aside's turn, and the row
-  // can reach the view with the take.
   const context = streamed("envoy-answers-sent", 15);
   const asideReply = streamed("reply to the Aside", 25, "assistant");
   const steerReply = streamed("reply to the Send", 35, "assistant");
@@ -676,7 +642,6 @@ test("a row streamed while a Send waits for its turn goes below a later Aside on
   const pressed = placeSendRows(steered, [history], waiting, new Set(), true);
   expect(pressed.messages.map(messageKey)).toEqual([history.id, one.id, aside.id]);
 
-  // Neither stored message is drawn yet, so both Sends keep their press places.
   const asideTaken = placeSendRows(pressed, [history, context], asideFirst, new Set(), true);
   expect(asideTaken.messages.map(messageKey)).toEqual([history.id, context.id, one.id, aside.id]);
   const rows = [history, context, asideReply];
@@ -742,7 +707,6 @@ test("binding ends a Send's press place: a later Aside taken first goes above th
   expect(bound.awaiting).toEqual(new Set([one.id]));
 });
 
-/** A stored row as the stored read draws it, at `ms` past `start`. */
 function storedRow(id: string, ms: number, role: "assistant" | "user" = "user"): TranscriptMessage {
   const at = new Date(start + ms);
   return { content: id, createdAt: at, id, role, storedAt: at.toISOString() };
@@ -764,7 +728,6 @@ test("a bound Send with no take follows every streamed row and each stored row w
   const live = placeSendRows(null, rows, new Map([[message.id, untaken]]), new Set(), true);
   expect(live.messages.map(messageKey)).toEqual([older.id, streamedRow.id, message.id, reply.id]);
   expect(live.awaiting).toEqual(new Set([message.id]));
-  // A reload draws the stored message, with no take, at its stored time.
   const reloaded = placeSendRows(null, [...rows, untaken.message], new Map(), new Set(), true);
   expect(reloaded.messages.map(messageKey)).toEqual([
     older.id,
@@ -812,8 +775,6 @@ test("after storage binds, a later Aside and its reply precede an earlier waitin
     [one.id, steer],
     [aside.id, { awaitsTurn: true, bound: true, message: aside }],
   ]);
-  // Oh My Pi takes an Aside at the next step boundary and releases steers one per step, so it can
-  // take the later Aside first.
   const asideTurn = { at: start + 20, id: "the Aside's turn" };
   const takenAside: TranscriptSend = { bound: true, message: aside, stream: asideTurn };
   const asideFirst = new Map([
@@ -825,8 +786,6 @@ test("after storage binds, a later Aside and its reply precede an earlier waitin
     [one.id, { bound: true, message: one, stream: steerTurn }],
     [aside.id, takenAside],
   ]);
-  // Oh My Pi writes its context row (`envoy-answers-sent`) before the Aside's turn, and the row
-  // can reach the view with the take.
   const context = streamed("envoy-answers-sent", 15);
   const asideReply = streamed("reply to the Aside", 25, "assistant");
   const steerReply = streamed("reply to the Send", 35, "assistant");
@@ -869,7 +828,6 @@ test("after storage binds, a later Aside and its reply precede an earlier waitin
     one.id,
     steerReply.id,
   ]);
-  // Reload has the same known messages, not the local press slots.
   const reloaded = placeSendRows(
     null,
     [
@@ -923,7 +881,6 @@ test("a row older than a drawn row that the reconnect replay brings goes above i
   expect(replayed.messages.map(messageKey)).toEqual([older.id, drawn.id, message.id]);
 });
 
-/** A small seeded generator (mulberry32), so a failing run repeats from its seed alone. */
 function mulberry32(seed: number): () => number {
   let state = seed;
   return () => {
@@ -938,7 +895,6 @@ type SendKind = MessageDeliveryMode | "refused";
 
 const turnTaking = (kind: SendKind) => kind === "steer" || kind === "aside";
 
-/** What the session writes and the person presses, in the order it happens. */
 type Emission =
   | {
       readonly t: "row";
@@ -951,8 +907,6 @@ type Emission =
   | { readonly t: "correct"; readonly id: string; readonly at: number }
   | { readonly t: "clear" };
 
-/** How the view gets it: one emission live, a reconnect replay of the session's ring from its
- *  oldest entry `from` through `upto`, or the end of a Send's wait with no turn. */
 type Arrival =
   | { readonly a: "live"; readonly index: number }
   | { readonly a: "replay"; readonly from: number; readonly upto: number }
@@ -960,19 +914,12 @@ type Arrival =
 
 interface SeededConfig {
   readonly name: string;
-  /** The share of turn frames the view loses live, for a reconnect replay to bring. */
   readonly lostTurns: number;
-  /** The share of rows but the first that the view loses live. */
   readonly lostRows: number;
-  /** The fewest reconnect replays at random moments; half the runs have one more. */
   readonly replays: number;
-  /** Turn frames that reach the view after rows that follow them: a deferred bind. */
   readonly late: boolean;
-  /** Corrected `at`s of drawn rows. */
   readonly corrected: boolean;
-  /** A reconnect replay whose window no longer holds the oldest entries, a taken turn among them. */
   readonly dropped: boolean;
-  /** A `conversation-cleared` after a take. */
   readonly cleared: boolean;
 }
 
@@ -985,10 +932,6 @@ const everyFrameLive = {
   lostTurns: 0,
   replays: 0,
 };
-/** The disorders a live view meets that a reload never sees: turn frames and rows lost live and
- *  brought by a replay, corrected `at`s, turn frames that arrive after rows that follow them, a
- *  replay window that drops a take, and a clear. After each one the live placement must still be
- *  the reload's. */
 const SEEDED_CONFIGS: readonly SeededConfig[] = [
   { ...everyFrameLive, name: "every frame live" },
   { ...everyFrameLive, corrected: true, name: "corrected positions" },
@@ -1005,21 +948,15 @@ const SEEDED_CONFIGS: readonly SeededConfig[] = [
   { ...everyFrameLive, cleared: true, name: "a conversation clear" },
 ];
 
-/** A failure names its seed: a list of that seed alone repeats the run. */
 const SEEDS = Array.from({ length: 1000 }, (_, i) => 0x2501_0000 + i);
 
-/** One session: up to three Sends, the takes the host allows, the rows each turn writes, and how
- *  each entry reaches the view. */
 function seededSession(rand: () => number, config: SeededConfig) {
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)] as T;
-  // Most runs hold three Sends that take turns, whose orders are the ones to place.
   const count = rand();
   const kinds = Array.from({ length: count < 0.7 ? 3 : count < 0.95 ? 2 : 1 }, (): SendKind => {
     const kind = rand();
     return kind < 0.45 ? "steer" : kind < 0.9 ? "aside" : kind < 0.95 ? "btw" : "refused";
   });
-  // The host releases steers one per step in press order and takes an Aside at the next step
-  // boundary, so an Aside can go before an earlier steer. Some Sends are never taken.
   const steers = kinds.flatMap((kind, k) => (kind === "steer" && rand() < 0.85 ? [k] : []));
   const asides = kinds.flatMap((kind, k) => (kind === "aside" && rand() < 0.85 ? [k] : []));
   const takes: number[] = [];
@@ -1028,8 +965,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
     takes.push((aside ? asides : steers).shift() as number);
   }
 
-  // Entries stand 10 ms apart, so a corrected `at` (below) can stand a row just after or just
-  // before another entry without meeting the `at` of any entry or of another correction.
   let ms = start;
   const position = (id: string): StreamPosition => {
     ms += 10;
@@ -1042,16 +977,13 @@ function seededSession(rand: () => number, config: SeededConfig) {
     t: "row",
   });
   const emissions: Emission[] = [sessionRow("history", "user")];
-  // Rows of an earlier assistant turn, still running when the person presses.
   const running = Math.floor(rand() * 3);
   for (let i = 1; i <= running; i++) emissions.push(sessionRow(`run${i}`, "assistant"));
   for (const k of takes) {
-    // Oh My Pi writes its context row (`envoy-answers-sent`) before the person's turn.
     if (rand() < 0.5) emissions.push(sessionRow(`ctx${k}`, "user"));
     emissions.push({ send: k, stream: position(`turn${k}`), t: "turn" });
     emissions.push(sessionRow(`reply${k}`, "assistant"));
   }
-  // A window drop and a clear leave rows after them to place.
   const tail = config.dropped || config.cleared ? 2 : rand() < 0.4 ? 1 : 0;
   for (let i = 0; i < tail; i++) emissions.push(sessionRow(`tail${i}`, "assistant"));
   const firstTurn = emissions.findIndex((e) => e.t === "turn");
@@ -1060,8 +992,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
     emissions.splice(index, 0, { t: "clear" });
   }
 
-  // The person presses the Sends in order after the first row, so each press precedes its own
-  // turn and each later Send's turn.
   let floor = 1;
   for (const k of kinds.keys()) {
     const turn = emissions.findIndex((e) => e.t === "turn" && e.send >= k);
@@ -1079,8 +1009,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
     if (rows.length === 0) break;
     const { index, row } = pick(rows);
     const when = index + 1 + Math.floor(rand() * (emissions.length - index));
-    // A corrected `at` stands the row just after a later neighbour or just before an earlier one,
-    // each correction a different number of milliseconds from it.
     const own = row.stream.at;
     const neighbours = emissions
       .slice(0, when)
@@ -1108,7 +1036,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
   const arrivals: Arrival[] = emissions.flatMap((_, index) =>
     lost.has(index) ? [] : [{ a: "live" as const, index }]
   );
-  // A deferred bind: a turn reaches the view only after rows that follow it.
   for (let moves = config.late ? 2 : 0; moves > 0 && rand() >= 0.4; moves--) {
     const turns = arrivals.flatMap((x, i) =>
       x.a === "live" && emissions[x.index].t === "turn" ? [i] : []
@@ -1118,7 +1045,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
     const [moved] = arrivals.splice(i, 1);
     arrivals.splice(i + Math.floor(rand() * (arrivals.length - i + 1)), 0, moved as Arrival);
   }
-  // A reconnect replay brings every entry up to the newest one the view has had.
   const reachedBefore = (end: number) => {
     let upto = -1;
     for (const x of arrivals.slice(0, end)) {
@@ -1139,7 +1065,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
     if (turns.length > 0) {
       arrivals.splice(at, 0, { a: "replay", from: pick(turns) + 1 + Math.floor(rand() * 2), upto });
     }
-    // No later replay brings back what the window dropped.
     let oldest = 0;
     for (const [i, x] of arrivals.entries()) {
       if (x.a !== "replay") continue;
@@ -1147,7 +1072,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
       arrivals[i] = { ...x, from: oldest };
     }
   }
-  // A Send the session never takes can learn that its wait ended.
   for (const [k, kind] of kinds.entries()) {
     if (!turnTaking(kind) || takes.includes(k) || rand() >= 0.6) continue;
     const press = arrivals.findIndex((x) => {
@@ -1160,8 +1084,6 @@ function seededSession(rand: () => number, config: SeededConfig) {
   return { arrivals, emissions, kinds };
 }
 
-/** Places one seeded session after each arrival as `AgentRuntimeThread` does, and returns the
- *  first broken rule with the seed and every step, or nothing. */
 function seededRun(config: SeededConfig, seed: number): string | undefined {
   const { arrivals, emissions, kinds } = seededSession(mulberry32(seed), config);
   const ids = kinds.map((_, k) => sendRowId(`S${k}`));
@@ -1195,10 +1117,6 @@ function seededRun(config: SeededConfig, seed: number): string | undefined {
       turns.clear();
     }
   }
-  // As `sendRow` builds them once the stored read draws each accepted Send: a Send or an Aside
-  // with no observed take waits for one, whatever ended its direct-turn wait, since a card can
-  // still take it. A refusal has no stored message and keeps its pre-binding boundary; the rows
-  // above this oracle hold that window's rules.
   function local() {
     const sends = new Map<string, TranscriptSend>();
     for (const k of pressed) {
@@ -1257,13 +1175,11 @@ function seededRun(config: SeededConfig, seed: number): string | undefined {
       fail("draws a row or a Send twice, leaves one out, or draws one that is not there");
     }
 
-    // A Send the session took never waits again, even once its turn frame left the conversation.
     for (const [id, send] of sends) if (send.stream !== undefined) took.set(id, send.stream);
     for (const [id, turn] of took) {
       if (current.awaiting.has(id)) fail(`lists ${name(id)} as waiting after it took its turn`);
       if ([...sends.values()].every((send) => send.bound)) {
         for (const [rowId, row] of rows) {
-          // No two entries of a seeded session share an `at`, so it alone orders them.
           if (
             !before.has(rowId) &&
             row.stream.at > turn.at &&
@@ -1275,8 +1191,6 @@ function seededRun(config: SeededConfig, seed: number): string | undefined {
       }
     }
 
-    // Reload oracle: the same known messages and retained take positions, with NO press slots.
-    // Never-taken Sends alone may be outside transcript order after a reload.
     if ([...sends.values()].every((send) => send.bound)) {
       const known: TranscriptMessage[] = [...rows.values()];
       for (const [id, send] of sends) {
@@ -1290,7 +1204,6 @@ function seededRun(config: SeededConfig, seed: number): string | undefined {
       if (reloadedKeys.join(" ") !== liveKeys.join(" ")) {
         fail(`differs from reload without press slots, ${reloadedKeys.map(name).join(" ")}`);
       }
-      // A Send whose take this run saw keeps that take after its frame leaves the conversation.
       for (const [id, send] of sends) {
         if (!send.awaitsTurn || took.has(id)) continue;
         if (keys.slice((after.get(id) as number) + 1).some((key) => knownIds.has(key))) {
@@ -1324,7 +1237,6 @@ test.each(SEEDED_CONFIGS.map((config) => [config.name, config] as const))(
 
 test("a Send or an Aside waits for the session's turn, and a BTW, a refused Send and a write that is no message to the session wait for none", () => {
   const attempt = { attemptId: 1, requestKey: "send-key", rowKey: "send-key" } as const;
-  // Whether a held send waits reads only its status, so this one carries no other field.
   const refused = { status: "refused" } as HeldSend;
   const slots: readonly (readonly [string, SendSlot])[] = [
     ["Send", { ...attempt, body: "Send", delivery: "steer", kind: "acknowledged" }],
@@ -1344,8 +1256,6 @@ test("a Send or an Aside waits for the session's turn, and a BTW, a refused Send
 });
 
 test("turns of one host time keep the host's tie order, and a Send's echo takes its place in it", () => {
-  // The turns of the branch case in e2e/agent-view-history.e2e.ts, at the one time an older
-  // publisher gives them: their ties order them, not their ids nor the order they arrive in.
   const at = start + 50;
   const tied = (id: string, tie: string): TranscriptMessage => ({
     content: id,

@@ -7,18 +7,6 @@ import (
 	"testing"
 )
 
-// R48: "A build tool's reuse of an unchanged run of the test counts as a run there." go test can
-// answer a run of a package from its test cache, and it then replays the run's events as they
-// were, frames and all, so each run of the package keeps the outcome of the run that filled the
-// cache. Go 1.27 marks such a package in one place, its summary line
-// "ok  \t<import path>\t(cached)", with what came after the elapsed time after it; the reader
-// reads no such line, so a replayed report and the report it replays give the same outcomes. Each
-// report is a real run of Go 1.27.3 that testdata/gotest/cached/make-reports.sh makes, and each
-// replayed report sits beside the first run of the same package, its control. The package of
-// cached-long.jsonl has an import path of 1,133 bytes, so go test's converter writes its summary
-// line in two output events. The TestMain of the package of cached-mainline.jsonl prints a marked
-// run line of TestZ after the tests, so the converter writes the package's end as an end of TestZ
-// and the report holds no end of its package: each run of it reads could_not_run, replayed or not.
 func TestARunThatGoTestReplaysFromItsCacheKeepsItsOutcome(t *testing.T) {
 	t.Parallel()
 	const cached = "example.com/acme/gotest/cached "
@@ -34,15 +22,11 @@ func TestARunThatGoTestReplaysFromItsCacheKeepsItsOutcome(t *testing.T) {
 		{"cached/first-mainline.jsonl", []string{mainline + "TestA could_not_run", mainline + "TestZ could_not_run"}},
 		{"cached/cached-mainline.jsonl", []string{mainline + "TestA could_not_run", mainline + "TestZ could_not_run"}},
 	})
-	// The form " [no tests to run]" holds no run, so it gives no entry.
 	if got := readReport(t, "cached/cached-norun.jsonl"); len(got) != 0 {
 		t.Errorf("ReadGoTestJSON(cached/cached-norun.jsonl) = %q, want no entry", outcomes(got))
 	}
 }
 
-// A report can end before its package's own end event, as a capture cut short does. The prefix
-// cannot say that the run of the package ended, so each run of it reads could_not_run. Its
-// control is the whole report, the row "cached/cached.jsonl" above, where TestA reads pass.
 func TestAReportCutBeforeItsPackagesEndReadsCouldNotRun(t *testing.T) {
 	t.Parallel()
 	content, err := os.ReadFile("testdata/gotest/cached/cached.jsonl")
@@ -56,15 +40,8 @@ func TestAReportCutBeforeItsPackagesEndReadsCouldNotRun(t *testing.T) {
 	}
 }
 
-// The reader reads no summary line, so a test that prints its own package's cached summary line
-// changes no outcome: the three reports below differ only in the line that TestA prints, and each
-// gives the same two passes. A printed line of another package, and one of its own package that
-// ran, change nothing either. Each report ends with the package's own end event, as go test writes
-// it.
 func TestAPrintedCachedLineChangesNoOutcome(t *testing.T) {
 	t.Parallel()
-	// run is a report of package pkg where TestA prints line and passes, and then TestB prints
-	// nothing and passes.
 	run := func(pkg, line string) string {
 		test := func(name, printed string) string {
 			of := `"Package":"` + pkg + `","Test":"` + name + `"`

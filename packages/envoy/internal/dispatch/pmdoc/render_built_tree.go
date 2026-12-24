@@ -33,7 +33,4 @@ func RenderBuiltTree(doc *Node) (string, error) {
 // ErrRenderTooLarge is a built tree whose kept Markdown exceeds the document byte limit.
 var ErrRenderTooLarge = errors.New("rendered markdown too large")
 
-// pastByteLimit stops a bounded write by unwinding to recoverPanic, which answers it without
-// logging or wrapping it in ErrPanic. Skipping writes would leave the renderer reading offsets of
-// bytes it did not write.
 var pastByteLimit = fmt.Errorf("%w: a document holds at most %d bytes of markdown", ErrRenderTooLarge, MaxDocumentBytes)

@@ -4,17 +4,9 @@ import { connectedDot, selectEditorText } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// Both rows carry `@firefox`, the tag the `firefox` project selects by (`playwright.config.ts`):
-// Firefox's own editing mishandles text typed over whatever follows a block's last line break.
-// The typed text reaches the server inside the live write, so the markdown below is true within a
-// round trip of the keystroke: Playwright's default intervals, `[100, 250, 500, 1000]`, look again
-// at 100, 350 and 850 ms and then every second, and this ladder at 50, 100, 200 and 400 ms and
-// then every half second.
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-// @firefox: native editing over what follows a block's last line break.
-// @pr: The code-block editing family's one row on the lane: typing over a block's last line must replace that line and nothing else.
-test("typing over the whole last line of a code block replaces that line @firefox @pr", async ({
+test("typing over the whole last line of a code block replaces that line @firefox", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -43,7 +35,6 @@ test("typing over the whole last line of a code block replaces that line @firefo
   }
 });
 
-// @firefox: native editing over what follows a block's last line break, here a hard break.
 test("typing over the text after a paragraph's hard break keeps the break @firefox", async ({
   browser,
 }) => {

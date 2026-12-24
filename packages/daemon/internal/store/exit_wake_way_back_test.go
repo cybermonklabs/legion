@@ -17,12 +17,6 @@ import (
 
 const exitWakeWayBackSQL = "exit_wake_way_back.sql"
 
-// The way back deletes a queued exit wake (record.SuperviseRequest.ExitWake) only for the project
-// rolling back. The release before decodes a payload strictly and knows no `exitWake`, so it
-// refuses that start at every attempt; after the way back no such start of the project is left.
-// A wake start that carries no `exitWake` stays as it was, and an exit wake of another project
-// stays for that project's daemon of this release. The second run deletes nothing and leaves both
-// kept rows as they were.
 func TestTheExitWakeWayBackLeavesNoStartTheReleaseBeforeRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,8 +52,6 @@ func TestTheExitWakeWayBackLeavesNoStartTheReleaseBeforeRefuses(t *testing.T) {
 		}
 		return row, true
 	}
-	// The release before differs for these starts only in that it knows no exitWake key, which
-	// its strict decoder refuses as an unknown field.
 	refusedBefore := func(row record.OutboxRow) bool {
 		t.Helper()
 		var keys map[string]json.RawMessage

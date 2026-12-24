@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// postHandoff posts body as the session's handoff for phase of issueKey.
 func postHandoff(t *testing.T, handler http.Handler, issueKey, phase, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/handoffs/"+phase, map[string]any{
@@ -33,14 +32,11 @@ func recordedHandoff(t *testing.T, handler http.Handler, issueKey, phase, body s
 	return decodeBody[model.HandoffSummary](t, response)
 }
 
-// sameHandoff reports whether two reads carry one record's metadata. created_at is compared as an
-// instant, since each read decodes a time zone of its own.
 func sameHandoff(a, b model.HandoffSummary) bool {
 	return a.ID == b.ID && a.IssueKey == b.IssueKey && a.Phase == b.Phase && a.Version == b.Version &&
 		a.Author.SameAs(b.Author) && a.CreatedAt.Equal(b.CreatedAt)
 }
 
-// handoffIDs is each record's id, in the order listed.
 func handoffIDs(handoffs []model.HandoffSummary) []string {
 	ids := make([]string, len(handoffs))
 	for index, handoff := range handoffs {
@@ -49,9 +45,6 @@ func handoffIDs(handoffs []model.HandoffSummary) []string {
 	return ids
 }
 
-// fortyKilobyteHandoff is a handoff body of over 40 KB holding what a jsonb column would not
-// keep as written: indentation, a repeated key, escapes spelled as the writer chose (\u00e9, \/)
-// beside the raw character, and the characters an encoder escapes for HTML.
 func fortyKilobyteHandoff() string {
 	var body strings.Builder
 	body.WriteString("{\n  \"schemaVersion\": 1,\n  \"note\": \"a < b && c > d, \\u00e9 é \\/ \\\"quoted\\\"\",\n  \"proof\": [")
@@ -305,7 +298,8 @@ func TestClosedIssueRefusesHandoffWritesAndKeepsItsReads(t *testing.T) {
 }
 
 // Each write appends one handoff.recorded on the issue, under the writing session: its payload is
-// exactly {handoff_id, phase, version}, never the body, and it notifies no one.
+// exactly {handoff_id, phase, version} for a body that names no wait, never the body, and it
+// notifies no one.
 func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -352,11 +346,72 @@ func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
 	}
 }
 
-// spilledHandoff is a handoff body of about 200 KB, well inside the 256 KiB cap, that note names,
-// whose request is about 1.2 MB: a < travels as \u003c, six bytes of a JSON string, which is why
-// the handoff write reads handoffRequestLimit rather than a JSON body's megabyte. A request that
-// size is past what the keyed layer holds in memory (keyedBodyInMemory), so its body spills to a
-// temporary file and is read back for the handler.
+// A handoff whose body lists what it waits for (`waits_for`, a non-empty list of texts) carries
+// that list on its handoff.recorded, in the body's order, and nothing else of the body; a body
+// whose waits_for is empty, null, not a list, a list holding anything but texts, or a member of
+// another name (`Waits_For`) carries none, as agent-infra's issue-stages-fill.py reads none there.
+// A wait whose text holds an escaped U+0000 is taken, as the same escape in any other member is,
+// and rides the event (jsonb, which holds no U+0000) with U+FFFD in its place.
+func TestAHandoffThatWaitsCarriesItsWaitsOnItsEvent(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Handoff waits", "spec")
+	const secret = "the rest of the body never rides on the event"
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{`{"verdict":"PLANNED","note":"` + secret + `","waits_for":["b/requests/TEST-2.md","a/requests/TEST-1.md"]}`,
+			[]string{"b/requests/TEST-2.md", "a/requests/TEST-1.md"}},
+		{`{"waits_for":["VLX-3163"]}`, []string{"VLX-3163"}},
+		{`{"waits_for":[]}`, nil},
+		{`{"waits_for":null}`, nil},
+		{`{"waits_for":"VLX-3163"}`, nil},
+		{`{"waits_for":["VLX-3163",2]}`, nil},
+		{`{"waits_for":["VLX-3163",null]}`, nil},
+		{`{"Waits_For":["VLX-3163"]}`, nil},
+		{`{"note":"a\u0000b","waits_for":["VLX-\u00003163"]}`, []string{"VLX-\uFFFD3163"}},
+		{`{"note":"` + secret + `"}`, nil},
+	}
+	var written []model.HandoffSummary
+	for _, c := range cases {
+		written = append(written, recordedHandoff(t, handler, issue.Key, "architect", c.body))
+	}
+
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?after=0&limit=200", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read events: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), secret) {
+		t.Fatalf("an event carries the handoff body: %s", response.Body.String())
+	}
+	var recorded []map[string]any
+	for _, event := range decodeBody[[]struct {
+		Type    string         `json:"type"`
+		Payload map[string]any `json:"payload"`
+	}](t, response) {
+		if event.Type == "handoff.recorded" {
+			recorded = append(recorded, event.Payload)
+		}
+	}
+	if len(recorded) != len(cases) {
+		t.Fatalf("handoff.recorded events = %d, want %d: %s", len(recorded), len(cases), response.Body.String())
+	}
+	for index, c := range cases {
+		want := map[string]any{"handoff_id": written[index].ID, "phase": "architect", "version": float64(written[index].Version)}
+		if c.want != nil {
+			waits := make([]any, 0, len(c.want))
+			for _, wait := range c.want {
+				waits = append(waits, wait)
+			}
+			want["waits_for"] = waits
+		}
+		if !reflect.DeepEqual(recorded[index], want) {
+			t.Errorf("the event of body %s carries %v, want %v", c.body, recorded[index], want)
+		}
+	}
+}
+
 func spilledHandoff(note string) string {
 	return `{"note":"` + note + `","proof":"` + strings.Repeat("<", 200_000) + `"}`
 }
@@ -452,8 +507,6 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Drained handoff write", "spec")
 	target := "/api/v1/issues/" + issue.Key + "/handoffs/implement"
-	// A first handoff write under the key that is still running: a row in flight, inside its
-	// lease, held for the request the repeat inside the limit sends again.
 	repeated := httptest.NewRequest(http.MethodPost, target, endlessBody(handoffRequestLimit-1))
 	repeated.Header.Set("Content-Type", "application/json")
 	repeated.SetPathValue("key", issue.Key)
@@ -567,8 +620,6 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 			t.Errorf("%s: status=%d body=%s, want %d %s saying %q", refused.name, answer.Code, answer.Body.String(), refused.status, refused.code, refused.says)
 		}
 	}
-	// The shared token proves no session: naming the daemon's session in the body, it records that
-	// session unproven, which may not write step_session.
 	shared := rig.serve(brokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/test", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + brokerTestProject},
 		"body":  `{"head":"abc"}`, "step_session": "ses-tester",
@@ -609,7 +660,6 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 		}
 	}
 
-	// An agent writing its own step's handoff names no step_session, and the record holds none.
 	own := write(roleToken, "v1", nil)
 	if own.Code != http.StatusCreated {
 		t.Fatalf("a session's own handoff: status=%d body=%s, want 201", own.Code, own.Body.String())

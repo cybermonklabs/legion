@@ -1,33 +1,5 @@
 //go:build twobuild
 
-// Moves between equal neighbours of projects, beside the rank-first release (rankFirstRelease,
-// legion-envoy-v35.129.0) and beside this build alone. The rank-first release takes its project's
-// board rank lock before the issues' owner locks. A move of this build between two neighbours of
-// one rank rewrites a run of that rank that can stand in other projects, so it takes the owner
-// locks first and only then tries the rank keys (boardrank.TryRankKeys): a refused try rolls the
-// whole attempt back, waits for that key alone in a transaction of its own (boardrank.WaitKey) and
-// starts again. Before any lock, it is refused 409 RANK_CONTENDED while a live process records no
-// rank lock order (processes.EarlierRankLockOrder).
-//
-// Each row stages the wait cycle the two lock orders could close with lock-wait barriers read
-// from pg_locks, never with sleeps, requires the exact answer that schedule leads to, and fails
-// when either build's log names a deadlock (SQLSTATE 40P01, failOnDeadlockLogged):
-//
-//   - the rank-first release live beside this build: its move holds Q's rank lock and waits for an
-//     owner lock the test holds, and this build's equal move is refused before any lock;
-//   - no earlier build live: two equal moves of this build, whose runs cross P and Q in opposite
-//     directions, both finish;
-//   - the rank-first release started while this build's equal move, past its probe of the
-//     registry, holds x and waits for a: once a is free, the move's refused rank try gives x up,
-//     the release's move finishes, and the move's retry is refused, since the release's row is live;
-//   - the same schedule beside a release that serves while its row has lapsed, which the test
-//     keeps so by holding the registry's lock its heartbeat takes: the retry finishes without
-//     waiting for that lock.
-//
-// The board (seedRankAcrossBoard) holds owner keys y < x < a in the ascending hashtext order
-// store.LockOwners takes them in, so each build takes the schedule's owner locks in the order it
-// needs.
-
 package main
 
 import (
@@ -50,18 +22,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// rankFirstRegistryLock is the registry's lock (processes.registryLock), the first statement of
-// every heartbeat (Registration.renew) in this tree and in rankFirstRelease alike: while the test
-// holds it, no process stamps its row.
 const rankFirstRegistryLock int64 = 0x4450524F43524547
 
-// ───── the board ────────────────────────────────────────────────────────────
-
-// rankAcrossBoard is a rank-first row's board in the one order: y of project q lowest, then a of
-// p and x of q at one rank, a first, then moved, of s, highest. This build's equal move puts moved
-// between a and x, so its run is x: it locks the owners of moved, a and x and tries the rank keys
-// of s and q. The rank-first release's move puts y after x, so it locks q's rank key, then the
-// owners of y and x.
 type rankAcrossBoard struct {
 	p, q, s        string
 	y, a, x, moved string
@@ -69,20 +31,14 @@ type rankAcrossBoard struct {
 
 func (b rankAcrossBoard) keys() []string { return []string{b.y, b.a, b.x, b.moved} }
 
-// moveBetween is this build's equal move: moved between a and x, which share a rank.
 func (b rankAcrossBoard) moveBetween(current *dispatchProcess) crossBuildWrite {
 	return crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + b.moved, fmt.Sprintf(`{"rank":{"after":%q,"before":%q}}`, b.a, b.x)}
 }
 
-// moveAfter is the rank-first release's move of y after x, both of q.
 func (b rankAcrossBoard) moveAfter(older *dispatchProcess) crossBuildWrite {
 	return crossBuildWrite{older, http.MethodPatch, "/api/v1/issues/" + b.y, fmt.Sprintf(`{"rank":{"after":%q}}`, b.x)}
 }
 
-// rankAcrossOwnerOrder draws project keys p and q until the owner keys of q's first two issues
-// both hash below the owner key of p's first, and answers them: y the lower of q's two, x the
-// higher, and a p's first. An issue's key is its project's and its number, so the order is chosen
-// before any issue exists; one draw in three holds it.
 func rankAcrossOwnerOrder(t *testing.T, ctx context.Context, database *store.Store) (p, q, y, x, a string) {
 	t.Helper()
 	for range 200 {
@@ -106,9 +62,6 @@ func rankAcrossOwnerOrder(t *testing.T, ctx context.Context, database *store.Sto
 	return "", "", "", "", ""
 }
 
-// seedRankAcrossBoard creates the board's projects and issues through process, then sets their
-// ranks and creation times (setRankAcrossCards): y "K", a and x "U", a created first, and moved
-// "k".
 func seedRankAcrossBoard(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess) rankAcrossBoard {
 	t.Helper()
 	p, q, y, x, a := rankAcrossOwnerOrder(t, ctx, database)
@@ -132,9 +85,6 @@ func seedRankAcrossBoard(t *testing.T, ctx context.Context, database *store.Stor
 	return b
 }
 
-// setRankAcrossCards sets each card's rank, its key first and its rank second, and creation
-// times one second apart in the cards' order, which order the cards of one rank. No route writes
-// a chosen rank, so the test writes them.
 func setRankAcrossCards(t *testing.T, ctx context.Context, database *store.Store, cards [][2]string) {
 	t.Helper()
 	keys, ranks, created := make([]string, len(cards)), make([]string, len(cards)), make([]time.Time, len(cards))
@@ -150,7 +100,6 @@ func setRankAcrossCards(t *testing.T, ctx context.Context, database *store.Store
 	}
 }
 
-// rankAcrossOrder is keys in the one order: rank as bytes, then creation time, then key as bytes.
 func rankAcrossOrder(t *testing.T, ctx context.Context, database *store.Store, keys ...string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `select key from issues where key = any($1) order by rank, created_at, key collate "C"`, keys)
@@ -164,7 +113,6 @@ func rankAcrossOrder(t *testing.T, ctx context.Context, database *store.Store, k
 	return order
 }
 
-// rankAcrossRanks is the rank of each of keys, by key.
 func rankAcrossRanks(t *testing.T, ctx context.Context, database *store.Store, keys ...string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `select key, rank from issues where key = any($1)`, keys)
@@ -185,8 +133,6 @@ func rankAcrossRanks(t *testing.T, ctx context.Context, database *store.Store, k
 	return ranks
 }
 
-// requireRankAcrossUnchanged holds the rank of each of keys to its rank in before: no move a row
-// refused or rolled back stored one.
 func requireRankAcrossUnchanged(t *testing.T, ctx context.Context, database *store.Store, before map[string]string, keys ...string) {
 	t.Helper()
 	after := rankAcrossRanks(t, ctx, database, keys...)
@@ -197,7 +143,6 @@ func requireRankAcrossUnchanged(t *testing.T, ctx context.Context, database *sto
 	}
 }
 
-// rankAcrossCursor is the newest event's id, after which a row reads the events its moves append.
 func rankAcrossCursor(t *testing.T, ctx context.Context, database *store.Store) int64 {
 	t.Helper()
 	var cursor int64
@@ -207,19 +152,10 @@ func rankAcrossCursor(t *testing.T, ctx context.Context, database *store.Store) 
 	return cursor
 }
 
-// rankAcrossEvent is an issue event appended on an issue of a board: its type, and the rank, the
-// changed fields and the cause its payload carries.
 type rankAcrossEvent struct {
 	Issue, Type, Rank, Changed, CauseKind, Cause string
 }
 
-// requireRankAcrossEvents holds the issue events appended on keys after since to one
-// issue.updated on each issue of causes, the issues whose rank a move changed, carrying the rank
-// the issue holds now. causes' value is the issue's cause: "" for a moved issue, whose event names
-// none, and the moved issue for an issue of its run, whose event's changed is rank alone and whose
-// cause is {kind: "rank", issue: the moved issue}. Any other issue event fails the test, such as
-// one of an attempt a move rolled back or of a move that was refused. The events of an issue's
-// documents are no write of a move, so the read leaves them out.
 func requireRankAcrossEvents(t *testing.T, ctx context.Context, database *store.Store, since int64, keys []string, causes map[string]string) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `select issue_key, type, coalesce(payload->>'rank', ''), coalesce(payload->>'changed', ''),
@@ -252,8 +188,6 @@ func requireRankAcrossEvents(t *testing.T, ctx context.Context, database *store.
 	}
 }
 
-// requireRankAcrossAnswer holds answer to exactly status, and to the error code code where code
-// is not "".
 func requireRankAcrossAnswer(t *testing.T, answer httpAnswer, status int, code, what string) {
 	t.Helper()
 	if answer.status != status || (code != "" && answer.code() != code) {
@@ -261,11 +195,6 @@ func requireRankAcrossAnswer(t *testing.T, answer httpAnswer, status int, code, 
 	}
 }
 
-// ───── the registry ─────────────────────────────────────────────────────────
-
-// rankFirstLive reports whether the registry holds a live row of the rank-first release with no
-// rank lock order or one at 0: the row processes.EarlierRankLockOrder refuses an equal move for.
-// The rank-first release writes no row of server_process_rank_lock_order.
 func rankFirstLive(t *testing.T, ctx context.Context, database *store.Store) bool {
 	t.Helper()
 	var live bool
@@ -278,7 +207,6 @@ func rankFirstLive(t *testing.T, ctx context.Context, database *store.Store) boo
 	return live
 }
 
-// awaitRankFirstLive waits for the rank-first release's process to register live (rankFirstLive).
 func awaitRankFirstLive(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	testwait.Eventually(t, "the rank-first release's process to register live with no rank lock order", func() bool {
@@ -286,8 +214,6 @@ func awaitRankFirstLive(t *testing.T, ctx context.Context, database *store.Store
 	})
 }
 
-// requireNoEarlierRankLockOrder fails the test while a live process with no rank lock order or
-// one at 0 would refuse an equal move before its locks.
 func requireNoEarlierRankLockOrder(t *testing.T, ctx context.Context, database *store.Store, why string) {
 	t.Helper()
 	if earlier, err := processes.EarlierRankLockOrder(ctx, database.Pool); err != nil || earlier {
@@ -295,10 +221,8 @@ func requireNoEarlierRankLockOrder(t *testing.T, ctx context.Context, database *
 	}
 }
 
-// ───── the lock waits ───────────────────────────────────────────────────────
+const answerBound = 60 * time.Second
 
-// rankAcrossHolder begins a transaction of the test's, rolled back at the end of the test unless
-// the test ends it first (releaseRankAcrossHolder).
 func rankAcrossHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
 	t.Helper()
 	holder, err := database.Pool.Begin(ctx)
@@ -316,9 +240,6 @@ func releaseRankAcrossHolder(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	}
 }
 
-// rankAcrossWaiter waits for a backend whose application_name is one of applications to wait on an
-// advisory lock while waits answers true of it, and answers its pid. A write whose answer comes
-// first fails the test: it never waited where the schedule needs it to.
 func rankAcrossWaiter(t *testing.T, ctx context.Context, database *store.Store, applications []string, what string, answer <-chan httpAnswer, waits func(pid uint32) bool) uint32 {
 	t.Helper()
 	return testwait.Until(t, what, func() (uint32, bool) {
@@ -345,9 +266,6 @@ func rankAcrossWaiter(t *testing.T, ctx context.Context, database *store.Store, 
 	})
 }
 
-// rankAcrossHasOwner reports whether the backend pid holds (granted) or waits for (not granted)
-// owner's lock: the two-key advisory lock store.LockOwners takes, OwnerLockNamespace and the
-// hashtext of the owner's lock key.
 func rankAcrossHasOwner(t *testing.T, ctx context.Context, database *store.Store, pid uint32, owner store.Owner, granted bool) bool {
 	t.Helper()
 	var exists bool
@@ -361,19 +279,11 @@ func rankAcrossHasOwner(t *testing.T, ctx context.Context, database *store.Store
 	return exists
 }
 
-// rankAcrossTry is one try of owners' locks (store.TryLockOwners): the owners it took, and each
-// backend that held the lock of an owner it did not take as the try's failure was read
-// (rankAcrossOwnerHolders). A holder that has ended since is missing, and so is the holder of an
-// owner's row, which the try also takes while an earlier build that serialises on owner rows is
-// in the fleet; the rank-first release takes the advisory lock, so this row's fleet takes none.
 type rankAcrossTry struct {
 	Took    []store.Owner
 	Holders []string
 }
 
-// rankAcrossOwnerHolders names each backend that holds the owner lock of one of owners in this
-// database, in either mode: its pid, the lock's mode, its application_name, how long its
-// transaction has run, and the statement it runs or last ran.
 func rankAcrossOwnerHolders(t *testing.T, ctx context.Context, database *store.Store, owners ...store.Owner) []string {
 	t.Helper()
 	keys := make([]string, len(owners))
@@ -398,8 +308,6 @@ func rankAcrossOwnerHolders(t *testing.T, ctx context.Context, database *store.S
 	return holders
 }
 
-// rankAcrossHasRankKey reports whether the backend pid holds (granted) or waits for (not granted)
-// project's board rank key, the one-key advisory lock hashtext('issue-rank:' || project).
 func rankAcrossHasRankKey(t *testing.T, ctx context.Context, database *store.Store, pid uint32, project string, granted bool) bool {
 	t.Helper()
 	var exists bool
@@ -413,10 +321,6 @@ func rankAcrossHasRankKey(t *testing.T, ctx context.Context, database *store.Sto
 	return exists
 }
 
-// rankAcrossAnswerBeforeLock waits for answered, this build's equal move of b's moved issue, and
-// fails the test at once where a backend of this build waits for a board rank key of b's projects
-// or an owner lock of b's issues first: a move the probe refuses takes no lock, so one that waits
-// for a lock of the move has passed the probe.
 func rankAcrossAnswerBeforeLock(t *testing.T, ctx context.Context, database *store.Store, b rankAcrossBoard, answered <-chan httpAnswer, what string) httpAnswer {
 	t.Helper()
 	return testwait.Until(t, what+" to answer", func() (httpAnswer, bool) {
@@ -450,12 +354,6 @@ func rankAcrossAnswerBeforeLock(t *testing.T, ctx context.Context, database *sto
 	})
 }
 
-// rankAcrossSeparateWait waits for this build's equal move to wait for project's rank key in the
-// transaction of its own that a refused rank try leads to (boardrank.WaitKey), and requires that
-// backend to hold no advisory lock: the attempt, with its owner locks and the rank keys its try
-// took, has rolled back first. A move that waits holding them can close a wait cycle with the
-// rank-first release's move; where it has, the failure waits the moment Postgres takes to break
-// it, so it names the answer the deadlock left as well as the locks.
 func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.Store, project string, answer <-chan httpAnswer) uint32 {
 	t.Helper()
 	pid := rankAcrossWaiter(t, ctx, database, currentWriters, "this build's equal move to wait for "+project+"'s rank key alone", answer, func(pid uint32) bool {
@@ -483,10 +381,6 @@ func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.S
 	return pid
 }
 
-// failOnDeadlockLogged fails the test, as it ends, for each line of either build's log that names
-// a deadlock Postgres broke by ending one of its transactions (logLineNamesDeadlock). Registered
-// before a row starts its processes, it runs after their own cleanups have stopped them, so it
-// reads each log whole, and a row that failed on a deadlock's answer names the deadlock too.
 func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -507,14 +401,6 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 	})
 }
 
-// rankFirstInversion runs the schedule both late rows share, from this build's equal move on.
-// The test holds a's owner lock; the move takes x's and waits for a's. Then startOlder answers the
-// rank-first release's process (the late-registration row starts it there), whose move of y takes
-// q's rank key and y's owner lock and waits for x's. The test takes y's row and lets a go. The
-// move's rank try is then refused on q's rank key, and the move must give x up and wait for q's
-// rank key alone, holding nothing, so the release's move takes x and queues on y's row, and the
-// move holds a's and moved's owner locks no longer; then the test lets y's row go. It answers the
-// release's answer and this build's. waited, where not nil, reads each of the move's two waits.
 func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b rankAcrossBoard, startOlder func() *dispatchProcess, waited func(pid uint32, what string)) (older, current httpAnswer) {
 	t.Helper()
 	database := builds.database
@@ -540,9 +426,6 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 			b.x, b.q, b.y)
 	}
 
-	// The test takes y's row: the release's move, once it has x's owner lock, queues there before
-	// it writes, so the test reads the schedule's middle before either move answers. The bound
-	// fails the row, rather than hanging it, should anything hold y's row already.
 	rowHolder := rankAcrossHolder(t, ctx, database)
 	if _, err := rowHolder.Exec(ctx, fmt.Sprintf("set local lock_timeout = %d", answerBound.Milliseconds())); err != nil {
 		t.Fatalf("bound the wait for %s's row: %v", b.y, err)
@@ -571,16 +454,6 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 	if !rankAcrossHasOwner(t, ctx, database, olderPID, store.IssueOwner(b.x), true) {
 		t.Fatalf("the rank-first release's move queues on %s's row without %s's owner lock", b.y, b.x)
 	}
-	// The move gave up a's and moved's owner locks with x's. Other writers take an issue's owner
-	// lock too, one short transaction at a time, on clocks of their own: each build's window pass
-	// writes a document's owed block windows under its issue's lock (the rank-first release's
-	// refs.WriteDocumentWindows), and a document's settlement takes it for its version write. Such a
-	// writer queues on a lock the schedule holds and takes it as soon as the schedule lets it go, so
-	// one try can meet it. The try is made again until it takes both: once such a writer has the
-	// lock it holds it for its own short transaction, while a lock the move kept stays held until
-	// the test lets y's row go, which no try here outlasts. The try and the read of the holders run
-	// past ctx's end, which is the moment the wait gives up, so the wait's last reading, which it
-	// prints as it fails, names the holders.
 	reads := context.WithoutCancel(ctx)
 	testwait.Until(t, "a try of the owner locks of "+b.a+" and "+b.moved+", while this build's equal move waits for "+b.q+"'s rank key, to take both: the move gave them up",
 		func() (rankAcrossTry, bool) {
@@ -611,12 +484,6 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 	return older, current
 }
 
-// ───── the rows ─────────────────────────────────────────────────────────────
-
-// The rank-first release serving beside this build, its move first: holding Q's rank key, its
-// move of y waits for y's owner lock, which the test holds. This build's equal move, whose run is
-// x of Q, is refused before any lock, as the release's row is live: had it taken x's owner lock
-// and waited for Q's rank key, the release's move, once given y, would wait for x, a deadlock.
 func TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqualMoveIsRefused(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
@@ -664,10 +531,6 @@ func TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqual
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: ""})
 }
 
-// Two equal moves of this build at once, with no earlier build live: m1 of P between p1 and q1,
-// whose run is q1 of Q, and m2 of Q between q2 and p2, whose run is p2 of P. Each takes its owner
-// locks, then tries the rank keys of P and Q in one order of keys, so neither waits for a rank
-// key while it holds an owner lock, and both finish.
 func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
@@ -696,8 +559,6 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 	}
 	since := rankAcrossCursor(t, ctx, database)
 
-	// The moves' owner sets are apart; each waits for its own moved issue's, which the test
-	// holds, and both go on at once when it lets them go.
 	holder := rankAcrossHolder(t, ctx, database)
 	if err := store.LockOwners(ctx, holder, store.IssueOwner(m1), store.IssueOwner(m2)); err != nil {
 		t.Fatalf("hold the owner locks of %s and %s: %v", m1, m2, err)
@@ -722,11 +583,6 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 	requireRankAcrossEvents(t, ctx, database, since, board, map[string]string{m1: "", q1: m1, m2: "", p2: m2})
 }
 
-// The rank-first release registers while this build's equal move, past its probe of the
-// registry, holds x's owner lock and waits for a's (rankFirstInversion). Once a is free, the
-// move's rank try is refused on Q's rank key, which the release's move holds while it waits for x;
-// the move gives x up, the release's move finishes, and the move's retry, which reads the
-// release's row live, is refused 409 RANK_CONTENDED with nothing of it stored.
 func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIsRefused(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
@@ -755,12 +611,6 @@ func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIs
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: ""})
 }
 
-// The rank-first release serves while its registry row has lapsed: the test holds the registry's
-// lock, which every heartbeat takes first (rankFirstRegistryLock), and sets the row's heartbeat
-// past processes.LiveWindow, so this build's probe reads no earlier process. The same schedule as
-// the late registration (rankFirstInversion): the move gives x up, the release's move finishes,
-// and the move's retry finishes too, with the registry's lock still held, so it never waits for
-// that lock. Both moves keep their places and their events.
 func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveThenFinishes(t *testing.T) {
 	t.Parallel()
 	builds := newRankFirstBuilds(t)

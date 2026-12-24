@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// Drain begins nothing: a window pass with eligible members records no group, and a recorded group
-// starts no staging. The controls are print, which records the group, and land, which stages it.
 func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 	t.Parallel()
 	for mode, want := range map[string]int{mergebot.ModePrint: 1, mergebot.ModeDrain: 0} {
@@ -30,7 +28,6 @@ func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 	}
 }
 
-// A landing land finished stays landed through drain and off.
 func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.step(t)
@@ -47,8 +44,6 @@ func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 	}
 }
 
-// drainingStaging is a staging started under start whose run has not passed, in a repository the
-// bot then drains.
 func drainingStaging(t *testing.T, start string) (r *stagingRig, g *landingGitHub, release func()) {
 	t.Helper()
 	r = newStagingRig(t)
@@ -63,9 +58,6 @@ func drainingStaging(t *testing.T, start string) (r *stagingRig, g *landingGitHu
 	return r, g, func() { delete(r.g.jobs, 100) }
 }
 
-// Drain merges nothing new (spec "The handover"): a staging that passes in drain ends with its
-// passing verdict and lands nothing, recorded as ended in drain, whether it started under stage, under
-// land, or under a mode no row recorded.
 func TestMergeBotDrainMergesNoStagingThatPassesInDrain(t *testing.T) {
 	for _, start := range []string{mergebot.ModeStage, mergebot.ModeLand, "unrecorded"} {
 		t.Run(start, func(t *testing.T) {
@@ -94,9 +86,6 @@ func TestMergeBotDrainMergesNoStagingThatPassesInDrain(t *testing.T) {
 	}
 }
 
-// Land stands only on a result of a staging it started and ended in land: one land started that
-// passed in drain landed nothing, so back in land the same members at the same base stage again
-// rather than wait for main or a member to move.
 func TestMergeBotLandStagesAgainWhatPassedInDrain(t *testing.T) {
 	r, _, release := drainingStaging(t, mergebot.ModeLand)
 	release()
@@ -116,10 +105,6 @@ func TestMergeBotLandStagesAgainWhatPassedInDrain(t *testing.T) {
 	}
 }
 
-// Drain merges nothing and starts no staging (spec "The handover"). It reads a pending stack call
-// until GitHub resolves it, posts failure on each head where a success of the bot's stands and did
-// not merge, and writes the journal's drained row, which the cutover's rollback waits for, only in
-// a step whose read of each such head shows no success standing.
 func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 4
@@ -127,8 +112,6 @@ func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("setup merges = %v", got)
 	}
-	// A success of the bot's stands on a closed pull request though its journal row records the
-	// failure posted: only a read of that head's check run shows it.
 	g.mu.Lock()
 	g.pulls[9] = &landingPull{head: "head-9", base: botBranch, closed: true}
 	g.checks["head-9"] = "success"
@@ -190,11 +173,6 @@ func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 	}
 }
 
-// A drained row says the drain that wrote it read every head of the rows before it clear, and the
-// bot posted no success since, so a later drain reads only the heads of rows written after the
-// latest drained row. Here a success stands on head-8, whose row is older than the drained row,
-// and on head-9, whose row is newer: drain reads head-9 alone, posts failure there, and writes its
-// drained row once a read of head-9 shows it.
 func TestMergeBotDrainReadsOnlyTheHeadsOfRowsAfterTheLatestDrainedRow(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.mu.Lock()

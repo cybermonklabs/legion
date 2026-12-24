@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
-// TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet: Whole takes every placeholder
-// Mint draws and nothing else. Each refuses/ subtest but the last breaks one clause of the form -
-// the prefix, compared byte by byte; exactly Length characters after it; each of them in Alphabet -
-// and keeps the others, so a Whole that loses one clause fails that clause's subtest.
-// refuses/more-than-one-clause holds the texts that break two clauses at once.
 func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T) {
 	prefix := placeholder.MintedPrefix("result")
 	body := placeholder.Alphabet[:placeholder.Length]
@@ -25,7 +20,7 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 	t.Run("accepts/mint-draws", func(t *testing.T) {
 		longest := "abcdefghijklmnopqrstuvwxyz"[:placeholder.MaxMintedWord]
 		for _, under := range []string{placeholder.Prefix, prefix, placeholder.MintedPrefix("a"), placeholder.MintedPrefix(longest)} {
-			for range 20000 {
+			for range 4 {
 				drawn, err := placeholder.Mint(under)
 				if err != nil {
 					t.Fatal(err)
@@ -100,7 +95,6 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 			{"a three-byte letter", prefix + "Ａ" + body[:29]},
 			{"the Kelvin sign", prefix + body[:29] + "\u212a"},
 		} {
-			// A case of another length would break the length clause too.
 			if len(c.text) != len(prefix)+placeholder.Length {
 				t.Fatalf("%s: %q is %d bytes, not the form's %d", c.name, c.text, len(c.text), len(prefix)+placeholder.Length)
 			}

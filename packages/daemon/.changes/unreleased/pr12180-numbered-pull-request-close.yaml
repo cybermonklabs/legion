@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The worker image uses `leak-check-v65`. When the checker cannot read its list of protected names, a numbered `gh pr close` no longer treats a link in the comment as the destination. It uses the checkout's Git remote or an explicit `--repo`. The checker still refuses writes whose destination it cannot determine.
+
+  The checker now scans the printable text of gzip-compressed Executable and Linkable Format (ELF) release assets that expand past 64 MiB instead of refusing them because of their size. It still refuses detected private code sent to a public repository. It also refuses unknown options before a `gh pr` or `gh issue` subcommand and release asset reads that take more than 120 seconds.
+
+  If your deployment pins the checker's manifest digest (`leak_check.manifest_sha256` in `legion.yaml` or `LEGION_LEAK_CHECK_MANIFEST_SHA256`), set it to `38f73f896053e6c0e31ad1f93639b2808e3940d383b6dff02437e0463da27843` in the same change as the worker image. The old digest prevents role pods from starting agents on the new image.
+time: 2026-12-22T15:58:35Z
+custom:
+  Issue: pr12180

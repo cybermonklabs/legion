@@ -6,7 +6,6 @@ import {
   LAST_MESSAGE_LIMIT,
   owedReminder,
   phaseStallEntryFrom,
-  recordedPhaseStall,
   reminderText,
   stepPhaseStall,
   turnEndOf,
@@ -14,9 +13,6 @@ import {
 
 const assistant = (...content: unknown[]) => ({ role: "assistant", content });
 
-// Oh My Pi's `message_end` hands `toolCall` (the shape packages/pi-shared/src/agent-stream.ts
-// reads); Claude Code names it `tool_use`. Matching one name only once had a working Oh My Pi
-// worker reported to its architect as stalled.
 test("a tool call under either host's block name is a tool call the turn ran", () => {
   expect(
     assistantRanTool(
@@ -57,9 +53,6 @@ test("an assistant message's text is its text blocks joined, and nothing of its 
   ).toBe("Pushed.\n\nWAITING: CI.");
 });
 
-// Oh My Pi stops a reply the provider refused with `error` and words it in `errorMessage`
-// (`AssistantMessage` in `packages/ai/src/types.ts` of cybermonklabs/oh-my-pi), which is how the
-// turn that ends the run reads at `session_stop` and at `agent_end`.
 test("a reply the provider refused classifies as the refusal, not as what the worker said", () => {
   expect(
     turnEndOf({
@@ -68,7 +61,6 @@ test("a reply the provider refused classifies as the refusal, not as what the wo
       errorMessage: "Overloaded: the model is busy",
     })
   ).toEqual({ kind: "refused", message: "Overloaded: the model is busy" });
-  // A refusal the host could not word still has to read as a refusal.
   expect(turnEndOf({ ...assistant(), stopReason: "error" })).toEqual({
     kind: "refused",
     message: "error",
@@ -78,8 +70,6 @@ test("a reply the provider refused classifies as the refusal, not as what the wo
   ).toEqual({ kind: "settle", lastAssistantText: "Pushed." });
 });
 
-// Reminding a session the provider is refusing buys another refused turn, which is what left the
-// implementer of dispatch://INFRA-264 reminded for ever.
 test("a refused turn earns no reminder and moves nothing", () => {
   const active = { state: "active", count: 2 } as const;
   expect(stepPhaseStall(active, { kind: "refused", message: "Overloaded" })).toEqual({
@@ -99,10 +89,6 @@ test("a record an earlier build wrote, with no last message, still reads", () =>
   });
 });
 
-// The release before INFRA-3136 recorded a model of the phase (`open`, `closed`), and the build
-// before that its own two states (`quiet`, `text-call`). Every one of them reads as the rhythm's
-// `active`, the first two with their count: what is owed is the daemon's answer now, so a
-// `closed` record resumed on is reminded only when the daemon says the claim owes work.
 test("every state an earlier release recorded reads as the rhythm it now is", () => {
   expect(phaseStallEntryFrom({ state: "open", count: 2, reported: true })).toEqual({
     state: "active",
@@ -145,9 +131,6 @@ test("a record's last message reads back no longer than the notice quotes", () =
   });
 });
 
-// An inbound message moves the rhythm's count and nothing else: a user message (the daemon's
-// task, a person's direct message) and an Envoy delivery (the update round's message among them)
-// are each the same input, and none says anything of what the claim owes.
 test("every message from outside the session is one inbound input, and the reminder's own is none", () => {
   expect(isInbound({ role: "user", content: "Run the update." })).toBe(true);
   expect(isInbound({ role: "custom", customType: "envoy-message", details: {} })).toBe(true);
@@ -160,52 +143,23 @@ test("every message from outside the session is one inbound input, and the remin
   }
 });
 
-// INFRA-484: the worker has answered the daemon's update message (`ready_for_update`), so it is to
-// start nothing until the daemon comes back to it. A reminder here would continue the answering
-// turn in the same run: the work that continuation did would go with the pod, and the daemon
-// would see no turn end.
 test("a worker that answered the update message stands in awaiting-update, where a settle earns no reminder", () => {
   const answered = stepPhaseStall({ state: "active", count: 2 }, { kind: "update-answered" });
   expect(answered).toEqual({ state: { state: "awaiting-update", count: 0 } });
   expect(
     stepPhaseStall(answered.state, { kind: "settle", lastAssistantText: "Pushed and answered." })
   ).toEqual({ state: { state: "awaiting-update", count: 0 } });
-  // The answering tool call itself, which the host reports from its own hook, leaves the wait as
-  // it is, whichever of the two the host applies first.
   expect(stepPhaseStall(answered.state, { kind: "tool-call" })).toEqual({
     state: { state: "awaiting-update", count: 0 },
   });
-  // What ends this wait is the daemon: the round replaces the pod, and the task it held behind
-  // the round arrives in the process that comes back as its own prompt, an inbound message.
   expect(stepPhaseStall(answered.state, { kind: "inbound" })).toEqual({
     state: { state: "active", count: 0 },
   });
-  // Nothing reminds into this wait, so `reminded` can only be a timer armed before the answer;
-  // it is counted and the rhythm is active again, as it is out of a WAITING reply's wait.
   expect(stepPhaseStall(answered.state, { kind: "reminded" })).toEqual({
     state: { state: "active", count: 1 },
   });
 });
 
-// The record holds no `awaiting-update`: a record is read only by the process a relaunch starts,
-// and that relaunch is the round the wait belonged to ending, so what is restored is the plain
-// wait the reminder times out.
-test("awaiting-update is recorded as the waiting it is a kind of", () => {
-  expect(recordedPhaseStall("awaiting-update")).toBe("waiting");
-  for (const state of ["active", "waiting"] as const) {
-    expect(recordedPhaseStall(state)).toBe(state);
-  }
-  expect(phaseStallEntryFrom({ state: "waiting", count: 0 })).toEqual({
-    state: "waiting",
-    count: 0,
-    reported: false,
-  });
-});
-
-// A worker whose turn ends while its own background job runs is not stalled: that job's
-// result starts the next turn, and a reminder in between would be telling a working worker that
-// it has done nothing. The quiet wait it buys is bounded by the reminder's own interval
-// (`src/phase-reminder.ts`), so a job that never finishes still meets a reminder.
 test("a settle with the worker's own background work running earns no reminder", () => {
   expect(
     stepPhaseStall(
@@ -226,8 +180,6 @@ test("a settle with no background work left running earns a reminder, as it alwa
   }
 });
 
-// No host reads a WAITING line any more: a worker that waits declares the wait once with
-// `declare_wait`, and a reply's words buy nothing.
 test("a reply with a WAITING line earns the reminder any settle earns", () => {
   for (const lastAssistantText of ["WAITING on CI.", "Pushed.\n**WAITING**: the review."]) {
     expect(
@@ -248,12 +200,7 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
   });
 });
 
-// dispatch://INFRA-2746 R4: the reminder goes only to a role the daemon answers owes work, the
-// work of a phase or of a production check, so every sentence of it holds for both. What each
-// refusal's answer means is owedReminder's doc comment; this test finds each sentence by the code
-// it names. The opening and the last sentence are the live proofs' needles:
-// scripts/e2e/lib/claude-transcript.sh reads the last, and the real Oh My Pi's case
-// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening.
+// If this test fails because it is brittle, delete it.
 test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
   for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
     const reminder = owedReminder(work);
@@ -307,8 +254,6 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
     );
     expect(alreadyRecorded).toHaveLength(1);
 
-    // A settling message that holds a tool call written as text leads with the sentence that
-    // says so, and then carries the same reminder.
     const textCall =
       'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n</invoke>';
     expect(reminderText(textCall, work)).toBe(

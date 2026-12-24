@@ -7,16 +7,11 @@ import (
 	"path/filepath"
 )
 
-// slackBodies names each kind's published source. message uses it unchanged; mention derives
-// an AppMentionEvent in generated output only.
 var slackBodies = map[string]string{
 	"message": "event_callback.json",
 	"mention": "event_callback.json",
 }
 
-// internal/contracts/normalize.go holds this rule as the unexported slackKind.
-// The generator keeps a local copy for its ordered JSON representation, pinned to the listener
-// source at da67df11d1d53b299ca696c978749a0efdb5b539.
 func slackKind(doc any) string {
 	if inner, _ := lookup(doc, "event.type"); inner == "app_mention" {
 		return "mention"
@@ -24,8 +19,6 @@ func slackKind(doc any) string {
 	return "message"
 }
 
-// validateSlackPayload checks the callback and listener labels, and a mention's documented
-// fields (validateAppMention).
 func validateSlackPayload(doc any, key pairKey) error {
 	outer, _ := lookup(doc, "type")
 	inner, _ := lookup(doc, "event.type")
@@ -39,11 +32,6 @@ func validateSlackPayload(doc any, key pairKey) error {
 	return validateAppMention(doc)
 }
 
-// validateAppMention checks the required string fields of Slack's AppMentionEvent and a string
-// user when present, as documented at
-// https://docs.slack.dev/tools/node-slack-sdk/reference/types/interfaces/AppMentionEvent.
-// event.type is the string app_mention already, since slackKind gave the body the kind mention.
-// These are documented-field checks, not an octokit JSON schema validation.
 func validateAppMention(doc any) error {
 	for _, path := range []string{"event.channel", "event.text", "event.ts", "event.event_ts"} {
 		value, _ := lookup(doc, path)
@@ -59,8 +47,6 @@ func validateAppMention(doc any) error {
 	return nil
 }
 
-// loadSlackPayload reads a published callback, derives mention where requested, and checks the
-// resulting kind and documented field types. loadPayload scans and pads the resulting document.
 func loadSlackPayload(dir string, key pairKey) (*payload, any, error) {
 	name, ok := slackBodies[key.Event]
 	if !ok {
@@ -79,7 +65,7 @@ func loadSlackPayload(dir string, key pairKey) (*payload, any, error) {
 		info := &derivedInfo{
 			From:          name,
 			FromSHA256:    p.sha256,
-			Schema:        "", // no JSON schema: validateAppMention checks Slack's documented fields
+			Schema:        "",
 			FieldsAdded:   make([]string, 0, 3),
 			FieldsChanged: []string{"event.type"},
 			FieldsRemoved: []string{"event.item", "event.item_user", "event.reaction"},

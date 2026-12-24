@@ -19,10 +19,6 @@ func lineSuffix(text *ast.Text, source []byte) (start int, run string, backslash
 	return start, string(source[start:end]), false
 }
 
-// trimLineSuffixes takes the spaces and tabs a line of parent's text ends with, before a break no
-// backslash makes, off the text before it, as the browser editor's parser drops them. Goldmark
-// keeps all but the last in the text it ends a line's run of it with, and gives the break to an
-// empty text after them.
 func trimLineSuffixes(parent ast.Node, source []byte) {
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		text, ok := child.(*ast.Text)

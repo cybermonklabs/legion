@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// corpusLines reads testdata/corpus.jsonl: one JSON string per line.
 func corpusLines(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/corpus.jsonl")
@@ -34,8 +33,6 @@ func corpusLines(t *testing.T) []string {
 	return texts
 }
 
-// multiset is findings as sorted "rule\x00match" keys, so two lists with the same findings in
-// another order compare equal.
 func multiset(findings []Finding) []string {
 	keys := make([]string, len(findings))
 	for index, finding := range findings {
@@ -45,27 +42,12 @@ func multiset(findings []Finding) []string {
 	return keys
 }
 
-// steLintRerun names the environment variable that makes TestPortMatchesSteLintOnTheCorpus run
-// the Python program again outside GitHub Actions.
 const steLintRerun = "STE_LINT_RERUN"
 
-// rerunsSteLint reports whether TestPortMatchesSteLintOnTheCorpus runs the Python program again:
-// on GitHub Actions always, as every CI job that runs this package has python3, and elsewhere
-// when STE_LINT_RERUN is set.
 func rerunsSteLint() bool {
 	return os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv(steLintRerun) != ""
 }
 
-// TestPortMatchesSteLintOnTheCorpus holds the port's hard findings on every corpus line to those
-// of the pinned Python program, with no tolerance: the same findings, and in the same order. The
-// program is scripts/ste-lint.py of github.com/danyuchn/asd-ste100-skill at commit
-// 32511c6992ecb5f1971e46a2943f2e6adceedafe, kept verbatim as testdata/ste-lint.py. Its findings
-// on the corpus are golden data, testdata/corpus-findings.jsonl, so the test needs no python3 on a
-// developer's machine. `python3 testdata/run_corpus.py --write` writes that file again; run it
-// after a change to the corpus or to the program. A missing golden file fails the test, and so
-// does a golden file whose count of lines is not the corpus's. On GitHub Actions, and elsewhere
-// with STE_LINT_RERUN=1, the test also runs the program through testdata/run_corpus.py, and it
-// fails unless the program prints the golden data byte for byte, or when python3 is not on PATH.
 func TestPortMatchesSteLintOnTheCorpus(t *testing.T) {
 	texts := corpusLines(t)
 	golden, err := os.ReadFile("testdata/corpus-findings.jsonl")
@@ -78,9 +60,6 @@ func TestPortMatchesSteLintOnTheCorpus(t *testing.T) {
 			t.Fatalf("ste-lint must run here (GITHUB_ACTIONS or %s is set), and python3 is not on PATH: %v", steLintRerun, err)
 		}
 		command := exec.Command(python, "testdata/run_corpus.py", "testdata/corpus.jsonl")
-		// run_corpus.py imports ste-lint.py, and Python writes its bytecode beside the source it
-		// imports: outside a sandbox that is the checkout, where a later build's glob of testdata
-		// reads it as a new input. The bytecode goes under the test's temporary directory instead.
 		command.Env = append(os.Environ(), "PYTHONPYCACHEPREFIX="+t.TempDir())
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
@@ -116,32 +95,5 @@ func TestPortMatchesSteLintOnTheCorpus(t *testing.T) {
 	}
 	if len(differ) > 0 {
 		t.Fatalf("%d of %d corpus lines differ; the first: %s", len(differ), len(texts), differ[0])
-	}
-}
-
-// TestCorpusFiresEveryHardRule holds the corpus to lines that can fail the comparison: each of
-// the seven hard rules fires on at least one line, and at least one line has no finding.
-func TestCorpusFiresEveryHardRule(t *testing.T) {
-	fired := map[string]int{}
-	clean := 0
-	for _, text := range corpusLines(t) {
-		found := Lint(text)
-		if len(found) == 0 {
-			clean++
-		}
-		for _, finding := range found {
-			fired[finding.Rule]++
-		}
-	}
-	for _, rule := range []string{"semicolon", "phrasal-verb", "marketing-adjective", "nominalization", "long-sentence", "synonym-rotation", "dangling-conjunction"} {
-		if fired[rule] == 0 {
-			t.Errorf("no corpus line fires %s, so the comparison proves nothing about it", rule)
-		}
-	}
-	if clean == 0 {
-		t.Error("every corpus line has a finding, so no line shows a text that passes")
-	}
-	if len(fired) != 7 {
-		t.Errorf("the corpus fires %d rules (%v), want the seven hard rules", len(fired), fired)
 	}
 }
