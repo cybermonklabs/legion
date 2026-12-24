@@ -27,10 +27,16 @@ func TestFlowGateFirstRootWaitsForRoomAndAnEvent(t *testing.T) {
 				registerApprovedSpec(t, db, a, "root-gate")
 			} else {
 				openRootGate(t, db)
-				applyFact(t, db, a, "tick-with-room", intake.ControllerTick{})
+				seedFixtureRank(t, db, a)
+				applyUnsettled(t, db, "controller", "tick-with-room", intake.ControllerTick{}, a.engine, a)
 			}
 			if got := openMemberFlowRun(t, db, rmRoot); got != 0 {
 				t.Fatalf("gate-first root %s: got run %d, want no run", mode, got)
+			}
+			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(96, 1)}, nil)
+			applyFact(t, db, a, "room-on-an-event", intake.ProjectResumed{})
+			if got := openMemberFlowRun(t, db, rmRoot); got == 0 {
+				t.Fatalf("gate-first root after an event with room: got no run, want a ranked start")
 			}
 		})
 	}
