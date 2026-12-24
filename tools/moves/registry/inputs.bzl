@@ -106,19 +106,6 @@ _TREE_ROOTS = [
     "go.work.sum",
 ]
 
-_TREE_PLACEHOLDERS = [
-    ".dispatch/architecture/placeholder",
-    ".github/docker/placeholder",
-    ".github/pgvector-textsearch/placeholder",
-    ".github/tar-build/placeholder",
-    ".github/workflows/placeholder",
-    "deploy/kubernetes/placeholder",
-    "docs/kubernetes/placeholder.md",
-    "docs/rollbacks/placeholder.md",
-    "docs/rollbacks/sections/placeholder.md",
-    "docs/testing/placeholder.md",
-]
-
 _EXTENSION_ARCHIVES = [
     ("https://github.com/bats-core/bats-core/archive/v1.10.0.tar.gz", "a1a9f7875aa4b6a9480ca384d5865f1ccf1b0b1faead6b47aa47d79709a5c5fd"),
 ]
@@ -130,15 +117,15 @@ def _read_head(rctx, workspace, head, name):
     rctx.watch(path)
     head[name] = rctx.read(path)
 
-def _label_path(name, label):
-    """The repository path of the file label names in the file name, or None for another repository's."""
+def _label(name, label):
+    """The package and the repository path of the file label names in the file name, or None for another repository's."""
     if label.startswith("//"):
         package, _, file = label[2:].partition(":")
     elif label.startswith(":"):
         package, file = name.rpartition("/")[0], label[1:]
     else:
         return None
-    return package + "/" + file if package else file
+    return package, (package + "/" + file if package else file)
 
 def _go_work_modules(go_work):
     """The go.mod and go.sum paths of each module a go.work uses."""
@@ -161,15 +148,29 @@ def _go_work_modules(go_work):
             paths.append(file if directory in ["", "."] else directory + "/" + file)
     return paths
 
+def _glob_placeholders(build):
+    """A file that each glob pattern of the root BUILD.bazel matches, so that no glob of the tree is empty."""
+    placeholders = []
+    for part in build.split("glob(")[1:]:
+        for pattern in part.split("]")[0].split('"')[1::2]:
+            directory, _, last = pattern.rpartition("/")
+            if not directory or "*" in directory:
+                continue
+            if last == "**":
+                placeholders.append(directory + "/placeholder")
+            elif last.startswith("*") and "*" not in last[1:]:
+                placeholders.append(directory + "/placeholder" + last[1:])
+    return placeholders
+
 def _registry_head_tree(rctx, workspace, head):
-    """Reads into head, and returns, the paths of the fixture's tree.
+    """Reads into head, and returns, the paths of the fixture's tree and the packages its labels name.
 
     They are _TREE_ROOTS, the go.mod and go.sum of each module go.work uses, each file that
-    MODULE.bazel includes and each patch that it or an included file names, and each file that a
-    load of a BUILD.bazel or .bzl file among them names, so a load or an include the head adds
-    reaches the tree with no edit here.
+    MODULE.bazel or a file it includes names by a label, such as an include, a patch or the .bzl
+    of a use_repo_rule, and each file that a load of a BUILD.bazel or .bzl file among them names,
+    so a label the head adds reaches the tree with no edit here.
     """
-    tree, queue = [], list(_TREE_ROOTS)
+    tree, queue, packages = [], list(_TREE_ROOTS), {}
     for _ in range(10000):
         if not queue:
             break
@@ -181,34 +182,38 @@ def _registry_head_tree(rctx, workspace, head):
         text = head[name]
         found = []
         if name == "go.work":
-            found = _go_work_modules(text)
+            found = [(path.rpartition("/")[0], path) for path in _go_work_modules(text)]
         elif name == "MODULE.bazel" or name.endswith(".MODULE.bazel"):
-            found = [_label_path(name, s) for s in text.split('"')[1::2] if s.startswith("//") and (s.endswith(".patch") or s.endswith(".MODULE.bazel"))]
+            found = [_label(name, s) for s in text.split('"')[1::2] if s.startswith("//")]
         elif name.endswith(".bzl") or name.endswith("BUILD.bazel"):
             for part in text.split("load(")[1:]:
                 part = part.lstrip()
                 if part.startswith('"'):
-                    found.append(_label_path(name, part[1:].split('"', 1)[0]))
-        for path in found:
-            if path and path not in tree and path not in queue and workspace.get_child(path).exists:
+                    found.append(_label(name, part[1:].split('"', 1)[0]))
+        for label in found:
+            if not label:
+                continue
+            package, path = label
+            if path not in tree and path not in queue and workspace.get_child(path).exists and not workspace.get_child(path).is_dir:
+                packages[package] = True
                 queue.append(path)
     if queue:
         fail("%s: the tree's files do not end" % _HEAD_BAZEL)
-    return tree
+    return tree, packages
 
 def _registry_head_bazel_impl(rctx):
     workspace = rctx.path(rctx.attr._workspace).dirname
     head = {}
     _read_head(rctx, workspace, head, ".github/ci-tools.yaml")
-    tree = _registry_head_tree(rctx, workspace, head)
+    tree, packages = _registry_head_tree(rctx, workspace, head)
     for name in tree:
         rctx.file("_tree/" + name, head[name], executable = False)
 
-    packages = {name.rpartition("/")[0]: True for name in tree}
     markers = [package + "/BUILD.bazel" for package in sorted(packages) if package and package + "/BUILD.bazel" not in tree]
-    for name in markers + _TREE_PLACEHOLDERS:
+    placeholders = [name for name in _glob_placeholders(head["BUILD.bazel"]) if name not in tree]
+    for name in markers + placeholders:
         rctx.file("_tree/" + name, "", executable = False)
-    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree"] + sorted(tree + markers + _TREE_PLACEHOLDERS))
+    result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "tree.tar", "-C", "_tree"] + sorted(tree + markers + placeholders))
     if result.return_code != 0:
         fail("%s: tar: %s" % (_HEAD_BAZEL, result.stderr))
     rctx.delete("_tree")
