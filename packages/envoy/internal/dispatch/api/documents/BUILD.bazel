@@ -41,5 +41,6 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
     ],
 )

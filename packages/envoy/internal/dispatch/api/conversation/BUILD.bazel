@@ -49,6 +49,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
     ],
 )
 
@@ -73,5 +74,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
     ],
 )

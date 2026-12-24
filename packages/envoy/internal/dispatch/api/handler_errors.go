@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -103,7 +104,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
 		return &filtered
 	}
-	if project == "" || !viewerReads(viewer, project) {
+	if project == "" || !access.ViewerReads(viewer, project) {
 		return &filtered
 	}
 	candidates := make([]string, 0, len(original.Participants))
