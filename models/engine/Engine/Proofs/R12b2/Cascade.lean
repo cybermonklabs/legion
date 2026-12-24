@@ -643,7 +643,9 @@ private theorem delayFleetIdle (fault : Bool) (merge : OpaqueMerge.State) (n : N
       · subst id; cases fault <;> cases blank
       · cases fault <;>
           change put (fun _ => none) 4 (some stopping) id = some req at sent <;> simp [put, hit] at sent
-    all_goals cases fault <;> intros <;> rfl
+    all_goals first
+      | (unfold Contracts.Proofs.R12b2.EmptyDialogue; cases fault <;> intro _ <;> rfl)
+      | (cases fault <;> intros <;> rfl)
   all_goals cases fault <;> first | (intros; rfl) | (intro h; cases h)
 
 private theorem delayClock (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
@@ -1465,7 +1467,9 @@ private theorem parentFleetIdle (fault : Bool) (merge : OpaqueMerge.State) (n : 
             simp [put, first] at sent
           · change put (put (fun _ => none) 4 (some stopping)) 21 (some laterChildCommand) id = some req at sent
             simp [put, first, second] at sent
-    all_goals cases fault <;> intros <;> rfl
+    all_goals first
+      | (unfold Contracts.Proofs.R12b2.EmptyDialogue; cases fault <;> intro _ <;> rfl)
+      | (cases fault <;> intros <;> rfl)
   all_goals cases fault <;> first | (intros; rfl) | (intro h; cases h)
 
 private theorem parentTick (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
