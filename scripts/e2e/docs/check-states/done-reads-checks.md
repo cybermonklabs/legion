@@ -44,18 +44,15 @@ P is the issue's assignee, S presents P's personal token as its own session, and
   The refusal names branchless `k1` without a result at #74, not `k6`, whose named branch still compares at #72's final head.
   Once `k1` passes at #74, the close is taken.
 
-- `no-state`: A manual check without a result gets `409 ISSUE_CHECKS_NOT_PASSING`; no read from the close appears in the stand-in's Dispatch API client log.
-  A job-named check alone gets `503 ISSUE_CHECKS_UNREADABLE` when the stand-in answers its check-run read at #72's final head with 502.
+- `no-state`: A manual check without a result gets `409 ISSUE_CHECKS_NOT_PASSING`.
+  A job-named check alone gets `503 ISSUE_CHECKS_UNREADABLE` while Dispatch's CI record holds no row of #72's final head (`no-state-record`, before and after the close): no delivery of the group brings that head's CI.
   The 503 names the check and `read_failed`, the results command and remedy, and asks the caller to retry.
   Together with a manual check that reads no for a fail, the same unreadable check gets `409 ISSUE_CHECKS_NOT_PASSING` naming both.
-  All three leave the issue open.
+  All three leave the issue open, and no close asks GitHub anything (`no-state-github-log`): the close reads the record.
 
 - `include-children`: The close would visit the eligible grandchild first, then the eligible lower-numbered sibling, then `ACME-3` with its failing `k2`, and finally `ACME-1`.
   Both dry and real requests get `409 ISSUE_CHECKS_NOT_PASSING` naming `ACME-3` and `k2`, with `changed: []`.
   All four issues stay open and their last event sequences stay unchanged.
-
-The stack part `done-reads-checks-github-outage` makes the shared GitHub stand-in answer 502 only for the Dispatch API client's check-run listing of #72's fixture commit.
-The two job-named attempts require that specific 502 in the stand-in's log after the close began; the earlier results reads do not count.
 
 ## Controls
 

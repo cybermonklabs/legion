@@ -118,16 +118,15 @@ type statesGitHub struct {
 	t   *testing.T
 	url string
 
-	mu                         sync.Mutex
-	logged                     []statesGitHubRequest
-	minted                     int
-	listings                   []time.Time
-	runs                       map[string][]statesRun
-	pulls                      map[statesPullKey]statesPull
-	branches                   map[string]string
-	window                     *rankWindowGitHub
-	land                       *statesLandGitHub
-	settlementCheckRuns502Path string
+	mu       sync.Mutex
+	logged   []statesGitHubRequest
+	minted   int
+	listings []time.Time
+	runs     map[string][]statesRun
+	pulls    map[statesPullKey]statesPull
+	branches map[string]string
+	window   *rankWindowGitHub
+	land     *statesLandGitHub
 }
 
 func startStatesGitHub(t *testing.T) *statesGitHub {
@@ -352,9 +351,6 @@ func (g *statesGitHub) summary(from time.Time) string {
 func (g *statesGitHub) answer(maker, token, method, path string, query url.Values, body []byte) (int, any) {
 	switch {
 	case maker == statesMakerSettlement:
-		if method == http.MethodGet && path == g.settlementCheckRuns502Path {
-			return http.StatusBadGateway, map[string]any{"message": "check runs temporarily unavailable"}
-		}
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesIsJWT(token):
 		return g.appAnswer(method, path, body)
@@ -500,6 +496,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 			return http.StatusOK, statesWorkflowRunObject(head, branch, run)
 		}
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	}
+	if path == "/repos/"+liveRepo {
+		return http.StatusOK, statesRepository(liveRepo)
 	}
 	rest, ours := strings.CutPrefix(path, "/repos/"+liveRepo+"/pulls/")
 	if ours {
