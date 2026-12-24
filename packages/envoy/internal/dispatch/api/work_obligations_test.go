@@ -93,8 +93,17 @@ func TestARunningFactSetsTheAttemptAndTheArchitectSeesTheFact(t *testing.T) {
 }
 
 func TestOnlyTheCurrentRunningAttemptPublishesAnEngineReceipt(t *testing.T) {
-	for _, state := range []string{"failed", "replacement_starting"} {
-		t.Run(state, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, terminal, cause string
+		waits                 bool
+	}{
+		{name: "failed", terminal: "failed", cause: "process_lost"},
+		{name: "ended", terminal: "ended", cause: "voluntary"},
+		{name: "exhausted", terminal: "exhausted", cause: "budget_spent"},
+		{name: "replacement_starting"},
+		{name: "waiting_then_running", waits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r := newWorkReportRig(t)
 			daemon := r.credential(t, legionDaemonToken)
 			post := func(body map[string]any) {
@@ -116,31 +125,92 @@ func TestOnlyTheCurrentRunningAttemptPublishesAnEngineReceipt(t *testing.T) {
 			post(r.fact("starting", reportWorkerSession))
 			post(r.fact("running", reportWorkerSession))
 			assertRunningSignals(1)
+			if tc.waits {
+				post(r.fact("waiting", reportWorkerSession))
+				post(r.fact("running", reportWorkerSession))
+				assertRunningSignals(2)
+				assertSessionFactJournal(t, r, "running", true)
+				return
+			}
 			lateWake := r.fact("running", reportWorkerSession)
 			running := r
 			running.attempt = uuid.NewString()
 			const replacement = "engine-next-worker"
-			if state == "failed" {
-				failed := r.fact("failed", reportWorkerSession)
-				failed["cause"] = "process_lost"
-				post(failed)
+			if tc.terminal != "" {
+				terminal := r.fact(tc.terminal, reportWorkerSession)
+				terminal["cause"] = tc.cause
+				post(terminal)
 			} else {
 				post(running.fact("starting", replacement))
 			}
 			post(lateWake)
 			assertRunningSignals(1)
+			assertSessionFactJournal(t, r, "running", false)
 			var provesRunning bool
 			err := r.database.Pool.QueryRow(t.Context(), `select proves_running from issue_session_facts
 				where issue_key = $1 and fact_id = $2`, r.issueKey, lateWake["request_id"]).Scan(&provesRunning)
 			if err != nil || provesRunning {
 				t.Fatalf("the late receipt was not kept as history only: proves_running=%t, %v", provesRunning, err)
 			}
-			if state == "failed" {
+			if tc.terminal != "" {
 				post(running.fact("starting", replacement))
 			}
 			post(running.fact("running", replacement))
 			assertRunningSignals(2)
 		})
+	}
+}
+
+func TestTerminalSessionFactsDoNotInvalidateTheReplacement(t *testing.T) {
+	for _, terminal := range []struct {
+		name, state, cause string
+		replacementRunning bool
+	}{
+		{"failed", "failed", "process_lost", true},
+		{"ended", "ended", "voluntary", true},
+		{"exhausted", "exhausted", "budget_spent", true},
+		{"replacement_fails_to_start", "failed", "start_timeout", false},
+	} {
+		t.Run(terminal.name, func(t *testing.T) {
+			r := newWorkReportRig(t)
+			daemon := r.credential(t, legionDaemonToken)
+			post := func(r workReportRig, state, session, cause string) {
+				t.Helper()
+				body := r.fact(state, session)
+				body["cause"] = cause
+				requireWorkEngineStatus(t, r.postFact(t, daemon, body), http.StatusOK)
+			}
+			post(r, "starting", reportWorkerSession, "starting")
+			post(r, "running", reportWorkerSession, "running")
+			replacement := r
+			replacement.attempt = uuid.NewString()
+			const session = "engine-next-worker"
+			post(replacement, "starting", session, "starting")
+			if terminal.replacementRunning {
+				post(replacement, "running", session, "running")
+				assertSessionFactJournal(t, replacement, "running", true)
+				post(r, terminal.state, reportWorkerSession, terminal.cause)
+				assertSessionFactJournal(t, r, terminal.state, false)
+			}
+			post(replacement, terminal.state, session, terminal.cause)
+			assertSessionFactJournal(t, replacement, terminal.state, true)
+		})
+	}
+}
+
+func assertSessionFactJournal(t *testing.T, r workReportRig, state string, keyed bool) {
+	t.Helper()
+	var architect engineevent.SessionFactRecordedArchitect
+	var engine engineevent.SessionFactRecordedEngine
+	if err := r.database.Pool.QueryRow(t.Context(), `select payload, engine_payload from events
+		where issue_key = $1 and type = 'session.fact_recorded' order by seq desc limit 1`, r.issueKey).Scan(&architect, &engine); err != nil {
+		t.Fatal(err)
+	}
+	if got := architect.Payload; got.RequestID == nil || *got.RequestID != r.sessionRequest || got.SessionAttempt != r.attempt || got.State != state {
+		t.Fatalf("architect session fact = %+v; want request %s, attempt %s and state %s", got, r.sessionRequest, r.attempt, state)
+	}
+	if got := engine.Payload; got.State != state || (got.RequestID != nil) != keyed || (got.RequestID != nil && *got.RequestID != r.sessionRequest) {
+		t.Fatalf("engine session fact has request ID=%t and state %q; want request %s keyed=%t and state %q", got.RequestID != nil, got.State, r.sessionRequest, keyed, state)
 	}
 }
 
