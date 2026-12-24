@@ -48,7 +48,8 @@ func TestTheGuardReadsTheDestinationWithTheOriginsBundleForItsBaseAlone(t *testi
 		return envWith(workspace.GitBaseURLVariable+"="+base, workspace.GitOriginCAFileVariable+"="+authority.file)
 	}
 	read := func(env []string, url string) ([]string, error) {
-		return New(Options{Env: env}).destinationTips(bound(t), work, url)
+		ids, _, err := New(Options{Env: env}).advertised(bound(t), PushRequest{Dir: work, URL: url})
+		return ids, err
 	}
 
 	for base, outside := range map[string][]string{selected: {otherHost, otherPort}, otherHost: {selected, otherPort}, otherPort: {selected, otherHost}} {

@@ -371,6 +371,12 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 		if at, err := ItemBlockAt(ctx, tx, first.kind, first.id, first.blockID, 1); err != nil || at.Current != 2 || at.Text == nil || *at.Text != first.wants {
 			t.Fatalf("block %s of %s %s at revision 1 = %+v, %v; want its first text on record and revision 2 current", first.blockID, first.kind, first.id, at, err)
 		}
+		node := itemBlockNodeID(first.kind, first.id, first.blockID)
+		missing := itemBlockNodeID(first.kind, first.id, "absent")
+		texts, err := ItemBlockTextsAt(ctx, tx, first.kind, map[string]int{node: 1, missing: 1})
+		if err != nil || len(texts) != 1 || texts[node] != first.wants {
+			t.Fatalf("batch text of %s and missing block at revision 1 = %v, %v; want only %q", node, texts, err, first.wants)
+		}
 	}
 
 	type blockRead struct {

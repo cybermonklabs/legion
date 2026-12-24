@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -190,37 +189,33 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 				"of the run from waking anybody", root, marks)
 		}
 	}
+	assertDesignGateOverdue(t, pool, slow, 0, "no time has passed since the pause ended")
 
-	floor := fmt.Sprintf("counted from the end of pause %d at %s", pause, ended.UTC().Format(time.RFC3339))
-	floored := func(root string, arms []record.ArchitectStallArm, why string) {
+	assertArm := func(root string, want record.ArchitectStallArm) {
 		t.Helper()
-		assertArchitectWakes(t, pool, root, arms, why)
-		if reason := architectWakes(t, pool, root)[len(arms)-1]; !strings.Contains(reason, floor) {
-			t.Errorf("the wake of %s = %q, want it to say it was %s", root, reason, floor)
+		if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, []record.ArchitectStallArm{want}) {
+			t.Errorf("stall arms for %s = %v, want %s after the pause bound", root, arms, want)
 		}
+		assertNoArchitectWakes(t, pool, root)
 	}
 
 	now = ended.Add(pastTheHandshake)
 	dateStarts(unclaimed, pastTheHandshake)
 	applySweep(t, pool, admission, "after-the-pause-1")
-	floored(unsent, []record.ArchitectStallArm{record.ArchitectTookNothing},
-		"the task of its entry has stood unsent past the bound since the pause ended")
-	floored(unclaimed, []record.ArchitectStallArm{record.ArchitectClaimUnreachable},
-		"the work of its entry has stood with no claim past the bound since the pause ended")
-	assertArchitectWakes(t, pool, failed, []record.ArchitectStallArm{record.ArchitectClaimUnreachable},
-		"the start the pause held has stood unrun past the bound since the pause ended")
-	if reasons := architectWakes(t, pool, slow); len(reasons) != 0 {
-		t.Fatalf("the architect wakes of %s eleven minutes after the pause = %q, want none: the gate's bound is 90 minutes", slow, reasons)
-	}
+	assertArm(unsent, record.ArchitectTookNothing)
+	assertArm(unclaimed, record.ArchitectClaimUnreachable)
+	assertArm(failed, record.ArchitectClaimUnreachable)
+	assertNoArchitectWakes(t, pool, slow)
+	assertDesignGateOverdue(t, pool, slow, 0, "only eleven minutes have passed since the pause ended")
 
 	now = ended.Add(pastTheGate)
 	applySweep(t, pool, admission, "after-the-pause-2")
-	floored(slow, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"it has stood at admitted with no gate step past the gate's bound since the pause ended")
+	notices := assertDesignGateOverdue(t, pool, slow, 1, "the root has registered no design-gate step and is past the bound since the pause ended")
+	if reason, since := notices[0].Reason, "(since "+ended.UTC().Format(time.RFC3339)+")"; !strings.Contains(reason, since) {
+		t.Errorf("the notice of %s = %q, want the pause end time %s as the start of the wait", slow, reason, since)
+	}
 	for _, root := range []string{unsent, unclaimed, failed} {
-		if reasons := architectWakes(t, pool, root); len(reasons) != 1 {
-			t.Fatalf("the architect wakes of %s = %q, want the one told already", root, reasons)
-		}
+		assertNoArchitectWakes(t, pool, root)
 	}
 }
 
@@ -274,16 +269,7 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			}
 			applySweep(t, pool, admission, "let-out-1")
 			applySweep(t, pool, admission, "let-out-2")
-			assertArchitectWakes(t, pool, root, tc.want, tc.why)
-			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); !slices.Equal(marks, tc.want) {
-				t.Fatalf("the arms %s is marked told for = %v, want %v: %s", root, marks, tc.want, tc.why)
-			}
-			if len(tc.want) == 0 {
-				return
-			}
-			if ready := tc.lastReady.UTC().Format(time.RFC3339); !strings.Contains(architectWakes(t, pool, root)[0], ready) {
-				t.Fatalf("the wake of %s = %q, want it to name %s, the agent's ready the arm counted from", root, architectWakes(t, pool, root)[0], ready)
-			}
+			assertNoArchitectWakes(t, pool, root)
 		})
 	}
 }
@@ -348,9 +334,8 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 				t.Fatalf("the state's reading of %s 91 minutes after the pause's end names the arms %v, want none: %s", root, arms, tc.why)
 			}
 			applySweep(t, pool, admission, "gate-let-out-1")
-			if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-				t.Fatalf("the architect wakes of %s 91 minutes after the pause's end = %q, want none: %s", root, reasons, tc.why)
-			}
+			assertNoArchitectWakes(t, pool, root)
+			assertDesignGateOverdue(t, pool, root, 0, tc.why)
 			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
 				t.Fatalf("the arms %s is marked told for 91 minutes after the pause's end = %v, want none: %s", root, marks, tc.why)
 			}
@@ -361,9 +346,9 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 				t.Fatalf("the state's reading of %s 91 minutes after %s names the arms %v, want %v: %s", root, tc.from, arms, want, tc.why)
 			}
 			applySweep(t, pool, admission, "gate-let-out-2")
-			assertArchitectWakes(t, pool, root, want, tc.why)
-			if from := tc.from.UTC().Format(time.RFC3339); !strings.Contains(architectWakes(t, pool, root)[0], from) {
-				t.Fatalf("the wake of %s = %q, want it to name %s, the moment the arm counted from", root, architectWakes(t, pool, root)[0], from)
+			notices := assertDesignGateOverdue(t, pool, root, 1, tc.why)
+			if from := tc.from.UTC().Format(time.RFC3339); !strings.Contains(notices[0].Reason, from) {
+				t.Fatalf("the notice of %s = %q, want it to name %s, the moment the arm counted from", root, notices[0].Reason, from)
 			}
 		})
 	}
@@ -397,7 +382,7 @@ func TestTheGateArmTellsOfAnEntryNoTurnOfTheArchitectConfirmed(t *testing.T) {
 		t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
 	}
 	applySweep(t, pool, admission, "unconfirmed-gate")
-	assertArchitectWakes(t, pool, root, want, why)
+	assertDesignGateOverdue(t, pool, root, 1, why)
 }
 
 func TestTheEntrySweepsGateOwesNothingWhileTheProjectIsPaused(t *testing.T) {

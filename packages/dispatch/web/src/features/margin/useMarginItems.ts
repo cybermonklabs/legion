@@ -38,7 +38,7 @@ import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-r
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
-import { useAnsweredAsks } from "./useAnsweredAsks";
+import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
 export type MarginTab = "comments" | "pinned";
@@ -350,11 +350,13 @@ export function useMarginItems(
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,
   {
+    asksRead,
     documentShown = false,
     held = NO_THREADS,
     issue,
     issueClosed,
   }: {
+    readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
     readonly held?: ReadonlySet<string>;
     // kept for one release: compat-objects
@@ -400,7 +402,13 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
+  const showsDecisions =
+    owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
+  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
+    everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
+    issueRead: asksRead?.issueRead ?? true,
+    reached: (asksRead?.reached ?? false) || tab === "pinned",
+  });
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
@@ -551,10 +559,8 @@ export function useMarginItems(
     () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
     [placement, sortedThreads]
   );
-  const showsDecisions =
-    owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const decisionsView = useQuery({
-    ...issueDecisionsQuery(issueKey ?? "", showsDecisions),
+    ...issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks"),
     ...freshness,
   });
   const specRefKey = visibleArtifact?.ref_key;

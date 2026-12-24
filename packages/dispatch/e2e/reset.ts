@@ -33,6 +33,7 @@ const tables = [
   "pull_request_deploys",
   "deploys",
   "applied_deliveries",
+  "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
   "ci_check_runs",
@@ -48,11 +49,13 @@ const tables = [
   "ci_receipt_debts",
   "ci_loss_recovery",
   "ci_loss_interior_scan",
+  "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
+  "podview_metric_cache",
   "user_agent_pin",
   "user_agent_read",
   "user_agent_reply_read",
@@ -106,6 +109,8 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // Deleting embeddings can append write counts; the next reset pass empties this table.
+  "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
@@ -158,19 +163,25 @@ const tables = [
   "pull_request_window_files",
   "merge_window_merge_groups",
   "merge_window_base_force_pushes",
+  "merge_window_base_moves_owed",
   "merge_window_file_bootstrap_budget",
   "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",
+  "merge_window_event_gaps",
+  "merge_window_event_positions",
+  "merge_window_event_stream",
   "merge_window_events",
   "merge_window_file_failures",
+  "merge_window_label_writes",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
   "merge_window_reconcile_attempts",
+  "merge_window_repairs",
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
@@ -192,6 +203,12 @@ const tablesIfPresent = [
   "issue_task_progress_rules",
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
+  // kept for one release: one-source-ref-repair
+  "refs_one_source_owed",
+  // kept for one release: one-source-ref-repair
+  "refs_one_source_seed_owed",
+  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -248,9 +265,18 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "podview_metric_refreshes",
+    set: "attempted_at = '-infinity', held_until = '-infinity'",
+  },
+];
 
-const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
+function scopedTables(): string {
+  const store = storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ");
+  return `(ARRAY[${store}]::regclass[] || ${recordedTables(rewrites.map((entry) => entry.table))})`;
+}
 
 const rowLocked = ["meaning_vectors"];
 
@@ -300,6 +326,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
+  search_items_bm25_terms_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -346,6 +373,9 @@ const kept: Readonly<Record<string, string>> = {
     "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
   word_records_cursor:
     "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
+  // kept for one release: one-source-ref-repair
+  refs_one_source_seed_cursor:
+    "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
 };
 
 const slowStatementMs = 1000;
@@ -429,7 +459,7 @@ async function resetDatabaseOnce(): Promise<void> {
         -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
         -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
         -- (rowLocked, above this function, says why).
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        locked := targets || ${scopedTables()};
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -540,8 +570,11 @@ ${storeDeletes
   .join("\n")}
 ${rewrites
   .map(
-    (entry) =>
-      `        UPDATE ${entry.table} SET ${entry.set};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+    (entry) => `        IF to_regclass(${sqlLiteral(entry.table)}) = ANY (locked) THEN
+          UPDATE ${entry.table} SET ${entry.set};
+          RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};
+          phase_start := clock_timestamp();
+        END IF;`
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
@@ -577,7 +610,7 @@ ${rewrites
         -- own finally.
         ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
-        -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
+        -- packages/dispatch/e2e/tools/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of
         -- the words is a change of that script. (This comment does not spell the line the script
         -- matches, so a copy of the block the server writes cannot match it either.)
@@ -625,8 +658,7 @@ export async function tablesTheResetMisses(): Promise<string[]> {
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
-            AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${emptiedParents} || ${keptTables})::oid[])
+            AND c.oid <> ALL ((${scopedTables()} || ${emptiedParents} || ${keptTables})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
                 AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-var closesOf42 = []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
 
 type mergeCase struct {
 	base      string
@@ -58,14 +55,12 @@ func mergedInto(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, intake.F
 // hold, a join branch of another issue or of the issue itself, and a branch of no Legion name each
 // does what the control, the same merge into main of a root or of a child, does: #42 is recorded
 // as the task's own merge (record.PullRequest.MergedAsOwn), the issue's merge snapshot names #42 at
-// its merge commit, the issue leaves merging for where the control's merge takes it, the close of
-// b's #45 and c's #46 is queued ("Merged in #42."), no pr-merged-into-base notice is sent, and
-// Legion's close of #45 that follows is the close that merge queued, which tells nobody
-// (closingMerge, closedAfterMerge).
+// its merge commit, and the issue leaves merging for where the control takes it. The daemon
+// does not close b's #45 or c's #46 or send a destination notice. A subsequent external close
+// of #45 is recorded without asking the branch to be read again or notifying the architect.
 //
 // The fault it catches is a merge judged by the branch it went into: a merge into another issue's
-// branch or a join branch that writes no snapshot, moves no phase, closes none of the other tasks'
-// pull requests and tells the architect in a notice of its own.
+// branch or a join branch that writes no snapshot, moves no phase, and tells the architect.
 func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 	t.Parallel()
 	controls := map[bool]record.Issue{}
@@ -107,14 +102,22 @@ func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 			if want := controls[tc.merge.child].Phase; issue.Phase != want {
 				t.Errorf("after #42 merged into %s LEGION-208 stands at %s, want %s, where the same merge into main takes it", tc.merge.base, issue.Phase, want)
 			}
-			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, closesOf42) {
-				t.Errorf("the rows that close pull requests after the merge of #42 into %s = %+v, want %+v", tc.merge.base, closes, closesOf42)
+			if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+				t.Errorf("the merge of #42 into %s queued daemon pull request closes: %+v", tc.merge.base, closes)
 			}
 			if told := noticesOf(t, pool, "LEGION-208", record.NoticeKind("pr-merged-into-base")); len(told) != 0 {
 				t.Errorf("after #42 merged into %s LEGION-208's architect holds pr-merged-into-base %+v, want none", tc.merge.base, told)
 			}
-			mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
-			toldNoClose(t, pool, "LEGION-208", "Legion's close of #45 after #42 merged into "+tc.merge.base)
+			for _, number := range []int{45, 46} {
+				if pr := storedPullRequest(t, pool, "sjawhar/legion", number); pr == nil || pr.State != record.PullRequestOpen {
+					t.Errorf("the merge changed sibling #%d before its close event: %+v", number, pr)
+				}
+			}
+			mustTake(t, "the external close of #45", apply("closed-45", closeOf(45, 2)))
+			if pr := storedPullRequest(t, pool, "sjawhar/legion", 45); pr == nil || pr.State != record.PullRequestClosed {
+				t.Errorf("after the external close of #45 the record holds %+v, want it closed", pr)
+			}
+			toldNoClose(t, pool, "LEGION-208", "the close of #45 after #42 merged into "+tc.merge.base)
 		})
 	}
 }
@@ -151,18 +154,6 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A child's merge of its own pull request is its merge, whatever base it merged into: the issue's
-// own base main, a long-lived base of the project, a per-issue base, a branch of the issue's own,
-// a task's branch of its own, the branch of its parent, which has opened no pull request yet, a
-// task's branch of the parent, the branch of an issue the record does not hold, and a join branch
-// of the parent, of a task of the parent, of the child itself or of a task of its own. Each records
-// #43 as the task's own merge (record.PullRequest.MergedAsOwn), moves the child from merging to
-// verifying, where its close waits for the checks of its goal, writes its merge snapshot on #43 at
-// merge-43 into that base, and tells nobody pr-merged-into-base. main is the control.
-//
-// The fault it catches is a merge judged by the name of the branch it went into, under which a
-// merge into a branch that names another issue, or into a join branch, left the child in merging
-// with no snapshot.
 func TestAChildsMergeIntoAnyBaseIsItsMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -230,21 +221,10 @@ type movedOn struct {
 	reportDefect, toRoot bool
 }
 
-// A merge of the task's own pull request into another Legion issue's branch before the move into
-// merging is taken at that move exactly as the same merge into main is, whichever move it is
-// (startMove): the release of a parent held for its child before its merge and
-// its retro, once the child leaves (StartHeldRetro), and the pass of the last step of a parent with
-// nothing beneath it (transition). Each path runs once with #42 merged into main, the control, and
-// once with #42 merged into LEGION-300's branch, and the two end where the control does: out of
-// merging, with the same status, the same starts of the retro beside the merge and the same place
-// for its findings.
-//
-// The fault it catches is a move into merging that judges a merge by its base, under which the
-// merge into another issue's branch left the issue in merging with its findings sent elsewhere.
 func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
-	reviewing := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
+	reviewing := func(t *testing.T) (*pgxpool.Pool, *Engine) {
 		t.Helper()
 		pool := migratedPool(t)
 		engine, _ := loggedEngine()
@@ -254,9 +234,6 @@ func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) 
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: "sjawhar/legion", Number: 50,
 			Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
 		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-		if child {
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		}
 		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
@@ -288,24 +265,8 @@ func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) 
 		return got
 	}
 	paths := map[string]func(t *testing.T, base string) movedOn{
-		"the release of a parent held for its child": func(t *testing.T, base string) movedOn {
-			pool, engine := reviewing(t, true)
-			heldFromMerging := func(when string) {
-				t.Helper()
-				if held := issueOf(t, pool, engine, key); !record.HeldForChildren(held) || record.PlacedAt(held) != phase.Merging {
-					t.Fatalf("%s after %s stands in %s with hold %+v, want held from merging for its children", key, when, held.Phase, held.Hold)
-				}
-			}
-			approveReview(t, pool, engine)
-			heldFromMerging("the review")
-			mergesInto(t, pool, engine, base)
-			heldFromMerging("its merge")
-			mark := lastOutboxID(t, pool)
-			childLeavesDone(t, pool, engine)
-			return standing(t, pool, engine, mark)
-		},
 		"the pass of the last step": func(t *testing.T, base string) movedOn {
-			pool, engine := reviewing(t, false)
+			pool, engine := reviewing(t)
 			mergesInto(t, pool, engine, base)
 			issueStandsIn(t, pool, key, phase.Reviewing)
 			mark := lastOutboxID(t, pool)

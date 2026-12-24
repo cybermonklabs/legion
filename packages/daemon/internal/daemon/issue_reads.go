@@ -82,7 +82,7 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	if ended, err := w.recordReadEnd(ctx, pr, pull, answeredAt); ended {
 		return false, err
 	}
-	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
+	fact, err := w.applyMergeabilityAnswer(ctx, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)

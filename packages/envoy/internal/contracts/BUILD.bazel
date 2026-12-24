@@ -13,6 +13,8 @@ go_library(
         "dispatch_child_event.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
+        "dispatch_issue_event.go",
+        "dispatch_status_comment.go",
         "generated.go",
         "github_authority_event.go",
         "github_body.go",
@@ -34,6 +36,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -100,12 +103,6 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    ["ci_ok.go"],
-    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # keep

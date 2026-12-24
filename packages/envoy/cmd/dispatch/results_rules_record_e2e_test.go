@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -39,12 +40,17 @@ const rulesDispatchAppID = "4242"
 var rulesDeliveries atomic.Int64
 
 type rulesListener struct {
-	process *cmdtest.Process
-	port    int
-	ci      *bus.Client
+	process  *cmdtest.Process
+	port     int
+	ci       *bus.Client
+	ciStream string
 }
 
 func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *rulesListener {
+	return startRulesListenerOn(t, natsURL, binary, machineID, cievidence.CopiesStream)
+}
+
+func startRulesListenerOn(t *testing.T, natsURL, binary, machineID, stream string) *rulesListener {
 	t.Helper()
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
@@ -54,8 +60,8 @@ func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *ru
 		t.Fatalf("connect the CI barrier's client: %v", err)
 	}
 	t.Cleanup(ci.Close)
-	testwait.Until(t, "Dispatch's CI intake to make its durable "+bus.DispatchCIDurable, func() (string, bool) {
-		_, err := ci.JS().ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+	testwait.Until(t, "the CI consumer "+bus.DispatchCIDurable+" on "+stream, func() (string, bool) {
+		_, err := ci.JS().ConsumerInfo(stream, bus.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
 	})
 	held := cmdtest.HoldPort(t)
@@ -69,7 +75,7 @@ func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *ru
 		"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci}
+	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())
@@ -135,7 +141,7 @@ func (l *rulesListener) sendGitHubWebhook(t *testing.T, event string, payload an
 func (l *rulesListener) awaitCIApplied(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "Dispatch's CI intake to apply every CI copy the stream holds", func() (string, bool) {
-		info, err := l.ci.JS().ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+		info, err := l.ci.JS().ConsumerInfo(l.ciStream, bus.DispatchCIDurable)
 		if err != nil {
 			return err.Error(), false
 		}

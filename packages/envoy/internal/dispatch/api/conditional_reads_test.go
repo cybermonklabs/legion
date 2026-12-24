@@ -16,15 +16,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
 var routeCacheControls = map[string]string{
-	"GET /api/v2/projects/{key}/controller": "private, no-store",
-	"GET /api/v2/openapi":                   "max-age=300",
+	"GET /api/v2/projects/{key}/controller":   "private, no-store",
+	"GET /api/v2/openapi":                     "max-age=300",
+	"GET /api/v2/request-keys/{key}/received": "private, no-store",
 }
 
 var routesWithTheirOwnValidator = map[string]bool{

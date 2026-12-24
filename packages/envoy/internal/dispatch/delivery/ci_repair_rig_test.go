@@ -121,7 +121,7 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 		t.Fatalf("connect the repair's bus client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, busClient) })
-	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: busClient, Readers: cievents.Readers(), Now: rig.clock.Now}
+	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: busClient, Readers: cievents.Readers(), Now: rig.clock.Now, RawStream: bus.Stream}
 	rig.step = rig.newStep()
 	return rig
 }

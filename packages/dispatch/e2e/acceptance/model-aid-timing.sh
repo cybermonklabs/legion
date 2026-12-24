@@ -6,7 +6,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: RUM_ENV=<RUM environment> AFTER_BUILD=<web build[,...]> BEFORE_BUILD=<web build[,...]|none> \
-         [DAYS=30] [AID=<aid>] [FIXTURE=<dir>] model-aid-timing.sh visible
+         [DAYS=30] [AID=<aid> [SPLIT=<field>]] [FIXTURE=<dir>] model-aid-timing.sh visible
        LOGGING_PROJECT=<project of the container logs> AFTER_BUILD=<commit[,...]> \
          BEFORE_BUILD=<commit[,...]|none> [DAYS=30] [AID=<aid>] [FIXTURE=<dir>] model-aid-timing.sh server
        (AID reads one aid's file of model-aid-timing.d/, every aid's where unset)
@@ -38,6 +38,13 @@ done
 readonly days="${DAYS:-30}"
 [[ "$days" =~ ^[1-9][0-9]*$ ]] || unknown "DAYS is $days, not a whole number of days"
 [[ "$AFTER_BUILD" != none ]] || unknown "AFTER_BUILD is none: name the after window's builds"
+if [[ -n "${SPLIT:-}" ]]; then
+  [[ "$SPLIT" =~ ^[a-z_]+$ ]] || unknown "SPLIT is $SPLIT, not the name of a field of the RUM action"
+  [[ "$mode" == visible ]] ||
+    unknown "SPLIT splits the page's RUM actions; the server's run records carry no $SPLIT field"
+  [[ -n "${AID:-}" ]] || unknown "SPLIT needs AID: name the aid whose RUM actions carry $SPLIT"
+fi
+readonly split_each=10 split_within_ms=1000
 if [[ -n "${FIXTURE:-}" ]]; then
   [[ -d "$FIXTURE" ]] || unknown "FIXTURE names $FIXTURE, which is no directory"
   needed=(jq)
@@ -76,14 +83,15 @@ rum_read() {
   local actions
   actions="$(jq --arg aid "$1" '[.data[].attributes.attributes
     | select(.action.target.name == "dispatch.model-aid" and .context.aid == $aid)] | length' "$answer")"
-  jq -c --arg env "env:$RUM_ENV" --arg aid "$1" '
+  jq -c --arg env "env:$RUM_ENV" --arg aid "$1" --arg field "${SPLIT:-}" '
     .data[] | .attributes as $outer | $outer.attributes as $event
     | select(($outer.tags | index($env)) and $event.action.target.name == "dispatch.model-aid"
         and $event.context.aid == $aid)
     | {build: $event.context.web_build, at: ($outer.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601),
        outcome: $event.context.outcome,
        first_word_ms: (if $event.context.outcome == "shown" then $event.context.first_word_ms else null end),
-       whole_ms: (if $event.context.outcome == "shown" then $event.context.whole_ms else null end)}
+       whole_ms: (if $event.context.outcome == "shown" then $event.context.whole_ms else null end),
+       split: (if $field == "" then null else $event.context[$field] == true end)}
   ' "$answer" >"$work/records"
   if ((actions > 0)) && [[ ! -s "$work/records" ]]; then
     unknown "the RUM actions of $1: none of the $actions read is tagged env:$RUM_ENV; check RUM_ENV"
@@ -141,6 +149,42 @@ window() {
   IFS=$'\t' read -r shown first_at rows <<<"${line#*$'\t'}"
 }
 
+split_window() {
+  local out
+  out="$(jq -rs --arg aid "$1" --arg builds "$2" --arg field "$3" \
+    --argjson each "$split_each" --argjson within "$split_within_ms" '
+    ($builds | split(",")) as $wanted
+    | [.[] | select((.build as $b | $wanted | index($b)) and .outcome == "shown")] as $shown
+    | [$shown[] | select(.split == true)] as $with
+    | [$shown[] | select(.split != true)] as $without
+    | def rank($v; $q): $v[(($v | length) * $q | ceil) - 1];
+      def times($rows; $name): [$rows[] | .[$name]] | sort;
+      def side($rows; $label):
+        "\($aid) after \($builds) \($label) \($field): shown \($rows | length); "
+        + ([("first_word_ms", "whole_ms") as $name | times($rows; $name) as $v
+            | "\($name) p50 \(rank($v; 0.5)) p90 \(rank($v; 0.9))"] | join("; "));
+      def counts: "shown \($with | length) with, \($without | length) without";
+    if ($with | length) == 0 then
+      "\($aid) after \($builds) by \($field): no \($field) used yet: \(counts); not decided\topen"
+    elif ($with | length) < $each or ($without | length) < $each then
+      "\($aid) after \($builds) by \($field): \(counts); not decided: it needs \($each) shown with \($field) and \($each) without\topen"
+    else
+      [("first_word_ms", "whole_ms") as $name
+        | {name: $name, apart: (rank(times($with; $name); 0.9) - rank(times($without; $name); 0.9))}]
+      as $apart
+      | (all($apart[]; (if .apart < 0 then -.apart else .apart end) <= $within)) as $passes
+      | side($with; "with") + "\n" + side($without; "without") + "\n"
+        + "\($aid) by \($field): "
+        + (if $passes then "passes: each p90 with \($field) is within \($within) ms of the one without"
+           else "fails: a p90 with \($field) is more than \($within) ms from the one without" end)
+        + " (" + ([$apart[] | "\(.name) \(if .apart >= 0 then "+" else "" end)\(.apart) ms"] | join(", "))
+        + ")\t" + (if $passes then "pass" else "fail" end)
+    end
+  ' "$work/records")"
+  printf '%s\n' "${out%$'\t'*}"
+  verdict="${out##*$'\t'}"
+}
+
 status=0
 for file in "${aid_files[@]}"; do
   [[ -f "$file" ]] || unknown "no file of model-aid-timing.d/ names an aid"
@@ -187,6 +231,14 @@ for file in "${aid_files[@]}"; do
     printf '%s: the after window is not ready: %d shown of the %d it needs; read again %s\n' \
       "$aid" "$shown" "$READY" "$when"
     status=3
+  fi
+  if [[ -n "${SPLIT:-}" ]]; then
+    split_window "$aid" "$AFTER_BUILD" "$SPLIT"
+    if [[ "$verdict" == fail ]]; then
+      status=4
+    elif [[ "$verdict" == open && "$status" != 4 ]]; then
+      status=3
+    fi
   fi
 done
 exit "$status"

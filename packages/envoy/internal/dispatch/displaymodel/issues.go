@@ -7,28 +7,29 @@ import (
 )
 
 type IssueSummary struct {
-	Key              string                `json:"key"`
-	Title            string                `json:"title"`
-	Status           string                `json:"status"`
-	Priority         *int                  `json:"priority"`
-	ResolvedPriority *int                  `json:"resolved_priority"`
-	PriorityFrom     *string               `json:"priority_from"`
-	Rank             string                `json:"rank"`
-	Labels           []string              `json:"labels"`
-	Parent           *string               `json:"parent"`
-	BlockedBy        []string              `json:"blocked_by"`
-	Needs            []string              `json:"needs"`
-	Advances         []model.IssueAdvance  `json:"advances"`
-	AdvancesRevision int64                 `json:"advances_revision"`
-	MovedAt          *time.Time            `json:"moved_at,omitempty"`
-	MovedBy          *model.Actor          `json:"moved_by,omitempty"`
-	Assignee         *string               `json:"assignee"`
-	Claim            *model.IssueClaim     `json:"claim"`
-	Components       model.IssueComponents `json:"components"`
-	Route            *string               `json:"route"`
-	Repo             *string               `json:"repo"`
-	ResolvedRepo     *string               `json:"resolved_repo"`
-	DueDate          *string               `json:"due_date"`
+	Key              string                    `json:"key"`
+	Title            string                    `json:"title"`
+	Status           string                    `json:"status"`
+	Priority         *int                      `json:"priority"`
+	ResolvedPriority *int                      `json:"resolved_priority"`
+	PriorityFrom     *string                   `json:"priority_from"`
+	Rank             string                    `json:"rank"`
+	Labels           []string                  `json:"labels"`
+	Parent           *string                   `json:"parent"`
+	BlockedBy        []string                  `json:"blocked_by"`
+	Needs            []string                  `json:"needs"`
+	Advances         []model.IssueAdvance      `json:"advances"`
+	AdvancesRevision int64                     `json:"advances_revision"`
+	MovedAt          *time.Time                `json:"moved_at,omitempty"`
+	MovedBy          *model.Actor              `json:"moved_by,omitempty"`
+	Assignee         *string                   `json:"assignee"`
+	Claim            *model.IssueClaim         `json:"claim"`
+	ClaimLiveness    *model.IssueClaimLiveness `json:"claim_liveness,omitempty"`
+	Components       model.IssueComponents     `json:"components"`
+	Route            *string                   `json:"route"`
+	Repo             *string                   `json:"repo"`
+	ResolvedRepo     *string                   `json:"resolved_repo"`
+	DueDate          *string                   `json:"due_date"`
 	model.IssueRouteReach
 	CreatedBy            *model.Actor        `json:"created_by"`
 	CreatedAt            time.Time           `json:"created_at"`
