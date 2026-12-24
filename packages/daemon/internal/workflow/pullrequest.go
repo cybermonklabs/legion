@@ -1328,35 +1328,40 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 			break
 		}
 	}
-	merging := stored.MergingTasks()
-	if at.PullRequest == nil && len(merging) <= 1 {
-		linked, err := store.PullRequestRowByNumber(ctx, tx, repo, number)
-		if err != nil {
-			return MergeAt{}, err
-		}
-		if linked != nil && linked.Issue == key && linked.Linked {
-			at.PullRequest = linked
-		}
-		if len(merging) == 1 {
-			at.Task = merging[0]
-		}
-	}
-	standing := *issue
-	if s, ok := scopeOn(*issue, stored, at.Task); ok {
-		standing.Phase = s.at()
-		if standing.Phase == phase.Merging && at.PullRequest != nil {
-			place := record.StepPlace{Task: at.Task, Kind: record.PlaceMerge}
-			run, ran, err := store.LatestRun(ctx, tx, key, place)
+	var assignedLink bool
+	if at.PullRequest == nil {
+		if task, sole := stored.MergingTask(); sole || stored == nil {
+			linked, err := store.PullRequestRowByNumber(ctx, tx, repo, number)
 			if err != nil {
 				return MergeAt{}, err
 			}
-			if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger &&
-				run.PullRequest.Names(repo, number) {
-				at.Merger = run.Claim
+			at.Task = task
+			if linked != nil && linked.Issue == key && linked.Linked {
+				at.PullRequest = linked
+				assignedLink = linked.Task == "" || linked.Task == task
 			}
 		}
 	}
+	standing := *issue
+	runTask := at.Task
+	if stored == nil {
+		runTask = defaultTask
+	} else if s, ok := scopeOn(*issue, stored, at.Task); ok {
+		standing.Phase = s.at()
+	}
 	at.Left = leftMergingAt(standing, lingers, at.PullRequest, repo, number, head)
+	if at.Left != "" || runTask == "" {
+		return at, nil
+	}
+	place := record.StepPlace{Task: runTask, Kind: record.PlaceMerge}
+	run, ran, err := store.LatestRun(ctx, tx, key, place)
+	if err != nil {
+		return MergeAt{}, err
+	}
+	if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger &&
+		(assignedLink || run.PullRequest.Names(repo, number)) {
+		at.Task, at.Merger = runTask, run.Claim
+	}
 	return at, nil
 }
 

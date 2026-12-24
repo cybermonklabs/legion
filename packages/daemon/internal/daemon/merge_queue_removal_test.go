@@ -62,6 +62,12 @@ func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 			where issue = $1 and generation = 1`, key); err != nil {
 			return err
 		}
+		if err := records.PutPullRequest(ctx, tx, openOn(88, "feature/unassigned-queue", "unassigned-head")); err != nil {
+			return err
+		}
+		if err := records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: "acme/widgets", Number: 88}}); err != nil {
+			return err
+		}
 		place := record.TaskPlace{Kind: record.PlaceMerge}
 		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), place, record.TaskRunning); err != nil {
 			return err
@@ -96,6 +102,7 @@ func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 	for _, payload := range []record.MergeQueueRemoval{
 		{Repo: "acme/widgets", Number: 86, Head: "head-a"},
 		{Repo: "acme/widgets", Number: 87, Head: "head-b"},
+		{Repo: "acme/widgets", Number: 88, Head: "unassigned-head"},
 	} {
 		row := mustOutboxRow(t, key, payload, time.Now())
 		message := payload.Message(key, "acme/widgets")
@@ -123,6 +130,73 @@ func TestMergeQueueRemovalReachesOnlyTheMergerOfTheNamedTask(t *testing.T) {
 	if attempts, sent := publisher.snapshot(); attempts != 1 || len(sent) != 1 ||
 		sent[0].topic != notify.RoleTopicPrefix+string(token) || !strings.Contains(sent[0].message, "#87") {
 		t.Fatalf("queue removals published %d times: %+v; want only #87 to %s", attempts, sent, token)
+	}
+}
+
+func TestMergeQueueRemovalReachesTheSoleMergerForItsLinkedPullRequest(t *testing.T) {
+	t.Parallel()
+	const key, repo, linked = "LEGION-208", "acme/widgets", 45
+	const session, head = "ses-sole-merger", "linked-head"
+	for _, tc := range []struct {
+		name     string
+		own      bool
+		planless bool
+	}{
+		{name: "the run names its own pull request", own: true},
+		{name: "the run names no own pull request"},
+		{name: "the default run has no plan rows", own: true, planless: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publisher := &holderPublisher{}
+			runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
+			writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				if !tc.own {
+					if err := records.DeletePullRequest(ctx, tx, repo, 86); err != nil {
+						return err
+					}
+				}
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: linked,
+					Branch: "feature/linked-queue", HeadSHA: head, State: record.PullRequestOpen, Base: "main"}); err != nil {
+					return err
+				}
+				return records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: repo, Number: linked}})
+			})
+			run := seedEntryRun(t, pool, key, claim.RoleMerger, record.RunEntry{Entry: 1}, time.Time{})
+			if run.Mark != record.RunOpen || (tc.own && !run.PullRequest.Names(repo, 86)) || (!tc.own && run.PullRequest != nil) {
+				t.Fatalf("fixture merge run %+v, want open with own #86 only when the task has one: %t", run, tc.own)
+			}
+			if tc.planless {
+				writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					if err := records.DeletePlan(ctx, tx, key, run.Ref.Generation()); err != nil {
+						return err
+					}
+					planned, err := records.Plan(ctx, tx, key, run.Ref.Generation())
+					if err != nil {
+						return err
+					}
+					kept, found, err := records.Run(ctx, tx, run.Ref)
+					if err == nil && (planned != nil || !found || kept.Mark != record.RunOpen) {
+						t.Fatalf("fixture plan = %+v; run = %+v, found %t; want no plan and the open default run", planned, kept, found)
+					}
+					return err
+				})
+			}
+			token := mustClaimToken(t, key, claim.RoleMerger)
+			launchedClaimAs(t, sup, key, key, claim.RoleMerger, session, token)
+			publisher.holdBy(func() string { return session })
+
+			removal := record.MergeQueueRemoval{Repo: repo, Number: linked, Head: head}
+			row := mustOutboxRow(t, key, removal, time.Now())
+			message := removal.Message(key, repo)
+			row.FirstPublish = &record.FirstPublish{Message: message, Payload: strconv.Quote(message), DedupeKey: "linked-queue-removal"}
+			if err := runner.mergeQueueRemoval(t.Context(), row, removal); err != nil {
+				t.Fatalf("deliver the linked pull request's removal: %v", err)
+			}
+			if attempts, sent := publisher.snapshot(); attempts != 1 || len(sent) != 1 ||
+				sent[0].topic != notify.RoleTopicPrefix+string(token) || sent[0].holder != session || sent[0].message != message {
+				t.Fatalf("linked pull request #%d published %d times: %+v; want one notice to %s", linked, attempts, sent, token)
+			}
+		})
 	}
 }
 

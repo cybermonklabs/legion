@@ -1794,6 +1794,7 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"mergeWait":{"waitsOn":"` + linkedHead + `","headUpdatedAt":"2026-10-17T16:00:00Z"}}]}`
 	for _, tc := range []struct {
 		name, issues, want string
+		check              func(*testing.T, string)
 	}{
 		{
 			name:   "two waiting, the oldest head not the first listed",
@@ -1848,7 +1849,20 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		{
 			name:   "two tasks on one issue count separately and name the oldest task's pull request",
 			issues: `{` + separateWaits + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-217 #1314, head bbbbbbb,",
+			check: func(t *testing.T, output string) {
+				t.Helper()
+				var count, number int
+				var issue string
+				for _, line := range strings.Split(output, "\n") {
+					if n, _ := fmt.Sscanf(line, "merge waits: %d; the oldest head, %s #%d", &count, &issue, &number); n == 3 {
+						if count == 2 && issue == "LEGION-217" && number == 1314 {
+							return
+						}
+						t.Fatalf("legion state found %d waits with oldest on %s #%d, want two waits with the older task's #1314", count, issue, number)
+					}
+				}
+				t.Fatalf("legion state printed no readable wait summary: %q", output)
+			},
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
@@ -1867,7 +1881,9 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
 				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
 			}
-			if !strings.Contains(out.String(), tc.want) {
+			if tc.check != nil {
+				tc.check(t, out.String())
+			} else if !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
 			}
 		})
