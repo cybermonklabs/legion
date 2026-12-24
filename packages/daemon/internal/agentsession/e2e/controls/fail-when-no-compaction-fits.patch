@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -369,7 +369,7 @@
+@@ -406,7 +406,7 @@
  		c.have = false
  		reason = "a cancel or close request stopped the compaction"
  	}

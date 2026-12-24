@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -340,7 +340,7 @@
- 			}
- 			size := base + sizing.itemTokens(items)
+@@ -377,7 +377,7 @@
  			current := candidate{method, items, usage, size, len(c.attempts)}
--			if at <= 0 || size <= at {
-+			if true || at <= 0 || size <= at {
+ 			// As Oh My Pi's auto-shake, a method's result settles the compaction only inside the
+ 			// recovery band, 80% of the compaction size, so the next request does not compact again.
+-			if at <= 0 || size <= at*4/5 {
++			if true || at <= 0 || size <= at*4/5 {
  				c.best, c.have = current, true
  				break
  			}

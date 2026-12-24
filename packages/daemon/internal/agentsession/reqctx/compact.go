@@ -2,8 +2,10 @@ package reqctx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
@@ -61,8 +64,9 @@ type ShakeOptions struct {
 	// and fails, so a later method runs. Zero takes any saving.
 	MinSavings int
 	// Protected names the tools whose outputs a shake keeps intact: a history read, cleared, would
-	// only be read again.
-	Protected []string
+	// only be read again. ProtectedPaths are the files whose read a shake keeps intact: the skills,
+	// as Oh My Pi's shake keeps skill reads.
+	Protected, ProtectedPaths []string
 	// Tokens estimates what a request carries of an item; nil counts its text.
 	Tokens func(event.Item) int
 }
@@ -95,17 +99,26 @@ func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]string{}
+	names, reads := map[string]string{}, map[string]string{}
 	for _, item := range items {
 		if item.Type == event.ItemFunctionCall {
 			names[item.CallID] = item.Name
+			var args struct {
+				Path string `json:"path"`
+			}
+			if item.Name == filetool.Read && json.Unmarshal([]byte(item.Arguments), &args) == nil {
+				reads[item.CallID] = args.Path
+			}
 		}
+	}
+	protected := func(id string) bool {
+		return slices.Contains(opts.Protected, names[id]) || (reads[id] != "" && slices.Contains(opts.ProtectedPaths, reads[id]))
 	}
 	clear := make([]bool, len(items))
 	savings := 0
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
-		if item.Type == event.ItemFunctionCallOutput && after >= opts.ProtectTokens && !slices.Contains(opts.Protected, names[item.CallID]) {
+		if item.Type == event.ItemFunctionCallOutput && after >= opts.ProtectTokens && !protected(item.CallID) && !cleared(item) {
 			if n := outputTextBytes(item); n > 0 {
 				clear[i] = true
 				savings += max(0, modelcall.TextTokens(text(item.Output))-placeholderTokens)
@@ -184,6 +197,22 @@ func placeholder(item event.Item) string {
 		return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads it: seq %d.]", size, seq)
 	}
 	return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads the log it came from.]", size)
+}
+
+// placeholderText matches the text placeholder writes.
+var placeholderText = regexp.MustCompile(`^\[This output, \d+ bytes, was cleared at a compaction\. The history tool reads (it: seq \d+|the log it came from)\.\]$`)
+
+// cleared says whether an earlier shake cleared item: its one text part is a placeholder. A shake
+// leaves it as it is, as Oh My Pi's shake skips a result it already pruned, so the placeholder keeps
+// the original size and frees nothing more.
+func cleared(item event.Item) bool {
+	var texts []string
+	for _, part := range item.Output {
+		if part.Text != "" {
+			texts = append(texts, part.Text)
+		}
+	}
+	return len(texts) == 1 && placeholderText.MatchString(texts[0])
 }
 
 // notesRevision is the text of the newest notes revision among w's events, and whether w holds one.
@@ -300,6 +329,10 @@ func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum S
 		return nil, err
 	}
 	cut := tailStart(conversation, after, opts.KeepRecentTokens, tokens)
+	if cut == 0 {
+		// Oh My Pi's prepareCompaction makes no compaction when nothing is left to summarize.
+		return nil, errors.New("nothing to summarize: the covered conversation fits the kept tail")
+	}
 	summary, err := summarize(ctx, previous, conversation[:cut], opts.MaxInputTokens, sum)
 	if err != nil {
 		return nil, fmt.Errorf("soft compaction: %w", err)
@@ -372,6 +405,7 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 		entries[i] = b.String()
 	}
 	summary := previous
+	budget := maxInputTokens
 	for len(entries) > 0 {
 		var input strings.Builder
 		input.WriteString(prefix)
@@ -380,36 +414,57 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 		}
 		used := modelcall.TextTokens(summaryInstructions) + modelcall.TextTokens(input.String())
 		n := 0
-		for n < len(entries) && (maxInputTokens <= 0 || used+modelcall.TextTokens(entries[n]) <= maxInputTokens) {
+		for n < len(entries) && (budget <= 0 || used+modelcall.TextTokens(entries[n]) <= budget) {
 			used += modelcall.TextTokens(entries[n])
 			input.WriteString(entries[n])
 			n++
 		}
 		if n == 0 {
-			budget := maxInputTokens - used
-			if budget <= 0 {
+			room := budget - used
+			if room <= 0 {
 				return "", errors.New("no route can fit the summary instructions and the previous summary")
 			}
 			// Oh My Pi keeps max(1024, chars × budget × 0.95 / tokens) characters of the entry.
 			chars, tokens := utf8.RuneCountInString(entries[0]), modelcall.TextTokens(entries[0])
-			input.WriteString(truncate(entries[0], max(1024, chars*budget*95/(100*tokens))))
+			cut := truncate(entries[0], max(1024, chars*room*95/(100*tokens)))
+			used += modelcall.TextTokens(cut)
+			input.WriteString(cut)
 			n = 1
 		}
-		entries = entries[n:]
 		next, err := sum(ctx, modelcall.Request{
 			System: summaryInstructions,
 			Input:  []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input.String()}}}},
 		})
+		if errors.Is(err, ErrContextOverflow) {
+			// As Oh My Pi does: halve what was sent and send this part again, down to a floor.
+			halved := used / 2
+			if budget > 0 {
+				halved = min(budget, used) / 2
+			}
+			if halved < minSummaryInputTokens {
+				return "", err
+			}
+			budget = halved
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
 		if strings.TrimSpace(next) == "" {
 			return "", errors.New("the compaction model wrote no summary")
 		}
-		summary = next
+		summary, entries, budget = next, entries[n:], maxInputTokens
 	}
 	return summary, nil
 }
+
+// ErrContextOverflow is what a Summarizer's error wraps when the model rejected the request as too
+// long for its context window.
+var ErrContextOverflow = errors.New("the request is too long for the model's context window")
+
+// minSummaryInputTokens is the smallest summary request a rejected one is split down to: Oh My
+// Pi's floor for one summarization window (minSummaryInputTokens, at least 1,024 tokens).
+const minSummaryInputTokens = 1024
 
 // truncate is s cut to its first keep characters, with Oh My Pi's mark of how many it cut.
 func truncate(s string, keep int) string {

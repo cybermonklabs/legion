@@ -2,6 +2,7 @@ package reqctx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -147,6 +148,119 @@ func TestShakeBelowItsSavingsThresholdFails(t *testing.T) {
 	opts.MinSavings = 1000
 	if _, err := Shake(Window{Events: s.events}, coversTo, opts); err == nil || !strings.Contains(err.Error(), "nothing eligible") {
 		t.Fatalf("a shake freeing about 884 tokens against a threshold of 1000 answered %v; want it to fail", err)
+	}
+}
+
+// A shake leaves an output an earlier shake cleared as it is, as Oh My Pi's shake skips a result it
+// already pruned: its placeholder still gives the original size, and placeholders count for nothing
+// toward MinSavings, so a window holding only placeholders has nothing eligible to drop.
+func TestAShakeLeavesAnEarlierShakesPlaceholders(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.input("Read the old file.")
+	c := call("c1", "read", map[string]string{"path": "old.go"})
+	s.reply(model, "Reading.", c)
+	s.planned(c)
+	s.result("c1", strings.Repeat("old line\n", 400))
+	s.reply(model, "Read.")
+	first := int64(len(s.events))
+	items, err := Shake(Window{Events: s.events}, first, ShakeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.input("Go on.")
+	s.reply(model, "Going on.")
+	second := int64(len(s.events))
+	again, err := Shake(windowAfter(s, first, items), second, ShakeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := text(outputs(again)["c1"].Output); !strings.Contains(out, "3600 bytes") {
+		t.Errorf("after a second shake the placeholder reads %q; want the original 3600 bytes", out)
+	}
+	if _, err := Shake(windowAfter(s, first, items), second, ShakeOptions{MinSavings: 1}); err == nil || !strings.Contains(err.Error(), "nothing eligible") {
+		t.Errorf("a shake of a window holding only a placeholder answered %v; want nothing eligible to drop", err)
+	}
+}
+
+// A shake keeps a read of a protected path (a skill's file) intact wherever it is, and clears a read
+// of another path beside it, as Oh My Pi's shake keeps skill reads.
+func TestAShakeKeepsAProtectedPathsRead(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.input("Read the skill and the file.")
+	skill := call("c1", "read", map[string]string{"path": "/skills/review/SKILL.md"})
+	other := call("c2", "read", map[string]string{"path": "main.go"})
+	s.reply(model, "Reading both.", skill, other)
+	s.planned(skill)
+	s.planned(other)
+	s.result("c1", strings.Repeat("skill line\n", 300))
+	s.result("c2", strings.Repeat("code line\n", 300))
+	s.reply(model, "Read both.")
+	items, err := Shake(Window{Events: s.events}, int64(len(s.events)), ShakeOptions{ProtectedPaths: []string{"/skills/review/SKILL.md"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := outputs(items)
+	if strings.Contains(text(out["c1"].Output), "cleared") || !strings.Contains(text(out["c2"].Output), "cleared") {
+		t.Fatalf("the skill read reads %.40q and the other read %.40q; want the skill read kept and the other cleared",
+			text(out["c1"].Output), text(out["c2"].Output))
+	}
+}
+
+// A summary request the model rejects as too long for its context is split at half its size and
+// sent again, down to a floor, as Oh My Pi halves a rejected summary window: every entry still
+// reaches the model. Below the floor the soft compaction fails with the rejection.
+func TestASummaryRequestTooLongForTheModelIsSplit(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	for i := range 6 {
+		s.input(fmt.Sprintf("Step %d: %s", i, strings.Repeat("detail ", 560)))
+	}
+	s.reply(model, "Done.")
+	var asked []string
+	rejected := 0
+	summarise := func(limit int) Summarizer {
+		return func(_ context.Context, req modelcall.Request) (string, error) {
+			in := render(req.Input)
+			if modelcall.TextTokens(in) > limit {
+				rejected++
+				return "", fmt.Errorf("the summary model: %w", ErrContextOverflow)
+			}
+			asked = append(asked, in)
+			return fmt.Sprintf("summary %d", len(asked)), nil
+		}
+	}
+	if _, err := Soft(context.Background(), Window{Events: s.events}, int64(len(s.events)), SoftOptions{}, summarise(4000)); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(asked, "\n")
+	for i := range 6 {
+		if !strings.Contains(all, fmt.Sprintf("Step %d:", i)) {
+			t.Errorf("no summary request held step %d", i)
+		}
+	}
+	if rejected == 0 || len(asked) < 2 {
+		t.Errorf("%d rejected and %d accepted summary requests; want the rejected one split into several", rejected, len(asked))
+	}
+	if _, err := Soft(context.Background(), Window{Events: s.events}, int64(len(s.events)), SoftOptions{}, summarise(500)); !errors.Is(err, ErrContextOverflow) {
+		t.Errorf("with every request above the floor rejected, the soft compaction answered %v; want the rejection", err)
+	}
+}
+
+// A soft compaction whose covered conversation fits its KeepRecentTokens has nothing to summarize
+// and fails, so the next method runs, as Oh My Pi's prepareCompaction makes no compaction when
+// nothing is left to summarize: it writes no checkpoint that only copies the window.
+func TestASoftCompactionWithNothingToSummarizeFails(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.input("Read a.go.")
+	s.reply(model, "Read.")
+	called := false
+	summarise := func(context.Context, modelcall.Request) (string, error) { called = true; return "summary", nil }
+	_, err := Soft(context.Background(), Window{Events: s.events}, int64(len(s.events)), SoftOptions{KeepRecentTokens: 20000}, summarise)
+	if err == nil || !strings.Contains(err.Error(), "nothing to summarize") || called {
+		t.Fatalf("a soft compaction of a conversation that fits the kept tail answered %v, summary called %v; want nothing to summarize, no call", err, called)
 	}
 }
 

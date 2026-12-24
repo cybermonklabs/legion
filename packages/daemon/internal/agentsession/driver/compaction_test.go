@@ -20,19 +20,26 @@ import (
 
 // A soft compaction keeps as much of the newest part as Oh My Pi's prepareCompaction does: the keep
 // the deployment sets, or what the recovery band (80% of the compaction size) leaves after the
-// reserve floor, or half the band where the floor fills it, never less than 1; an unknown window
-// leaves the keep, and a keep of 0 keeps none.
+// reserve floor, or half the band where the floor fills it, never less than 1, then divided by how
+// many times its estimate the provider counted, when that is above 1; an unknown window leaves the
+// keep, and a keep of 0 keeps none.
 func TestASoftCompactionKeepsTheTailOhMyPiKeeps(t *testing.T) {
-	for _, c := range []struct{ keep, at, window, want int }{
-		{20000, 170000, 200000, 20000}, // the band, 136,000, less 16,384 is above 20,000
-		{20000, 6800, 8000, 4240},      // the band, 5,440, less 15% of the window, 1,200
-		{20000, 1000, 8000, 400},       // the floor, 1,200, fills the band, 800: half of it
-		{20000, 1, 8000, 1},
-		{20000, 1, 0, 20000},
-		{0, 170000, 200000, 0},
+	for _, c := range []struct {
+		keep, at, window int
+		ratio            float64
+		want             int
+	}{
+		{20000, 170000, 200000, 0, 20000}, // the band, 136,000, less 16,384 is above 20,000
+		{20000, 6800, 8000, 0, 4240},      // the band, 5,440, less 15% of the window, 1,200
+		{20000, 1000, 8000, 0, 400},       // the floor, 1,200, fills the band, 800: half of it
+		{20000, 1, 8000, 0, 1},
+		{20000, 1, 0, 0, 20000},
+		{0, 170000, 200000, 0, 0},
+		{20000, 170000, 200000, 2, 10000}, // the provider counted twice the estimate
+		{20000, 170000, 200000, 0.5, 20000},
 	} {
-		if got := keepRecentTokens(c.keep, c.at, c.window); got != c.want {
-			t.Errorf("keepRecentTokens(%d, %d, %d) = %d; want %d", c.keep, c.at, c.window, got, c.want)
+		if got := keepRecentTokens(c.keep, c.at, c.window, c.ratio); got != c.want {
+			t.Errorf("keepRecentTokens(%d, %d, %d, %g) = %d; want %d", c.keep, c.at, c.window, c.ratio, got, c.want)
 		}
 	}
 }
@@ -115,8 +122,8 @@ func TestACompactionLeavesAnUnreadResultForTheModel(t *testing.T) {
 // the next method, as Oh My Pi's auto-shake does when the context stays above its threshold: the
 // third step's compaction can clear the first call's output, which the second step read, but the
 // compaction size of 1 token stays out of reach, so soft writes the checkpoint and the shake's
-// attempt says what it left. The model's window is small, so soft keeps no tail and its checkpoint
-// is the smaller. Control: a driver that takes any shake writes the shake's checkpoint.
+// attempt says what it left. The driver keeps no tail (KeepRecentTokens 0), so soft's checkpoint is
+// the smaller. Control: a driver that takes any shake writes the shake's checkpoint.
 func TestAShakeThatLeavesTheRequestTooLargeFallsThrough(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -132,10 +139,7 @@ func TestAShakeThatLeavesTheRequestTooLargeFallsThrough(t *testing.T) {
 		}
 		return say("done"), nil
 	}
-	r.start("driver", func(c *Config) {
-		withContextWindow(8000, "m1")(c)
-		c.CompactAt, c.ShakeProtectTokens, c.ShakeMinSavings = 1, 1, 1
-	})
+	r.start("driver", func(c *Config) { c.CompactAt, c.ShakeProtectTokens, c.ShakeMinSavings = 1, 1, 1 })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "make output")
 	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
@@ -153,6 +157,104 @@ func TestAShakeThatLeavesTheRequestTooLargeFallsThrough(t *testing.T) {
 	}
 	if last.Method != event.MethodSoft || !shakeLeft {
 		t.Fatalf("the last checkpoint is %s with attempts %+v; want soft, after a shake that left the request too large", last.Method, last.Attempts)
+	}
+}
+
+// A window whose fixed part (here a system prompt of about 1,100 tokens) alone passes 80% of the
+// compaction size makes no compaction, since none can make room: no checkpoint that only copies the
+// window and no compaction_failed at each step, and the turn goes on to its end, as Oh My Pi's
+// fixed-context dead end skips threshold compaction. The driver keeps the binary's settings.
+func TestAFixedPartAboveTheCompactionSizeMakesNoCompaction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	prompt := "You code. " + strings.Repeat("Follow the house rules. ", 180)
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\n" + prompt + "\n")
+	var step atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if n := step.Add(1) - 1; n < 5 {
+			return calls(toolCall{fmt.Sprintf("c%d", n), "bash", `{"command":"printf step"}`}), nil
+		}
+		return say("done"), nil
+	}
+	r.start("driver", func(c *Config) {
+		withContextWindow(8000, "m1")(c)
+		c.CompactAt = 600
+		c.ShakeProtectTokens, c.ShakeMinSavings, c.KeepRecentTokens = DefaultShakeProtectTokens, DefaultShakeMinSavings, DefaultKeepRecentTokens
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "work")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
+		t.Fatalf("turn 1 ended %s; want done", b.Code)
+	}
+	var compactions []string
+	for _, ev := range r.events(sid) {
+		switch {
+		case ev.Kind == event.KindCompactionFailed:
+			compactions = append(compactions, "compaction_failed: "+decode[event.CompactionFailed](t, ev).Reason)
+		case ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen:
+			compactions = append(compactions, "checkpoint "+string(decode[event.Checkpoint](t, ev).Method))
+		}
+	}
+	if len(compactions) != 0 {
+		t.Fatalf("the turn wrote %q; want no compaction while the fixed part alone passes the recovery band", compactions)
+	}
+}
+
+// A client's compact request read during a model call whose reply the context window cuts is
+// carried out before the step is called again: the retry goes out compacted, after the summary,
+// not as the same request that was cut.
+func TestAStepCutByTheWindowWaitsForAQueuedCompaction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Minute})
+	const prompt = "You code."
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
+	inCall, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+	var mains atomic.Int32
+	var summarized atomic.Bool
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != prompt {
+			mu.Lock()
+			order = append(order, "summary")
+			mu.Unlock()
+			summarized.Store(true)
+			return say("SUMMARY"), nil
+		}
+		n := mains.Add(1)
+		mu.Lock()
+		order = append(order, fmt.Sprintf("main%d", n))
+		mu.Unlock()
+		switch {
+		case n == 1:
+			return calls(toolCall{"first", "bash", `{"command":"printf x"}`}), nil
+		case n == 2:
+			close(inCall)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return agentloop.CallResult{}, ctx.Err()
+			}
+			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+		case !summarized.Load():
+			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+		}
+		return say("done"), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "go", "go")
+	testwait.Receive(t, "the second model request", inCall)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+		event.CompactRequested{DeliveryID: "compact-during-call", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	end := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1)))
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"main1", "main2", "summary", "main3"}; end.Code != event.CodeDone || !slices.Equal(order, want) {
+		t.Fatalf("turn 1 ended %s with calls %v; want done with calls %v", end.Code, order, want)
 	}
 }
 

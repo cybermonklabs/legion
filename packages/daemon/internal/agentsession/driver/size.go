@@ -52,6 +52,38 @@ func (s *session) requestTokens() int {
 	return n
 }
 
+// meteredRatio is how many times the local estimate the provider counted the newest metered
+// request this window built: the prompt tokens its reply metered over the estimate of what the
+// request held (the window's opening items and head, and its events up to the request seq), as Oh
+// My Pi's prepareCompaction compares the last usage with its estimate. 0 with no such reply.
+func (s *session) meteredRatio() float64 {
+	sizing := s.imageEstimate()
+	evs := s.window.Events
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != event.KindModelReply {
+			continue
+		}
+		r, err := event.Decode[event.ModelReply](evs[i].Body)
+		if err != nil || !r.Usage.Metered || r.RequestSeq < s.window.OpenedAt {
+			continue
+		}
+		estimate := 0
+		if cp := s.window.Checkpoint; cp != nil {
+			estimate = windowHeadTokens(cp.WindowHead) + sizing.itemTokens(cp.WindowItems)
+		}
+		for _, ev := range evs[:i] {
+			if ev.Seq <= r.RequestSeq {
+				estimate += sizing.eventTokens(ev)
+			}
+		}
+		if estimate <= 0 {
+			return 0
+		}
+		return float64(r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite) / float64(estimate)
+	}
+	return 0
+}
+
 // apiKind is the API the first route calls, whose image rule the estimate follows.
 func (s *session) apiKind() agentloop.Kind {
 	if len(s.routes) == 0 {

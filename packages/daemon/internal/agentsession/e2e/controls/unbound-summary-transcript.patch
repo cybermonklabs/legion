@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/reqctx/compact.go
 +++ b/packages/daemon/internal/agentsession/reqctx/compact.go
-@@ -380,7 +380,7 @@
+@@ -414,7 +414,7 @@
  		}
  		used := modelcall.TextTokens(summaryInstructions) + modelcall.TextTokens(input.String())
  		n := 0
--		for n < len(entries) && (maxInputTokens <= 0 || used+modelcall.TextTokens(entries[n]) <= maxInputTokens) {
-+		for n < len(entries) && (true || maxInputTokens <= 0 || used+modelcall.TextTokens(entries[n]) <= maxInputTokens) {
+-		for n < len(entries) && (budget <= 0 || used+modelcall.TextTokens(entries[n]) <= budget) {
++		for n < len(entries) && (true || budget <= 0 || used+modelcall.TextTokens(entries[n]) <= budget) {
  			used += modelcall.TextTokens(entries[n])
  			input.WriteString(entries[n])
  			n++

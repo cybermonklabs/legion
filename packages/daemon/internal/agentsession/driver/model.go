@@ -58,6 +58,14 @@ func (s *session) callModel(e core.CallModel) error {
 		s.queue = slices.Insert(s.queue, 0, core.Effect(e))
 		return nil
 	}
+	if s.state.Compacting {
+		// A compaction the core asked for waits in the queue (a client's request read during the
+		// model call): call the step after it, compacted, not with the request that was cut.
+		if i := slices.IndexFunc(s.queue, func(eff core.Effect) bool { _, ok := eff.(core.Compact); return ok }); i >= 0 {
+			s.queue = slices.Insert(s.queue, i+1, core.Effect(e))
+			return nil
+		}
+	}
 	if !s.stillCalling(e) {
 		// The compaction stopped the turn: it failed, or its spend reached the cost limit, whose
 		// cancel_applied is not written yet. No model call is made after the core read either.
@@ -217,10 +225,21 @@ func (s *session) client() modelcall.Client {
 }
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction
-// size, and carries out the compaction it asks for before the request is built.
+// size, and carries out the compaction it asks for before the request is built. When the model's
+// window is known and the window's fixed part (system prompt, rules, skills and tool schemas) alone
+// passes the recovery band, 80% of the compaction size, no compaction can make room, so it makes
+// none and warns once, as Oh My Pi's #thresholdFixedContextDeadEnd does; the request goes ahead.
 func (s *session) compactIfFull() error {
 	at := s.compactAt()
 	if at <= 0 || s.state.Compacting || s.requestTokens() <= at {
+		return nil
+	}
+	if fixed := s.fixedTokens(); len(s.routes) > 0 && s.routes[0].Entry.ContextWindow > 0 && fixed > at*4/5 {
+		if !s.fixedWarned {
+			s.fixedWarned = true
+			s.d.cfg.Logger.Warn("driver: compaction cannot make room: the window's fixed part alone passes 80% of the compaction size",
+				"session", s.id, "fixed_tokens", fixed, "compact_at", at)
+		}
 		return nil
 	}
 	effects := s.apply(core.ContextFull{})
@@ -230,6 +249,15 @@ func (s *session) compactIfFull() error {
 		}
 	}
 	return nil
+}
+
+// fixedTokens is the size of the head the window's requests carry.
+func (s *session) fixedTokens() int {
+	if s.window.Checkpoint != nil && s.window.Checkpoint.WindowHead != nil {
+		return windowHeadTokens(s.window.Checkpoint.WindowHead)
+	}
+	head := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+	return windowHeadTokens(&head)
 }
 
 // compactAt is the request size, in estimated tokens, above which the session compacts: the
@@ -254,19 +282,26 @@ const defaultReserveTokens = 16384
 // keeps word for word, of the keep the deployment sets, on a model of context window window, as Oh
 // My Pi's prepareCompaction caps keepRecentTokens: the compacted request must land in the recovery
 // band, 80% of the compaction size, so the tail gets what the band leaves after the reserve floor,
-// or half the band when the floor fills it. An unknown window leaves keep as it is; a keep of 0
-// keeps none.
-func keepRecentTokens(keep, at, window int) int {
-	if keep <= 0 || window <= 0 || at <= 0 {
-		return max(0, keep)
+// or half the band when the floor fills it. Where the provider counted the window's newest
+// metered request at ratio times the local estimate, ratio above 1, the keep shrinks by it. An
+// unknown window leaves keep as it is; a keep of 0 keeps none.
+func keepRecentTokens(keep, at, window int, ratio float64) int {
+	if keep <= 0 {
+		return 0
 	}
-	band := at * 4 / 5
-	floor := min(reserveTokens(window), defaultReserveTokens)
-	tail := band / 2
-	if band > floor {
-		tail = band - floor
+	if window > 0 && at > 0 {
+		band := at * 4 / 5
+		floor := min(reserveTokens(window), defaultReserveTokens)
+		tail := band / 2
+		if band > floor {
+			tail = band - floor
+		}
+		keep = min(keep, max(1, tail))
 	}
-	return min(keep, max(1, tail))
+	if ratio > 1 {
+		keep = max(1, int(float64(keep)/ratio))
+	}
+	return keep
 }
 
 // reserveTokens is Oh My Pi's resolveBudgetReserveTokens for a defaulted reserve: 15% of the window
@@ -340,7 +375,9 @@ func (s *session) compact(e core.Compact) error {
 			}
 			size := base + sizing.itemTokens(items)
 			current := candidate{method, items, usage, size, len(c.attempts)}
-			if at <= 0 || size <= at {
+			// As Oh My Pi's auto-shake, a method's result settles the compaction only inside the
+			// recovery band, 80% of the compaction size, so the next request does not compact again.
+			if at <= 0 || size <= at*4/5 {
 				c.best, c.have = current, true
 				break
 			}
@@ -348,7 +385,7 @@ func (s *session) compact(e core.Compact) error {
 				c.best, c.have = current, true
 			}
 			c.attempts = append(c.attempts, event.Attempt{Method: method, Usage: usage,
-				Reason: fmt.Sprintf("left the request at about %d tokens, above the compaction size %d", size, at)})
+				Reason: fmt.Sprintf("left the request at about %d tokens, above the recovery band %d of the compaction size %d", size, at*4/5, at)})
 		}
 		done <- modelResult{run: model, compaction: c}
 	}()
@@ -421,14 +458,18 @@ func (s *session) methods(at int, sizing imageEstimate) func(context.Context, ev
 	if len(s.routes) > 0 {
 		active = s.routes[0].Entry.ContextWindow
 	}
-	keep := keepRecentTokens(s.d.cfg.KeepRecentTokens, at, active)
+	keep := keepRecentTokens(s.d.cfg.KeepRecentTokens, at, active, s.meteredRatio())
 	tokens := func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }
 	summarize := s.summarizer()
+	var skills []string
+	for _, skill := range s.reqHead.Skills {
+		skills = append(skills, skill.Path)
+	}
 	return func(ctx context.Context, method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
 		switch method {
 		case event.MethodShake:
 			items, err := reqctx.Shake(window, coversTo, reqctx.ShakeOptions{ProtectTokens: protect, MinSavings: savings,
-				Protected: []string{tools.History}, Tokens: tokens})
+				Protected: []string{tools.History}, ProtectedPaths: skills, Tokens: tokens})
 			return items, event.Usage{}, err
 		case event.MethodSoft:
 			var spent event.Usage
@@ -474,6 +515,9 @@ func (s *session) summarizer() func(context.Context, modelcall.Request) (string,
 			return "", spent, err
 		}
 		if out.Answer == nil {
+			if out.Code == event.CodeContextOverflow {
+				return "", spent, fmt.Errorf("no model wrote the summary: %w", reqctx.ErrContextOverflow)
+			}
 			return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
 		}
 		var b strings.Builder

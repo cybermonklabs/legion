@@ -79,6 +79,9 @@ type session struct {
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
+	// fixedWarned is set once the driver has warned that the window's fixed part alone passes the
+	// recovery band.
+	fixedWarned bool
 }
 
 type snap struct {

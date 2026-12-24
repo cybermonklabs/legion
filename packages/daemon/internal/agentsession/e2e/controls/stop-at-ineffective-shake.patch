@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -336,7 +336,7 @@
+@@ -371,7 +371,7 @@
  				if ctx.Err() != nil {
  					break
  				}

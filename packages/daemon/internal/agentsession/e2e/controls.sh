@@ -18,7 +18,7 @@ root=$(cd "$daemon/../.." && pwd)
 # The tests each control must fail, and the messages their failure must hold, separated by |:
 # the log must hold each one.
 declare -A runs=(
-	[accept-ineffective-shake]='^TestAcceptedInputsStaySendable$/^(run|split)$/^shake_leaves_the_request_too_large$'
+	[accept-ineffective-shake]='^TestAShakeThatLeavesTheRequestTooLargeFallsThrough$'
 	[accept-oversized-prompt]='^TestAcceptedInputsStaySendable$/^(run|split)$/^unshrinkable_text$'
 	[authenticate-first-caller]='^TestActorsAcceptance$'
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
@@ -39,11 +39,12 @@ declare -A runs=(
 	[loader-reads-and-discards-older]='^TestDriverMemory'
 	[measure-tail-by-index]='^TestMeteredSizeCountsInputCommittedDuringTheCall$'
 	[shallow-step-prefix]='^TestStepOverheadLong999Run$'
+	[stop-at-ineffective-shake]='^TestAcceptedInputsStaySendable$/^(run|split)$/^shake_leaves_the_request_too_large$'
 	[treat-all-images-as-wide]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_small_images_past_twenty$'
 	[unbound-summary-transcript]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_bounds_the_covered_transcript$'
 )
 declare -A messages=(
-	[accept-ineffective-shake]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
+	[accept-ineffective-shake]='want soft, after a shake that left the request too large'
 	[accept-oversized-prompt]='want prompt_too_large|refused prompt committed|Code:context_overflow'
 	[authenticate-first-caller]="the peer must not read the owner's session"
 	[driver-ignores-gone-executors]='the call never ended'
@@ -64,6 +65,7 @@ declare -A messages=(
 	[loader-reads-and-discards-older]='resume read an event from before the newest checkpoint'
 	[measure-tail-by-index]='the metering-gap request went to "small", want big'
 	[shallow-step-prefix]='step window resumed at the wrong depth'
+	[stop-at-ineffective-shake]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 	[treat-all-images-as-wide]='the 21st small-image request carried 20 images'
 	[unbound-summary-transcript]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 )
@@ -100,7 +102,8 @@ for control in "${controls[@]}"; do
 	test_args=(.)
 	harness=$work/legion-harness
 	toolwrap=$work/legion-toolwrap
-	if [ "$control" = measure-tail-by-index ]; then
+	if [ "$control" = measure-tail-by-index ] || [ "$control" = accept-ineffective-shake ]; then
+		# These controls break a driver test, not an end-to-end one.
 		test_dir=$daemon
 		test_args=(-overlay "$work/overlay.json" ./internal/agentsession/driver)
 	elif [ "$control" = shallow-step-prefix ]; then
