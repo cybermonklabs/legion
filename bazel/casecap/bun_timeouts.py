@@ -364,9 +364,8 @@ def command_mock_inputs(trees, commands):
     for target, directory, words, old_dir, old_words, _, _, members, old_preloads, new_preloads in commands:
         for rev, cwd, args, preloads in (("base", old_dir, old_words, old_preloads),
                                          ("head", directory, words, new_preloads)):
-            roots[rev, target] = set(preloads) | {
-                path for path in members & trees[rev].paths if SOURCE.search(path) and applies(path, cwd, args)
-            }
+            selects = source_selector(cwd, args)
+            roots[rev, target] = set(preloads) | {path for path in members & trees[rev].paths if selects(path)}
     result = {}
     for rev, tree in trees.items():
         runs = {target: paths for (at, target), paths in roots.items() if at == rev}
@@ -558,18 +557,9 @@ def opaque_reason(trees, changed, preloads, callers, modeled, path, call, *, moc
     return None
 
 
-def source_candidates(paths=None):
-    """Every tracked source that can register a Bun test: by Bun's discovery name or its text."""
-    listed = subprocess.run(
-        ["git", "grep", "--cached", "-l", "-z", "-P", "-e", REGISTRATION.pattern, "--",
-         "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"],
-        check=False, capture_output=True, text=True,
-    )
-    if listed.returncode not in (0, 1):
-        raise ValueError(f"could not enumerate Bun test callers: {listed.stderr.strip()}")
-    return {path for path in listed.stdout.split("\0") if path} | {
-        path for path in (tracked_files() if paths is None else paths) if DISCOVERY.search(path)
-    }
+def source_candidates(tree):
+    return {path for path, text in tree.texts({p for p in tree.paths if SOURCE.search(p)}).items()
+            if DISCOVERY.search(path) or REGISTRATION.search(text)}
 
 
 def syntax_inputs(old_files, old, head, always):
@@ -731,16 +721,19 @@ def read_caps(text, commands):
     return cases
 
 
-def applies(path, directory, words):
-    rel = PurePosixPath(path)
-    try:
-        rel = str(rel.relative_to(PurePosixPath(directory)))
-    except ValueError:
-        return False
+def source_selector(directory, words):
+    directory = posixpath.normpath(directory)
+    prefix = "" if directory == "." else directory.rstrip("/") + "/"
     includes, excludes, preloads = track_words(words)
-    discovered = re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", rel)
-    picked = any(include in rel for include in includes) if includes else discovered
-    return (picked or rel in preloads) and not any(fnmatch.fnmatch(rel, pattern) for pattern in excludes)
+
+    def selects(path):
+        if not path.startswith(prefix):
+            return False
+        rel = path[len(prefix):]
+        picked = any(include in rel for include in includes) if includes else DISCOVERY.search(rel)
+        return (picked or rel in preloads) and not any(fnmatch.fnmatchcase(rel, pattern) for pattern in excludes)
+
+    return selects
 
 
 def effective(calls, command_default, target):
@@ -1020,42 +1013,38 @@ def check(graph, scratch, base):
             print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
             return
         head_files = tracked_files()
+        head_files -= {path for path in changed & head_files if not Path(path).is_file()}
         new_paths = changed | (head_files - old_files)
-        removed_paths = changed | (old_files - head_files)
-
-        def read_head(paths):
-            paths = set(paths)
-            return {**git_files(base, paths - new_paths), **{path: Path(path).read_text() for path in paths & new_paths}}
-
-        manifest_paths = {
-            path for path in head_files | old_files
-            if path.rsplit("/", 1)[-1] == "package.json" or fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "tsconfig*.json")
-        }
-        head_tree = Tree(head_files, read_head, read_head(manifest_paths & head_files))
-        base_tree = Tree(
-            old_files, lambda paths: {
-                **head_tree.texts(set(paths) - removed_paths),
-                **git_files(base, set(paths) & removed_paths),
-            },
-            {**head_tree.texts((manifest_paths & old_files) - removed_paths),
-             **git_files(base, manifest_paths & old_files & removed_paths)},
-        )
-        callers = callers_of((head_tree, base_tree), changed)
-        if scope is not None:
-            candidates = source_candidates(head_files)
-            scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
-            scope |= callers.keys() & candidates
+        old_paths = changed | (old_files - head_files)
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
-            candidates = source_candidates(head_files)
-            relevant = candidates | {path for path in changed if SOURCE.search(path)}
             manifests.update(("BUILD.bazel", "BUILD"))
+        files = head_files | old_files
+        manifest_paths = {path for path in files if path.rsplit("/", 1)[-1] in manifests}
+        selected = manifest_paths | {path for path in files if SOURCE.search(path)
+                                     or fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "tsconfig*.json")}
+        if str(EXCEPTIONS) not in old_files:
+            selected.update(_TABLE_HEAD_FILES)
+        base_texts = git_files(base, selected & old_files)
+        head_texts = {path: text for path, text in base_texts.items() if path in head_files and path not in new_paths}
+        head_texts.update({path: Path(path).read_text() for path in selected & head_files & new_paths})
+        head_tree = Tree(head_files, lambda paths: {path: Path(path).read_text() for path in paths}, head_texts)
+        base_tree = Tree(
+            old_files, lambda paths: {
+                **head_tree.texts(set(paths) - old_paths),
+                **git_files(base, set(paths) & old_paths),
+            }, base_texts,
+        )
+        callers = callers_of((head_tree, base_tree), changed)
+        candidates = source_candidates(head_tree)
+        if scope is not None:
+            scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
+            scope |= callers.keys() & candidates
+        if scope is None:
+            relevant = candidates | {path for path in changed if SOURCE.search(path)}
         else:
             relevant = scope.copy()
-        relevant.update(
-            path for path in head_files | old_files
-            if path.rsplit("/", 1)[-1] in manifests
-        )
+        relevant.update(manifest_paths)
         if str(EXCEPTIONS) not in old_files:
             relevant.update(_TABLE_HEAD_FILES)
         head = head_tree.texts(relevant & head_files)
@@ -1074,7 +1063,7 @@ def check(graph, scratch, base):
             if after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             held = graph.sources(graph.deps([target]))
-            members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held}
+            members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held if SOURCE.search(label)}
             old_preloads = preload_paths(before_dir, before_words, old, old_exports)
             new_preloads = preload_paths(directory, words, head, head_exports)
             preload_sources.update(old_preloads + new_preloads)
@@ -1141,7 +1130,8 @@ def check(graph, scratch, base):
             new_limit = inherited_default(words, after, new_preloads, after_ids, scanned)
             if new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
-            effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
+            effective.append((target, source_selector(directory, words), source_selector(old_dir, old_words),
+                              old_limit, new_limit, members))
         checked = after_ids if scope is None else {
             path: key for path, key in after_ids.items() if path in scope
         }
@@ -1151,13 +1141,13 @@ def check(graph, scratch, base):
             maps = {target for call in current["calls"] + prior["calls"] for target in (call.get("map") or {})}
             comparisons = set()
             direct = set()
-            for target, directory, words, old_dir, old_words, before, after, members in effective:
+            for target, selects, selected_before, before, after, members in effective:
                 if path not in members and target not in maps:
                     continue
                 comparison = (target, before, after)
-                if target in maps or (applies(path, directory, words) and applies(path, old_dir, old_words)):
+                if target in maps or (selects(path) and selected_before(path)):
                     direct.add(comparison)
-                elif not re.search(r"[._](?:test|spec)\.[cm]?[jt]sx?$", path):
+                elif not DISCOVERY.search(path):
                     comparisons.add(comparison)
             if direct:
                 comparisons = direct
