@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1689,6 +1691,42 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 	pair.b.clock.Set(next)
 	testwait.Receive(t, "the upgrade's answer while its viewer read waits on the lock", upgrade.answered)
 	requireUpgradeRefused(t, pair.b.served, upgrade, http.StatusUnauthorized, "TOKEN_REVOKED", "the revoked personal token's live upgrade")
+	release()
+}
+
+// A personal token's document upgrade is checked from its caller's resolution, beside the sight
+// gate's read of the caller's viewer (documentSocketViewer), as a live upgrade is, so a token that
+// expires while that read waits is refused before any 101. B's store reads its clock at at, the
+// token is minted to live 4 s past it and dials B's document socket while the read waits
+// (holdViewerGate); the first check is armed one check after the open, the token's expiry moves to
+// at, and B's clock moves a check at a time to the end of B's entry for the token, whose check
+// refuses it. The upgrade is then refused 401 TOKEN_EXPIRED, what a request with the token is
+// answered, while the read still waits.
+//
+// Control: the document socket's checks starting once its admission is recorded
+// (seenDocumentSocket), after the gate's reads, arm no check while the read waits, and the row gives
+// up waiting for the first; the read's own error answered in place of the check's refusal answers
+// 500 INTERNAL.
+func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWaits(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	const life = 4 * time.Second
+	database := storetest.Open(t)
+	at := databaseNow(t, database.Pool).Add(time.Minute)
+	pair := newCheckPairOn(t, database, databaseClockAt(t, database, at), check)
+	artifact := pair.createSpec(t)
+	id, secret := pair.mint(t, map[string]any{"name": "the expiring document token", "scopes": []string{model.ScopePerson}, "expires_at": at.Add(life).Format(time.RFC3339Nano)})
+	opened := pair.b.clock.Now()
+	upgrade, release := holdViewerGate(t, pair.database, func() *heldUpgrade {
+		return dialHeld(t, pair.b.wsURL("/ws/doc/"+artifact+"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion())), withBearer(secret))
+	})
+	awaitArmedAt(t, pair.b.clock, "the document upgrade's first check while its viewer read waits", opened.Add(check))
+	setTokenExpiry(t, pair.database, tokenKinds[0], id, at)
+	next := opened.Add(identity.IdentityCacheTTL)
+	socketChecksResolve(t, pair.b.served, pair.b.clock, pair.b.reads, opened.Add(check), next, check, nil, "the expiring token's document upgrade")
+	pair.b.clock.Set(next)
+	testwait.Receive(t, "the document upgrade's answer while its viewer read waits on the lock", upgrade.answered)
+	requireUpgradeRefused(t, pair.b.served, upgrade, http.StatusUnauthorized, "TOKEN_EXPIRED", "the expired personal token's document upgrade")
 	release()
 }
 
