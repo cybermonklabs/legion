@@ -47,6 +47,7 @@ const (
 )
 
 func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
+	t.Parallel()
 	h := newHub(t, binaries{server: bazelBinary(t, "nats-server", *serverPath), infra: bazelBinary(t, "envoy-infra", *infraPath)}, false)
 	receiver := bazelBinary(t, "envoy-intake-receiver", *receiverPath)
 	issuer := oidctest.New(t)
