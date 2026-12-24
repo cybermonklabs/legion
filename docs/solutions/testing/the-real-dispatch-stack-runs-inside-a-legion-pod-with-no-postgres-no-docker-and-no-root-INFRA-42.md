@@ -31,7 +31,7 @@ recipe below is the record as it was written.
 `DISPATCH_E2E_WORKERS` is how many Playwright workers a run has (unset or empty: one), and
 `e2e/run.ts` starts one lane per worker before Playwright: a whole harness — server, the three
 fakes, the plain-HTTP proxy, a bucket, ports the OS chose — and a Postgres of its own, since
-`e2e/seed.ts` empties its lane's database before every row; a worker finds its lane by
+`e2e/reset.ts` empties its lane's database before every row; a worker finds its lane by
 `TEST_PARALLEL_INDEX` (`e2e/harness-ports.ts`). In a pod the Postgres comes from
 `DISPATCH_E2E_PG_BIN`, a directory holding `initdb` and `pg_ctl` — the
 `<root>/usr/lib/postgresql/17/bin` step 1 below unpacks is exactly such a directory — and the
@@ -97,7 +97,7 @@ stack up inside one; everything lives outside `$LEGION_WORKSPACE` so no tracked 
 5. **Seeding:** import `e2e/api.ts` and `e2e/agents.ts` from a script outside the repository and
    call `createProject`/`createIssue`/`patchIssue`/`createAsk`/`createArtifactAsk`/`createComment`
    plus `setLiveSessions`; each sign-in is `GET /auth/_dev/signin?login=<name>`, which is also what
-   creates the person. Do not call `e2e/seed.ts`'s `resetDatabase` unless every harness listener is
+   creates the person. Do not call `e2e/reset.ts`'s `resetDatabase` unless every harness listener is
    up — it resets the fake Envoy, GitHub and broker too, and dies with ECONNREFUSED otherwise;
    truncating every public table except the migration ledger is the cheap equivalent. A question on
    a project document is `createArtifactAsk(artifact.id, …)`; the issue ask route with an artifact

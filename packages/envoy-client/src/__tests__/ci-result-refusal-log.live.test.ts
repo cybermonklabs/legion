@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   type CIResultsStack,
@@ -10,17 +11,10 @@ import {
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
 
-// Red test of the t-ci-2 acceptance run 2 at db6769f732 (F-A): a CI job's own `dispatch result
-// --project` prints Dispatch's refusal of a spec tree with the name of a spec file as git holds
-// it. A name with a line break then starts a line of its own in the job's log, and a line that
-// starts with "::" is a workflow command to a GitHub runner. The file name is the commit
-// author's text, as runnerlog.Printable says of a file name in a pull request.
-
 const { PATH: SHELL_PATH = "" } = process.env;
 const ENTRY = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 const stackDirectory = useCIResultsStackDirectory();
 const work = temporaryDirectory("acceptance-tci2-run2-red");
-/** The name of a spec file whose second line is a workflow command. */
 const INJECTED = "x\n::error title=injected::boom.yaml";
 
 function git(cwd: string, ...args: string[]): string {
@@ -73,7 +67,6 @@ describe.skipIf(!dispatchStackEnabled)("a CI job's refusal, as its log holds it"
     );
     git(dir, "init", "-q");
     git(dir, "add", "-A");
-    // commit-tree, as a commit's own hooks may not read a path with a line break.
     const tree = git(dir, "write-tree").trim();
     const sha = git(
       dir,
@@ -105,7 +98,13 @@ describe.skipIf(!dispatchStackEnabled)("a CI job's refusal, as its log holds it"
         sha,
       ]),
       {
-        env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+        env: {
+          PATH: SHELL_PATH,
+          HOME: cliState,
+          DISPATCH_STATE_DIR: cliState,
+          ...env,
+          ...bunCacheOff,
+        },
         stdout: "pipe",
         stderr: "pipe",
       }

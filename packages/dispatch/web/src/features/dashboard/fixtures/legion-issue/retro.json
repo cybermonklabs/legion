@@ -10,6 +10,7 @@
     "slot": null,
     "waiting_line": null,
     "blocked_by": [],
+    "needs": [],
     "waiting_on": null
   },
   "read": { "at": "2026-11-25T14:04:54.466571Z", "ok": true, "error": null },

@@ -15,12 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	awsprovider "github.com/sjawhar/envoy/infra/aws-provider"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// wiredMocks answer every component the defaults wire together: the broker's mocks, which add
-// its Aurora cluster's outputs to the oracle's, plus what a made network and a secret version
-// read back (defaultDispatchMocks, runDefaultBroker).
 func wiredMocks(t *testing.T) *pulumitest.Mocks {
 	t.Helper()
 	m := newBrokerMocks(t)
@@ -47,8 +45,6 @@ func wiredMocks(t *testing.T) *pulumitest.Mocks {
 	return m
 }
 
-// requireTailnetMountTargets requires one tailnet-state mount target per subnet, in order, on the
-// named network: <name>-tsnet-efs-mt-<i> in subnet i, its group in the named VPC.
 func requireTailnetMountTargets(t *testing.T, children map[string]pulumitest.Registration, name, vpc string, subnets ...string) {
 	t.Helper()
 	for i, subnet := range subnets {
@@ -60,8 +56,6 @@ func requireTailnetMountTargets(t *testing.T, children map[string]pulumitest.Reg
 	require.Equal(t, vpc, children[name+"-tsnet-efs-sg"].Inputs["vpcId"].StringValue())
 }
 
-// Dispatch served on the tailnet from a network the operator names keeps its node's state on EFS
-// with a mount target in each of the named subnets, and makes no network of its own.
 func TestDispatchTailnetOnANamedNetworkMountsInEachSubnet(t *testing.T) {
 	args := minimalDispatchArgs()
 	args.VpcId, args.SubnetIds = pulumi.String("vpc-example"), subnetList("subnet-a", "subnet-b")
@@ -74,7 +68,6 @@ func TestDispatchTailnetOnANamedNetworkMountsInEachSubnet(t *testing.T) {
 	require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
 }
 
-// The broker does the same.
 func TestSecretsBrokerTailnetOnANamedNetworkMountsInEachSubnet(t *testing.T) {
 	args := minimalBrokerArgs()
 	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), subnetList("subnet-a", "subnet-b")
@@ -86,12 +79,9 @@ func TestSecretsBrokerTailnetOnANamedNetworkMountsInEachSubnet(t *testing.T) {
 	require.Contains(t, strings.Join(children["agent-secrets-broker-service"].RPC.GetDependencies(), " "), "agent-secrets-tsnet-efs-mt-1")
 }
 
-// The README's defaults wiring: NatsService with nothing named makes the one network; the
-// listener, Dispatch and the broker take it from NATS's outputs, Dispatch its Envoy from the
-// Envoy pair's outputs and its peers from their groups. All four construct, there is exactly one
-// VPC, and Dispatch's task group reaches NATS on 4222 and the listener on 9020.
 func TestTheFourComponentsShareOneNetworkFromTheirDefaults(t *testing.T) {
 	m := wiredMocks(t)
+	m.ProviderVersions = map[string]string{"aws": awsprovider.Read().Version}
 	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
 		awsp, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("us-west-2")})
 		if err != nil {
@@ -117,9 +107,6 @@ func TestTheFourComponentsShareOneNetworkFromTheirDefaults(t *testing.T) {
 		listenerArgs.ClusterArn = nats.ClusterArn
 		listenerArgs.CloudMapNamespaceId, listenerArgs.CloudMapNamespaceName = nats.CloudMapNamespaceId, nats.CloudMapNamespaceName
 		listenerArgs.NatsServiceArn = nats.ServiceArn
-		// As the README's defaults do: a task group made on a supplied network needs a source.
-		// Dispatch's peers rule opens this group to Dispatch's task by name, but no client can name
-		// Dispatch's group here, since Dispatch takes the listener's internalUrl and is made after it.
 		listenerArgs.IngressFromVpcCidr = true
 		listener, err := envoyaws.NewWebhookListener(ctx, "envoy-listener", listenerArgs, opts)
 		if err != nil {
@@ -175,9 +162,6 @@ func TestTheFourComponentsShareOneNetworkFromTheirDefaults(t *testing.T) {
 	require.Contains(t, definitions, "http://envoy-listener.envoy-nats.internal:9020", "Dispatch's Envoy is the listener's internal URL")
 }
 
-// constructWithSubnets constructs typ named name through the plugin's Construct from args, every
-// Input from upstream, with subnetIds sent as the one value subnets, as a consumer's program sends
-// a list another resource outputs whole (a stack reference's list, a component's subnetIds).
 func constructWithSubnets(t *testing.T, typ, name string, args any, subnets property.Value, dryRun bool) (*pulumitest.Mocks, error) {
 	t.Helper()
 	in := inputs(t, args, fromUpstream)
@@ -197,9 +181,6 @@ func wholeSubnetList(secret bool) property.Value {
 		WithDependencies([]resource.URN{upstream}).WithSecret(secret)
 }
 
-// A known list sent whole, carrying its source's dependency and, from a stack reference, a secret
-// flag, decodes into one entry per subnet: each tailnet mount target takes its subnet and depends
-// on the list's source.
 func TestTailnetComponentsTakeAKnownSubnetListSentWhole(t *testing.T) {
 	dispatch := minimalDispatchArgs()
 	dispatch.VpcId = pulumi.String("vpc-example")
@@ -230,8 +211,6 @@ func TestTailnetComponentsTakeAKnownSubnetListSentWhole(t *testing.T) {
 	}
 }
 
-// A list not known until the update cannot be counted: Construct refuses it naming subnetIds,
-// before the component registers anything.
 func TestTailnetComponentsRefuseASubnetListNotKnownUntilTheUpdate(t *testing.T) {
 	dispatch := minimalDispatchArgs()
 	dispatch.VpcId = pulumi.String("vpc-example")
@@ -250,8 +229,6 @@ func TestTailnetComponentsRefuseASubnetListNotKnownUntilTheUpdate(t *testing.T) 
 	}
 }
 
-// tailnetComponents are aws:Dispatch and aws:SecretsBroker with their required inputs, as sent
-// through Construct; vpcId is set only when withVpc.
 func tailnetComponents(withVpc bool) []struct {
 	typ, name string
 	args      any
@@ -266,9 +243,6 @@ func tailnetComponents(withVpc bool) []struct {
 	}{{dispatchType, "dispatch", *dispatch}, {secretsBrokerType, "agent-secrets", *broker}}
 }
 
-// A subnetIds naming no subnet is refused naming subnetIds, with or without vpcId, whether sent as
-// an empty list or as one known output of an empty list: it never stands for the component's own
-// network, which leaving subnetIds unset asks for.
 func TestTailnetComponentsRefuseASubnetListNamingNoSubnet(t *testing.T) {
 	empty := property.New(property.NewArray(nil))
 	for _, withVpc := range []bool{false, true} {
@@ -289,8 +263,6 @@ func TestTailnetComponentsRefuseASubnetListNamingNoSubnet(t *testing.T) {
 	}
 }
 
-// A component name holding an nkey seed is refused without echoing it, however subnetIds is sent:
-// as one known list carrying a dependency, or as one not known until the update.
 func TestTailnetComponentsRefuseASeededNameWithAWholeSubnetList(t *testing.T) {
 	for _, c := range tailnetComponents(true) {
 		for _, sent := range []struct {

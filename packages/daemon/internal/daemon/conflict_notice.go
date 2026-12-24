@@ -3,26 +3,27 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// conflictRoleMessage uses held delivery because the conflict can still require the owner's
-// attention after that role resumes. A stale row finishes without waking the role.
 func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.supervisor == nil {
 		return errors.New("conflict notice executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
-	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.
-	role := claim.Role(slot)
+	role, err := r.recipientRole(ctx, token)
+	if err != nil {
+		return err
+	}
 	notice := *payload.Conflict
 	var issue *record.Issue
 	var pr *record.PullRequest
@@ -36,26 +37,47 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", role, "head", notice.Head}
 	if issue == nil {
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
+		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
+	}
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, role)
+	if err != nil {
+		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox conflict notice delivered",
+		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
-			return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return store.TransactScoped(ctx, r.pool, "finish a conflict notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 					return err
 				}
 				if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 					return err
 				}
 				var current uint64
-				if held := r.supervisedClaim(token); !supervise.FailedOrRetired(held.State) {
+				held, err := r.heldClaim(ctx, tx, token)
+				if err != nil {
+					return err
+				}
+				if !supervise.FailedOrRetired(held.State) {
 					current = held.Generation
 				}
 				return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())
 			})
 		},
 	})
+}
+
+func (r *outbox) recipientRole(ctx context.Context, token claim.Token) (claim.Role, error) {
+	held, err := r.heldClaim(ctx, nil, token)
+	if err != nil {
+		return "", err
+	}
+	if role := held.Role; role != "" {
+		return role, nil
+	}
+	slot, _ := token.Slot()
+	return claim.Role(slot), nil
 }

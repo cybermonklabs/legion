@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { CodeHighlighter, CodeToken } from "../src/code-highlighting";
 import { withMarksEditor } from "./marks-editor";
@@ -78,7 +79,6 @@ test("a successful editor block draws before a slow block and a failed block can
       expect(slow.answered).toBe(false);
       expect(view.state.doc.toJSON()).toEqual(document);
 
-      // An unrelated edit revisits the same immutable failed node, not a replacement node.
       view.dispatch(view.state.tr.insertText("!", 1));
       expect(view.state.doc.child(1)).toBe(failedNode);
       const retry = currentRequest(requests, "failed");
@@ -166,12 +166,9 @@ test("colours that arrive after a caret move ProseMirror has not read leave the 
     async ({ view }) => {
       const start = codePosition(view) + 1;
       const lineOneEnd = start + "one".length;
-      // The browser reports a caret move a task later: a capturing listener holds each
-      // `selectionchange` back from ProseMirror's.
       window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
       view.focus();
       placeCaret(view, start);
-      // The browser moves the caret to the end of the first line, as End does.
       const { node, offset } = view.domAtPos(lineOneEnd);
       view.dom.ownerDocument.getSelection()?.collapse(node, offset);
       expect(view.state.selection.head, "ProseMirror has not read the move").toBe(start);
@@ -180,7 +177,6 @@ test("colours that arrive after a caret move ProseMirror has not read leave the 
       await Promise.resolve();
 
       expect(coloured(view)).toEqual(["one\ntwo"]);
-      // Without the read, the redraw writes ProseMirror's caret, the code's start, over the page's.
       const page = view.dom.ownerDocument.getSelection();
       expect(
         page?.focusNode ? view.posAtDOM(page.focusNode, page.focusOffset) : -1,
@@ -189,6 +185,46 @@ test("colours that arrive after a caret move ProseMirror has not read leave the 
       expect(view.state.selection.head, "ProseMirror has read the move").toBe(lineOneEnd);
     },
     { highlightCode }
+  );
+});
+
+test("colours keep a read-only selection the editor has not read", async () => {
+  const { highlightCode, requests } = fakeHighlighter();
+  await withMarksEditor(
+    fence("one\ntwo"),
+    async ({ view }) => {
+      const start = codePosition(view) + 1;
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, start, start + 3))
+      );
+      const selection = view.dom.ownerDocument.getSelection();
+      if (selection === null) throw new Error("the browser has no selection");
+      const hold = (event: Event) => event.stopImmediatePropagation();
+      window.addEventListener("selectionchange", hold, true);
+      try {
+        const from = view.domAtPos(start + 4);
+        const to = view.domAtPos(start + 7);
+        const range = view.dom.ownerDocument.createRange();
+        range.setStart(from.node, from.offset);
+        range.setEnd(to.node, to.offset);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        expect(selection.toString()).toBe("two");
+        expect(view.state.doc.textBetween(view.state.selection.from, view.state.selection.to)).toBe(
+          "one"
+        );
+        currentRequest(requests, "one\ntwo").answer(tokensFor("one\ntwo"));
+        await Promise.resolve();
+        expect(coloured(view)).toEqual(["one\ntwo"]);
+        expect(selection.toString()).toBe("two");
+        expect(view.state.doc.textBetween(view.state.selection.from, view.state.selection.to)).toBe(
+          "two"
+        );
+      } finally {
+        window.removeEventListener("selectionchange", hold, true);
+      }
+    },
+    { access: "read", highlightCode }
   );
 });
 

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Dispatch asks the listener for matching rows but still filters the answer itself. The stopped
-// session has a persisted interest and no session registration, so it is listed as not live.
 func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -21,6 +19,7 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 		projectTopic  = "notifications.dispatch.issue.TEST.TEST-1.>"
 		otherTopic    = "notifications.dispatch.issue.TEST.TEST-2.>"
 		wantSubject   = "notifications.dispatch.issue.TEST-1.marker"
+		wantProject   = "notifications.dispatch.issue.TEST.TEST-1.marker"
 		liveHeartbeat = 1800000000000
 		stoppedSeen   = 1700000100000
 	)
@@ -36,8 +35,8 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 			case "GET /v1/interests/":
 				rows := interests
 				if filters {
-					if got := r.URL.Query().Get("subject"); got != wantSubject {
-						t.Errorf("listener received subject %q, want %q", got, wantSubject)
+					if got := r.URL.Query().Get("subject"); got != wantSubject && got != wantProject {
+						t.Errorf("listener received subject %q, want %q or %q", got, wantSubject, wantProject)
 					} else {
 						rows = interests[:2]
 					}
@@ -63,7 +62,7 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 		s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
-		rows, ok := s.subscribersOf(response, request, issueSubscriberBase("TEST-1"))
+		rows, ok := s.subscribersOf(response, request, issueSubscriberBases("TEST", "TEST-1")...)
 		if !ok {
 			t.Fatalf("subscribersOf: status %d: %s", response.Code, response.Body.String())
 		}

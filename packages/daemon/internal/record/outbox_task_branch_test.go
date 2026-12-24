@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,10 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A task_branch row names the generation and the task whose branch it makes on GitHub, runs on the
-// lifecycle lane beside the issue's own branch row, and reads back as it was queued. A row that
-// names no task makes no branch, so it is refused where it is queued.
 func TestATaskBranchRowNamesItsTask(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
 	must(t, err)
@@ -32,17 +31,22 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2}, now); err == nil {
 		t.Fatal("a task_branch row that names no task was queued, want it refused")
 	}
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	kept := TaskBranch{Generation: 2, Task: "d", Heads: map[string]string{"legion/LEGION-208.a": head}}
+	row, err = NewOutboxRow("LEGION-208", kept, now)
+	must(t, err)
+	if payload, err := DecodeOutboxPayload(row); err != nil || !reflect.DeepEqual(payload, kept) {
+		t.Fatalf("decoded %#v, %v; want %#v with the need's head it keeps", payload, err, kept)
+	}
+	for _, heads := range []map[string]string{{"legion/LEGION-208.a": "main"}, {"legion/LEGION-208.a": strings.ToUpper(head)}, {"": head}} {
+		if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "d", Heads: heads}, now); err == nil {
+			t.Errorf("a task_branch row keeping heads %v was queued, want it refused: each is a need's branch and the full commit id it stood at", heads)
+		}
+	}
 }
 
-// A start of an issue's role waits for no task_branch row of its issue: a task's branch serves the
-// steps of that task alone, so a branch GitHub keeps refusing holds no start of the issue, as the
-// issue's own branch row does. While the row runs, the lifecycle lane holds the start behind it, as
-// it holds each lifecycle row of the issue behind the one that runs; once the row waits on its
-// backoff, the start is due. A start of another issue waits for nothing of this one.
-//
-// The control: the start of a role of an issue waits for each older task_branch row of its issue,
-// as it waits for the issue's own branch row, where the start stays behind the row on its backoff.
 func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

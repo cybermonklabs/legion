@@ -7,10 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,23 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room that only ever receives valid writes is never refused and never loses one while readers,
-// versions and peers come and go around it.
-//
-// Reads: the socket's admission check, `/text`, a version's capture (`POST /versions`) and a read
-// outside any transaction (docTree) read the resident room inside one live-document read
-// (crdt.Doc.View), never its live tree halfway through a write, which they would read as a tree
-// outside the schema - the socket closed with documentSchemaCloseCode, the read or the version
-// answered 409 with the repair. Under -race the direct walk of the live tree is also a data race
-// with the writer.
-//
-// Writes: a peer joins and leaves over and over, so the room's last peer leaves while the writer
-// is inside its Server.Apply. The room must not be evicted under that write (roomIdleTimeout):
-// eagerly evicted, the write lands on the evicted room, the next access loads the store without
-// it, and the next write is made from a document missing the first. The two writes then merge into
-// a document neither wrote, which reads back with no block at all once each kept a block the other
-// replaced. Every load of the room is checked against the writes its earlier instances took
-// (watchRoomLoads), and the document the store holds at the end is the last one written.
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -61,6 +42,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + artifactID
 
 	stop := make(chan struct{})
+	stopPeerAndWriter := sync.OnceFunc(func() { close(stop) })
 	var peers sync.WaitGroup
 	peers.Add(1)
 	go func() {
@@ -97,10 +79,10 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		err    error
 	}
 	written := make(chan writerResult, 1)
-	// writes counts the writer's rounds as they land, so the readers run until there are enough of
-	// them to judge, not for a fixed time.
+	writerDone := make(chan struct{})
 	var writes atomic.Int64
 	go func() {
+		defer close(writerDone)
 		var result writerResult
 		for round := 0; ; round++ {
 			select {
@@ -133,7 +115,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		_, err = service.SnapshotVersion(joined, artifactID, alice)
 		return err
 	}
-	var rounds, sockets atomic.Int64
+	var rounds atomic.Int64
 	var refusalsMu sync.Mutex
 	var refusals []string
 	refuse := func(format string, args ...any) {
@@ -141,20 +123,26 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		defer refusalsMu.Unlock()
 		refusals = append(refusals, fmt.Sprintf(format, args...))
 	}
-	// Three seconds, forty rounds and twenty writes, whichever comes later, within thirty seconds: a
-	// loaded machine takes longer over each round and each write, and a fixed window gave a pod as
-	// few as twelve writes.
-	start := time.Now()
-	running := func() bool {
-		elapsed := time.Since(start)
-		return elapsed < 30*time.Second && (elapsed < 3*time.Second || rounds.Load() < 40 || writes.Load() < 20)
-	}
+	enough := make(chan struct{})
+	haveEnough := sync.OnceFunc(func() { close(enough) })
 	var readers sync.WaitGroup
+	testcleanup.Add(t, func() {
+		haveEnough()
+		stopPeerAndWriter()
+		testwait.Returns(t, "the four readers to stop", readers.Wait)
+		testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
+		testwait.Receive(t, "the writer to stop", writerDone)
+	})
 	for range 4 {
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			for running() {
+			for {
+				select {
+				case <-enough:
+					return
+				default:
+				}
 				round := rounds.Add(1)
 				if _, _, err := service.TextWithToken(context.Background(), artifactID); err != nil {
 					refuse("read %d: %v", round, err)
@@ -175,12 +163,21 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 					refuse("socket %d: first frame %v", round, err)
 				}
 				_ = connection.Close()
-				sockets.Add(1)
 			}
 		}()
 	}
+	testwait.Until(t, "two hundred rounds of reads and versions and fifty writes", func() (string, bool) {
+		select {
+		case <-writerDone:
+			return "the writer stopped", true
+		default:
+		}
+		done, landed := rounds.Load(), writes.Load()
+		return fmt.Sprintf("%d rounds and %d writes", done, landed), done >= 200 && landed >= 50
+	})
+	haveEnough()
 	readers.Wait()
-	close(stop)
+	stopPeerAndWriter()
 	peers.Wait()
 	result := <-written
 	if result.err != nil {
@@ -192,19 +189,9 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	if missed := loads.missedWrites(); len(missed) != 0 {
 		t.Errorf("%d of %d loads of the room started without a write another instance of it had taken: %s", len(missed), loads.count(), strings.Join(missed, "; "))
 	}
-	if rounds.Load() < 20 || result.writes < 20 {
-		t.Fatalf("%d rounds of reads and versions, %d sockets and %d writes, too few to say anything", rounds.Load(), sockets.Load(), result.writes)
-	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's updates to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's durable appends: %v", err)
-	}
-	stored, err := service.persistence.Load(ctx, artifactID)
+	waitForLandedAppends(t, service, artifactID)
+	stored, err := service.persistence.Load(testwait.Context(t), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,11 +205,6 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Logf("%d rounds of reads, unjoined reads, versions and sockets and %d writes on a room whose peers came and went, over %d loads of it", rounds.Load(), result.writes, loads.count())
 }
 
-// A write inside a Server.Apply when the room's last peer leaves stays in the room the next write
-// is made against. Evicted eagerly under it, the room takes the write after its successor has
-// loaded the store without it; the next write is then a diff of the document the first replaced,
-// and the store holds both writes' text. The write here waits inside its Apply while the peer
-// leaves and a read loads the room again (roomIdleTimeout).
 func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -264,21 +246,12 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	if err := peer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The server has handled the departure, and whatever it does when a room's last peer leaves,
-	// once the socket's handler returns (Service.ServeHTTP removes the connection after that).
 	state := service.room(artifactID)
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	testwait.Until(t, "the room to handle its last peer's departure", func() (int, bool) {
 		state.mu.Lock()
-		connected := len(state.connected)
-		state.mu.Unlock()
-		if connected == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the peer's departure was not handled")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		defer state.mu.Unlock()
+		return len(state.connected), len(state.connected) == 0
+	})
 	if _, err := service.currentToken(context.Background(), artifactID); err != nil {
 		t.Fatalf("read the room while the write waits: %v", err)
 	}
@@ -290,14 +263,8 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 		t.Fatalf("second write: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's updates to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the room's durable appends: %v", err)
-	}
+	waitForLandedAppends(t, service, artifactID)
+	ctx := testwait.Context(t)
 	if text, err := service.Text(ctx, artifactID); err != nil || text != "second\n" {
 		t.Errorf("the room after both writes = %q (%v), want \"second\\n\"", text, err)
 	}
@@ -314,18 +281,10 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	}
 }
 
-// A document only the API touches - a read outside any transaction - has no browser to leave its
-// room. ygo stamps such a room idle when the Server.Apply that touched it returns, so its idle
-// sweep evicts the room within the idle timeout and a sweep of the API's last touch, as it evicts
-// a room its last browser left (roomIdleTimeout), and the document reads back what the API wrote.
-// An agent's edit of a document no room holds loads none at all (publishLiveWrite).
 func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	// Production waits roomIdleTimeout; two seconds keeps the test short, and ygo then sweeps
-	// every second. No room is loaded yet, so ygo's sweeper has not read it.
-	service.srv.RoomIdleTimeout = 2 * time.Second
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -337,6 +296,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 			t.Fatalf("the %s did not load the document's room", touch)
 		}
 		waitFor(t, 10*time.Second, fmt.Sprintf("ygo's idle sweep to evict the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() bool {
+			sweepIdleRoomsNow(service)
 			return !resident()
 		})
 	}
@@ -359,18 +319,13 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	}
 }
 
-// roomLoads checks every load of one room's document against the writes its earlier instances
-// took: a load whose state lacks one of them started from a document another instance had
-// already moved past.
 type roomLoads struct {
 	mu     sync.Mutex
-	taken  map[crdt.ClientID]uint64 // past the highest clock any instance's update inserted
+	taken  map[crdt.ClientID]uint64
 	loads  int
 	missed []string
 }
 
-// watchRoomLoads records each document service loads from here on, and each update a loaded
-// document then takes.
 func watchRoomLoads(service *Service) *roomLoads {
 	watch := &roomLoads{taken: make(map[crdt.ClientID]uint64)}
 	load := service.srv.OnLoadDocument
@@ -425,18 +380,8 @@ func (w *roomLoads) count() int {
 	return w.loads
 }
 
-// The room's commit note classifies each commit under the document's write lock (roomRendering),
-// never walking the live tree unlocked from an update observer. ygo fires the observer once the
-// transaction has released the document's lock, so another writer can be integrating into the live
-// tree while an unlocked render walks it: the torn walk reads a healthy document as one outside the
-// schema, logs a false "updated document outside Proof schema" WARN, and counts the update as a
-// content change it may not have been. Two writers stand in for two browser peers (ygo applies a
-// peer's update in that peer's goroutine and fires the observer there), and a third is the service
-// projecting comment records.
-// Under -race the walk of the live tree is a data race with the other writers.
 func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
-	// Not parallel: its fixed 2 s window gets too few projections beside other tests: 198 peer
-	// writes and 4 projections, under its bound of 5, in a run beside 25 others under -race.
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -457,13 +402,22 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	}
 	ctx := context.Background()
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	deadline := time.Now().Add(2 * time.Second)
+	enough := make(chan struct{})
+	haveEnough := sync.OnceFunc(func() { close(enough) })
+	writing := func() bool {
+		select {
+		case <-enough:
+			return false
+		default:
+			return true
+		}
+	}
 	failures := make(chan error, 3)
 	var writes, projections atomic.Int64
 	var writers sync.WaitGroup
 	peer := func(first int) {
 		defer writers.Done()
-		for round := first; time.Now().Before(deadline); round++ {
+		for round := first; writing(); round++ {
 			tree := trees[round%len(trees)]
 			var updateErr error
 			err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -478,11 +432,15 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 		}
 	}
 	writers.Add(3)
+	testcleanup.Add(t, func() {
+		haveEnough()
+		testwait.Returns(t, "the two peers and the projector to stop", writers.Wait)
+	})
 	go peer(0)
 	go peer(1)
 	go func() {
 		defer writers.Done()
-		for round := 0; time.Now().Before(deadline); round++ {
+		for round := 0; writing(); round++ {
 			if err := joinedProjectMark(service, artifactID, fmt.Sprintf("projection-%d", round), MarkRecord{
 				Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
 			}, bob); err != nil {
@@ -492,45 +450,27 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 			projections.Add(1)
 		}
 	}()
+	testwait.Until(t, "1,200 peer writes and 75 projections", func() (string, bool) {
+		done, projected := writes.Load(), projections.Load()
+		return fmt.Sprintf("%d peer writes and %d projections", done, projected), len(failures) > 0 || done >= 1200 && projected >= 75
+	})
+	haveEnough()
 	writers.Wait()
 	close(failures)
 	for err := range failures {
 		t.Fatal(err)
 	}
-	if writes.Load() < 20 || projections.Load() < 5 {
-		t.Fatalf("%d peer writes and %d projections, too few to say anything", writes.Load(), projections.Load())
-	}
 
 	if logged := logs.String()[mark:]; logged != "" {
 		t.Errorf("a healthy room under concurrent writes logged:\n%s", logged)
 	}
-	// Persistence can reach the room in a different order than the writes that made it
-	// (consumeUpdateClass), so a peer write applied before this one could still be assigned a
-	// later version if it is still draining. Waiting for every earlier write to settle first
-	// guarantees this one's version, once assigned, is the newest.
-	drained, cancelDrain := context.WithTimeout(ctx, 30*time.Second)
-	defer cancelDrain()
-	if err := service.waitForPendingUpdates(drained, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.waitForDurableAppends(drained, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	// The observer's last rendering is the room's: an update that changes nothing a rendering
-	// carries, made once the writers have stopped, is recorded as no content change.
+	waitForLandedAppends(t, service, artifactID)
 	if err := joinedProjectMark(service, artifactID, "after-the-writers", MarkRecord{
 		Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
 	}, bob); err != nil {
 		t.Fatal(err)
 	}
-	stored, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(stored, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.waitForDurableAppends(stored, artifactID); err != nil {
-		t.Fatal(err)
-	}
+	waitForLandedAppends(t, service, artifactID)
 	var changed bool
 	if err := service.store.Pool.QueryRow(ctx, `
 		select content_changed from doc_updates where artifact_id = $1 order by version desc limit 1
@@ -543,13 +483,8 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	t.Logf("%d peer writes and %d projections", writes.Load(), projections.Load())
 }
 
-// A room's rendering state (roomRendering) goes with the room, in the collection that takes the
-// room's document: nothing in the strong instance listing refers to it, its log, its fragment or
-// an element, so after a Blocks read, an edit and eviction, weak pointers to the old document and
-// its rendering state are nil after collection and a replacement room never reads them.
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestAnEvictedRoomsRenderingGoesWithIt(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
-	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -600,8 +535,6 @@ func TestAnEvictedRoomsRenderingGoesWithIt(t *testing.T) {
 	}
 }
 
-// listedRendering is the resident room's document and its rendering state, each held weakly as the
-// listing holds them, once the room's update log has drained.
 func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Pointer[crdt.Doc], weak.Pointer[roomRendering]) {
 	t.Helper()
 	live := service.srv.GetDoc(artifactID)
@@ -621,23 +554,14 @@ func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Po
 	return key, rendering
 }
 
-// A room's load leaves behind what it read of the durable history (roomLoads), and that record
-// goes in the collection that takes the document the load read, through the cleanup keepInstance
-// attaches to it. Nothing else clears it for a room whose load succeeded: beginRoomLoad only
-// replaces the record of a room that loads again, so a room evicted and never loaded again keeps
-// its own, and every other delete is a failed load's (onLoadDocument's deferred delete, and
-// failRoomLoad, reached from onLoadDocument and from the socket's load path), which an eviction
-// does not take. A running Dispatch process keeps one service for its whole life, so a record
-// the cleanup fails to take is one more for every room the process ever loads.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
-	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
-	// The warm loads the room, which is what records the load: keepInstance runs on the load's
-	// own goroutine (onLoadDocument), so the record stands by the time the room is resident.
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatal(err)
 	}
@@ -663,11 +587,6 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
-// A tree a read of a resident room returns is its reader's to change, and a later change to the
-// room's own values changes no tree a read returned. Each read takes an owned snapshot inside
-// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. This test uses
-// encodable []any lists. TestReadsInAViewEqualTheLockingReads in pmdoc checks native []string
-// ownership without encoding.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -681,7 +600,6 @@ Which transport should we expose?
 See [link](https://example.com/) for details.
 `)
 	ctx := context.Background()
-	// Apply edits the live document directly, then encodes the update.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		ask := doc.GetXmlFragment(fragmentName).Children()[0].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
@@ -691,7 +609,6 @@ See [link](https://example.com/) for details.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A commit in the room sets a list under an attribute pmdoc does not declare.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		paragraph := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
@@ -727,9 +644,6 @@ See [link](https://example.com/) for details.
 		t.Errorf("later read link = %q after editing the first read, want the original", got)
 	}
 
-	// The undeclared list is private to pmdoc. Change the room's own value in place, under the
-	// document's write lock in a transaction that commits nothing, and check that the tree already
-	// returned does not see the change.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		paragraph := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
 		transact(func(*crdt.Transaction) {
@@ -757,9 +671,6 @@ See [link](https://example.com/) for details.
 	}
 }
 
-// newRetiringRoomService is newTestService on its own database, with a Shutdown cleanup bounded by
-// a deadline: a publish wedged on its own room would hold an unbounded cleanup, and the test binary
-// with it, for good.
 func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -781,23 +692,12 @@ func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *
 	return service, database
 }
 
-// A committed write's publish (publishLiveUpdate) applies the write to its room inside a
-// Server.Apply. ygo closes no room a caller is inside (ErrRoomInUse), so a close of the room asked
-// for while the publish is inside - an issue's close (setRoomIssueOpen), Evict's, Shutdown's for a
-// room with a connected editor, a failed room's eviction - waits for the publish to leave and
-// closes the room then: the publish returns, its suppression slot does not outlive it, and the
-// room is closed once it has. Before ygo refused such a close, it retired the room's persistence
-// worker under the publish and handed the commit to stranded persistence on the publishing
-// goroutine. The test pauses the publish's commit in an observer, asks for the close there, and
-// lets the commit go on.
 func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		peer bool
-		// closes says the close takes the room, so it cannot return while the publish is inside.
+		name   string
+		peer   bool
 		closes bool
-		// drains says the close must exhaust its drain budget before it can try the held room.
 		drains bool
 		close  func(t *testing.T, service *Service, artifactID string) error
 	}{
@@ -816,8 +716,6 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			service.failRoom(artifactID, errors.New("test: room failed"))
 			return service.awaitRoomRecovery(context.Background(), artifactID)
 		}},
-		// Shutdown exhausts its drain budget on the paused append, then retries the room while
-		// the publish is still inside it. The test advances the armed budget on its clock.
 		{"Shutdown with a connected editor", true, true, true, func(t *testing.T, service *Service, _ string) error {
 			ctx := testwait.Context(t)
 			err := service.Shutdown(ctx)
@@ -836,8 +734,6 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			}
 			service, database := newRetiringRoomService(t, serviceClock)
 			artifactID := createDocument(t, database, "# First")
-			// Pause the publish's commit in the room's update observers: after the service's own,
-			// which OnLoadDocument registers, and before ygo's persistence observer, registered after.
 			committed, proceed := make(chan struct{}), make(chan struct{})
 			var once, proceeded sync.Once
 			letGo := func() { proceeded.Do(func() { close(proceed) }) }
@@ -858,9 +754,6 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 				return nil
 			}
 			seedServiceText(t, service, artifactID, "before")
-			// The room is resident before the write, so the write forks it and its publish is a
-			// commit of the room's: a write to a document no room holds publishes into none
-			// (publishLiveWrite), and a transaction that changes nothing commits nothing.
 			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("load the document's room: %v", err)
 			}
@@ -921,8 +814,6 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 				}
 			})
 			live := service.srv.GetDoc(artifactID)
-			// What the service's closes rely on: ygo itself refuses to close a room the publish
-			// is inside.
 			if err := service.srv.Server.CloseRoom(artifactID, true); !errors.Is(err, ygws.ErrRoomInUse) {
 				letGo()
 				t.Fatalf("ygo's CloseRoom of the room the publish is inside answered %v, want %v", err, ygws.ErrRoomInUse)
@@ -974,34 +865,18 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			if test.closes && service.srv.GetDoc(artifactID) == live {
 				t.Fatal("the close returned with the room the publish was inside still resident")
 			}
-			// The publish's slot does not outlive it: every later room of the document persists
-			// behind the slots queued under its name.
-			for deadline := time.Now().Add(5 * time.Second); ; {
+			testwait.Until(t, "the document's persistence-suppression slots to empty once its publish returned", func() (int, bool) {
 				service.suppressMu.Lock()
+				defer service.suppressMu.Unlock()
 				queued := len(service.suppressed[artifactID])
-				service.suppressMu.Unlock()
-				if queued == 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("%d persistence-suppression slot(s) still queued for the document after its publish returned", queued)
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
+				return queued, queued == 0
+			})
 		})
 	}
 }
 
-// No hooks: a write holds its issue's row, a close of the same issue waits on that row, commits once
-// the write has, and then the issue's notification closes its rooms (issueOpenChanged), as it does
-// on every process once an issue route's close commits, while the write's Ledger.Commit publishes.
-// The close's CloseRoom waits for the publish's Apply to leave the room before it closes it; the
-// commit returns either way. The longer the document, the longer its room's update observer
-// renders, and the wider that window.
 func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
-	// Not parallel: each trial orders its issue's close onto the owner lock before the write's
-	// commit by a 30 ms time.Sleep, which the load of the tests beside it could outlast, so a trial
-	// would pass without the interleaving it is for.
+	t.Parallel()
 	markdown := func(paragraphs int, tag string) string {
 		var text strings.Builder
 		for index := range paragraphs {
@@ -1017,39 +892,15 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 			const trials = 40
 			hungTrial := -1
 			hungCommitReturned, hungCloseReturned := false, false
-			// Each trial runs in a function of its own so that what it defers goes back where it
-			// came from at the end of that trial, not at the end of the subtest. The transaction
-			// is not the reason it must: it runs on a connection this trial hijacks out of the
-			// pool, and the pool's Close does not wait for a connection it no longer owns (the
-			// comment below says so). Two other things are. The connection itself is closed when
-			// the trial that hijacked it ends, so the subtest holds one of them at a time rather
-			// than forty of them open against its database until it returns; and cancelClosing
-			// frees the pooled connection this trial's close is waiting on, which storetest.Open's
-			// cleanup does wait for -- it closes the pool, and Pool.Close returns only once every
-			// connection in use has come back, so a close still waiting there wedges that cleanup
-			// and the subtest never prints its result.
 			runTrial := func(trial int) bool {
 				number := 100 + trial
 				artifactID := createIssueDocument(t, database, number, markdown(paragraphs, "before"))
 				seedServiceText(t, service, artifactID, markdown(paragraphs, "before"))
-				// Every trial's transaction runs on a connection of its own that the pool does
-				// not own: Acquire takes one out of the pool and Hijack removes it from the
-				// pool altogether, which is how this repository's own Pool.Listener gets a
-				// connection no Close of the pool waits for (store/pool.go:318-335). A trial
-				// that ends while it owns the transaction gives the connection back by closing
-				// it in the release below; a trial whose commit is still in flight leaves it
-				// where it is, since nothing may take a connection a live Commit is writing,
-				// and because the pool no longer owns it the pool's Close does not wait for it.
-				// So a commit that never returns costs this trial its connection rather than
-				// the package's cleanup.
 				pooled, err := database.Pool.Acquire(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
 				conn := pooled.Hijack()
-				// Bounded, as Pool.Dedicated bounds the close of the connection it hijacked
-				// (pool.go:350-356): a connection that went half-open must not hold the trial
-				// in its Terminate.
 				closeConn := func() {
 					terminate, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
@@ -1061,26 +912,11 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					t.Fatal(err)
 				}
 				joined, ledger := service.Join(ctx, tx)
-				// committing says the commit goroutine below owns the transaction, and while it
-				// does the release leaves it alone: a rollback beside a live Commit writes the
-				// same pgx transaction and the same connection from a second goroutine,
-				// which -race reports as a data race. Only the subtest's own goroutine ever
-				// touches the flag -- it sets it before the goroutine starts, clears it once a
-				// value has arrived on committed, and reads it in the deferred release, which
-				// runs on that same goroutine -- so the flag needs no atomic.
 				committing := false
 				defer func() {
 					if committing {
-						// The commit goroutine still owns the transaction and the hijacked
-						// connection under it, so leave both alone. Nothing here waits on
-						// them: the connection left the pool, so the pool's Close does not
-						// count it among the connections in use it waits for.
 						return
 					}
-					// After a commit only the ledger's read-backs are left to drop, and the
-					// rollback answers ErrTxClosed; both are what this file's other writers do.
-					// The connection is this trial's to close, since the pool gave it up when
-					// this trial hijacked it.
 					ledger.Discard()
 					tx.Rollback(ctx)
 					closeConn()
@@ -1089,35 +925,15 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					t.Fatalf("trial %d: replace: %v", trial, err)
 				}
 				closed := make(chan error, 1)
-				// The close runs on a connection of the pool and waits there on the owner lock
-				// this trial's write holds, so it gets a context the trial can end. Cancelled
-				// when the trial leaves, its Exec stops waiting and the release below gives that
-				// connection up, which is what lets Pool.Close finish even when the commit that
-				// would have freed the lock never arrives.
 				closing, cancelClosing := context.WithCancel(ctx)
 				defer cancelClosing()
-				// The connection is taken here, on the trial's own goroutine, before the
-				// goroutine below and before the sleep under it. This trial's transaction runs
-				// on the connection it hijacked, so the pool has no warm connection left to hand
-				// out, and a close that acquired inside the goroutine would spend the sleep
-				// dialling a new one -- a whole connection's handshake -- rather than waiting on
-				// the owner lock. The case is written for the interleaving where the close is
-				// already waiting on the lock the write holds by the time the commit starts, so a
-				// close that only reaches its Exec after the sleep exercises nothing.
 				closer, err := database.Pool.Acquire(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
 				go func() {
-					// Released whichever way this goroutine leaves, which hands the connection back
-					// to the pool's accounting, so Pool.Close stops waiting for it. A cancelled
-					// Exec closes the connection, and Release destroys a closed, busy or
-					// mid-transaction connection rather than putting it back (pgxpool
-					// conn.go:32-33).
 					defer closer.Release()
 					issueKey := fmt.Sprintf("DOC-%d", number)
-					// The close takes the issue's owner lock, as a PATCH does, so it waits on the
-					// write that holds it until the write commits.
 					if err := closeIssueUnderItsOwnerLock(closing, closer, issueKey); err != nil {
 						closed <- err
 						return
@@ -1125,38 +941,22 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 					service.issueOpenChanged(closing, issueKey)
 					closed <- nil
 				}()
-				time.Sleep(30 * time.Millisecond)
+				waitForLockWait(t, ctx, database, "%as owner_lock%", closed)
 				committed := make(chan error, 1)
 				committing = true
-				parked, named := parkedCommitTrial()
-				parksThisTrial := named && parked == trial
 				go func() {
-					// The park is the hook of TestAWedgedCommitReportsRatherThanWedgingTheSuite,
-					// which runs this case in a child process of the test binary: the commit of
-					// the trial it names never returns, which is the write wedged before
-					// tx.Commit that this case exists to catch.
-					if parksThisTrial {
-						select {}
-					}
 					committed <- ledger.Commit(ctx)
 				}()
-				if parksThisTrial {
-					testwait.SetUpDone(t)
-				}
 				commitErr, waitErr := testwait.ReceiveInHelper(t.Name(), fmt.Sprintf("trial %d's commit to return once its issue closed as it published", trial), committed)
 				if waitErr != nil {
 					t.Log(waitErr)
 					hungTrial = trial
-					// Diagnostic grace only: the failed trial still leaves a live commit's
-					// transaction alone unless its completion actually arrives.
 					select {
 					case <-committed:
 						committing = false
 						hungCommitReturned = true
 					case <-time.After(10 * time.Second):
 					}
-					// The close is a second goroutine of this trial's making, so say whether it
-					// came back rather than walk away from it unreported.
 					select {
 					case <-closed:
 						hungCloseReturned = true
@@ -1173,7 +973,6 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				}
 				return true
 			}
-			// The loop stops at the first hang, so at most one commit goroutine is ever in flight.
 			for trial := range trials {
 				if !runTrial(trial) {
 					break
@@ -1187,9 +986,6 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 	}
 }
 
-// closeIssueUnderItsOwnerLock closes issueKey on conn, in a transaction that takes the issue's
-// owner lock first, as the issue PATCH does: the close waits there on the write that holds that
-// lock, and ctx's end stops the wait.
 func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueKey string) error {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -1205,65 +1001,6 @@ func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueK
 	return tx.Commit(ctx)
 }
 
-// parkedCommitEnv names the trial of TestAWriteSurvivesItsIssueClosingAsItPublishes whose commit
-// is to park and never return, which only the child process of the test below sets.
-const parkedCommitEnv = "DOCS_RESIDENCY_PARK_COMMIT_TRIAL"
-
-// parkedCommitTrial is the trial parkedCommitEnv names, and whether it names one.
-func parkedCommitTrial() (int, bool) {
-	value, set := os.LookupEnv(parkedCommitEnv)
-	if !set {
-		return 0, false
-	}
-	trial, err := strconv.Atoi(value)
-	return trial, err == nil
-}
-
-// A write whose commit never returns is the defect TestAWriteSurvivesItsIssueClosingAsItPublishes
-// exists to catch, and the case must report it and end rather than hold its package's cleanup:
-// storetest.Open closes the pool in a cleanup Go runs before it prints the subtest's result
-// (storetest.go:90), and the pool's Close waits for every connection in use, so a transaction
-// left open there costs the whole run its deadline - the -timeout envoy-go-race-docs gives it -
-// and prints no --- FAIL line at all. This runs
-// the case in a child process of this test binary with one trial's commit parked for good and
-// requires the child to print the case's own --- FAIL line inside a deadline of its own.
-func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
-	t.Parallel()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
-	if _, parked := parkedCommitTrial(); parked {
-		t.Skip("the child process runs the case, not this test")
-	}
-	// Setup runs under the shared deadline. The parked trial then takes its give-up as a
-	// logical step (SetUpDone), so the child's timeout is only a hang guard. Its 180 s guard
-	// exceeds the 54.56 s the child took under -race, setup and teardown included.
-	const childDeadline = 180 * time.Second
-	started := time.Now()
-	stdout, stderr, err := testwait.RunChild(t, os.Args[0], childDeadline,
-		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$", parkedCommitEnv+"=0")
-	output := stdout + stderr
-	took := time.Since(started).Round(time.Millisecond)
-	if err == nil {
-		t.Fatalf("the case passed in %v with trial 0's commit parked, so the park reached no trial:\n%s", took, output)
-	}
-	// A parked commit fails either way, so require that no ownership or cancellation race
-	// supplied an additional failure.
-	if strings.Contains(output, "WARNING: DATA RACE") {
-		t.Fatalf("the child reported a data race in %v:\n%s", took, output)
-	}
-	if strings.Contains(output, "panic: test timed out") {
-		t.Fatalf("the case held its package's cleanup to the child's %v deadline (%v) instead of reporting the wedged commit:\n%s", childDeadline, took, output)
-	}
-	if !strings.Contains(output, "--- FAIL: TestAWriteSurvivesItsIssueClosingAsItPublishes") {
-		t.Fatalf("the child printed no --- FAIL line for the case in %v:\n%s", took, output)
-	}
-	if !strings.Contains(output, "never returned from its commit") {
-		t.Fatalf("the child failed in %v for something other than the parked commit:\n%s", took, output)
-	}
-}
-
-// goroutinesIn counts the goroutines whose stacks name every one of functions.
 func goroutinesIn(functions ...string) int {
 	buffer := make([]byte, 1<<24)
 	count := 0

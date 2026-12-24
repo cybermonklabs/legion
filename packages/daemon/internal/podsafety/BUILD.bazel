@@ -15,8 +15,14 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
     embed = [":podsafety"],
+    env_inherit = [
+        "LEGION_TEST_OMP",
+    ],  # keep
+    tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
     ],
 )

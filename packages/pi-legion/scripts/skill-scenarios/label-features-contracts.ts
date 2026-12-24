@@ -1,11 +1,7 @@
-/** Label-owned evidence, and the original head's record that decides applicability, copied into
- * each owner-cases record. */
 import { z } from "zod";
 import { NAME_WORD } from "./plan-refusal";
 import { commitId, nonEmpty } from "./record-values";
 
-/** The name of a step role, as packages/daemon's plan.ParseSteps reads a role (its nameWord,
- * NAME_WORD). */
 export const stepRole = z.string().regex(NAME_WORD);
 const Feature = z.strictObject({ present: z.boolean(), evidence: nonEmpty });
 export const Features = z.strictObject({
@@ -13,13 +9,8 @@ export const Features = z.strictObject({
   joinedSteps: Feature,
   manyTasks: z.strictObject({
     ...Feature.shape,
-    // null means that the plan-check refused several tasks outright (present false), so needs was
-    // not probed.
     needs: z.strictObject({ present: z.boolean().nullable(), evidence: nonEmpty }),
   }),
-  // launch: whether the label's own launch entry composes a sub-owner's launch (label-features.ts
-  // subOwnerLaunch); null means that the plan-check refused a task's owner (plan.present false), so
-  // no launch was probed.
   subOwners: z
     .strictObject({
       ...Feature.shape,
@@ -33,13 +24,10 @@ export const Features = z.strictObject({
         "a sub-owner's launch is probed where the plan-check takes a task's owner, and only there",
     }),
   roles: z.strictObject({ ...Feature.shape, launchable: z.boolean() }),
-  // stepRoles: the step roles the head's daemon declares (its plan package's builtinRoles), the
-  // candidates of the attestation probe; steps: those of them, the implementer left out, whose
-  // step after an implementer's the head's plan-check takes as attesting the task, each found by a
-  // probe. Both are null where attestation is absent, which no probe ran for.
   attestation: z
     .strictObject({
       ...Feature.shape,
+      rule: nonEmpty,
       sentences: z.array(nonEmpty),
       stepRoles: z.array(stepRole).min(1).nullable(),
       steps: z.array(stepRole).nullable(),
@@ -74,8 +62,6 @@ export const LabelFeatures = z.strictObject({
 });
 export type LabelFeatures = z.infer<typeof LabelFeatures>;
 
-/** A control's own features do not change which cases the source head requires: the sets that
- * apply are derived from `sourceFeatures` alone (owner-cases.ts ownerCasesSet). */
 export const RunFeatures = z.strictObject({
   ...LabelFeatures.shape,
   sourceFeatures: LabelFeatures,

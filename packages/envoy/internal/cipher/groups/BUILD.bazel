@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "groups_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "reader_test.go",

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A resolve or a retract of another session's ask (`POST /api/v1/asks/{id}/resolve`,
+  `PUT /api/v2/asks/{id}/state`) made with a credential that holds the person scope, a personal
+  token or a broker token scoped to a person, is recorded as that person, with the session that
+  made it in the actor's `act`, as an answer, a decline and a reword of another session's ask are.
+  It was recorded as the session, so a reader of the actor, the project's Legion daemon among them,
+  took the person's close for a session's. A session closing its own ask is still recorded as that
+  session, and so is a person's pod's token, which acts for its person without being that person;
+  a pod's reword of another session's ask is now recorded as its session too, where it was recorded
+  as the person.
+time: 2026-12-22T00:41:28Z
+custom:
+  Issue: INFRA-3570

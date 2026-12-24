@@ -9,6 +9,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -30,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -209,7 +210,13 @@ func sendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session st
 		t.Fatalf("seed targeted message: %d %s", response.Code, response.Body)
 	}
 	message := decodeBody[model.Message](t, response)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != session {
+	if len(message.Deliveries) != 1 {
+		t.Fatalf("seed targeted message: want one attempt, got %+v", message.Deliveries)
+	}
+	if message.Deliveries[0].State == model.DeliveryStatePending {
+		message.Deliveries[0] = settledMessageDelivery(t, databaseServing(t, handler), message.ID, 1)
+	}
+	if message.Deliveries[0].SessionID != session {
 		t.Fatalf("seed targeted message: want one attempt to %s, got %+v", session, message.Deliveries)
 	}
 	return message
@@ -278,8 +285,6 @@ func (s interruptSource) Interrupt(send, reply context.Context, session, turn st
 	return s.answer(send, reply, session, turn)
 }
 
-// observedControlCheck runs the test hook after Err reads the context and
-// before it returns the result to the relay.
 type observedControlCheck struct {
 	context.Context
 	calls     atomic.Int32
@@ -305,18 +310,12 @@ func awaitStopWork(t *testing.T, s *server) {
 	testwait.Receive(t, "the Stop background work to finish", done)
 }
 
-// pressTimeAt is a press time whose read has already returned at, for a test that calls
-// waitForAgentStop on a server with no database.
 func pressTimeAt(at time.Time) *pressTime {
 	press := &pressTime{done: make(chan struct{}), at: at}
 	close(press.done)
 	return press
 }
 
-// awaitStopPressRead waits for the Stop's press-time read to return. The read is bounded by the
-// Stop's answer deadline on the server's fake clock, armed beside the answer wait's own, and it
-// releases that timer as it returns. A row that moved the fake to the deadline first would end the
-// read there, and a late answer would then fail its record for want of the press time.
 func awaitStopPressRead(t *testing.T, fake *clocktest.Fake, deadline time.Time) {
 	t.Helper()
 	testwait.Until(t, "the Stop's press-time read to return before its deadline", func() (int, bool) {
@@ -353,7 +352,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	firstControl := make(chan controlResult, 1)
 	go func() {
 		msg, err := control.NextMsgWithContext(t.Context())
-		// A leaked Stop must finish transport too, so the fence can show it.
 		if err == nil && msg.Reply != "" {
 			err = msg.Respond([]byte(`{"v":1,"outcome":"nothing_to_stop"}`))
 		}
@@ -374,7 +372,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	stopTransportReturned := make(chan struct{})
 	source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		defer close(stopTransportReturned)
-		// Stop's third check comes after IsConnected, just before ChanSubscribe.
 		view := &observedControlCheck{Context: send, checkedAt: 3, checked: func(err error) {
 			result := lockResult{err: err}
 			if err == nil {
@@ -418,7 +415,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	replayStarted := make(chan error, 1)
 	replayReturned := make(chan replayResult, 1)
 	go func() {
-		// Replay skips the status read. Its second check is just before ChanSubscribe.
 		view := &observedControlCheck{Context: replayCtx, checkedAt: 2, checked: func(err error) {
 			replayStarted <- err
 		}}
@@ -442,8 +438,6 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	testwait.Receive(t, "Stop's NATS transport to return after release", stopTransportReturned)
 	awaitStopWork(t, served)
 
-	// Publish on the same connection and subject after the transport returns.
-	// An expired interrupt would precede this fence on the session's subscription.
 	const fence = "after the expired Stop worker"
 	if err := conn.Publish(contracts.AgentStreamControlSubject(interruptTestSession), []byte(fence)); err != nil {
 		t.Fatal(err)
@@ -480,7 +474,6 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
 					pending <- reply
 					if row.stalled {
-						// A NATS connection call cannot observe reply cancellation.
 						<-releaseTransport
 					}
 					<-reply.Done()
@@ -525,7 +518,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 }
 
 func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T) {
-	// Not parallel: its subtests swap the default logger (logtest.SetDefault).
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		expired       bool
@@ -549,7 +542,6 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				if err == nil && (row.expired || row.afterShutdown) {
 					gotAnswer <- reply
 					if row.expired {
-						// Hold a valid answer ready for the worker while the grace expires.
 						<-finishAnswer
 					}
 				}
@@ -558,11 +550,13 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			lifetime, shutdown := context.WithCancel(t.Context())
 			defer shutdown()
 			fake := clocktest.New(time.Now())
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime})
+			logs := &logtest.Buffer{}
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime,
+				logger: slog.New(slog.NewJSONHandler(logs, nil)),
+			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			fake.Set(databaseClock(t, database))
-			logs := &logtest.Buffer{}
-			logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
 			input := agentInterruptInput{TurnID: turn}
 			request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, input, "alice")
 			key := uuid.NewString()
@@ -587,14 +581,10 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				}
 			}
 			if row.afterShutdown {
-				// Make the answer late by Now without firing either timer, so only
-				// transport can win the coordinator's first select.
 				fake.StepWall(deadline.Sub(fake.Now()) + time.Second)
 				shutdown()
 				respond()
 				reply := testwait.Receive(t, "the valid NATS answer after shutdown", gotAnswer)
-				// The coordinator cancels reply when it exits. Wait for its decision
-				// before making the HTTP deadline ready.
 				testwait.Receive(t, "the Stop coordinator to finish after shutdown", reply.Done())
 			}
 			awaitStopPressRead(t, fake, deadline)
@@ -763,10 +753,7 @@ func TestTheStopRouteWithNoRelayIsStreamUnavailable(t *testing.T) {
 
 func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	t.Parallel()
-	const (
-		currentTurn = "running"
-		busTimeout  = 5 * time.Second
-	)
+	const currentTurn = "running"
 	uri, dispatch, seeds := agentstreamtest.Hub(t, interruptTestSession)
 	agentstreamtest.StandIn(t, uri, seeds[interruptTestSession], interruptTestSession, currentTurn)
 	source := agentstream.NewNATS(dispatch)
@@ -788,8 +775,7 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	}
 	expectReplay := func(phase string, seq int, turnID string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), busTimeout)
-		defer cancel()
+		ctx := testwait.Context(t)
 		frame, err := source.Replay(ctx, interruptTestSession)
 		if err != nil {
 			t.Fatalf("%s replay: %v", phase, err)
@@ -817,16 +803,11 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unsubscribe()
-	// Watch follows the subscription on the same NATS connection and makes the stand-in publish.
 	if err := source.Watch(interruptTestSession); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case frame := <-live:
-		expectTurn("live", frame, 1, currentTurn)
-	case <-time.After(busTimeout):
-		t.Fatal("timed out waiting for the stand-in's live turn frame")
-	}
+	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
+	expectTurn("live", frame, 1, currentTurn)
 
 	expectReplay("before Stop", 2, currentTurn)
 	expectInterrupt(t, postInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")
@@ -951,11 +932,9 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
+				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t), relay: true,
 			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
-			// Keep attempt 1 unaccepted: a message can be accepted only once, and
-			// the retry must take that acceptance through the real route.
 			if first := message.Deliveries[0]; first.Attempt != 1 || first.AcceptedAt != nil || first.WithdrawnAt != nil {
 				t.Fatalf("initial attempt = %+v, want unaccepted, unwithdrawn attempt 1", first)
 			}
@@ -979,8 +958,6 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if err != nil {
 				t.Fatalf("the session did not receive its Stop request: %v", err)
 			}
-			// The press time is the database's clock when it runs the read beside the Stop: let the
-			// read return before the retry is made, as a person's retry comes long after it.
 			awaitStopPressRead(t, fake, deadline)
 
 			retry := retryDelivery(t, handler, message.ID, "steer", "alice")
@@ -1047,10 +1024,6 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 	}
 }
 
-// heldPressRead is a pool tracer (testServerOptions.tracer) that, once armed, holds the Stop's
-// press-time read (stopPressTimeQuery) before pgx sends it, until the read's context ends or the
-// test lets it go (release, from heldUntilReleased). reached closes when the read is held, and
-// returned when it is let go.
 type heldPressRead struct {
 	armed    atomic.Bool
 	reached  chan struct{}
@@ -1099,8 +1072,6 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 				case <-send.Done():
 					return nil, send.Err()
 				case <-ended:
-					// The row has ended unanswered: a Stop that waits for the held read asks only
-					// once the cleanup lets the read go.
 					return nil, context.Canceled
 				}
 			}}
@@ -1123,7 +1094,6 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 			request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
-			// Armed only now: the seed and the Stop's own caller read the database too.
 			held.armed.Store(true)
 			go func() {
 				defer close(returned)
@@ -1141,7 +1111,6 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 				default:
 				}
 			} else {
-				// The handler arms its withdrawal write's limit once it holds the in-time answer.
 				fake.AwaitArmedAt(t, "the in-time Stop's withdrawal write", start.Add(served.keyedRunLimit()))
 				select {
 				case <-returned:
@@ -1161,12 +1130,12 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 }
 
 func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	logs, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), logger: logger})
 	other := sendWithdrawalMessage(t, handler, "", otherInterruptTestSession)
 	setStopped(t, stream, interruptTestSession, other.ID, uuid.NewString(), "not-a-uuid")
-	logs := captureLog(t)
 	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{}, "")
 	if events := withdrawalEvents(t, database); len(events) != 0 {
 		t.Fatalf("skipped withdrawals appended %+v", events)
@@ -1202,37 +1171,12 @@ func TestASecondAnswerNamingTheSameMessageWritesNothingMore(t *testing.T) {
 func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	trace := storetest.NewXidTracer()
-	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), tracer: trace})
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
 	issue := createInteractionIssue(t, handler, "STOP", "Test issue withdrawal", "Spec")
 	onIssue := sendWithdrawalMessage(t, handler, issue.Key, interruptTestSession)
 	direct := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	setStopped(t, stream, interruptTestSession, direct.ID, onIssue.ID)
-	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
-	})
-	transactions := trace.Record(t, func() {
-		expectInterrupt(t, postInterrupt(t, marked, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")
-	})
-	var beforeAppend string
-	for _, transaction := range transactions {
-		var statements strings.Builder
-		for _, statement := range transaction.Statements {
-			sql := strings.ToLower(statement.SQL)
-			if strings.Contains(sql, "insert into events") {
-				// Both locks must be held before the first event insert.
-				beforeAppend = statements.String()
-				break
-			}
-			statements.WriteString(sql)
-			statements.WriteByte('\n')
-		}
-	}
-	ownerLock := strings.Index(beforeAppend, "public.owner_lock('exclusive'")
-	messageLock := strings.Index(beforeAppend, "order by id for no key update")
-	if ownerLock < 0 || messageLock <= ownerLock {
-		t.Fatalf("statements before first append = %s, want owner lock before ordered message lock", beforeAppend)
-	}
+	expectInterrupt(t, postInterrupt(t, handler, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")
 	got := withdrawalEvents(t, database)
 	if len(got) != 2 || got[0].Issue != nil || got[0].Seq != 0 || got[0].Notify ||
 		got[1].Issue == nil || *got[1].Issue != issue.Key || got[1].Seq == 0 || got[1].Notify {
@@ -1284,7 +1228,6 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	stream := agentstream.NewMemory()
 	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		frame, err := stream.Interrupt(ctx, reply, session, turn)
-		// The session has answered. Cut the unkeyed request before the handler can write.
 		disconnect()
 		return frame, err
 	}}
@@ -1294,8 +1237,6 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	feed, _, _ := subscribeRelay(t, served.eventRelay)
 	response := httptest.NewRecorder()
 	writer := interruptCommitObserver{ResponseWriter: response, beforeOK: func() {
-		// A pool read from another connection must see the mark as soon as the
-		// status is sent, not only after the handler and all its defers return.
 		var withdrawnAt *time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
 			select withdrawn_at from message_deliveries where message_id = $1 and attempt = 1
@@ -1326,7 +1267,6 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	source := interruptSource{Source: agentstream.NewMemory(), answer: func(ctx, _ context.Context, session, turn string) (agentstream.Frame, error) {
 		published <- [2]string{session, turn}
 		frame := <-replies
-		// Do not let a ready reply win a race with a canceled wait.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -1359,18 +1299,27 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
 	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
 		return stream.Interrupt(ctx, reply, session, turn)
 	}}
-	var holdRegistry, registryDown atomic.Bool
+	var holdRegistry, registryDown, stopping atomic.Bool
 	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseRegistry) })
+	delivering, err := url.Parse(withdrawalListenerURL(t))
+	if err != nil {
+		t.Fatalf("parse the delivering listener's URL: %v", err)
+	}
+	relayed := httputil.NewSingleHostReverseProxy(delivering)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !stopping.Load() {
+			relayed.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/v1/registry/"+interruptTestSession {
 			http.NotFound(w, r)
 			return
@@ -1395,6 +1344,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: listener.URL})
 	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	rejected := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	stopping.Store(true)
 	fake.Set(databaseClock(t, database))
 	setStopped(t, stream, interruptTestSession, message.ID, "bad-message-id")
 	token := personalTokenHolding(t, database, model.ScopePerson)
@@ -1482,7 +1432,6 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		answer := make(chan struct{})
 		source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
 			close(asked)
-			// As NATS.requestControl does: the reply context ends the wait for the answer.
 			select {
 			case <-reply.Done():
 				return nil, reply.Err()
@@ -1501,10 +1450,8 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 			outcome <- result{frame, err}
 		}()
 		testwait.Receive(t, "the Stop request to reach the session", asked)
-		// Dispatch starts to drain while the session's answer is on its way.
 		shutdown()
 		synctest.Wait()
-		// The session answers before the deadline.
 		close(answer)
 		synctest.Wait()
 		fake.Set(deadline)

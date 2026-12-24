@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// logLine is one line of the listener's log: its own JSON records, and the text lines the bus
-// writes through the default logger (with a time to the second).
 type logLine struct {
 	at      int64
 	msg     string
@@ -52,47 +50,51 @@ func parseLogLine(line []byte) (logLine, bool) {
 	return logLine{at: at.UnixNano(), msg: strings.TrimSpace(string(line[len(layout):]))}, true
 }
 
-// readLog reads the log lines from offset on, each with the offset just past it.
 func readLog(path string, offset int64) ([]logLine, error) {
+	var lines []logLine
+	if err := eachLogLine(path, offset, func(line logLine, _ []byte) { lines = append(lines, line) }); err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+func eachLogLine(path string, offset int64, each func(line logLine, record []byte)) error {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer file.Close()
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
+		return err
 	}
-	var lines []logLine
 	reader := bufio.NewReaderSize(file, 1<<20)
 	position := offset
 	for {
 		raw, err := reader.ReadBytes('\n')
 		if len(raw) > 0 && raw[len(raw)-1] == '\n' {
 			position += int64(len(raw))
-			if line, ok := parseLogLine(bytes.TrimSpace(raw)); ok {
+			record := bytes.TrimSpace(raw)
+			if line, ok := parseLogLine(record); ok {
 				line.offset = position
-				lines = append(lines, line)
+				each(line, record)
 			}
 		}
 		if err == io.EOF {
-			return lines, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 }
 
 var signals = map[string]syscall.Signal{"STOP": syscall.SIGSTOP, "CONT": syscall.SIGCONT, "KILL": syscall.SIGKILL, "TERM": syscall.SIGTERM}
 
-// matches is a repeatable -match flag: each value is text a line's message contains, optionally
-// followed by @outcome, the line's outcome attribute.
 type matches []string
 
 func (m *matches) String() string        { return strings.Join(*m, " or ") }
 func (m *matches) Set(text string) error { *m = append(*m, text); return nil }
 
-// any reports whether line is one of the lines m names.
 func (m matches) any(line logLine) bool {
 	for _, match := range m {
 		text, outcome, hasOutcome := strings.Cut(match, "@")
@@ -103,11 +105,6 @@ func (m matches) any(line logLine) bool {
 	return false
 }
 
-// runAwait waits for the first log line from offset on that one of the -match values names and
-// whose time is after after-ns, signals pid at once when asked to, and prints the line's time, the
-// signal's time (0 without one) and the offset past the line. With -cont-after it then continues
-// the process it stopped that long after the stop, so a script blocked on that process's work
-// (refillrig recreate filling a stopped NATS) still gets it back.
 func runAwait(args []string) error {
 	flags := flag.NewFlagSet("await", flag.ContinueOnError)
 	path := flags.String("log", "", "listener log")
@@ -119,6 +116,7 @@ func runAwait(args []string) error {
 	signalName := flags.String("signal", "", "signal to send pid when the line appears: STOP, CONT, KILL or TERM")
 	pid := flags.Int("pid", 0, "process to signal")
 	contAfter := flags.Duration("cont-after", 0, "with -signal STOP, send pid SIGCONT this long after the stop")
+	readyFile := flags.String("ready-file", "", "create this file once the log is open and positioned")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -142,6 +140,11 @@ func runAwait(args []string) error {
 	defer file.Close()
 	if _, err := file.Seek(*offset, io.SeekStart); err != nil {
 		return err
+	}
+	if *readyFile != "" {
+		if err := os.WriteFile(*readyFile, nil, 0600); err != nil {
+			return fmt.Errorf("write ready file: %w", err)
+		}
 	}
 	deadline := time.Now().Add(*timeout)
 	position := *offset

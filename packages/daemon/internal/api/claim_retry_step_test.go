@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldReviewerSteps is heldTasks of a plan whose tasks are a and b, `implementer reviewer` each,
-// both at their reviewer's step, a's run by the reviewer's own claim and b's by reviewer-2's
-// (record.PlanStep.RunsAsAgent), and c, which needs both, waiting. A failed claim held b at its
-// reviewer's step; where aHeld, one held a there too, so the issue stands held from reviewing, and
-// otherwise a runs, so the issue stands in reviewing. The retry reaches retried, the agent of one
-// of the two reviewer claims.
 func heldReviewerSteps(t *testing.T, aHeld bool, retried claim.Agent) (*harness, *factRecorder, claim.Token) {
 	t.Helper()
 	seed := heldTaskSeed{
@@ -36,20 +30,8 @@ func heldReviewerSteps(t *testing.T, aHeld bool, retried claim.Agent) (*harness,
 	return heldTasks(t, seed)
 }
 
-// A retry of a claim retries the held task of the step that claim runs (record.Issue.StepOfClaimAgent,
-// by the rule record.RunningStep states), not the held task of its role: tasks a and b of LEGION-209
-// each stand at a reviewer step, a's on the reviewer's own claim and b's on reviewer-2's
-// (heldReviewerSteps). With b held and a running, the operator's retry of the reviewer's own claim
-// names no held task: its step, a's, runs, so it restarts the phase (intake.RestartPhase), and b
-// stays held. With both held, the retry of reviewer-2 names task b, the held task of its step, and
-// the workflow releases b alone.
-//
-// The fault it catches is a retry's held task picked by role (its control: heldTaskOfClaim without
-// its read of the claim's step, which names a role's one held task and none of two), under which
-// the retry of the reviewer's own claim names b and the workflow refuses it PHASE_NOT_RESTARTED,
-// since reviewer-2 works b's step, and the retry of reviewer-2 names no task while two are held and
-// is refused TASK_REQUIRED.
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsStep(t *testing.T) {
+	t.Parallel()
 	retry := func(t *testing.T, aHeld bool, retried claim.Agent) (int, string, []intake.Fact, map[string]record.PlanTask) {
 		t.Helper()
 		h, facts, token := heldReviewerSteps(t, aHeld, retried)
@@ -66,8 +48,8 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsStep(t *testing.T) {
 				t.Fatalf("the retry of the reviewer's own claim applied %+v, want no retry of a held task: its step, a's, runs", retried)
 			}
 		}
-		if b := tasks["b"]; b.State != record.TaskHeld {
-			t.Fatalf("after the retry of the reviewer's own claim task b is %s, want it still held", b.State)
+		if a, b := tasks["a"], tasks["b"]; a.State != record.TaskRunning || b.State != record.TaskHeld {
+			t.Fatalf("after the retry of the reviewer's own claim task a is %s and b %s, want a running and b still held", a.State, b.State)
 		}
 	})
 	t.Run("the retry of a held step's claim while two steps of its role are held", func(t *testing.T) {

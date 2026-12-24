@@ -10,7 +10,7 @@ description: "Use when writing or changing a spec or its implementation plan in 
 Reach shared understanding at the least cost of the person's time.
 Use this skill for the Dispatch document.
 It complements brainstorming, which develops the design.
-A role's own guidance supplies its approval gate and planning responsibilities.
+A role's own guidance supplies its approval and planning responsibilities.
 
 1. Read the issue, the code and what the person wrote.
 
@@ -38,7 +38,8 @@ Part | Content
 Use a `:::check` block only where it can show a real failure.
 Its fields are `serves`, `surface`, `run`, `when` and `negative_control`, the failure it shows.
 A `run` that names tests names specific tests or files.
-A whole suite names its CI job in `ci_check`, takes no `run`, and belongs to CI.
+A `ci_check` names only a job, other than `ci-ok`, that runs on the pull request; such a check takes no `run`, and belongs to CI.
+A whole suite or all of CI gets no check: the merge group or train tests every target that the change reaches before it lands.
 
 `serves` and `needs` name a block of this issue or an ancestor.
 Another agent can tell from these alone what to deliver and what failure each check shows.
@@ -64,7 +65,9 @@ For the spec:
   With no link, state the design.
 
 - Treat a stated preference as evidence of taste.
-  Follow a recorded decision while its underlying facts remain unchanged.
+  Follow a person's answer, on the question it answered and no other, while its underlying facts and factors remain unchanged.
+  Cite the person's own words for what they say, never a spec's or a proxy's restatement of them.
+  Never call their words a rule unless they did.
 
 - In a spec, cite code by file and symbol, never a line number.
 
@@ -91,6 +94,7 @@ A choice earns an entry in the spec's `## Decisions` part only if a disagreeing 
 Write it in the spec, never in a separate document:
 the choice first, then the reason and the options weighed, as a `:::decision` block once the server's block types include `decision`.
 A person's answered ask is their decision: it stays in the spec where it was asked.
+An answer the person's proxy gives on an ask settles that ask's question and no other.
 
 ## Old specs
 
@@ -98,6 +102,8 @@ A spec outside the outline needs no version for its form alone.
 When a change touches it, rewrite in the outline the parts the change touches, their ask blocks moved with `doc-edit`'s `move`.
 
 ## Approval
+
+- For a spec under a root of The Spec, before the request, have a fresh reviewer run `skill://spec-statement-review` on it, then fix or record in the spec each finding.
 
 - Request approval of the spec and `verification.md` (`--include-verification`): each ask block answered or waived, each claim checked, this version unapproved.
   An unrun check never delays it.

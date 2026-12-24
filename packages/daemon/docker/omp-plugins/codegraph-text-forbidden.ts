@@ -29,18 +29,23 @@ const FORBIDDEN_PATTERNS = [
   },
 ] as const;
 
+const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({
+  ...entry,
+  first: new RegExp(entry.pattern.source, entry.pattern.flags.replace(/[gy]/g, "")),
+}));
+
 export function findForbiddenMatches(text: string) {
-  return text.split(/\r?\n/).flatMap((line, index) =>
-    FORBIDDEN_PATTERNS.flatMap(({ id, name, pattern }) =>
-      Array.from(line.matchAll(pattern), ([match]) => ({
-        id,
-        name,
-        lineNumber: index + 1,
-        line,
-        match,
-      }))
-    )
-  );
+  const matches: { id: number; name: string; lineNumber: number; line: string; match: string }[] =
+    [];
+  const lines = text.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    for (const { id, name, pattern, first } of PATTERNS) {
+      if (!first.test(line)) continue;
+      for (const [match] of line.matchAll(pattern))
+        matches.push({ id, name, lineNumber: index + 1, line, match });
+    }
+  }
+  return matches;
 }
 
 export const LEGION_CODEGRAPH_RULE =

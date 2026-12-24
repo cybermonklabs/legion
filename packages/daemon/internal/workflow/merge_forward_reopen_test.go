@@ -12,27 +12,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// reopensAt is #42's reopen at head, d after the first conflicting read.
 func reopensAt(head string, d time.Duration) intake.PullRequestOpened {
 	return intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: head,
 		UpdatedAt: firstConflictRead.Add(d), Reopened: true}
 }
 
-// wantOwed checks which role, if any, owes the recorded pull request's merge forward at the phase
-// where the issue stands.
 func wantOwed(t *testing.T, pool *pgxpool.Pool, when string, want claim.Role) {
 	t.Helper()
 	issue := storedIssue(t, pool, "LEGION-208")
-	ask, owed := record.OwedMergeForward(recordedPR(t, pool, issue.Key), record.StandsAt(issue))
+	ask, owed := record.OwedMergeForward(recordedPR(t, pool, issue.Key), issue, nil, record.StandsAt(issue))
 	if owed != (want != "") || (owed && ask.Asked() != want) {
 		t.Fatalf("%s the recorded merge forward is %+v (owed %t), want it owed to %q", when, ask, owed, want)
 	}
 }
 
-// messagesOfStep returns the queued merge-forward messages of step in the order they were written.
 func messagesOfStep(t *testing.T, pool *pgxpool.Pool, step record.MergeForwardStep) []record.MergeForwardMessage {
 	t.Helper()
 	var messages []record.MergeForwardMessage
@@ -44,12 +41,10 @@ func messagesOfStep(t *testing.T, pool *pgxpool.Pool, step record.MergeForwardSt
 	return messages
 }
 
-// askSentAt is the retained implementer ask of conflictHead in testing, sent at launch.
 func askSentAt(launch uint64) record.MergeForwardMessage {
 	return sentAgain(implementerAsked(phase.Testing, record.ConflictRequiresCurrent), launch)
 }
 
-// wantToldThrough checks the last launch a row of the recorded ask reached, or 0 if none did.
 func wantToldThrough(t *testing.T, pool *pgxpool.Pool, when string, launch uint64) {
 	t.Helper()
 	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != launch {
@@ -57,9 +52,6 @@ func wantToldThrough(t *testing.T, pool *pgxpool.Pool, when string, launch uint6
 	}
 }
 
-// A same-head reopen keeps the whole ask: the completion fence still reads Earlier, and the
-// delivery of a later row still reads SentLaunch. The negative control is a reopen that builds
-// its row without the ask: the record holds no merge forward after it.
 func TestASameHeadReopenKeepsTheRecordsMergeForwardAsk(t *testing.T) {
 	t.Parallel()
 	pool := testerHeldWhileTheImplementerMerges(t)
@@ -81,11 +73,6 @@ func TestASameHeadReopenKeepsTheRecordsMergeForwardAsk(t *testing.T) {
 	wantOwed(t, pool, "after the reopen", claim.RoleImplementer)
 }
 
-// Neither a ready nor a queued row can tell a closed pull request's asked role to merge. Reopening
-// queues one ask if no row is queued and sends the tester's hold again. The ask's row carries
-// the launch after the one last told, so the daemon sends it only to a launch that did not get it.
-// Neither the reopen nor a ready duplicates an ask already queued. The negative control is a
-// reopen that queues nothing: no ask follows it when the outbox no longer holds a row.
 func TestAnAskTheCloseKeptFromItsRoleIsSentOnceAtTheReopen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -150,15 +137,12 @@ func TestAnAskTheCloseKeptFromItsRoleIsSentOnceAtTheReopen(t *testing.T) {
 	}
 }
 
-// The ask of implementing is owed only in implementing. A same-head reopen in retro keeps it
-// on the record but queues nothing. The negative control is a reopen that queues the record's
-// ask without checking which role owes the merge: an ask follows the reopen.
 func TestTheAskOfImplementingReopenedInItsRetroQueuesNothing(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
 	confirmsConflict(t, pool, &record.BaseRules{Unread: "HTTP 502"})
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
+		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("after the implementer's completion the issue is in %s, want retro", got)
 	}
@@ -178,10 +162,6 @@ func TestTheAskOfImplementingReopenedInItsRetroQueuesNothing(t *testing.T) {
 	wantOwed(t, pool, "after the reopen", "")
 }
 
-// A ready's re-send records its launch only when its row is delivered. A later reopen queues a
-// row whose delivery skips that launch. If the close instead refuses the re-send before delivery,
-// the reopen's row can tell the launch the re-send never reached. The negative control records the
-// launch when the re-send is queued: the row of the reopen skips an untold launch.
 func TestAReSendAtANewLaunchIsToldOnceAcrossALaterClose(t *testing.T) {
 	t.Parallel()
 	t.Run("the re-send delivers while open, before a later close and reopen", func(t *testing.T) {
@@ -190,7 +170,6 @@ func TestAReSendAtANewLaunchIsToldOnceAcrossALaterClose(t *testing.T) {
 		applyRefusingNothing(t, pool, readsAfter(10*time.Minute), closedAt(conflictHead, firstConflictRead.Add(10*time.Minute)))
 		applyRefusingNothing(t, pool, readsAfter(20*time.Minute), reopensAt(conflictHead, 20*time.Minute))
 		wantToldThrough(t, pool, "after the reopen", 1)
-		// The row skips launch 1, which got the ask before the close, and ends undelivered.
 		askRowEnds(t, pool, readsAfter(21*time.Minute), false, 0, 1)
 		if got := messagesOfStep(t, pool, record.MergeForwardAsk); len(got) != 0 {
 			t.Fatalf("after ending the reopen's row at launch 1 the asks are %+v, want none", got)
@@ -228,11 +207,6 @@ func TestAReSendAtANewLaunchIsToldOnceAcrossALaterClose(t *testing.T) {
 	})
 }
 
-// A row's end updates the last launch told only when it was delivered and the recorded ask is
-// still its own: same head and role, not landed. It never takes a launch back. The negative
-// controls are crediting the queued launch on an undelivered end, overwriting a later launch,
-// and recording delivery on an ask that the row did not tell. The undelivered and old-head
-// cases have their own tests in merge_forward_sent_launch_test.go.
 func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -260,16 +234,13 @@ func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *te
 	}
 }
 
-// A reopen at a head pushed while closed records the merge forward landing, as a synchronize
-// would. It keeps the rest of the ask and sends the merger the landing. No new review is due
-// after approval. A reopen that drops the ask loses the landing and the merger's message.
 func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	t.Parallel()
 	for _, planned := range []bool{false, true} {
-		t.Run(fmt.Sprintf("plan rows=%t", planned), func(t *testing.T) {
+		t.Run(fmt.Sprintf("own plan=%t", planned), func(t *testing.T) {
 			t.Parallel()
 			var pool *pgxpool.Pool
-			task := ""
+			task := plan.DefaultTask
 			if planned {
 				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester", "reviewer")
 				task = "a"

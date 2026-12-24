@@ -9,42 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// claimLaunchFailureTimesVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const claimLaunchFailureTimesVersion = 20261205212853
 
-// claimLaunchFailureTimesRelease names the release whose way back the migration's header carries,
-// as a failure to read that block names it.
 const claimLaunchFailureTimesRelease = "the release that holds a claim to its failed launches within the hour"
 
-// claimLaunchFailureTimesNoticeFields are the fields this migration's release added to the notice
-// payload the release before decodes: the account of a paced catch-up's wait that its let-out
-// writes (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate).
 var claimLaunchFailureTimesNoticeFields = []string{"PacedDue", "PacedPassedBy", "PacedLeftAhead", "PacedLate"}
 
-// 20261205212853 adds claims.launch_failure_times, the moments of a claim's failed launches within
-// the hour (supervise.Claim.LaunchFailureTimes), claims.readmissions, the
-// newest re-admission of each issue whose reset a claim took (supervise.Claim.Readmissions),
-// issues.readmitted_generation and issues.readmitted_seq, the generation of an issue its newest
-// re-admission opened and the sequence of that move in its Dispatch event log
-// (record.Issue.ReadmittedGeneration, ReadmittedSeq), and the re-admission each wait of a start
-// keeps, null for none: issues.children_wait_readmission, plan_tasks.children_wait_readmission and
-// plan_tasks.start_readmission. Every claim the release before left takes the defaults, the empty
-// array, which counts no failed launch, and the empty object, no re-admission, and so does every
-// row that release inserts after the upgrade, since it names no such column. That release's write
-// of a claim it already holds names the columns it writes, so it leaves what this release recorded
-// as it stands.
-//
-// The way back, the last paragraph of the migration's header (migrations.WayBack), takes the key
-// `readmission` of a re-admission's start (record.SuperviseRequest.Readmission), which the release
-// before decodes strictly and knows nothing of, off each queued supervise row, and the four keys of
-// a let-out catch-up's account of its wait (paced_due, paced_passed_by, paced_left_ahead and
-// paced_late), which that release refuses too, off each queued notice, and leaves every other key
-// and every other row; it drops the seven columns and deletes the version row, and runs again with
-// no error. The roll forward then runs the migration again, which gives every row the defaults.
-//
-// The control is the release before's strict decode of the let-out catch-up as this release queued
-// it (decodeWithout): it refuses the account of the wait, and after the way back it takes the row.
 func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -56,16 +26,12 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// The release before's write of a claim names each column it writes, and none of the new ones
-	// is among them.
 	const releaseBeforesClaim = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', $2, 0, 0, 0, 0)
 		on conflict (token) do update set state = excluded.state, launch_failures = excluded.launch_failures`
 	exec(releaseBeforesClaim, "legion-legion-legion-208-implementer", "failed")
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the moments of a claim's failed launches: %v", err)
-	}
+	migrateThrough(t, store, claimLaunchFailureTimesVersion)
 	moments := `select concat(token, '=', launch_failure_times::text, ' ', readmissions::text) from claims order by token`
 	if got := rowsAsText(t, store, moments); !reflect.DeepEqual(got, []string{"legion-legion-legion-208-implementer={} {}"}) {
 		t.Fatalf("the claims after the migration = %v, want the release before's claim counting no failed launch and taking no re-admission", got)
@@ -95,9 +61,6 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","task":"Build it.","readmission":{"issue":"LEGION-208","seq":7}}`
 	const notice = `{"kind":"task-stopped","role":"implementer","readmission":{"issue":"LEGION-208","seq":7}}`
-	// A catch-up the pacing let out after a wait and the rollback finds still queued: the account
-	// of its wait beside the let-out's own keys (paced_at, paced_from, paced_turns), which the
-	// release before knows.
 	const catchUp = `{"kind":"catch-up","role":"architect","catch_up":{"generation":1,"launch":2,"gates":[],"issues":[]},` +
 		`"paced_at":"2026-12-05T21:00:00Z","paced_from":"2026-12-05T20:50:00Z","paced_turns":3,` +
 		`"paced_due":"2026-12-05T20:58:00Z","paced_passed_by":1,"paced_left_ahead":1,"paced_late":2000000000}`
@@ -145,8 +108,11 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 		keptAllBut(t, "the let-out catch-up", catchUp, payload, "paced_due", "paced_passed_by", "paced_left_ahead", "paced_late")
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the one the way back re-armed", applied, err)
+	if applied := migrateThrough(t, store, claimLaunchFailureTimesVersion); applied != 1 {
+		t.Fatalf("the roll forward applied %d migrations, want one: this one, the one version row the way back deleted", applied)
+	}
+	if got := timesRecorded(t, store, claimLaunchFailureTimesVersion); got != 1 {
+		t.Fatalf("the version rows of the migration after the roll forward = %d, want the one the way back re-armed", got)
 	}
 	if got := rowsAsText(t, store, moments); !reflect.DeepEqual(got,
 		[]string{"legion-legion-legion-208-implementer={} {}", "legion-legion-legion-209-implementer={} {}"}) {

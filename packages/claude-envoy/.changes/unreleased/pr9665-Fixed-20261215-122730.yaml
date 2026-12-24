@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The mod link no longer stops when the socket path under `CLAUDE_CONFIG_DIR` passes Claude Code's
+  100-byte bound and no `XDG_RUNTIME_DIR` is set, as in a Legion pane under tmux whose state
+  directory and claim token together are longer than 54 bytes. Such a session had no live view on
+  the Agents page, and its router saw none of the rows the mod reports. The mod and the server now
+  both put the socket under `$HOME/.claude`, and the server says on stderr which path it passed
+  over and where the socket is. A session whose every base is too long gets a refusal that names a
+  shorter `XDG_RUNTIME_DIR` as the way out. A path that fits is unchanged.
+time: 2026-12-15T12:27:30Z
+custom:
+    Issue: pr9665
