@@ -120,7 +120,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		return cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
+		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
 	}
 }
 
