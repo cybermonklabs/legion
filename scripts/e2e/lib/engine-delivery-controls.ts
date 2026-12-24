@@ -30,7 +30,7 @@ switch (arm) {
       `$1
         if errors.Is(err, pgx.ErrNoRows) {
             err = q.QueryRow(ctx, \`select head_sha, base_ref from pull_request_heads
-                where lower(repo)=$1 and number=$2 and state='open' and read_via is null\`,
+                where lower(repo)=$$1 and number=$$2 and state='open' and read_via is null\`,
                 merge.repo, member.Number).Scan(&merge.commit, &merge.branch)
             if err != nil && !errors.Is(err, pgx.ErrNoRows) { return nil, err }
         }

@@ -29,7 +29,7 @@ jq -n '
   def member($pr; $task; $carrier): {repo:repo,number:$pr.number,task_id:$task,carrier_issue:$carrier};
   def delivery($pr; $task; $carrier): member($pr;$task;$carrier) + {outcome:"merged",merged_commit:$pr.merge_commit_sha,base_ref:$pr.base.ref,protected_base:($pr.base.ref == "main"),in_delivery_set:true};
   def train($pr): {pull:$pr, group:{members:[{number:$pr.number,head:$pr.head.sha}],left_out:[]}, checks:{check_runs:[{name:"merge-bot",head_sha:$pr.head.sha,app:{id:5341240},conclusion:"success",completed_at:"2026-01-01T00:00:09Z"}]},journal:[{number:$pr.number,head:$pr.head.sha,commit:$pr.merge_commit_sha}],timeline:[{event:"ready_for_review",actor:{login:"worker[bot]"}}]};
-  def event($id; $type; $issue; $p): {seq:$id,event_seq:$id,issue_key:$issue,type:$type,payload:$p};
+  def event($id; $type; $issue; $p): {id:($id + 40),seq:$id,event_seq:$id,issue_key:$issue,type:$type,payload:$p};
   def plan: [{type:"plan_task",id:"left",attributes:[{name:"merges",value:"true"}]},
              {type:"plan_task",id:"right",attributes:[{name:"merges",value:"true"},{name:"needs",value:"dispatch://RIG-2/artifact/plan-md#b-build"}]}];
   def content_check($p): {checks:[check($p;"yes") | .block_id = "fixture-content"]};
@@ -65,6 +65,9 @@ jq -n '
     verified:(close(8;"RIG-1";"RIG-2";"committed";null;"verified";"architect";holds) | .events += [event(7;"defect.withdrawn";"RIG-2";{defect_id:"defect-1"})]),
     cancel_unmet:close(7;"RIG-1";"RIG-5";"refused";"close_basis_unmet";null;"architect";unmet("delivery_set";"RIG-5")),
     cancelled:(close(8;"RIG-1";"RIG-5";"committed";null;"cancelled";"architect";unmet("delivery_set";"RIG-5")) | .recorded_reason = "fixture cancellation")}}
+  | .samples.fresh.receipt.deliveries = [{seq:4,event_id:"dispatch-44",session_id:"architect",
+      published_destinations:["notifications.agent.architect"],published_at:10,
+      payload:(delivery($l;"left";"RIG-1") + {head:$l.head.sha})}]
 ' >"$work/green.json"
 
 mutate() { jq "$1" "$work/green.json" >"$work/control.json"; }
@@ -76,6 +79,10 @@ mutate '.samples.ordinary.pull |= (.merged=false | .state="open")'
 check 1 'FAIL row 1 ordinary:' "$work/control.json"
 mutate '.samples.fresh.receipt.session = "another-architect"'
 check 1 'FAIL row 2:' "$work/control.json"
+mutate '.samples.fresh.receipt.deliveries[0].published_destinations = ["notifications.dispatch.issue.RIG-1"]'
+check 1 'FAIL row 2:' "$work/control.json"
+mutate '.samples.fresh.receipt.deliveries[0].event_id = "dispatch-45"'
+check 3 'UNKNOWN row 2:' "$work/control.json"
 mutate '.samples.separate.close.events[0].seq = 7'
 check 1 'FAIL row 3:' "$work/control.json"
 mutate '.samples.child_open.record.session_requests += [{task_id:"right",role:"implementer"}]'

@@ -191,6 +191,7 @@ delivery_waiting() {
 delivery_receipt() {
   local key=$1 number=$2
   architect_a2_read "issues/$key/work-record" >"$delivery/settled.json" && delivery_events "$key" >"$delivery/receipt-events.json" &&
+    (local issue=$key; train_case_finalization_deliveries) >"$delivery/receipt-deliveries.json" &&
     delivery_waits "$key" >"$delivery/waits-after.json" &&
     jq -e --argjson number "$number" 'any(.finalized[]; .number == $number and .outcome == "merged" and .in_delivery_set)' "$delivery/settled.json" >/dev/null &&
     jq -e --slurpfile before "$delivery/waits-before.json" 'any(.[]; . as $w | .state == "woken" and .delivered_at < .deadline and
@@ -336,8 +337,9 @@ EOF
   delivery_merge fresh "$parent" "$left" "$since"
   until_true 300 'the matching finalization and architect wake' delivery_receipt "$parent" "$left"
   jq --slurpfile rec "$delivery/settled.json" --slurpfile events "$delivery/receipt-events.json" \
-    --slurpfile before "$delivery/waits-before.json" --slurpfile after "$delivery/waits-after.json" '
-    .record=$rec[0] | .receipt={session:.record.custodian,events:$events[0],before:$before[0],after:$after[0]}
+    --slurpfile before "$delivery/waits-before.json" --slurpfile after "$delivery/waits-after.json" \
+    --slurpfile deliveries "$delivery/receipt-deliveries.json" '
+    .record=$rec[0] | .receipt={session:.record.custodian,events:$events[0],before:$before[0],after:$after[0],deliveries:$deliveries[0]}
   ' "$delivery/fresh.json" >"$delivery/fresh/complete.json"
   mv "$delivery/fresh/complete.json" "$delivery/fresh.json"
   source_number=$(delivery_track_pull "$child_dir" "legion/$child.build")

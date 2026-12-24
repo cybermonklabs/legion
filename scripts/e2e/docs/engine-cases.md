@@ -85,7 +85,8 @@ For the bound pull request, the train holds the exact head when the only atteste
 An ordinary pull request uses its existing assignee acceptance and must not acquire an independent-pass check.
 
 The judge joins the train's exact-head checks and merge journal to Dispatch's bindings, reports, issue events, close basis and close decisions.
-It requires a delivered finalization to wake the current architect, separate task merges before the parent closes, and a child dependency that does not hold the unrelated task.
+It requires the finalization’s private Dispatch publication to the current architect and a wake on the matching declared wait.
+It also requires separate task merges before the parent closes, and a child dependency that does not hold the unrelated task.
 It checks open and intermediate delivery refusals, a protected carrier that contains the child’s file, a close from a session without custody, a defect held until withdrawal, and the parent's verified and cancelled close decisions.
 An empty observer exits 3 as `UNKNOWN`.
 Replay a run with `bash scripts/e2e/engine-cases.sh engine-delivery --judge PATH/engine-delivery/observations.json`.
