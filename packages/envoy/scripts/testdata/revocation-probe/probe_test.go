@@ -143,6 +143,7 @@ func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.
 	otherCause := fmt.Errorf("%w: the introspection's context ended", ciphertoken.ErrBrokerUnreachable)
 	carried := flight{active: true, validFor: 8 * time.Second, hasValid: true}
 	bare := flight{active: true}
+	inactive := flight{validFor: 8 * time.Second, hasValid: true}
 	for _, row := range []struct {
 		name    string
 		flights []flight
@@ -154,6 +155,8 @@ func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.
 		{"an answer with no valid_for, each request refused as run out", []flight{bare}, []error{ranOut, ranOut, ranOut, ranOut}, false},
 		{"an answer that carried valid_for, refused for another cause", []flight{carried}, []error{otherCause, otherCause, otherCause, otherCause}, false},
 		{"three ran-out refusals of four", []flight{carried}, []error{ranOut, ranOut, ranOut, nil}, false},
+		{"two introspections, each request refused as run out", []flight{carried, carried}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"an inactive answer, each request refused as run out", []flight{inactive}, []error{ranOut, ranOut, ranOut, ranOut}, false},
 	} {
 		if got := exhaustedPassed(row.flights, row.errs, len(row.errs)); got != row.passed {
 			t.Errorf("%s: exhaustedPassed = %t, want %t", row.name, got, row.passed)
