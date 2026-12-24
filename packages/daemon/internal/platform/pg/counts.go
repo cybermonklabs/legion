@@ -17,16 +17,18 @@ type Histogram struct {
 }
 
 type ClassCount struct {
-	InUse int64
-	Wait  Histogram
+	InUse        int64
+	Wait         Histogram
+	WriteNoWrite uint64
 }
 
 type classCounter struct {
-	inUse  atomic.Int64
-	mu     sync.Mutex
-	counts [len(waitBuckets) + 1]uint64
-	sum    float64
-	count  uint64
+	inUse        atomic.Int64
+	wroteNothing atomic.Uint64
+	mu           sync.Mutex
+	counts       [len(waitBuckets) + 1]uint64
+	sum          float64
+	count        uint64
 }
 
 var waitBuckets = [...]float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 30}
@@ -58,6 +60,7 @@ func (c *classCounter) snapshot() ClassCount {
 			Sum:    c.sum,
 			Count:  c.count,
 		},
+		WriteNoWrite: c.wroteNothing.Load(),
 	}
 }
 
