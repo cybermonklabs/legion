@@ -38,6 +38,7 @@ type readingTree struct {
 	roots    []int
 	end      []int
 	key      []int
+	class    []int
 	kind     []int
 	text     []int
 	idKey    []bool
@@ -77,6 +78,7 @@ func (a *aligner) readReadingTree(root *Node, live bool, names readingNames) *re
 			t.sibling = append(t.sibling, at)
 			t.children = append(t.children, nil)
 			t.key = append(t.key, number(names.keys, key))
+			t.class = append(t.class, a.classes[child])
 			t.kind = append(t.kind, number(names.kinds, kind))
 			t.text = append(t.text, text)
 			t.idKey = append(t.idKey, key.id != "")
@@ -361,7 +363,6 @@ func (r *readings) decide() {
 			degraded = r.decideFree(part, strict, &left)
 		} else {
 			strict = nil
-			r.a.fellBack = true
 			for _, i := range part.live {
 				r.undecided[i] = true
 			}
@@ -978,12 +979,13 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 		}
 	}
 	var siblings []int
+	host := -2
 	switch parent := live.parent[i]; {
 	case !s.ranksEdits() && len(live.children[i]) == 0:
 	case parent < 0:
-		siblings = next.roots
+		siblings, host = next.roots, -1
 	case s.match[parent] >= 0:
-		siblings = next.children[s.match[parent]]
+		siblings, host = next.children[s.match[parent]], s.match[parent]
 	}
 	if !s.spend(len(siblings)) {
 		return
@@ -1001,7 +1003,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 			for k := -1; k < len(siblings); k++ {
 				var j int
 				if k < 0 {
-					if want < 0 || s.r.same(i, want) || !slices.Contains(siblings, want) {
+					if want < 0 || s.r.same(i, want) || next.parent[want] != host {
 						continue
 					}
 					j = want
@@ -1501,7 +1503,7 @@ func (s *readingSearch) foldCopies() {
 			continue
 		}
 		size := r.live.end[free[first]] - free[first]
-		if !s.spendProduct(8, trades, size) {
+		if !s.spendProduct(2, len(members)) || !s.spendProduct(8, trades, size) {
 			return
 		}
 		for _, at := range members {
@@ -1954,6 +1956,7 @@ func (r *readings) carryFallback() {
 			places = append(places, [2]*Node{block, pair.next})
 		}
 	}
+	made := make([]bool, len(live.blocks))
 	pass := func(block, uploaded *Node) {
 		x, xok := liveAt[block]
 		y, yok := nextAt[uploaded]
@@ -1961,7 +1964,7 @@ func (r *readings) carryFallback() {
 			return
 		}
 		pairs[block] = alignedPair{next: uploaded, carry: uploaded}
-		held[y] = true
+		held[y], made[x] = true, true
 	}
 	same := func(uploaded, block *Node) bool {
 		return equalNode(uploaded, block, func(uploaded, block *Node) bool {
@@ -2082,9 +2085,102 @@ func (r *readings) carryFallback() {
 	for _, place := range places {
 		read(place[0], place[1])
 	}
+	var gapPairs [][2]int
+	run := func(x, y int) {
+		block, uploaded := live.blocks[x], next.blocks[y]
+		whole(block, uploaded)
+		if len(live.children[x]) == 0 && len(next.children[y]) == 0 && live.class[x] == next.class[y] {
+			gapPairs = append(gapPairs, [2]int{x, y})
+		}
+	}
+	forcedBefore := make([]int, len(next.blocks))
+	for q := -1; q < len(next.blocks); q++ {
+		count := 0
+		for _, y := range next.siblingsOf(q) {
+			forcedBefore[y] = count
+			if r.forcedBy[y] >= 0 {
+				count++
+			}
+		}
+	}
+	for p := -1; p < len(live.blocks); p++ {
+		siblings, from := live.siblingsOf(p), -1
+		for at, x := range siblings {
+			y := r.forced[x]
+			if y < 0 {
+				continue
+			}
+			before := from
+			from = at
+			if before < 0 {
+				continue
+			}
+			first := r.forced[siblings[before]]
+			if next.parent[first] != next.parent[y] || next.sibling[first] >= next.sibling[y] || forcedBefore[y] != forcedBefore[first]+1 {
+				continue
+			}
+			uploaded := next.siblingsOf(next.parent[y])
+			xs, ys := siblings[before+1:at], uploaded[next.sibling[first]+1:next.sibling[y]]
+			limit, left, right := min(len(xs), len(ys)), 0, 0
+			for left < limit && same(next.blocks[ys[left]], live.blocks[xs[left]]) {
+				run(xs[left], ys[left])
+				left++
+			}
+			for left+right < limit && same(next.blocks[ys[len(ys)-right-1]], live.blocks[xs[len(xs)-right-1]]) {
+				run(xs[len(xs)-right-1], ys[len(ys)-right-1])
+				right++
+			}
+		}
+	}
+	r.growGapCarries(gapPairs, made, held, nextAt)
+}
+
+func (r *readings) growGapCarries(gapPairs [][2]int, made, held []bool, nextAt map[*Node]int) {
+	live, next, pairs := r.live, r.next, r.a.pairs
+	gap := make(map[int]int, len(gapPairs))
+	for _, pair := range gapPairs {
+		gap[pair[0]] = pair[1]
+	}
+	carrier := make(map[int]int, len(gapPairs))
+	for x, fallback := range made {
+		if fallback {
+			carrier[nextAt[pairs[live.blocks[x]].carry]] = x
+		}
+	}
+	var path [][2]int
+	for x := range live.blocks {
+		if _, paired := gap[x]; !paired || !r.undecided[x] || pairs[live.blocks[x]].carry != nil {
+			continue
+		}
+		path = path[:0]
+		for v := x; len(path) <= len(gapPairs); {
+			y, paired := gap[v]
+			if carry := pairs[live.blocks[v]].carry; !paired || carry != nil && nextAt[carry] == y || !r.carries(v, y) {
+				break
+			}
+			path = append(path, [2]int{v, y})
+			if !held[y] {
+				held[y] = true
+				for _, step := range path {
+					uploaded := next.blocks[step[1]]
+					pairs[live.blocks[step[0]]] = alignedPair{next: uploaded, carry: uploaded}
+					made[step[0]], carrier[step[1]] = true, step[0]
+				}
+				break
+			}
+			w, movable := carrier[y]
+			if !movable {
+				break
+			}
+			v = w
+		}
+	}
 }
 
 func (r *readings) carries(i, j int) bool {
+	if r.live.class[i] == r.next.class[j] {
+		return true
+	}
 	held, uploaded := r.live.blocks[i], r.next.blocks[j]
-	return r.a.classes[held] == r.a.classes[uploaded] || isUntypedContainer(held.Type) && sameContainerAttrs(uploaded, held)
+	return isUntypedContainer(held.Type) && sameContainerAttrs(uploaded, held)
 }

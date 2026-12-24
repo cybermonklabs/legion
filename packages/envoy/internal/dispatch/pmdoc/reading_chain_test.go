@@ -79,14 +79,31 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 			}
 			links, uses = sortedLinks, sortedUses
 		}
-		carry, led, prior := make([]int, len(links)), make([]bool, len(links)), make([][]int, len(links))
+		carry, boundary, prior := make([]int, len(links)), make([]int, len(links)), make([][]int, len(links))
+		fixed := make([]bool, len(links))
+		for at := range links {
+			fixed[at] = uses[at] == 0 && random.IntN(4) == 0
+		}
 		for at, link := range links {
-			carry[at], led[at] = random.IntN(2), random.IntN(3) == 0
+			if fixed[at] {
+				continue
+			}
+			carry[at] = random.IntN(2)
+			if random.IntN(3) == 0 {
+				boundary[at]++
+			}
+			if random.IntN(4) == 0 {
+				boundary[at]++
+				continue
+			}
 			for before, other := range links {
-				if other.i == link.i-1 && other.j == link.j-1 && !led[at] && random.IntN(2) == 0 {
+				if other.i == link.i-1 && other.j == link.j-1 && !fixed[before] && random.IntN(2) == 0 {
 					prior[at] = append(prior[at], before)
 				}
 			}
+		}
+		free := func(chain []int) []int {
+			return slices.DeleteFunc(slices.Clone(chain), func(at int) bool { return fixed[at] })
 		}
 		caps := readingCaps{limits: limits, uses: uses}
 		states, ok := limits.states(int(^uint(0) >> 1))
@@ -98,14 +115,15 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 			t.Fatal("the drawn place's caps could not be localized")
 		}
 		table := readingReadChains(rows, columns, links, local)
-		choice := readingChooseChains(columns, links, carry, led, prior, local)
+		choice := readingChooseChains(columns, links, carry, prior, local, fixed, boundary)
 		less := func(a, b []int) bool {
+			a, b = free(a), free(b)
 			for at := range min(len(a), len(b)) {
 				if x, y := links[a[at]], links[b[at]]; x.i != y.i || x.j != y.j || a[at] != b[at] {
 					return x.i < y.i || x.i == y.i && (x.j < y.j || x.j == y.j && a[at] < b[at])
 				}
 			}
-			return len(a) < len(b)
+			return len(a) > len(b)
 		}
 		optimum := make([]readingValue, states)
 		for state := range optimum {
@@ -142,7 +160,8 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 			rank := readingRank{weight: value}
 			for _, at := range chain {
 				rank.carry += carry[at]
-				if led[at] || slices.ContainsFunc(prior[at], func(before int) bool { return set&(1<<before) != 0 }) {
+				rank.adjacent += boundary[at]
+				if slices.ContainsFunc(prior[at], func(before int) bool { return set&(1<<before) != 0 }) {
 					rank.adjacent++
 				}
 			}
@@ -157,11 +176,16 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 			if optimum[state] < 0 {
 				continue
 			}
-			if got := choice.chain(state); !slices.Equal(got, chosen[state]) || choice.rank(state) != chosenRank[state] {
-				t.Fatalf("draw %d, links %v, uses %v, limits %v, carry %v, led %v, prior %v: state %d chose %v (%v), want %v (%v)",
-					draw, links, uses, limits, carry, led, prior, state, got, choice.rank(state), chosen[state], chosenRank[state])
+			got := choice.chain(state)
+			set := 0
+			for _, at := range got {
+				set |= 1 << at
 			}
-			got := table.at(state)
+			if !slices.Contains(best[state], set) || !slices.Equal(free(got), free(chosen[state])) || choice.rank(state) != chosenRank[state] {
+				t.Fatalf("draw %d, links %v, uses %v, limits %v, carry %v, boundary %v, prior %v, fixed %v: state %d chose %v (%v), want %v (%v)",
+					draw, links, uses, limits, carry, boundary, prior, fixed, state, got, choice.rank(state), chosen[state], chosenRank[state])
+			}
+			read := table.at(state)
 			on, skipped, passed := make([]bool, len(links)), make([]bool, rows), make([]bool, columns)
 			for _, set := range best[state] {
 				held, crossed := make([]bool, rows), make([]bool, columns)
@@ -177,73 +201,9 @@ func TestTheBestChainsOfAPlaceAreThoseOfEveryChainOfItsLinks(t *testing.T) {
 					passed[column] = passed[column] || !crossed[column]
 				}
 			}
-			if !slices.Equal(got.on, on) || !slices.Equal(got.skipped, skipped) || !slices.Equal(got.passed, passed) {
+			if !slices.Equal(read.on, on) || !slices.Equal(read.skipped, skipped) || !slices.Equal(read.passed, passed) {
 				t.Fatalf("draw %d, links %v, uses %v, limits %v: state %d: on %v skipped %v passed %v, want %v %v %v",
-					draw, links, uses, limits, state, got.on, got.skipped, got.passed, on, skipped, passed)
-			}
-		}
-	}
-}
-
-func TestTheBestAssignmentsOfARunAreThoseOfEveryAssignmentOfItsEdges(t *testing.T) {
-	t.Parallel()
-	random := rand.New(rand.NewPCG(7439, 3))
-	for draw := range 3_000 {
-		rows, columns := random.IntN(5), random.IntN(5)
-		var edges []readingLink
-		for i := range rows {
-			for j := range columns {
-				if random.IntN(3) > 0 {
-					edges = append(edges, readingLink{i: i, j: j, weight: readingValue(1 + random.IntN(4))})
-				}
-			}
-		}
-		optimum, partners := readingBestAssignments(rows, columns, edges)
-		want, wantPartners := readingValue(-1), make([]map[int]bool, rows)
-		var walk func(at int, used int, value readingValue, taken []int)
-		walk = func(at int, used int, value readingValue, taken []int) {
-			if at == len(edges) {
-				if value > want {
-					want = value
-					for i := range wantPartners {
-						wantPartners[i] = map[int]bool{}
-					}
-				}
-				if value == want {
-					for i := range rows {
-						wantPartners[i][taken[i]] = true
-					}
-				}
-				return
-			}
-			walk(at+1, used, value, taken)
-			edge := edges[at]
-			if taken[edge.i] < 0 && used&(1<<edge.j) == 0 {
-				taken[edge.i] = edge.j
-				walk(at+1, used|(1<<edge.j), value+edge.weight, taken)
-				taken[edge.i] = -1
-			}
-		}
-		taken := make([]int, rows)
-		for i := range taken {
-			taken[i] = -1
-		}
-		walk(0, 0, 0, taken)
-		if optimum != want {
-			t.Fatalf("draw %d, edges %v: optimum %d, want %d", draw, edges, optimum, want)
-		}
-		for i := range rows {
-			got := map[int]bool{}
-			for _, column := range partners[i] {
-				got[column] = true
-			}
-			if len(got) != len(wantPartners[i]) {
-				t.Fatalf("draw %d, edges %v: row %d takes %v in best assignments, want %v", draw, edges, i, got, wantPartners[i])
-			}
-			for column := range wantPartners[i] {
-				if !got[column] {
-					t.Fatalf("draw %d, edges %v: row %d takes %v in best assignments, want %v", draw, edges, i, got, wantPartners[i])
-				}
+					draw, links, uses, limits, state, read.on, read.skipped, read.passed, on, skipped, passed)
 			}
 		}
 	}

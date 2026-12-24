@@ -140,8 +140,8 @@ func versionRoutePatterns() []string {
 	return patterns
 }
 
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
-	t.Parallel()
 	wantRoutes := []string{
 		"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
 		"GET /api/v1/artifacts/{id}/versions/{number}",
@@ -390,8 +390,8 @@ func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
-	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
 	text := "# Rolled\n\n" + unshownText("Before.") + "\n\n:::callout{#rolled kind=\"note\" title=\"\"}\nFrom another build.\n:::\n"
