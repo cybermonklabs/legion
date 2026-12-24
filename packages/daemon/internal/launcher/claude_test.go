@@ -279,6 +279,10 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 		defer close(saved)
 		c.save()
 	}()
+	t.Cleanup(func() {
+		_ = tx.Rollback(context.Background())
+		<-saved
+	})
 	testwait.Eventually(t, "the save to wait on the test's lock", func() bool {
 		var waiting bool
 		if err := tx.QueryRow(ctx, `select exists(select from pg_locks where database = (select oid from pg_database where datname = current_database()) and relation = 'omp_session_files'::regclass and locktype = 'relation' and not granted)`).Scan(&waiting); err != nil {
@@ -731,8 +735,20 @@ func refusesFifo(t *testing.T, path, what string, call func() error) {
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	answer := make(chan error, 1)
-	go func() { answer <- call() }()
+	answer, returned := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(returned)
+		answer <- call()
+	}()
+	t.Cleanup(func() {
+		// A call that takes the fifo for a file waits in its open; opening the fifo both ways
+		// meets that open, so the call returns and is joined before the next subtest's use of
+		// the shared connection.
+		if fifo, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
+			_ = fifo.Close()
+		}
+		<-returned
+	})
 	err := testwait.Receive(t, what+" over the fifo "+path, answer)
 	if want := path + " is a fifo"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("%s answered %v, want a refusal saying %q", what, err, want)
