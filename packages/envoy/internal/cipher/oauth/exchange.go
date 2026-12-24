@@ -713,6 +713,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	if binding.ID != "" {
+		binding.BootstrapRoute = "google"
+	}
 	stampActorClaims(&decided, binding)
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, subjectClaims.CredentialID); err != nil {

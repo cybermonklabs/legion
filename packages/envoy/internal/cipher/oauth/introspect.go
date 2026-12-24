@@ -256,6 +256,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
 	answer.ActorUID, answer.Owner, answer.BindingGeneration = claims.ActorUID, claims.Owner, claims.BindingGeneration
+	answer.BootstrapRoute, answer.BindingKind = claims.BootstrapRoute, claims.BindingKind
 	answer.PersonPod = claims.PersonPod
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {

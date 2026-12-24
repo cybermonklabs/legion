@@ -70,6 +70,8 @@ const (
 	ClaimActorUID          = "actor_uid"
 	ClaimOwner             = "owner"
 	ClaimBindingGeneration = "binding_generation"
+	ClaimBootstrapRoute    = "bootstrap_route"
+	ClaimBindingKind       = "binding_kind"
 )
 
 // Claims are a token session's claims: every claim the broker writes into the OAuth library's
@@ -156,6 +158,8 @@ type Claims struct {
 	ActorUID          string   `json:"actor_uid,omitempty"`
 	Owner             string   `json:"owner,omitempty"`
 	BindingGeneration int64    `json:"binding_generation,omitempty"`
+	BootstrapRoute    string   `json:"bootstrap_route,omitempty"`
+	BindingKind       string   `json:"binding_kind,omitempty"`
 }
 
 // Actor is RFC 8693 Section 4.1's act claim: the party acting for the subject of a delegation, as
@@ -265,6 +269,8 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		delete(extra, ClaimBindingGeneration)
 	}
+	putString(extra, ClaimBootstrapRoute, c.BootstrapRoute, false)
+	putString(extra, ClaimBindingKind, c.BindingKind, false)
 }
 
 // putString sets key to value when value is set or always holds, and deletes it otherwise.
@@ -361,6 +367,14 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 		c.BindingGeneration = generation
 	} else if c.ActorUID != "" || c.Owner != "" {
 		bad.add(ClaimBindingGeneration, fmt.Errorf("is missing from an actor binding"))
+	}
+	readString(extra, ClaimBootstrapRoute, &c.BootstrapRoute, &bad)
+	if c.BootstrapRoute != "" && (c.BindingGeneration == 0 || (c.BootstrapRoute != "google" && c.BootstrapRoute != "actor")) {
+		bad.add(ClaimBootstrapRoute, fmt.Errorf("requires a binding and a known bootstrap route"))
+	}
+	readString(extra, ClaimBindingKind, &c.BindingKind, &bad)
+	if c.BindingKind != "" && (c.BindingGeneration == 0 || c.BindingKind != "launcher") {
+		bad.add(ClaimBindingKind, fmt.Errorf("requires a binding and a known binding kind"))
 	}
 	if len(bad.Claims) > 0 {
 		return c, &bad

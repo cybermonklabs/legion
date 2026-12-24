@@ -30,6 +30,15 @@ import (
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 
 const (
+	// ActorBootstrapPath is the only credential route on the dedicated bootstrap listener.
+	ActorBootstrapPath = "/v1/oauth/token"
+	// ActorBootstrapHeader carries the actor assertion inserted by the egress gateway.
+	ActorBootstrapHeader = "X-Cipher-Actor-Assertion"
+	// ActorBootstrapAudience is reserved for this listener's actor assertions.
+	ActorBootstrapAudience = "cipher-actor-bootstrap"
+)
+
+const (
 	// ClientID is the OAuth client the agent-secrets helper logs a machine in as, and the client
 	// whose access token a dev box session exchanges for a Dispatch one.
 	ClientID = "agent-secrets-helper"
@@ -722,7 +731,9 @@ type Introspection struct {
 	// Owner is the configured name of the service that registered the actor's key.
 	Owner string `json:"owner,omitempty"`
 	// BindingGeneration identifies which key registration for the session minted the token.
-	BindingGeneration int64 `json:"binding_generation,omitempty"`
+	BindingGeneration int64  `json:"binding_generation,omitempty"`
+	BootstrapRoute    string `json:"bootstrap_route,omitempty"`
+	BindingKind       string `json:"binding_kind,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.

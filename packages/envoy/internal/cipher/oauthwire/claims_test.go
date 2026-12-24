@@ -19,7 +19,7 @@ var storedClaims = []string{
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod",
-	"actor_uid", "owner", "binding_generation",
+	"actor_uid", "owner", "binding_generation", "bootstrap_route", "binding_kind",
 }
 
 // claimRow is one round trip of the claims boundary: typed claims as a writer holds them, and
@@ -51,10 +51,15 @@ func claimRows() []claimRow {
 		stored: `{"session":"implementer-g1","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME"}`,
 	}, {
 		name:   "an actor token with a registered owner and generation",
-		claims: []string{"actor_uid", "owner", "binding_generation"},
+		claims: []string{"actor_uid", "owner", "binding_generation", "bootstrap_route"},
 		typed: oauthwire.Claims{Session: "pilot-session", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
-			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "theorem-session", BindingGeneration: 3},
-		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"theorem-session","binding_generation":3}`,
+			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "theorem-session", BindingGeneration: 3, BootstrapRoute: "actor"},
+		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"theorem-session","binding_generation":3,"bootstrap_route":"actor"}`,
+	}, {
+		name: "a launcher binding has no session grant",
+		claims: []string{"binding_kind"},
+		typed: oauthwire.Claims{ActorUID: "launcher-uid", Owner: "daemon", BindingGeneration: 2, BootstrapRoute: "actor", BindingKind: "launcher"},
+		stored: `{"actor_uid":"launcher-uid","owner":"daemon","binding_generation":2,"bootstrap_route":"actor","binding_kind":"launcher"}`,
 	}, {
 		name:   "a read entry's token: an empty person and an empty list are held, not missing",
 		claims: []string{"person", "service", "projects"},

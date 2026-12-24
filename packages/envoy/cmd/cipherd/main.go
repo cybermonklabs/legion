@@ -233,6 +233,8 @@ func main() {
 
 	cfg, err := config.Load(os.Getenv)
 	fatal(err)
+	bootstrap, err := loadActorBootstrap(os.Getenv)
+	fatal(err)
 	// The store's registry entry: which store this broker reads, and whether it is a development
 	// store (the memory store), the one kind with which a local run's settings start.
 	storeBackend, err := backends.Lookup(cfg.Secrets.Store())
@@ -532,7 +534,8 @@ func main() {
 		ListenAirlock: airlockListen(cfg, proxied),
 		// The edge, bound by the same boot and only for a deployment that names one
 		// (BROKER_EDGE_LISTEN_ADDR): with none, the broker binds nothing for it.
-		ListenEdge: edgeListen(cfg),
+		ListenEdge:      edgeListen(cfg),
+		ListenBootstrap: bootstrap.listen(),
 		// The metrics port, bound by the same boot after the others, on every deployment.
 		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
 		ListenWait:    rereadListenWait,
@@ -949,6 +952,16 @@ func main() {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: cfg.EdgeURL, VerificationURL: cfg.EdgeMachineLoginURL, WorkspaceDomains: cfg.WorkspaceDomains()})
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
+	var bootstrapServer *http.Server
+	if started.BootstrapListener != nil {
+		handler := newBootstrapHandler(bootstrap.verifier.Verify, func(w http.ResponseWriter, r *http.Request, uid string) {
+			provider.MintActorBootstrap(w, r, bootstrap.origin+oauthwire.ActorBootstrapPath, uid)
+		})
+		bootstrapServer = &http.Server{
+			Handler: handler, ReadHeaderTimeout: srv.ReadHeaderTimeout, ReadTimeout: srv.ReadTimeout,
+			WriteTimeout: srv.WriteTimeout, IdleTimeout: srv.IdleTimeout,
+		}
+	}
 	// The metrics port's own server, on the socket the boot bound: the scrape of the registry
 	// every metric above is built on, and the NATS auth service's liveness (metricsHandler). Its
 	// timeouts are the API's, since a scraper is a caller like any other to the server.
@@ -992,6 +1005,14 @@ func main() {
 		go func() {
 			if err := edgeServer.Serve(started.EdgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				slog.Error("broker: edge serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
+	if bootstrapServer != nil {
+		go func() {
+			if err := bootstrapServer.Serve(started.BootstrapListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: actor bootstrap serve", "error", err)
 				stopNotify()
 			}
 		}()
@@ -1058,10 +1079,15 @@ func main() {
 	if edgeServer != nil {
 		edgeShutdown = edgeServer.Shutdown
 	}
+	var bootstrapShutdown func(context.Context) error
+	if bootstrapServer != nil {
+		bootstrapShutdown = bootstrapServer.Shutdown
+	}
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		ShutdownBootstrap: bootstrapShutdown,
+		EndServing:        started.EndServing, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }

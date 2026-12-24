@@ -44,15 +44,16 @@ var tokenFieldNames = map[string]string{
 	"ApproveRequest":      "approve_request",
 }
 
-// corpusFields is the fields of Token both corpus checks range over: every one but renewsAt, which
-// is no member of the broker's answer but the moment the client works out from expires_in as the
-// token lands (by renewalAt). testdata/wire.json is the whole of what a client reads out of an
-// answer, so it has nothing to name that field by; testdata/renewal.json holds its rule.
+// corpusFields covers the shared Go and TypeScript exchange protocol, not the computed renewal
+// time or the Go actor bootstrap fields exercised by TestActorBootstrapClientUsesSeparateRenewal.
 func corpusFields() []reflect.StructField {
 	fields := reflect.TypeFor[Token]()
 	read := make([]reflect.StructField, 0, fields.NumField())
 	for i := range fields.NumField() {
-		if field := fields.Field(i); field.Name != "renewsAt" {
+		field := fields.Field(i)
+		switch field.Name {
+		case "renewsAt", "BindingID", "BindingGeneration", "Owner":
+		default:
 			read = append(read, field)
 		}
 	}

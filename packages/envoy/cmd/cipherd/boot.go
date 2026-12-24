@@ -42,6 +42,8 @@ type brokerBoot struct {
 	// (BROKER_EDGE_LISTEN_ADDR unset), which binds nothing for one. In production:
 	// net.Listen("tcp", cfg.EdgeListenAddr).
 	ListenEdge func() (net.Listener, error)
+	// ListenBootstrap binds the dedicated actor assertion listener, when configured.
+	ListenBootstrap func() (net.Listener, error)
 	// ListenMetrics binds the metrics port, which serves GET /metrics and GET /livez (metricsHandler). In production:
 	// net.Listen("tcp", cfg.MetricsListenAddr). Every deployment has that port, so a boot given
 	// no ListenMetrics refuses before it runs anything.
@@ -77,7 +79,8 @@ type booted struct {
 	AirlockListener net.Listener
 	// EdgeListener is the edge's bound socket, nil when there is no edge. Nothing is serving it
 	// yet either.
-	EdgeListener net.Listener
+	EdgeListener      net.Listener
+	BootstrapListener net.Listener
 	// MetricsListener is the metrics port's bound socket. Nothing is serving it yet either.
 	MetricsListener net.Listener
 }
@@ -246,6 +249,12 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 			return refuse(err)
 		}
 	}
+	var bootstrapListener net.Listener
+	if b.ListenBootstrap != nil {
+		if bootstrapListener, err = bind(b.ListenBootstrap); err != nil {
+			return refuse(err)
+		}
+	}
 	// The metrics port, bound last and inside the boot for the reason the proxy port is: what it
 	// serves is how this pod is watched from outside it, so a pod that cannot bind it - an
 	// address another process holds - fails its boot rather than serving callers nobody can
@@ -255,7 +264,7 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 		return refuse(err)
 	}
 	return booted{Serving: serving, EndServing: endServing, Policy: current, Listener: listener,
-		AirlockListener: airlockListener, EdgeListener: edgeListener, MetricsListener: metricsListener}, nil
+		AirlockListener: airlockListener, EdgeListener: edgeListener, BootstrapListener: bootstrapListener, MetricsListener: metricsListener}, nil
 }
 
 // listenTCP is brokerBoot.Listen in production: the bind on addr, which boot runs synchronously,
@@ -295,7 +304,8 @@ type brokerStop struct {
 	ShutdownAirlock func(ctx context.Context) error
 	// ShutdownEdge drains the broker's edge, and is nil for a deployment with no edge. In
 	// production: the edge server's Shutdown.
-	ShutdownEdge func(ctx context.Context) error
+	ShutdownEdge      func(ctx context.Context) error
+	ShutdownBootstrap func(ctx context.Context) error
 	// ShutdownMetrics drains the metrics port, which every broker binds. It is nil only in a row
 	// of ordering_test.go about another step, for which drainBeside answers nil at once. In
 	// production: the metrics server's Shutdown.
@@ -352,6 +362,7 @@ func stop(ctx context.Context, s brokerStop) {
 	// scrapes through the drain, so a draining pod is still watched, and closes with the rest.
 	airlockDrained := drainBeside(shutdownCtx, s.ShutdownAirlock)
 	edgeDrained := drainBeside(shutdownCtx, s.ShutdownEdge)
+	bootstrapDrained := drainBeside(shutdownCtx, s.ShutdownBootstrap)
 	metricsDrained := drainBeside(shutdownCtx, s.ShutdownMetrics)
 	if err := s.Shutdown(shutdownCtx); err != nil {
 		s.Log.Warn("broker: shutdown", "error", err)
@@ -369,6 +380,9 @@ func stop(ctx context.Context, s brokerStop) {
 	}
 	if err := <-edgeDrained; err != nil {
 		s.Log.Warn("broker: edge shutdown", "error", err)
+	}
+	if err := <-bootstrapDrained; err != nil {
+		s.Log.Warn("broker: actor bootstrap shutdown", "error", err)
 	}
 	if err := <-metricsDrained; err != nil {
 		s.Log.Warn("broker: metrics shutdown", "error", err)

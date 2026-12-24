@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 go_library(
     name = "cipherd_lib",
     srcs = [
+        "actor_bootstrap.go",
         "approvals.go",
         "approve.go",
         "boot.go",
@@ -37,6 +38,7 @@ go_library(
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/actor",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/kmssign",
@@ -164,6 +166,7 @@ go_test(
     name = "cipherd_test",
     srcs = [
         "account_powers_test.go",
+        "actor_bootstrap_test.go",
         "airlock_cache_live_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_mint_live_test.go",

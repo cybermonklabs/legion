@@ -386,6 +386,19 @@ For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTG
 memory store over a file the script writes, and the clients), run
 `packages/envoy/scripts/dev-broker.sh`.
 
+## Actor bootstrap
+
+Configure `BROKER_BOOTSTRAP_LISTEN_ADDR`, `BROKER_BOOTSTRAP_URL`, `BROKER_BOOTSTRAP_ISSUER`, and
+`BROKER_BOOTSTRAP_JWKS` together, or leave all four unset. Terminate TLS for the dedicated HTTPS
+origin at its ingress; do not route it into the ordinary API listener. Install only the actor
+issuer's verified public signing keys. The listener does not discover or fetch keys.
+
+The dedicated listener takes `POST /v1/oauth/token` with a gateway-inserted
+`X-Cipher-Actor-Assertion` for `cipher-actor-bootstrap` and a proof of the binding's registered key.
+It does not take a session, owner or grant from the request. Renew on the ordinary API at
+`POST /v1/oauth/exchange/actor-bindings/{id}/renew` with a fresh proof of the same key, not another
+actor assertion. Introspection identifies the initial exchange as `bootstrap_route`.
+
 ## Google groups
 
 A secret's `owner` tag, and any entry of its `requesters` tag, may name a Google group as `group:`

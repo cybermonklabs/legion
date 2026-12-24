@@ -1,0 +1,5 @@
+kind: Added
+body: Cipher can exchange an actor assertion on a dedicated listener for a credential bound to the actor's registered key. The same key renews the credential without another assertion.
+time: 2026-12-24T02:46:08Z
+custom:
+  Issue: INFRA-9380
