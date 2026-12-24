@@ -58,7 +58,8 @@ func DocOf(checks []Check) Doc {
 	return doc
 }
 
-func ChecksForPR(doc Doc, repo, branch string) []string {
+// ChecksForPR: red stub signature (INFRA-3663 PR B, Task 1); headRepo and headBranch are unused until Task 4.
+func ChecksForPR(doc Doc, repo, _ string, branch, _ string) []string {
 	var applicable []string
 	for _, c := range doc.checks {
 		if c.when != docs.CheckWhenBeforeMerge {

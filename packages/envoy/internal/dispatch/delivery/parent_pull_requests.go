@@ -57,7 +57,7 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
-	moved, moveErr := r.moveParentPullRequests(ctx)
+	moved, _, moveErr := r.moveParentPullRequests(ctx)
 	if _, limited := githubapp.AsRateLimit(moveErr); limited {
 		r.logPass(moved, 0, nil)
 		return fmt.Errorf("rate-limited moving the parent pull requests stored under a fork: %w", moveErr)
@@ -167,19 +167,19 @@ func installedForEvents(ctx context.Context, client *githubapp.Client, owner, re
 	return installed, err
 }
 
-func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
+func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, error) {
 	uniform, err := processes.EveryLiveServes(ctx, r.pool, r.buildCommit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !uniform {
 		r.logger().Info("dispatch delivery: the parent pull requests move waits for the fleet to serve one build",
 			"build", r.buildCommit)
-		return 0, nil
+		return 0, false, nil
 	}
 	rows, err := r.pool.Query(ctx, owedMovesQuery)
 	if err != nil {
-		return 0, fmt.Errorf("list the rows owed a check of their move: %w", err)
+		return 0, true, fmt.Errorf("list the rows owed a check of their move: %w", err)
 	}
 	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentRowCandidate, error) {
 		var candidate parentRowCandidate
@@ -191,7 +191,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 		return candidate, err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("list the rows owed a check of their move: %w", err)
+		return 0, true, fmt.Errorf("list the rows owed a check of their move: %w", err)
 	}
 	installedNow, failedNow, forkParents := map[string]bool{}, map[string]bool{}, map[string]string{}
 	moved := 0
@@ -214,7 +214,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 			installed, err = installedForEvents(ctx, r.github, owner, name)
 			if err != nil {
 				if _, limited := githubapp.AsRateLimit(err); limited {
-					return moved, err
+					return moved, true, err
 				}
 				failedNow[parentKey] = true
 				r.logger().Warn("dispatch delivery: check whether the App is installed on a parent's repository", "repo", row.urlRepo, "error", err)
@@ -229,7 +229,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 		}
 		parent, err := r.guardParentRow(ctx, row, forkParents)
 		if err != nil {
-			return moved, err
+			return moved, true, err
 		}
 		if !parent {
 			continue
@@ -245,7 +245,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 			moved++
 		}
 	}
-	return moved, nil
+	return moved, true, nil
 }
 
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {

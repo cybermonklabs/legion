@@ -49,6 +49,8 @@ type PullRequestHead struct {
 	MergeCommitSHA           string
 	MergedAt                 *time.Time
 	ReadVia                  string
+	HeadRepo                 string
+	HeadRepoID               int64
 	FromEvent                bool
 	Before                   string
 	Reopened                 bool
@@ -1068,6 +1070,7 @@ type AttributedHead struct {
 	EventAt         *time.Time
 	LinkedRepo      string
 	PullRepo        string
+	HeadRepo        string
 	MergedAt        *time.Time
 	AttributionRule int
 	// Proven is whether the row's credit is proven (headProven), or whether the row is of a pull
@@ -1711,9 +1714,11 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 // repository of its head commit (the row's own, or for a parent's pull request the fork it was
 // learned through, read_via), the pull request's number and its head commit.
 type NewestHead struct {
-	Repo    string
-	Number  int
-	HeadSHA string
+	Repo     string
+	HeadRepo string
+	Number   int
+	HeadSHA  string
+	Proven   bool
 }
 
 // NewestPullRequestHead is the head of the open pull request of the highest number attributed
@@ -2738,8 +2743,8 @@ func mergeCommitOf(payload pullRequestPayload) string {
 // attributePayload's payload of the pull request's own read (`GET pulls/{n}`) gives the history
 // read its count, base and head; a payload of the list of a commit's pull requests carries no
 // count, and the history read reads the pull request where it needs them.
-func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, heldTo, pullRepo string, payload pullRequestPayload, stored *commitKeys) (headAttributionResult, error) {
-	return a.attributePayloadFrom(ctx, waits, logger, pool, client, messages, writer, tokenFor(ctx, client, heldTo), heldTo, pullRepo, pullRepo, payload, stored)
+func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, token func() (string, error), key string, _ storedHead, payload pullRequestPayload, stored *commitKeys) (headAttributionResult, error) {
+	return a.attributePayloadFrom(ctx, waits, logger, pool, client, messages, writer, token, key, key, key, payload, stored)
 }
 
 // attributePayloadFrom is attributePayload, the pull request keyed under pullRepo, held to heldTo,

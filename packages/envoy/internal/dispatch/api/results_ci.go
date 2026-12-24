@@ -131,7 +131,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	for _, p := range proved {
 		names[p.name] = struct{}{}
 		for _, head := range p.heads {
-			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			key := ciHeadKeyAt(head.Repo, head.HeadSHA)
 			if _, held := headIndex[key]; !held {
 				headIndex[key] = len(heads)
 				heads = append(heads, head)
@@ -189,7 +189,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		}
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(p.heads))
 		for _, head := range p.heads {
-			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			key := ciHeadKeyAt(head.Repo, head.HeadSHA)
 			if (!event && legacy[headIndex[key]].skipped) || (event && atHeads[headIndex[key]].skipped) {
 				continue
 			}
@@ -349,9 +349,9 @@ func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead
 }
 
 func ciOpenCurrent(head delivery.NewestHead, attributed []delivery.AttributedHead) bool {
-	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	key := ciHeadKeyAt(head.Repo, head.HeadSHA)
 	return slices.ContainsFunc(attributed, func(row delivery.AttributedHead) bool {
-		return row.Open && ciHeadKeyOf(row.Repo, row.HeadSHA) == key
+		return row.Open && ciHeadKeyAt(row.Repo, row.HeadSHA) == key
 	})
 }
 
@@ -368,11 +368,11 @@ func ciInRepo(repo string) string {
 
 func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
 	if at == noCommitNamed {
-		return atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
+		return atHead[ciHeadKeyAt(heads[0].Repo, heads[0].HeadSHA)]
 	}
 	for _, head := range heads {
 		if head.HeadSHA == at {
-			return atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)]
+			return atHead[ciHeadKeyAt(head.Repo, head.HeadSHA)]
 		}
 	}
 	derivedAt := make([]string, len(heads))
@@ -390,7 +390,10 @@ type ciHeadKey struct {
 	commit string
 }
 
-func ciHeadKeyOf(repo, commit string) ciHeadKey {
+// ciHeadKeyOf: red stub (INFRA-3663 PR B, Task 1); Task 4 keys a check's answers by commit alone.
+func ciHeadKeyOf(commit string) ciHeadKey { return ciHeadKey{commit: commit} }
+
+func ciHeadKeyAt(repo, commit string) ciHeadKey {
 	return ciHeadKey{repo: strings.ToLower(repo), commit: commit}
 }
 
@@ -492,8 +495,8 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 }
 
 func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
-	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
-	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.Repo, held.HeadSHA) == key }) {
+	key := ciHeadKeyAt(head.Repo, head.HeadSHA)
+	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyAt(held.Repo, held.HeadSHA) == key }) {
 		return heads
 	}
 	return append(heads, head)

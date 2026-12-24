@@ -19,6 +19,8 @@ import (
 
 type checkStateHead struct {
 	repo, sha    string
+	headRepo     string
+	ciMaps       map[string]cichecks.Map
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
 	ciMap        cichecks.Map

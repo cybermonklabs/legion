@@ -506,6 +506,7 @@ type checkStatesComputed struct {
 
 type checkStateSubject struct {
 	repo, head   string
+	headRepo     string
 	pullRequests []checkStatePullRequest
 	current      bool
 }
@@ -548,7 +549,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		applicable := make(map[string]bool, len(checks))
 		unproven := map[string]bool{}
 		for _, pr := range subject.pullRequests {
-			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
+			for _, id := range checkapply.ChecksForPR(doc, subject.repo, subject.repo, pr.branch, pr.branch) {
 				applicable[id] = true
 				unproven[id] = unproven[id] || pr.unproven
 			}

@@ -596,7 +596,7 @@ func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
 	if checks, ok := c.applying[key]; ok {
 		return checks
 	}
-	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, branch)
+	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, repo, branch, branch)
 	c.applying[key] = checks
 	return checks
 }
@@ -874,7 +874,7 @@ func (c *comparisonReader) commitStands(
 
 func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
 	for _, subject := range c.subjects {
-		if read := c.ci[ciHeadKeyOf(subject.repo, subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
+		if read := c.ci[ciHeadKeyAt(subject.repo, subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
 			basis := subject.basis
 			return &basis
 		}
