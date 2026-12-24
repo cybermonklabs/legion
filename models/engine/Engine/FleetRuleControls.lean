@@ -116,9 +116,11 @@ theorem omitWorkIntentExact (before after : State) (d : AuthoredDecision) :
 move. The selected fault takes the real reconciliation labels but writes
 neither the old cancellation nor the new parent's outbox entry. -/
 def MovedParentReconciliation (s : State) (old new : ParentDutyKey) : Prop :=
-  old.child = new.child ∧ old.parent.issue ≠ new.parent.issue ∧ new.current s.fleet.engine.world ∧
+  old.child = new.child ∧ old.parent.issue ≠ new.parent.issue ∧
+    ¬ old.current s.fleet.engine.world ∧ new.current s.fleet.engine.world ∧
     (s.fleet.engine.owed old).isSome ∧ s.fleet.engine.cancelledChoices old = none ∧
-    s.fleet.engine.parentEffects old = none
+    s.fleet.engine.parentEffects old = none ∧
+    ∃ next, Step s .daemon (.base (.engine (.enqueue new))) next
 
 inductive MovedParentEvent (old new : ParentDutyKey) : Part → Event → Prop where
   | cancel : MovedParentEvent old new .dispatch (.base (.engine (.cancelParentChoice old)))
