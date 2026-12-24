@@ -1,18 +1,3 @@
-/**
- * The proxy scripts/e2e/dispatch-subscriber-reads.sh puts between Dispatch and the Envoy listener
- * (scripts/e2e/docs/dispatch-subscriber-reads.md): Dispatch's ENVOY_URL names it, and it forwards
- * every request to the listener and answers with the listener's answer. While its recording is
- * on, it appends each request it forwards to the record file as one line, `METHOD PATH?QUERY`.
- * Recording is switched on and off because Dispatch reads the whole session list by design for
- * other routes (the issue reads' route roster), which a run must not count as a subscriber read.
- *
- * Its own routes, which it never forwards: `POST /__record/on` and `POST /__record/off` switch the
- * recording, and `GET /__record/in-flight` answers how many forwarded requests the listener has not
- * answered yet, so a run turns recording on only once no earlier request is still on its way. It
- * listens on a port the kernel picks on 127.0.0.1 and prints it on its first line.
- *
- *   bun scripts/e2e/lib/recording-proxy.ts <listener origin> <record file>
- */
 import { appendFileSync } from "node:fs";
 
 const [upstream, recordFile] = process.argv.slice(2);
@@ -49,8 +34,6 @@ const server = Bun.serve({
     try {
       const headers = new Headers(request.headers);
       headers.delete("host");
-      // fetch decodes a compressed answer, so the listener is asked for none: the answer passed on
-      // is then the listener's bytes under the listener's headers.
       headers.delete("accept-encoding");
       const answer = await fetch(`${upstream}${url.pathname}${url.search}`, {
         body: ["GET", "HEAD"].includes(request.method) ? null : await request.arrayBuffer(),

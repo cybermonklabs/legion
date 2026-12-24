@@ -608,7 +608,7 @@ var mentionDeliveryQuery = `
 
 // mentionFallbackHoldsQuery lists every destination of every comment in ids a fallback row owns,
 // settled or not: a row settled published or skipped that copy once, so the event's own publish
-// skips the destination for good, in either form (mentionDeliveries.held).
+// skips the destination for good (mentionDeliveries.held).
 const mentionFallbackHoldsQuery = `
 	select comment_id::text, destination
 	from comment_fallback_copies

@@ -83,8 +83,7 @@ func (unreadableRoleClaims) ReleaseExpiredRoleClaim(context.Context, string, str
 }
 
 // roleRig is a real NATS server whose stream captures agent subjects, the outbox's client on it,
-// the public reader of the expiry notices on it, the role and session registries a session plugin
-// registers through, and a migrated database.
+// the role and session registries a session plugin registers through, and a migrated database.
 type roleRig struct {
 	url      string
 	client   *bus.Client
@@ -152,9 +151,6 @@ func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Con
 		database: storetest.Open(t), broker: events.NewBroker()}
 }
 
-// connectNotices is Envoy's public reader of the expiry notices on the server at url, opened as
-// cmd/dispatch's startOutbox opens it, with an environment that names nothing, and closed when the
-// test ends.
 func connectNotices(t *testing.T, url string) *envoybus.KeptExpiries {
 	t.Helper()
 	notices, err := envoybus.ConnectKeptExpiries("outbox-test", []string{url}, func(string) (string, bool) { return "", false }, "")
@@ -168,8 +164,7 @@ func connectNotices(t *testing.T, url string) *envoybus.KeptExpiries {
 // deps is the outbox's dependencies as cmd/dispatch wires them: role routes resolved through
 // roles.Buckets on the outbox's own client with the compiled window lengths and the rig's
 // fixed session clock. That client also reads a role's kept lane and its drain cursor, which a
-// keep's handover makes its pass over (Deps.KeptLanes), and the expiry notices are read through
-// the rig's public reader (Deps.KeptExpiryNotices).
+// keep's handover makes its pass over (Deps.KeptLanes).
 func (r *roleRig) deps() Deps {
 	return r.depsJudgedBy(roles.Windows{})
 }
@@ -183,8 +178,6 @@ func (r *roleRig) depsJudgedBy(windows roles.Windows) Deps {
 	holders := roles.NewBuckets(r.client, windows)
 	deps := Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
 		KeptLanes: r.client}
-	// A rig made without newRoleRigOn has no reader, and an interface holding its nil pointer would
-	// read as one.
 	if r.notices != nil {
 		deps.KeptExpiryNotices = r.notices
 	}

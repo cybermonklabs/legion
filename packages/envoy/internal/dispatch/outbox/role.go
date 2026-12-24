@@ -671,17 +671,16 @@ func roleFallbackKey(keys, settled map[string]string, unpinned *unpinnedRoleMent
 }
 
 // fallbackRoleForward is how a fallback copy whose destination is a role topic reaches the role's
-// holder: the role, the claim the topic names in either form (subjectnames.RoleClaim), is resolved
-// as a batch's role route is and the copy forwarded to the holder's agent subject (resolveRole,
-// forwardOf, roleForward.send), so nothing of the outbox's crosses notifications.role.*, which
-// the stream does not capture - a copy published there would be refused (bus.ErrNotCaptured) and
-// the row backed off for ever. A role no live holder can take is forwarded too: its copy is kept
-// on the role's kept lane for the holder that claims the role next (keptOrSkipped,
-// roleForward.keep), and the stream's acknowledgement of that keep settles the row as its
-// acknowledgement of a forward settles one. It is nil for every other destination, which the pass
-// publishes to its topic as before (publishFallbackCopies). The comment's mentions by session are
-// the caller's to put on the forward, which has read them to decide the row (decideFallbackCopy),
-// as the batch puts them on the forward of its own role route.
+// holder: the role is resolved as a batch's role route is and the copy forwarded to the holder's
+// agent subject (resolveRole, forwardOf, roleForward.send), so nothing of the outbox's crosses
+// notifications.role.*, which the stream does not capture - a copy published there would be
+// refused (bus.ErrNotCaptured) and the row backed off for ever. A role no live holder can take is
+// forwarded too: its copy is kept on the role's kept lane for the holder that claims the role
+// next (keptOrSkipped, roleForward.keep), and the stream's acknowledgement of that keep settles
+// the row as its acknowledgement of a forward settles one. It is nil for every other destination,
+// which the pass publishes to its topic as before (publishFallbackCopies). The comment's
+// mentions by session are the caller's to put on the forward, which has read them to decide the
+// row (decideFallbackCopy), as the batch puts them on the forward of its own role route.
 func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope, destination string) *roleForward {
 	role, ok := subjectnames.RoleClaim(destination)
 	if !ok {

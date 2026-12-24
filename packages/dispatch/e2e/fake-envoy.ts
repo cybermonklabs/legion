@@ -186,10 +186,6 @@ function includes(url: URL, asked: "unresponsive" | "stopped"): boolean {
   return (url.searchParams.get("include") ?? "").split(",").includes(asked);
 }
 
-/** The ids a session list read names in its `ids` selector, or undefined for a read that names
- *  none and so lists every session: the real listener's reading (`cmd/listener/api.go`
- *  sessionQueryIDs), a comma-separated list, each trimmed, blanks left out, where naming none
- *  selects none. */
 function askedIds(url: URL): Set<string> | undefined {
   const selector = url.searchParams.get("ids");
   if (selector === null) return undefined;
@@ -201,8 +197,6 @@ function askedIds(url: URL): Set<string> | undefined {
   );
 }
 
-/** Whether the NATS subject pattern `pattern` matches `subject`, as the listener's routing.Match
- *  reads it: `*` is one token, `>` the rest, one token or more. */
 function subjectMatches(pattern: string, subject: string): boolean {
   const tokens = subject.split(".");
   const parts = pattern.split(".");
@@ -213,9 +207,6 @@ function subjectMatches(pattern: string, subject: string): boolean {
   return parts.length === tokens.length;
 }
 
-/** The topics of `topics` that deliver a message published on `subject`, in their order: the real
- *  listener's narrowing of an interest read by `subject` (store.MatchingTopics), a form of the
- *  topic as a pattern against the subject. */
 function matchingTopics(topics: readonly string[], subject: string): string[] {
   return topics.filter((topic) => topicForms(topic).some((form) => subjectMatches(form, subject)));
 }
@@ -685,8 +676,6 @@ const server = Bun.serve({
     if (request.method === "GET" && url.pathname === "/__fixture/publishes") {
       return Response.json(state.publishes);
     }
-    // A read by `subject` answers the rows with a topic that delivers it, each narrowed to those
-    // topics, as the real listener does.
     if (request.method === "GET" && url.pathname === "/v1/interests/") {
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);
       const subject = url.searchParams.get("subject");

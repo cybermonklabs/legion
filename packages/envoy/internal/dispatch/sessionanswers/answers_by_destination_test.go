@@ -27,8 +27,6 @@ const destinationsIndex = "events_person_words_destinations"
 // by their payload id. It is the one other read of events the statement makes.
 const askPayloadIndex = "events_ask_payload_id"
 
-// withDeclinesIndex is the partial index of a person's events of the five types by created_at
-// alone, through which a plan can read every person's event in the window and keep the session's.
 const withDeclinesIndex = "events_person_words_with_declines"
 
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
@@ -173,19 +171,6 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	}
 }
 
-// requireMainsRows holds query to mainQuery's rows over the fixture as step left it, for the
-// reader and two other sessions (the asker, and one of the 20 sessions of the other topics), each
-// with the window's start 72 hours and 7 days back. Each statement is bound as its reader binds it:
-// mainQuery with the session's one old-form topic (mainArguments), query as List binds it, with
-// every form of the session's topic (readArguments). The rows must be the same in number and
-// order, and each column the same bytes the server sent, so a value that differs only in its type
-// or its time zone differs too. main's read must answer some row for each, so the comparison
-// holds something.
-//
-// The twelve reads run at once, each on a connection of its own from the fixture's pool, which
-// store.Open sizes far above twelve (store.sharedPoolSize), so none waits for another. Each pair is
-// then compared on the test's goroutine, the one that may fail t, in the order the sessions and
-// windows are listed.
 func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	t.Helper()
 	type comparison struct {
@@ -312,15 +297,10 @@ func (r answerRows) without(index int) answerRows {
 	return out
 }
 
-// mainArguments are mainQuery's arguments for session since since, as the release that sent that
-// text bound them: the session, the window's start and the session's one old-form topic.
 func mainArguments(session string, since time.Time) []any {
 	return []any{session, since, agentTopic(session)}
 }
 
-// readArguments are query's arguments for session since since, read by viewer, as List binds
-// them: the session, the window's start, every form of the session's topic the database's projects
-// give (sessionForms) and the viewer's visibility (access.VisibilityArgument).
 func readArguments(database *store.Store, session string, since time.Time, viewer string) ([]any, error) {
 	forms, err := sessionForms(context.Background(), database.Pool, session)
 	if err != nil {
@@ -329,8 +309,6 @@ func readArguments(database *store.Store, session string, since time.Time, viewe
 	return []any{session, since, forms, viewer}, nil
 }
 
-// readAnswerRows runs statement with arguments (mainArguments, readArguments), and fails t where
-// the read fails.
 func readAnswerRows(t *testing.T, database *store.Store, statement string, arguments []any) answerRows {
 	t.Helper()
 	answered, err := queryAnswerRows(database, statement, arguments)
@@ -340,9 +318,6 @@ func readAnswerRows(t *testing.T, database *store.Store, statement string, argum
 	return answered
 }
 
-// queryAnswerRows runs statement with arguments, the session first (mainArguments,
-// readArguments), and answers why where the read fails, for a caller that reads off the test's
-// goroutine, which alone may fail the test (requireMainsRows).
 func queryAnswerRows(database *store.Store, statement string, arguments []any) (answerRows, error) {
 	session := arguments[0]
 	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
@@ -573,11 +548,6 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	return &reads[0]
 }
 
-// readsTheWindowByAnIndex holds plan to reading events through destinationsIndex as
-// readsTheSessionsWindow does, or else through withDeclinesIndex under a condition on created_at,
-// which keeps the read to the window, beside answer_events' read through askPayloadIndex and the
-// failed receipts' scan, and never by a sequential scan. It answers the read through
-// destinationsIndex where the plan takes one.
 func readsTheWindowByAnIndex(t testing.TB, plan json.RawMessage, subject string) *explaintest.BitmapHeapScan {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
