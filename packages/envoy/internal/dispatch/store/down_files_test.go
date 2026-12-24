@@ -16,8 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// checkDownFiles walks the down files of migrations[start:end]. After a down file that restores the
+// schema, it applies that down file's up again, and the ups after it up to the next down file or
+// end: a down file that leaves what its up makes again, such as a row, fails there, which the
+// schema comparison cannot see.
 func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
@@ -26,23 +31,30 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	admin := adminDatabaseURL(t)
 	var store *Store
 	var next int
+	applyAgain := func(through int) {
+		for _, pending := range migrations[next:through] {
+			if err := store.applyMigration(ctx, migrations, pending); err != nil {
+				failures = append(failures, fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
+				store.Pool.Close()
+				store = nil
+				return
+			}
+		}
+	}
 	for i := start; i < end; i++ {
 		migration := migrations[i]
 		if migration.DownName == "" {
 			continue
 		}
-		var predecessor int
-		if i > 0 {
-			predecessor = migrations[i-1].Version
+		if store != nil {
+			applyAgain(i)
 		}
 		if store == nil {
-			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
-		} else {
-			for _, pending := range migrations[next:i] {
-				if err := store.applyMigration(ctx, migrations, pending); err != nil {
-					t.Fatalf("apply %s after the preceding down migration: %v", pending.Name, err)
-				}
+			var predecessor int
+			if i > 0 {
+				predecessor = migrations[i-1].Version
 			}
+			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
 		}
 		databaseURL := store.Pool.Config().ConnString()
 		before := schemaDump(t, databaseURL)
@@ -72,7 +84,36 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		store.Pool.Close()
 		store = nil
 	}
+	if store != nil {
+		applyAgain(end)
+	}
 	return ran, failures
+}
+
+// downRange is one part of the walk of the down files: migrations[start:end], whose last down file
+// is migrations[last]. It runs on to end, the next range's first down file or the end of the set,
+// so the up of its last down file is applied again after that down file, as the walk does for
+// every other one.
+type downRange struct{ start, last, end int }
+
+// downRanges splits the down files of migrations into parts ranges of about as many down files.
+func downRanges(migrations []pgmigrate.Migration, parts int) []downRange {
+	var down []int
+	for i, migration := range migrations {
+		if migration.DownName != "" {
+			down = append(down, i)
+		}
+	}
+	size := (len(down) + parts - 1) / parts
+	var ranges []downRange
+	for first := 0; first < len(down); first += size {
+		r := downRange{start: down[first], last: down[min(first+size, len(down))-1], end: len(migrations)}
+		if next := first + size; next < len(down) {
+			r.end = down[next]
+		}
+		ranges = append(ranges, r)
+	}
+	return ranges
 }
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
@@ -84,32 +125,33 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	var down []int
-	for i, migration := range migrations {
-		if migration.DownName != "" {
-			down = append(down, i)
-		}
-	}
-	if len(down) == 0 {
+	ranges := downRanges(migrations, 4)
+	if len(ranges) == 0 {
 		t.Fatal("the loaded migration set contains no down files")
 	}
-	partSize := (len(down) + 3) / 4
-	admin := adminDatabaseURL(t)
-	for first := 0; first < len(down); first += partSize {
-		var predecessor int
-		if i := down[first]; i > 0 {
-			predecessor = migrations[i-1].Version
-		}
-		migratedTemplates.template(t, admin, predecessor)
+	results := make([][]string, len(ranges))
+	// Each range starts once its own starting template is built, and the next range's template
+	// builds on that one meanwhile, so no range waits for the templates of the ranges after it.
+	built := make([]chan struct{}, len(ranges))
+	for part := range built {
+		built[part] = make(chan struct{})
 	}
-	results := make([][]string, (len(down)+partSize-1)/partSize)
 	t.Run("migration ranges", func(t *testing.T) {
-		for part := range results {
-			start := down[part*partSize]
-			end := down[min((part+1)*partSize, len(down))-1] + 1
-			t.Run(fmt.Sprintf("%d–%d", migrations[start].Version, migrations[end-1].Version), func(t *testing.T) {
+		for part, r := range ranges {
+			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
 				t.Parallel()
-				ran, failures := checkDownFiles(t, t.Context(), migrations, migratedTemplates, start, end)
+				if part > 0 {
+					testwait.Receive(t, fmt.Sprintf("the starting template of the range before %d", migrations[r.start].Version), built[part-1])
+				}
+				func() {
+					defer close(built[part])
+					var predecessor int
+					if r.start > 0 {
+						predecessor = migrations[r.start-1].Version
+					}
+					migratedTemplates.template(t, adminDatabaseURL(t), predecessor)
+				}()
+				ran, failures := checkDownFiles(t, t.Context(), migrations, migratedTemplates, r.start, r.end)
 				results[part] = ran
 				for _, failure := range failures {
 					t.Error(failure)
@@ -117,6 +159,11 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			})
 		}
 	})
+	for _, ran := range results {
+		if ran == nil {
+			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
+		}
+	}
 	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
@@ -152,7 +199,7 @@ func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 			"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer)")},
 			"migrations/0002_b.up.sql":   {Data: []byte("alter table t add column b integer")},
 			"migrations/0002_b.down.sql": {Data: []byte(down)},
-		})
+		}, 1)
 	}
 	ran, failures := run("-- Drops nothing, so the column b stays.\nselect 1")
 	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) {
@@ -175,7 +222,39 @@ func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 	}
 }
 
-func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) ([]string, []error) {
+func TestTheDownFileTestFindsARowItsDownFileLeavesAtARangesEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fsys := fstest.MapFS{
+		"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer primary key)")},
+		"migrations/0002_r.up.sql":   {Data: []byte("insert into t values (1)")},
+		"migrations/0002_r.down.sql": {Data: []byte("-- Leaves the row, so the schema is restored but 0002_r.up.sql cannot insert it again.\nselect 1")},
+		"migrations/0003_c.up.sql":   {Data: []byte("alter table t add column c integer")},
+		"migrations/0003_c.down.sql": {Data: []byte("alter table t drop column c")},
+	}
+	// In one range 0002_r.down.sql has a down file after it; in two it is the first range's last.
+	for _, parts := range []int{1, 2} {
+		ran, failures := checkCraftedDownFiles(t, ctx, fsys, parts)
+		if want := []string{"0002_r.down.sql", "0003_c.down.sql"}; !slices.Equal(ran, want) {
+			t.Errorf("in %d ranges the walk ran %v, want %v", parts, ran, want)
+		}
+		if len(failures) != 1 {
+			t.Errorf("in %d ranges the walk failed %d times (%v), want once, naming 0002_r.down.sql and 0002_r.up.sql", parts, len(failures), failures)
+			continue
+		}
+		message := failures[0].Error()
+		t.Logf("in %d ranges the walk's failure: %s", parts, message)
+		for _, want := range []string{"0002_r.down.sql", "0002_r.up.sql", "duplicate key"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("in %d ranges the failure does not name %q:\n%s", parts, want, message)
+			}
+		}
+	}
+}
+
+// checkCraftedDownFiles walks the down files of the migrations in fsys in the ranges
+// downRanges splits them into, one after another.
+func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS, parts int) (ran []string, failures []error) {
 	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
@@ -189,5 +268,10 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) ([]str
 			t.Error(err)
 		}
 	})
-	return checkDownFiles(t, ctx, migrations, ladder, 0, len(migrations))
+	for _, part := range downRanges(migrations, parts) {
+		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end)
+		ran = append(ran, partRan...)
+		failures = append(failures, partFailures...)
+	}
+	return ran, failures
 }
