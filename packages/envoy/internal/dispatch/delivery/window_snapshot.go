@@ -273,6 +273,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 			}
 		}
 	}
+	pr.Labels = f.Labels
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

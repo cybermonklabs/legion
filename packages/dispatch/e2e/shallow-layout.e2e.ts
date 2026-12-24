@@ -1,56 +1,4 @@
-/** Every Markdown document of the pmdoc corpus but the seven deep ones (`DEEP_DOCUMENTS`, which
- *  also names the two documents made from deep ones with headings, so they are left out here),
- *  stored as an issue's spec and opened on the page of its version 1 at both a 1280 by 720 window
- *  and a 390 by 844 window, at the base (`e2e/nesting-layout.ts`, "THE BASE") and at the head.
- *
- *  At each window a document is kept where the base draws it within the layout rule
- *  (`measureLayout`, `e2e/layout-measure.ts`) with twenty zeros of room for every text block that
- *  holds text, which are steps 1 and 3 of `e2e/deep-layout.e2e.ts`: step 3 reads only text the
- *  page draws, and an inline text block's room on its line (`TextBox`). A block the page does not
- *  draw, such as an ask's options its card folds, still counts in every block's box and in the
- *  tree the page must draw. Every other document is left out, and the row records why. Each block
- *  of a kept document must draw at the head within 1 px of the box the base draws it in. A control
- *  holds that comparison able to fail: the head's page with every list's and quote's indent moved
- *  by 2 px must part from the base on each kept document that draws a list item or a quote's
- *  block.
- *
- *  A document is left out only for what the base draws, or where the server refuses one of the
- *  texts `REFUSED_TEXTS` names, which neither build can then draw. Every other fault fails the
- *  row, with another build as the base or without one: a failure to store the document, a failed
- *  read of the tree the server stores for it, a page that draws no version of it, and a head that
- *  draws another tree than the server stores.
- *
- *  Each page opens the document afresh at each window, sized to that window before it loads
- *  (`drawVersion`), and records the size and the time origin of every document it loads, so a
- *  reading at a window of a document loaded at another size, or loaded for an earlier window,
- *  fails the row (`checkLoad`). After each load the row waits once for the document's blocks to
- *  hold still (`settledBlocks`). A read after a change of the page's styles, the nesting gates
- *  taken out or the control's 2 px put on, is one read after the frames that follow the change:
- *  `getBoundingClientRect` lays the page out before it answers. In the default mode the settled
- *  read is the head's, and the base's is read on the same page with the gates taken out. With
- *  another build as the base, the head's page opens the document only at the windows where the
- *  base keeps it, in the order the base's page did.
- *
- *  The documents are split over `PARTS` rows by their place in the corpus's sorted order, so the
- *  legs of the lane share them. Each document runs under a deadline the row holds for both windows
- *  (`deadlineStep`), and a document that misses it is a failure and leaves the next document pages
- *  of its own.
- *  Each row attaches its record: for each document and window, whether it was kept and why not, its
- *  block count, each difference and the control's outcome, and the counts kept and left out.
- *
- *  A part's own documents may hold no list or quote the base keeps at a window, so the control row
- *  holds the 2 px control to the whole corpus: it reads the documents whose tree holds a list or a
- *  quote, in the corpus's order and as a part does, until at each window the control has parted a
- *  kept document from the base, and fails where the corpus runs out first. The boxless control
- *  holds that step 3 passes over `ask`'s folded options, still reports its question drawn 0 px
- *  wide, and reads it drawn through a `display: contents` paragraph. The task control holds that
- *  `tasks` is kept as drawn and that step 3 reports its inline paragraphs where a box beside them
- *  leaves their line short of twenty zeros in an item that is wide enough. The load control holds
- *  that `checkLoad` refuses a page loaded at 1280 by 720 and then resized to 390 by 844.
- *  The independent-base control covers the real-base branch the head-as-base mode cannot: a
- *  fitting base's different source tree must not hide a 2 px change of the head's geometry.
- *
- *  @stack real each row stores its documents through the server's API, and each page fetches the
+/** @stack real each row stores its documents through the server's API, and each page fetches the
  *  version it draws from the server
  */
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
@@ -213,7 +161,6 @@ async function checkLoad(
   side: "base" | "head",
   seen: Set<number>
 ): Promise<void> {
-  // The init script fixes this load-time record before page scripts; waiting cannot change it.
   const load = await page.evaluate(() => window.__dispatchShallowLoad);
   if (load === undefined) {
     reading.problems.push(`the ${side} has no load-time viewport record`);
@@ -392,8 +339,6 @@ async function readCorpus(
         viewport,
       }));
       readings.push(...windows.map(({ reading }) => reading));
-      // The nested ask is opened by document settlement, not the write that seeds the version.
-      // Seed its header data before either page loads so only their layout is under comparison.
       const seeded = await seedView("version", entry.markdown, entry.name, {
         waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
       }).then(
