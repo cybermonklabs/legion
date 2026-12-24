@@ -85,12 +85,15 @@ type KeptSweepCopy struct {
 	Window time.Duration `json:"window"`
 }
 
-// KeptLaneSubjects lists the subject of every kept role lane the stream holds, from the
-// stream's per-subject index alone (filtered STREAM.INFO), so the list loads no message block. Each
-// filter's list must come in one page: the server builds each page from the subjects it holds
-// when that page is asked for, so a subject that leaves between pages moves a later one past the
-// next page's offset, and a list read in pages can leave a lane out.
-func (c *Client) KeptLaneSubjects(ctx context.Context) ([]string, error) {
+// KeptLaneSubjects lists the subject of every kept role lane the stream named stream holds through
+// sequence through, from the stream's per-subject index alone (filtered STREAM.INFO), so the list
+// loads no message block. Each answer must name stream and reach through: a member that lags the
+// stream's leader can answer a stream info while the stream elects one, from a state that predates
+// a lane. Each filter's list must also come in one page: the server builds each page from the
+// subjects it holds when that page is asked for, so a subject that leaves between pages moves a
+// later one past the next page's offset, and a list read in pages can leave a lane out. A filter
+// past the server's page size (100,000 subjects) therefore fails every list.
+func (c *Client) KeptLaneSubjects(ctx context.Context, stream string, through uint64) ([]string, error) {
 	var subjects []string
 	for _, filter := range [...]string{KeptRoleSubject(">"), KeptRoleForSubjects(">")} {
 		data, err := json.Marshal(struct {
@@ -104,9 +107,13 @@ func (c *Client) KeptLaneSubjects(ctx context.Context) ([]string, error) {
 			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
 		}
 		var info struct {
-			Total int            `json:"total"`
-			Error *nats.APIError `json:"error"`
+			Total  int            `json:"total"`
+			Error  *nats.APIError `json:"error"`
+			Config struct {
+				Metadata map[string]string `json:"metadata"`
+			} `json:"config"`
 			State struct {
+				LastSeq  uint64            `json:"last_seq"`
 				Subjects map[string]uint64 `json:"subjects"`
 			} `json:"state"`
 		}
@@ -115,6 +122,9 @@ func (c *Client) KeptLaneSubjects(ctx context.Context) ([]string, error) {
 		}
 		if info.Error != nil {
 			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, info.Error)
+		}
+		if id := info.Config.Metadata[StreamIDMetadataKey]; id != stream || info.State.LastSeq < through {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: the answer is of stream %q through %d, want %q through at least %d", filter, id, info.State.LastSeq, stream, through)
 		}
 		if len(info.State.Subjects) != info.Total {
 			return nil, fmt.Errorf("bus: list the kept lanes under %s: the stream holds %d subjects there and its first page lists %d", filter, info.Total, len(info.State.Subjects))

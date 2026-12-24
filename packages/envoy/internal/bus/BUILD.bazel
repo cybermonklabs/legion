@@ -189,6 +189,7 @@ go_test(
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",
+        "kept_lane_subjects_test.go",
         "kept_role_lanes_loss_test.go",
         "kept_test.go",
         "kv_catchup_test.go",

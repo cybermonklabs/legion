@@ -88,7 +88,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	var walk keptCopyWalk
 	var err error
 	if sweep.through == 0 {
-		walk, err = seedKeptCopies(ctx, cfg, end)
+		walk, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
 	} else {
 		walk, err = walkKeptCopies(ctx, cfg.client, sweep.through+1, end)
 	}
@@ -200,12 +200,12 @@ func (s *keptRoleSweep) unstage() {
 // lanes from the stream's per-subject index (filtered STREAM.INFO), reads each lane's last copy
 // and cursor by subject, and reads a lane by subject from its cursor only when the lane holds a
 // copy past it. No read walks the stream from its start under the whole kept prefix.
-func seedKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, end uint64) (keptCopyWalk, error) {
+func seedKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, end uint64) (keptCopyWalk, error) {
 	var walk keptCopyWalk
 	if end == 0 {
 		return walk, nil
 	}
-	subjects, err := cfg.client.KeptLaneSubjects(ctx)
+	subjects, err := cfg.client.KeptLaneSubjects(ctx, stream, end)
 	if err != nil {
 		return walk, fmt.Errorf("list the kept lanes: %w", err)
 	}
