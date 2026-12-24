@@ -1471,6 +1471,7 @@ GROUPS = [
         "TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches",
         "TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo",
         "TestThisTestBinaryLinksNoTestcontainers",
+        "TestWorkflowShutdownDuringHeldControllerTodoSettlement",
         "TestWorkflowStopReleasesOnlyItsOwnedRateTransport",
     ],
     [

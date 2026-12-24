@@ -1,16 +1,19 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -18,6 +21,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestWorkflowShutdownDuringHeldControllerTodoSettlement(t *testing.T) {
+	t.Parallel()
+	pool, err := pgxpool.New(t.Context(), "postgres://127.0.0.1:1/unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	w := &workflowRuntime{outbox: &outbox{pool: store.NewPool(pool), dispatchProject: "LEGION"}}
+	t.Run("shutdown is clean", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := w.run(ctx); err != nil {
+			t.Fatalf("shutdown during held controller todo settlement returned %v", err)
+		}
+	})
+	t.Run("store failure is reported", func(t *testing.T) {
+		pool.Close()
+		err := w.run(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "settle old held controller todo rows: closed pool") {
+			t.Fatalf("settlement error = %v; want the closed pool error", err)
+		}
+	})
+}
 
 func TestTheDaemonWithdrawsRetainedNoticesOfKindsItsBuildRetires(t *testing.T) {
 	t.Parallel()
