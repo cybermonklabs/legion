@@ -278,17 +278,11 @@ func lastLoops(defs []backgroundLoopDef) []phaseLoop {
 }
 
 func ciLaneServes(ctx context.Context, conn *pgx.Conn) (bool, error) {
-	var held, serving bool
-	if err := conn.QueryRow(ctx, `select to_regclass('public.ci_lane_serving') is not null`).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether the copy holds ci_lane_serving: %w", err)
+	reading, err := queryCILane(ctx, conn)
+	if err != nil {
+		return false, err
 	}
-	if !held {
-		return false, nil
-	}
-	if err := conn.QueryRow(ctx, `select serving from ci_lane_serving`).Scan(&serving); err != nil {
-		return false, fmt.Errorf("read ci_lane_serving: %w", err)
-	}
-	return serving, nil
+	return reading.serves()
 }
 
 func servedLoops(ctx context.Context, conn *pgx.Conn, loops []phaseLoop) (kept, skipped []phaseLoop, err error) {
@@ -484,9 +478,6 @@ polling:
 				continue
 			}
 			expired := !time.Now().Before(start.Add(w.drain.bound))
-			if expired && w.cancelReads != nil {
-				w.cancelReads()
-			}
 			if err := collectReads(w, expired); err != nil {
 				if ctx.Err() != nil {
 					break polling

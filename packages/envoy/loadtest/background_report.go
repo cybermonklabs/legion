@@ -270,12 +270,20 @@ func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 	case s == nil:
 		fmt.Fprint(b, "Step 0 ran no setup wait on the work the copy left owed.\n")
 		return
-	case len(s.Drained) == 0:
+	case !slices.ContainsFunc(s.Drained, func(d backgroundDebt) bool { return d.Skipped == "" }):
 		fmt.Fprint(b, "Step 0's setup wait found no loop the pre-window phase feeds owing work.\n")
-		return
+		if len(s.Drained) == 0 {
+			return
+		}
+		fmt.Fprint(b, "\n")
+	default:
+		fmt.Fprintf(b, "Step 0's setup wait drained the work the copy or the setup left owed, on %d api pods:\n\n", s.APIPods)
 	}
-	fmt.Fprintf(b, "Step 0's setup wait drained the work the copy or the setup left owed, on %d api pods:\n\n", s.APIPods)
 	for _, d := range s.Drained {
+		if d.Skipped != "" {
+			fmt.Fprintf(b, "- %s: not drained: %s.\n", d.Loop, d.Skipped)
+			continue
+		}
 		owed := fmt.Sprintf("%d %s owed at its start", d.OwedAtStart, d.Unit)
 		if d.Mark != nil {
 			owed += fmt.Sprintf(", at or below id %d", *d.Mark)
@@ -369,11 +377,23 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		}
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", l, classOf(bg, p, l), countOf(p.Before, l), countOf(p.Held, l), start, countOf(bg.End, l), countOf(base, l), ratio)
 	}
+	for _, l := range bg.loopsInOrder(p) {
+		for _, f := range []*backgroundFile{p.Before, p.Held, bg.Start, bg.End, base} {
+			if loop := loopOf(f, l); loop != nil && loop.Inactive != "" {
+				fmt.Fprintf(b, "\n%s is inactive where a count says so: neither covered nor drained, since %s.\n", l, loop.Inactive)
+				break
+			}
+		}
+	}
 	renderBackgroundPartsMarkdown(b, bg, p, base)
 	if p.Drain != nil && len(p.Drain.Drained) > 0 {
 		fmt.Fprintln(b, "\nStep 1's drains:\n\n| loop | owed at its start | left | waited | bound | how |")
 		fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 		for _, d := range p.Drain.Drained {
+			if d.Skipped != "" {
+				fmt.Fprintf(b, "| %s | — | — | — | — | not drained: %s |\n", d.Loop, strings.ReplaceAll(d.Skipped, "|", "\\|"))
+				continue
+			}
 			left := fmt.Sprintf("%d", d.Left)
 			if d.FinalUnconfirmed {
 				left = fmt.Sprintf("unconfirmed (last read %d at %.0f s)", d.Left, d.WaitedSeconds)
@@ -543,12 +563,17 @@ func (bg reportBackground) loopsInOrder(p *reportPrewindow) []string {
 }
 
 func classOf(bg reportBackground, p *reportPrewindow, loop string) string {
+	class := "—"
 	for _, f := range []*backgroundFile{bg.Start, p.Before, p.Held, bg.End} {
-		if l := loopOf(f, loop); l != nil && l.Class != "" {
+		switch l := loopOf(f, loop); {
+		case l == nil:
+		case l.Class != "":
 			return l.Class
+		case l.Inactive != "":
+			class = "inactive"
 		}
 	}
-	return "—"
+	return class
 }
 
 func loopOf(f *backgroundFile, loop string) *backgroundLoop {
@@ -565,7 +590,7 @@ func loopOf(f *backgroundFile, loop string) *backgroundLoop {
 
 func owedOf(f *backgroundFile, loop string) (int64, bool) {
 	l := loopOf(f, loop)
-	if l == nil || l.Unmeasured != "" {
+	if l == nil || l.Unmeasured != "" || l.Inactive != "" {
 		return 0, false
 	}
 	return l.Owed, true
@@ -578,6 +603,8 @@ func countOf(f *backgroundFile, loop string) string {
 		return "—"
 	case l.Unmeasured != "":
 		return "unmeasured"
+	case l.Inactive != "":
+		return "inactive"
 	}
 	return fmt.Sprint(l.Owed)
 }

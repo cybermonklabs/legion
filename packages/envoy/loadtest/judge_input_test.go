@@ -206,12 +206,16 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		{Loop: "outbox publisher", Owed: 4, Unit: "events", How: "left at its count: published events stay published"},
 		{Loop: "delivery intakes", Unit: "messages", Unmeasured: "no -nats was given", How: "unmeasured: no -nats was given"},
 		{Loop: "check states settler", Owed: 3, Unit: "issues", How: "raised to 3 issues"},
+		{Loop: "CI intake", Unit: "messages", Inactive: "the CI lane serves no event evidence", How: "inactive: the CI lane serves no event evidence"},
+		{Loop: "CI verify", Owed: 1, Unit: "requests", How: "the keys verify.*.*.*.* and read.*.*.*.* of bucket ENVOY_CI_STATE"},
 	}, Out: []backgroundOut{{Loop: "registry prune", Reason: "it deletes rows of processes that ended, which the copy's load does not make"}}})
 	write(backgroundEndFile, backgroundFile{Phase: backgroundPhaseEnd, Multiple: 10, At: start.Add(30 * time.Minute), Loops: []backgroundLoop{
 		{Loop: "embedding queue", Owed: 12, Unit: "embeddings", How: "counted at the window's end"},
 		{Loop: "outbox publisher", Owed: 0, Unit: "events", How: "counted at the window's end"},
 		{Loop: "delivery intakes", Unit: "messages", Unmeasured: "no -nats was given", How: "unmeasured: no -nats was given"},
 		{Loop: "check states settler", Unit: "issues", Unmeasured: "its table was locked", How: "unmeasured: its table was locked"},
+		{Loop: "CI intake", Unit: "messages", Inactive: "the CI lane serves no event evidence", How: "inactive: the CI lane serves no event evidence"},
+		{Loop: "CI verify", Unit: "requests", Inactive: "the CI lane serves event evidence", How: "inactive: the CI lane serves event evidence"},
 	}})
 	ready := start.Add(15*time.Minute + 40*time.Second)
 	write(rolloutFileName, stepRollout{MigrateJob: &rolloutMigrateJob{Name: "migrate-dispatch-loadtest", CompletedAt: start.Add(15 * time.Minute)},
@@ -264,6 +268,8 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		"Background work": {"Multiple 10;", "| embedding queue | embeddings | 1370 | 12 | cleared the embedded hash of 1233 embedded rows |", "| outbox publisher | events | 4 | 0 |",
 			"| delivery intakes | messages | unmeasured | unmeasured | unmeasured: no -nats was given |",
 			"| check states settler | issues | 3 | unmeasured | raised to 3 issues; at the window's end, unmeasured: its table was locked |",
+			"| CI intake | messages | inactive | inactive | inactive: the CI lane serves no event evidence |",
+			"| CI verify | requests | 1 | inactive | the keys verify.*.*.*.* and read.*.*.*.* of bucket ENVOY_CI_STATE; at the window's end, inactive: the CI lane serves event evidence |",
 			"Not counted, as out of R20:", "| registry prune | it deletes rows of processes that ended, which the copy's load does not make |"},
 		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
 		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},

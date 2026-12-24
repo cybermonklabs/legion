@@ -76,7 +76,7 @@ pass "replay-mix counts each loop's owed work at the window's start and end (loa
 
 part_prewindow() {
 
-local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark deadline_err unbound_err ci_read pod first second
+local fake_image rates utc_rates bgbase hook got want at prev steps bad flags mark deadline_err unbound_err ci_read pod first second cancels
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 rates=$tmp/prewindow-webhook-rates.json utc_rates=$tmp/prewindow-webhook-rates-utc.json bgbase=$tmp/prewindow-background-base.json
 jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "the relay'"'"'s access lines of POST /webhook/github", lines: 24,
@@ -87,6 +87,8 @@ replay_mix_setup "$tmp/root-prewindow" --layout split --api-replicas 2 --github-
   --merge-window-no-record "the test's merge window worker has no record of the day"
 split_pods
 hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
+{ jq '.github_fake.merge_group_cancels = "cybermonklabs/legion/ci.yaml"' "$run_dir/state.json" >"$tmp/prewindow-state.json" &&
+  mv "$tmp/prewindow-state.json" "$run_dir/state.json"; } || fail "could not name the copy's merge-group cancel in state.json"
 FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
   --merges-per-day 100 --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base "$bgbase" --phase-pending 300
 ((RC == 0)) || fail "replay-mix --background-multiple 10 exited $RC: $(cat "$tmp/out")"
@@ -132,12 +134,15 @@ grep -qxF -- '-pg-file "$f" -step /work/steps/pw sh' "$fake/attribution-passes-r
   fail "the window's attribution passes were not read into the step on the copy's DSN: $(cat "$fake/attribution-passes-runs" 2>/dev/null)"
 [ "$(grep -c '^background-start-pw ' "$fake/runner-starts")" = 1 ] || fail "the window's start was counted again after the phase counted it: $(grep '^background-start-pw ' "$fake/runner-starts")"
 
+cancels=$(jq -r '.github_fake.merge_group_cancels // ""' "$run_dir/state.json")
+[ -n "$cancels" ] || fail "the run's copy names no merge-group cancel, so its counts carry none to test: $(jq -c .github_fake "$run_dir/state.json")"
 for want in "-phase before -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-before-pw." \
   "-phase drain -multiple 10 -url http://dispatch.$ns.svc:8766 -token-file /work/secrets/background-drain-pw." \
   "-phase held -multiple 10 -out /work/steps/pw/background-held.json -pg-file /work/secrets/background-held-pw." \
   "-phase start -multiple 10 -before /work/steps/pw/background-before.json -held /work/steps/pw/background-held.json -phase-record /work/steps/pw/phase.json -out /work/steps/pw/background-start.json -pg-file /work/secrets/background-start-pw."; do
   got=$(grep -F -- "/work/loadgen background $want" "$fake/runner-starts") || fail "the phase ran no loadgen background $want: $(grep '^background-' "$fake/runner-starts")"
-  [[ $got == *"/pg-url -nats nats://nats.$ns.svc:4222" ]] || fail "the phase's count does not read the copy's NATS: $got"
+  [[ $got == *"/pg-url -nats nats://nats.$ns.svc:4222 -merge-group-cancels $cancels" ]] ||
+    fail "the phase's count does not read the copy's NATS with the merge-group cancels its Dispatch runs ($cancels): $got"
 done
 grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
 grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 1200 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||

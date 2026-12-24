@@ -243,7 +243,7 @@ On a database outside the pod, `--recovery-point` and `--build-start` give `copy
 `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h` give the flags.
 
 **Where each run goes.** A run is a Job, never a developer's or an issue's pod.
-It runs `cluster.sh` in the namespace `dispatch-scratch` as the ServiceAccount `dispatch-scratch-runner`, which holds the copy's rights and no Google identity; only the restore Job reads the dump's bucket.
+It runs `cluster.sh` in the namespace `dispatch-scratch` as the ServiceAccount `dispatch-scratch-runner`, which holds the copy's rights (`cluster.sh --help`, EndpointSlices too) and no Google identity; only the restore Job reads the dump's bucket.
 A run holds production's data, so it never runs in a shared build namespace, and nothing of it goes to a shared build bucket.
 The deployment's controller submits each run from the manifest `cluster.sh run-job` prints.
 A check that runs on one machine and reads no copy of production, such as a `stack.sh` step, runs as a Job in the deployment's build namespace.
@@ -292,9 +292,9 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    `cluster.sh replay-mix --help` gives each flag and, under "Output files", each file a step writes.
    The log also holds the copy's Deployments, pods and endpoints as the window starts, and each Deployment's rollout history after a roll.
    **The CI lane** (`cluster/cilane.sh`). The copy keeps production's `ci_lane_controls`, no CI record; results routes read it only where `ci_lane_serving` is true, else the fake.
-   `--ci-lane serve` (needs `--github-fake`, the Postgres pod) and a copy serving as restored switch it as production is: CI streams on the copy's NATS, listener `ENVOY_GITHUB_CI_COPIES=on`, `ci-lane activate`, full `ci-backfill`, `ENVOY_CI_VERIFY=off`, `ci-lane serve`.
-   Where the measured build's backfill lacks the spacing hook (run 1), `--ci-backfill-commit <head>` runs the head's in its own pod once a check (`run-job`'s in-cluster) finds no migration change and only the hook.
-   It stops before load on a window mode other than the setup's or a serving lane with no `ci_check_runs` row; outside the pod `loadgen ci-lane` reads it via the copy guard.
+   `--ci-lane serve` (needs `--github-fake`, the Postgres pod) and a copy serving as restored switch it as production is: CI streams, listener `ENVOY_GITHUB_CI_COPIES=on`, `ci-lane activate`, `ci-backfill`, `ENVOY_CI_VERIFY=off`, `ci-lane serve`.
+   A main without the spacing hook needs `--ci-backfill-commit`: one parent, the main the head last merged, plus the hook's files, each the head's; its `envoy:<commit>` digest backfills. `run-job` (with `git`) checks both.
+   A window mode other than the setup's, or serving with no `ci_check_runs` row, stops before load; `loadgen ci-lane` reads it via the copy guard.
 
 3. After the Job ends, read its run ID and time bounds, and run the judge with access to the Job's log: it reassembles and verifies the inputs from the log, reads the database's CPU (*db-cpu.json*, or Cloud Monitoring by `-instance` for a Cloud SQL database) and writes *REPORT.md* and *report.json*; `-floors tenfold` gates the load lines.
 
@@ -389,7 +389,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `nats.store.<pod>.peak` | Each hub pod's peak use of its claim in GiB, at most the store watch's 80% stop line, reported, in a run that declares `hub_store`. |
 | `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: staged window passes against 110 events; largest lane against 100. Send p50 uses the window histogram. Max commit-to-ack needs stamped batch evidence for every pass event, with each batch maximum in that pass; incomplete evidence is unmeasured. Reported. |
 | `bus.stream` | The bus stream's `allow_batched` (set by `up --bus-allow-batched` or as made), `allow_atomic` and `dispatch.stream-generation`, or absent. Reported. |
-| `ci_lane.mode` | The CI lane's mode at the window, whether and why the run switched it, and its backfill's start, end, heads written (its value), spacing, fake core limit, build and pod. Reported; a mode the setup did not choose fails, gated; unmeasured without *ci-lane.json*. |
+| `ci_lane.mode` | The CI lane's mode at the window, whether and why the run switched it, and its backfill's start, end, heads written (its value), spacing, fake core limit, build, head and pod. Reported; a mode the setup did not choose fails, gated; unmeasured without *ci-lane.json*. |
 | `effects.lost`, `effects.doubled`, `effects.number_gaps`, `effects.cross_project_cycles`, `effects.out_of_order`, `effects.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). Missing evidence is unmeasured; the cycle line is reported when no link was created. |
 | `probe.<family>.leaks` | At most 0 forbidden items, counts, ranks or events per family, gated. No read, failed control or unread count/rank is unmeasured; sockets also need both probe writes answered 2xx. |
 | `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer and no refusal, abandoned call or failed publish; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated. |

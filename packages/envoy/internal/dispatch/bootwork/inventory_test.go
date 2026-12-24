@@ -92,13 +92,12 @@ var bootOut = map[string]string{
 		"(internal/dispatch/processes/processes.go, cmd/dispatch/registry.go)",
 	"prepareServer: api.DeliveryRankCutover": "makes the delivery rank cutover the startup announcer runs once every live process runs this build: one transaction, which owes nothing after " +
 		"(internal/dispatch/api/delivery_rank_cutover.go, cmd/dispatch/startup_http.go)",
+	"prepareServer: startup.New": "builds the startup announcer and hands it the delivery rank cutover, which its announcing pass runs in the transaction that reads every live " +
+		"process serving this build: one transaction, which owes nothing after (internal/dispatch/startup/started.go, internal/dispatch/api/delivery_rank_cutover.go)",
 	"startDelivery: delivery.StartIntakes": "the delivery intakes off NATS; before an intake takes over its durable it marks check_states_owed for the open pull requests, " +
 		"the settler's marks, which a mark's due time gates and tablesOut leaves out (internal/dispatch/delivery/intake.go)",
 	"startDelivery: delivery.StartDedicatedCIIntake": "the CI lane's copy, receipt and repair consumers off NATS, each with its own hold and position, which write the CI record " +
 		"as the lane's messages arrive; tablesOut leaves their tables out (internal/dispatch/delivery/ci_event_intake.go)",
-	"startDelivery: stopIntakes":                               intakeStop("delivery.StartIntakes", "internal/dispatch/delivery/intakes.go"),
-	"startDelivery: stopLegionIntake":                          intakeStop("legion.StartIntake", "internal/dispatch/legion/intake.go"),
-	"startDelivery: stopCIIntake":                              intakeStop("delivery.StartDedicatedCIIntake", "internal/dispatch/delivery/ci_event_intake.go"),
 	"startDelivery: delivery.NewReconcile().RecordGitHubReads": gitHubReadRecorder("the delivery reconcile"),
 	"startGitHubLoops: startup.runLegacyCIPolling":             gitHubReadRecorder("the legacy CI polling"),
 	"startPush: push.NewSender().Run": "the push notification sender, which one process at a time runs under its hold once the process serves: it reconciles push_waits against " +
@@ -143,6 +142,13 @@ var bootOut = map[string]string{
 		"owed in doc_settlements_pending, which the doc_settlements_pending Work reads (internal/dispatch/docs/service.go, internal/dispatch/docs/persistence.go)",
 	"shutdown: documentService.Shutdown": "settles the rooms the process holds as it shuts down; a settlement it does not finish stays in doc_settlements_pending, which the " +
 		"doc_settlements_pending Work reads (internal/dispatch/docs/service.go, internal/dispatch/docs/persistence.go)",
+	"prepareServer: state.listenerHub.Run": "the Postgres listener hub's loop, which hands each notification to the handlers registered on it and signals its wakes: " +
+		"the room sync's handlers put their work on its lanes, which runRoomSync runs and roomSync gives the writes of, and the going-run and workflow handlers " +
+		"only wake waiters in memory (internal/pglisten/hub.go, internal/dispatch/docs/room_sync.go, internal/dispatch/api/going_run_stream.go, " +
+		"internal/dispatch/legionfacts/workflow_feed.go)",
+	"configureRuntime: commitStampListener().Run": "the commit stamp listener, which hands each commit stamp it hears to live delivery and reads the newest event once it " +
+		"listens, writing nothing; the room sync writes this reading reaches through it are the listener hub's, whose OnNotify field this reading does not tell " +
+		"apart from this listener's (cmd/dispatch/load_test_series.go, internal/dispatch/events/live_delivery.go, internal/pglisten/listener.go)",
 	"startStoreLoops: documentService.RegisterRoomSync": roomSync,
 	"startStoreLoops: runRoomSync":                      roomSync,
 	"prepareServer: routes.New":                         "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
@@ -156,11 +162,6 @@ func bootRepair(what string) string {
 func gitHubClient(what string) string {
 	return what + ": the only write is each rate limit GitHub answers, recorded in github_rate_limits, a backoff deadline that clears with time and owes no boot work " +
 		"(internal/dispatch/githubapp/ratelimit/ratelimit.go)"
-}
-
-func intakeStop(start, file string) string {
-	return "the stop that " + start + " returns, called as the process stops: it waits for the intakes " + start + " started to end and closes their NATS connections, " +
-		"writing nothing itself; the writes this reading reaches through it are those intakes' own, which " + start + "'s reason gives (" + file + ")"
 }
 
 func gitHubReadRecorder(reader string) string {

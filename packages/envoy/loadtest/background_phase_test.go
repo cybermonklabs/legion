@@ -390,7 +390,8 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 
 // Steps 0 and 1 drain a loop only in the CI lane mode it runs in: in legacy mode (no control serves) the
 // CI verify drain runs and stops naming the request left, and the CI intake drain is skipped saying
-// why; once a control serves, the CI verify drain is skipped saying why and the CI intake drain runs.
+// why; once a control serves, the CI verify drain is skipped saying why and the CI intake drain, its
+// three consumers bound, runs.
 func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
@@ -427,8 +428,9 @@ func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	if err != nil || len(debts) != 1 || debts[0].Loop != "CI intake" || debts[0].Skipped != intake.lane.why {
 		t.Errorf("step 0 in legacy mode gave %+v, %v; want the CI intake drain skipped, saying why", debts, err)
 	}
-	c.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
-		values (1, 'activate', 'test-serving', 'test', now(), 1, 1, 'lane-control:1:test-serving', '{}', now(), true)`)
+	c.exec(t, ciLaneServingSQL)
+	c.provisionCIEvidence(t)
+	c.bindCIRepairDurable(t)
 	drained, err = drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait)
 	got = byName(drained)
 	if err != nil || len(drained) != 2 || got["CI verify"].Skipped != verify.lane.why || got["CI intake"].Skipped != "" {
@@ -437,6 +439,59 @@ func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	debts, err = drainSetupDebts(ctx, conn, c.js, defs, read, seen, 50*time.Millisecond, time.Now, wait)
 	if err != nil || len(debts) != 1 || debts[0].Loop != "CI verify" || debts[0].Skipped != verify.lane.why {
 		t.Errorf("step 0 with the CI lane serving gave %+v, %v; want the CI verify drain skipped, saying why, and the CI intake, which owes nothing, no debt", debts, err)
+	}
+}
+
+// While the CI lane serves, the CI intake reads three consumers, and a copy missing the stream or
+// the durable of one of them leaves the intake's count unmeasured, naming it, and stops steps 0 and
+// 1 at their drain of it, naming it, though the consumers bound owe nothing; once all three are
+// bound, it is counted and drained. The delivery intakes' durables, which their intakes bind to
+// deliver only new messages, answer 0 while unbound, at the count and at the drains.
+func TestAMissingCIIntakeConsumerLeavesItsCountUnmeasuredAndStopsItsDrain(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	conn := openBackgroundConn(t, c)
+	c.exec(t, ciLaneServingSQL)
+	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	read := func(context.Context, string) (int, error) { return http.StatusOK, nil }
+	seen := seesAllBut(new(atomic.Int64))
+	def := loopDef(t, "CI intake")
+	intake := withBound([]backgroundLoopDef{def}, def.name, 200*time.Millisecond)
+	deliveries := withBound([]backgroundLoopDef{loopDef(t, "delivery intakes")}, "delivery intakes", 200*time.Millisecond)
+	missing := func(what string) {
+		t.Helper()
+		if _, loops := c.run(t, backgroundPhaseEnd, "1"); !strings.Contains(loops[def.name].Unmeasured, what) || loops[def.name].Owed != 0 {
+			t.Errorf("with %s, loadgen background counts the CI intake as %+v, want it unmeasured, naming that", what, loops[def.name])
+		}
+		if debts, err := drainSetupDebts(ctx, conn, c.js, intake, read, seen, 50*time.Millisecond, time.Now, wait); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("step 0 with %s gave %+v, %v; want a stop naming that", what, debts, err)
+		}
+		if drained, err := drainPhaseLoops(ctx, conn, c.js, intake, time.Minute, 50*time.Millisecond, read, seen, wait); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("step 1 with %s gave %+v, %v; want a stop naming that", what, drained, err)
+		}
+	}
+	missing("no stream " + def.consumers[0].stream)
+	c.provisionCIEvidence(t)
+	missing("no consumer " + def.consumers[2].durable + " of " + def.consumers[2].stream)
+
+	_, loops := c.run(t, backgroundPhaseEnd, "1")
+	if l := loops["delivery intakes"]; l.Unmeasured != "" || l.Owed != 0 || !strings.Contains(l.How, "no consumer "+bus.DispatchDeliveryDurable) {
+		t.Errorf("the delivery intakes, their durables unbound, are counted %+v, want 0, saying no intake has bound them", l)
+	}
+	if debts, err := drainSetupDebts(ctx, conn, c.js, deliveries, read, seen, 50*time.Millisecond, time.Now, wait); err != nil || len(debts) != 0 {
+		t.Errorf("step 0 with the delivery intakes' durables unbound gave %+v, %v; want nothing owed", debts, err)
+	}
+	if drained, err := drainPhaseLoops(ctx, conn, c.js, deliveries, time.Minute, 50*time.Millisecond, read, seen, wait); err != nil || len(drained) != 1 || drained[0].Left != 0 {
+		t.Errorf("step 1 with the delivery intakes' durables unbound gave %+v, %v; want them drained at 0", drained, err)
+	}
+
+	c.bindCIRepairDurable(t)
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops[def.name].Unmeasured != "" || loops[def.name].Owed != 0 {
+		t.Errorf("with its three consumers bound, the CI intake is counted %+v, want 0 counted", loops[def.name])
+	}
+	if debts, err := drainSetupDebts(ctx, conn, c.js, intake, read, seen, 50*time.Millisecond, time.Now, wait); err != nil || len(debts) != 0 {
+		t.Errorf("step 0 with the CI intake's three consumers bound gave %+v, %v; want nothing owed", debts, err)
 	}
 }
 
@@ -711,7 +766,7 @@ func TestTheSettlementResumptionIsCoveredWithItsRatioNotGated(t *testing.T) {
 	if def.class != classUngated || !def.class.covered() || !def.class.drained() {
 		t.Fatalf("the settlement resumption is classed %q, want %q: covered, drained by the phase, its ratio not gated", def.class, classUngated)
 	}
-	for _, words := range []string{"docs.ShutdownDrainBudget", "not M times anything", `"at a chosen multiple of today's"`} {
+	for _, words := range []string{"internal/dispatch/docs/service.go's ShutdownDrainBudget", "not M times anything", `"at a chosen multiple of today's"`} {
 		if !strings.Contains(def.why, words) {
 			t.Errorf("the settlement resumption's reason does not say %s: %q", words, def.why)
 		}

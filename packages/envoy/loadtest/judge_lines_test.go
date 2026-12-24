@@ -517,12 +517,13 @@ func ciLaneFixture(t *testing.T) string {
 }
 
 const (
-	ciLaneWindowServing = `"window":{"at":"2026-12-24T10:30:00Z","mode":"serving","check_runs":true}`
-	ciLaneMain          = "8badd79155ba78e2fa01a3d4a4b10ad1c3a7d75b"
-	ciLaneHead          = "e3ca0b8513e3ca0b8513e3ca0b8513e3ca0b8513"
-	ciLaneBackfillJSON  = `"backfill":{"started_at":"2026-12-24T09:12:00Z","ended_at":"2026-12-24T10:02:30Z","heads_listed":1300,"heads_written":1234,"objects_published":5678,` +
+	ciLaneWindowServing  = `"window":{"at":"2026-12-24T10:30:00Z","mode":"serving","check_runs":true}`
+	ciLaneMain           = "8badd79155ba78e2fa01a3d4a4b10ad1c3a7d75b"
+	ciLaneBackfillCommit = "e3ca0b8513e3ca0b8513e3ca0b8513e3ca0b8513"
+	ciLaneHead           = "fae26a71d2fae26a71d2fae26a71d2fae26a71d2"
+	ciLaneBackfillJSON   = `"backfill":{"started_at":"2026-12-24T09:12:00Z","ended_at":"2026-12-24T10:02:30Z","heads_listed":1300,"heads_written":1234,"objects_published":5678,` +
 		`"last_line":"ci-backfill: started 2026-12-24T09:12:00Z","spacing":"50ms","fake_core_limit":250000,"fake_core_limit_after":15000,` +
-		`"commit":"` + ciLaneHead + `","image":"ghcr.io/cybermonklabs/legion/envoy@sha256:bb","pod":"ci-backfill","measured_commit":"` + ciLaneMain + `"}`
+		`"commit":"` + ciLaneBackfillCommit + `","image":"ghcr.io/cybermonklabs/legion/envoy@sha256:bb","pod":"ci-backfill","measured_commit":"` + ciLaneMain + `","head":"` + ciLaneHead + `"}`
 )
 
 func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
@@ -538,10 +539,12 @@ func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
 	}
 	const why = "--ci-lane serve, and the copy serves the CI lane as restored, from its latest control, generation 3"
 	switched := `{"copied":{"generation":3,"op":"activate","serving":true},"switched":true,"why":"` + why + `","suspended":4,"activated":5,`
-	head := "envoy-dispatch of commit " + ciLaneHead + " (image ghcr.io/cybermonklabs/legion/envoy@sha256:bb) in a pod of its own, ci-backfill, beside the measured build of commit " + ciLaneMain
+	fromBackfill := "envoy-dispatch of backfill commit " + ciLaneBackfillCommit + " (image ghcr.io/cybermonklabs/legion/envoy@sha256:bb), the measured build's commit " + ciLaneMain +
+		" plus head " + ciLaneHead + "'s spacing hook, in a pod of its own, ci-backfill"
 	own := "the measured build's own envoy-dispatch (commit " + ciLaneMain + ", image ghcr.io/cybermonklabs/legion/envoy@sha256:aa) in its pod dispatch-5d9c"
-	inPod := strings.NewReplacer(`"commit":"`+ciLaneHead, `"commit":"`+ciLaneMain, "envoy@sha256:bb", "envoy@sha256:aa", `"pod":"ci-backfill"`, `"pod":"dispatch-5d9c"`).Replace(ciLaneBackfillJSON)
-	for _, c := range []struct{ backfill, build string }{{ciLaneBackfillJSON, head}, {inPod, own}} {
+	inPod := strings.NewReplacer(`"commit":"`+ciLaneBackfillCommit, `"commit":"`+ciLaneMain, "envoy@sha256:bb", "envoy@sha256:aa", `"pod":"ci-backfill"`, `"pod":"dispatch-5d9c"`,
+		`,"head":"`+ciLaneHead+`"`, "").Replace(ciLaneBackfillJSON)
+	for _, c := range []struct{ backfill, build string }{{ciLaneBackfillJSON, fromBackfill}, {inPod, own}} {
 		m := line(switched + c.backfill + `,` + ciLaneWindowServing + `}`)
 		want := "serving at the window (2026-12-24T10:30:00Z); the run switched it (" + why + "): suspended the copy's activation at generation 4, " +
 			"activated generation 5, ran the full backfill from 2026-12-24T09:12:00Z to 2026-12-24T10:02:30Z (50m30s, counted in run.ready_to_start_hours) with " + c.build + ", " +
@@ -571,6 +574,8 @@ func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
 			"holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it"},
 		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `"pod":"ci-backfill",`, "", 1) + `,` + ciLaneWindowServing + `}`,
 			"names no commit, image or pod of the backfill's envoy-dispatch, or no commit of the measured build"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `,"head":"`+ciLaneHead+`"`, "", 1) + `,` + ciLaneWindowServing + `}`,
+			"names no head whose spacing hook that commit carries"},
 		{`{"copied":null,"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"event"}}`, `"event", neither legacy nor serving`},
 	} {
 		if m := line(c.raw); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, c.want) {

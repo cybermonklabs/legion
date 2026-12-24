@@ -305,9 +305,14 @@ func dsnSSLMode(dsn string) string {
 	return "prefer"
 }
 
+var restorePGOptions = "-c max_parallel_maintenance_workers=0"
+
 func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program string, args ...string) error {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = append(os.Environ(), t.env...)
+	if program == "pg_restore" {
+		cmd.Env = append(cmd.Env, "PGOPTIONS="+restorePGOptions)
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()

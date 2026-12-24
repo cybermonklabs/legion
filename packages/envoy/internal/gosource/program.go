@@ -31,10 +31,12 @@ type Program struct {
 	labels       map[*ast.FuncLit]string
 	implementers map[*types.Func][]ast.Node
 	params       map[types.Object]paramRef
+	escaped      map[types.Object]bool
 	assigned     map[types.Object][]programValue
 	returns      map[*ast.FuncDecl]*flow
 	flows        map[flowKey]flow
 	static, full map[ast.Node][]ast.Node
+	callers      map[*ast.FuncDecl][]callSite
 }
 
 type programPackage struct {
@@ -45,8 +47,14 @@ type programPackage struct {
 }
 
 type programValue struct {
-	pkg  *programPackage
-	expr ast.Expr
+	pkg    *programPackage
+	expr   ast.Expr
+	result int
+}
+
+type valueKey struct {
+	obj    types.Object
+	result int
 }
 
 type paramRef struct {
@@ -96,7 +104,8 @@ func LoadProgram(root, module, dir string) (*Program, error) {
 		decls: map[*types.Func]*ast.FuncDecl{}, named: map[string]*ast.FuncDecl{}, owners: map[ast.Node]*programPackage{},
 		methods: map[string][]*types.Func{}, fields: map[*types.Var][]programValue{}, labels: map[*ast.FuncLit]string{},
 		implementers: map[*types.Func][]ast.Node{}, params: map[types.Object]paramRef{}, assigned: map[types.Object][]programValue{},
-		returns: map[*ast.FuncDecl]*flow{}, flows: map[flowKey]flow{}, static: map[ast.Node][]ast.Node{}, full: map[ast.Node][]ast.Node{}}
+		returns: map[*ast.FuncDecl]*flow{}, flows: map[flowKey]flow{}, static: map[ast.Node][]ast.Node{}, full: map[ast.Node][]ast.Node{},
+		callers: map[*ast.FuncDecl][]callSite{}, escaped: map[types.Object]bool{}}
 	if p.main, err = p.load(path); err != nil {
 		return nil, err
 	}
@@ -216,6 +225,19 @@ func (p *Program) index() {
 		}
 	}
 	for node, pkg := range p.owners {
+		ast.Inspect(bodyOf(node), func(x ast.Node) bool {
+			if _, ok := x.(*ast.FuncLit); ok {
+				return false
+			}
+			if call, ok := x.(*ast.CallExpr); ok {
+				if decl := p.staticDecl(pkg, call); decl != nil {
+					p.callers[decl] = append(p.callers[decl], callSite{pkg, call})
+				}
+			}
+			return true
+		})
+	}
+	for node, pkg := range p.owners {
 		p.static[node], p.full[node] = p.edges(pkg, node)
 	}
 }
@@ -280,6 +302,14 @@ func (p *Program) labelLiterals(pkg *programPackage, expr ast.Expr, label string
 				p.labelLiterals(pkg, value, label+"["+key+"]")
 			}
 		}
+	default:
+		ast.Inspect(expr, func(node ast.Node) bool {
+			if lit, ok := node.(*ast.FuncLit); ok {
+				p.labelLiterals(pkg, lit, label)
+				return false
+			}
+			return true
+		})
 	}
 }
 
@@ -337,51 +367,39 @@ func (p *Program) collectValues(pkg *programPackage, file *ast.File) {
 				if pair, ok := element.(*ast.KeyValueExpr); ok {
 					if key, ok := pair.Key.(*ast.Ident); ok {
 						if field, ok := pkg.info.Uses[key].(*types.Var); ok {
-							p.addField(field, pkg, pair.Value)
+							p.addField(field, programValue{pkg, pair.Value, 0})
 						}
 					}
 				} else if i < fields.NumFields() {
-					p.addField(fields.Field(i), pkg, element)
+					p.addField(fields.Field(i), programValue{pkg, element, 0})
 				}
 			}
 		case *ast.AssignStmt:
 			for i, lhs := range node.Lhs {
-				value := node.Rhs[0]
+				value, result := node.Rhs[0], i
 				if len(node.Rhs) == len(node.Lhs) {
-					value = node.Rhs[i]
+					value, result = node.Rhs[i], 0
 				} else if len(node.Rhs) != 1 {
 					continue
 				}
-				switch lhs := lhs.(type) {
-				case *ast.Ident:
-					obj := pkg.info.Defs[lhs]
-					if obj == nil {
-						obj = pkg.info.Uses[lhs]
-					}
-					p.assigned[obj] = append(p.assigned[obj], programValue{pkg, value})
-				case *ast.SelectorExpr:
-					if selection := pkg.info.Selections[lhs]; selection != nil && selection.Kind() == types.FieldVal {
-						p.addField(selection.Obj().(*types.Var), pkg, value)
-					}
-				}
+				p.store(pkg, lhs, programValue{pkg, value, result})
 			}
+		case *ast.SendStmt:
+			p.store(pkg, node.Chan, programValue{pkg, node.Value, 0})
+			p.escape(pkg, node.Value)
 		case *ast.RangeStmt:
 			for _, variable := range []ast.Expr{node.Key, node.Value} {
 				if id, ok := variable.(*ast.Ident); ok {
-					obj := pkg.info.Defs[id]
-					if obj == nil {
-						obj = pkg.info.Uses[id]
-					}
-					p.assigned[obj] = append(p.assigned[obj], programValue{pkg, node.X})
+					p.store(pkg, id, programValue{pkg, node.X, 0})
 				}
 			}
 		case *ast.ValueSpec:
 			for i, name := range node.Names {
 				switch {
 				case len(node.Values) == len(node.Names):
-					p.assigned[pkg.info.Defs[name]] = append(p.assigned[pkg.info.Defs[name]], programValue{pkg, node.Values[i]})
+					p.assigned[pkg.info.Defs[name]] = append(p.assigned[pkg.info.Defs[name]], programValue{pkg, node.Values[i], 0})
 				case len(node.Values) == 1:
-					p.assigned[pkg.info.Defs[name]] = append(p.assigned[pkg.info.Defs[name]], programValue{pkg, node.Values[0]})
+					p.assigned[pkg.info.Defs[name]] = append(p.assigned[pkg.info.Defs[name]], programValue{pkg, node.Values[0], i})
 				}
 			}
 		}
@@ -389,9 +407,58 @@ func (p *Program) collectValues(pkg *programPackage, file *ast.File) {
 	})
 }
 
-func (p *Program) addField(field *types.Var, pkg *programPackage, value ast.Expr) {
+func (p *Program) store(pkg *programPackage, target ast.Expr, value programValue) {
+	switch target := ast.Unparen(target).(type) {
+	case *ast.Ident:
+		obj := pkg.info.Defs[target]
+		if obj == nil {
+			obj = pkg.info.Uses[target]
+		}
+		p.assigned[obj] = append(p.assigned[obj], value)
+		if obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() {
+			p.escape(value.pkg, value.expr)
+		}
+	case *ast.SelectorExpr:
+		if selection := pkg.info.Selections[target]; selection != nil && selection.Kind() == types.FieldVal {
+			p.addField(selection.Obj().(*types.Var), value)
+		} else if v, ok := pkg.info.Uses[target.Sel].(*types.Var); ok {
+			p.assigned[v] = append(p.assigned[v], value)
+			p.escape(value.pkg, value.expr)
+		}
+	case *ast.IndexExpr:
+		p.store(pkg, target.X, value)
+	}
+}
+
+func (p *Program) addField(field *types.Var, value programValue) {
 	field = field.Origin()
-	p.fields[field] = append(p.fields[field], programValue{pkg, value})
+	p.fields[field] = append(p.fields[field], value)
+	p.escape(value.pkg, value.expr)
+}
+
+func (p *Program) escape(pkg *programPackage, expr ast.Expr) {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if obj := pkg.info.Uses[e]; obj != nil {
+			if _, ok := p.params[obj]; ok {
+				p.escaped[obj] = true
+			}
+		}
+	case *ast.UnaryExpr:
+		p.escape(pkg, e.X)
+	case *ast.KeyValueExpr:
+		p.escape(pkg, e.Value)
+	case *ast.CompositeLit:
+		for _, element := range e.Elts {
+			p.escape(pkg, element)
+		}
+	case *ast.CallExpr:
+		if builtin, ok := pkg.info.Uses[calledIdent(e.Fun)].(*types.Builtin); ok && builtin.Name() == "append" {
+			for _, arg := range e.Args {
+				p.escape(pkg, arg)
+			}
+		}
+	}
 }
 
 func (p *Program) edges(pkg *programPackage, node ast.Node) (static, full []ast.Node) {
@@ -415,6 +482,10 @@ func (p *Program) edges(pkg *programPackage, node ast.Node) (static, full []ast.
 				add(&static, seenStatic, decl)
 			}
 			add(&full, seenFull, p.fieldTargets(pkg, x)...)
+			if fun := ast.Unparen(x.Fun); p.callsValue(pkg, fun) {
+				targets, _ := p.funcValue(pkg, fun, 0, map[valueKey]bool{})
+				add(&full, seenFull, targets...)
+			}
 		case *ast.Ident:
 			if f, ok := pkg.info.Uses[x].(*types.Func); ok {
 				add(&full, seenFull, p.funcTargets(f)...)
@@ -476,78 +547,224 @@ func (p *Program) fieldTargets(pkg *programPackage, call *ast.CallExpr) []ast.No
 	}
 	var targets []ast.Node
 	for _, value := range p.fields[selection.Obj().(*types.Var).Origin()] {
-		targets = append(targets, p.valueTargets(value.pkg, value.expr)...)
+		found, _ := p.funcValue(value.pkg, value.expr, value.result, map[valueKey]bool{})
+		targets = append(targets, found...)
 	}
 	return targets
 }
 
-func (p *Program) valueTargets(pkg *programPackage, expr ast.Expr) []ast.Node {
-	targets, _ := p.funcValue(pkg, expr, map[*types.Var]bool{})
-	return targets
-}
-
-func (p *Program) funcValue(pkg *programPackage, expr ast.Expr, seen map[*types.Var]bool) ([]ast.Node, bool) {
+func (p *Program) funcValue(pkg *programPackage, expr ast.Expr, result int, seen map[valueKey]bool) ([]ast.Node, []ast.Expr) {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.FuncLit:
-		return []ast.Node{e}, true
+		return []ast.Node{e}, nil
 	case *ast.UnaryExpr:
-		return p.funcValue(pkg, e.X, seen)
+		return p.funcValue(pkg, e.X, 0, seen)
 	case *ast.CallExpr:
-		if pkg.info.Types[e.Fun].IsType() {
-			if len(e.Args) != 1 {
-				return nil, false
-			}
-			return p.funcValue(pkg, e.Args[0], seen)
+		if !pkg.info.Types[e.Fun].IsType() {
+			return p.returnedValues(pkg, e, result, seen)
 		}
-		if id := calledIdent(e.Fun); id != nil {
-			switch f := pkg.info.Uses[id].(type) {
-			case *types.Func:
-				return p.funcTargets(f), true
-			case nil, *types.Builtin:
-				return nil, true
-			}
+		if len(e.Args) == 1 {
+			return p.funcValue(pkg, e.Args[0], 0, seen)
 		}
 	case *ast.Ident:
-		return p.namedValue(pkg, e, seen)
+		return p.namedValue(pkg, e, expr, seen)
 	case *ast.SelectorExpr:
 		if selection := pkg.info.Selections[e]; selection != nil && selection.Kind() == types.FieldVal {
 			field := selection.Obj().(*types.Var).Origin()
 			return p.storedValues(p.fields[field], field, seen)
 		}
-		return p.namedValue(pkg, e.Sel, seen)
-	case *ast.IndexExpr, *ast.IndexListExpr:
+		return p.namedValue(pkg, e.Sel, expr, seen)
+	case *ast.CompositeLit:
+		return p.eachValue(pkg, e.Elts, seen)
+	case *ast.SliceExpr:
+		return p.funcValue(pkg, e.X, 0, seen)
+	case *ast.IndexExpr:
 		if f, ok := pkg.info.Uses[calledIdent(e)].(*types.Func); ok {
-			return p.funcTargets(f), true
+			return p.funcTargets(f), nil
+		}
+		return p.funcValue(pkg, e.X, 0, seen)
+	case *ast.IndexListExpr:
+		if f, ok := pkg.info.Uses[calledIdent(e)].(*types.Func); ok {
+			return p.funcTargets(f), nil
 		}
 	}
-	return nil, false
+	return nil, []ast.Expr{expr}
 }
 
-func (p *Program) namedValue(pkg *programPackage, id *ast.Ident, seen map[*types.Var]bool) ([]ast.Node, bool) {
+func (p *Program) eachValue(pkg *programPackage, exprs []ast.Expr, seen map[valueKey]bool) ([]ast.Node, []ast.Expr) {
+	var targets []ast.Node
+	var unfollowed []ast.Expr
+	for _, expr := range exprs {
+		if pair, ok := expr.(*ast.KeyValueExpr); ok {
+			expr = pair.Value
+		}
+		found, missed := p.funcValue(pkg, expr, 0, seen)
+		targets, unfollowed = append(targets, found...), append(unfollowed, missed...)
+	}
+	return targets, unfollowed
+}
+
+func (p *Program) namedValue(pkg *programPackage, id *ast.Ident, expr ast.Expr, seen map[valueKey]bool) ([]ast.Node, []ast.Expr) {
 	switch obj := pkg.info.Uses[id].(type) {
 	case *types.Func:
-		return p.funcTargets(obj), true
+		return p.funcTargets(obj), nil
 	case *types.Var:
-		return p.storedValues(p.assigned[obj], obj, seen)
+		values := p.assigned[obj]
+		if ref, ok := p.params[obj]; ok && p.escaped[obj] {
+			values = append(slices.Clip(values), p.arguments(ref)...)
+		}
+		return p.storedValues(values, obj, seen)
 	case nil, *types.Nil:
-		return nil, true
+		return nil, nil
 	}
-	return nil, false
+	return nil, []ast.Expr{expr}
 }
 
-func (p *Program) storedValues(values []programValue, v *types.Var, seen map[*types.Var]bool) ([]ast.Node, bool) {
-	if seen[v] {
-		return nil, true
+func (p *Program) arguments(ref paramRef) []programValue {
+	decl, ok := ref.owner.(*ast.FuncDecl)
+	if !ok || p.owners[decl] == p.main {
+		return nil
 	}
-	seen[v] = true
+	params := p.owners[decl].info.Defs[decl.Name].Type().(*types.Signature)
+	var values []programValue
+	for _, site := range p.callers[decl] {
+		args, index := site.call.Args, ref.index
+		if selector, ok := ast.Unparen(site.call.Fun).(*ast.SelectorExpr); ok {
+			if selection := site.pkg.info.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
+				index++
+			}
+		}
+		if len(args) == 1 {
+			if _, tuple := site.pkg.info.Types[args[0]].Type.(*types.Tuple); tuple {
+				values = append(values, programValue{site.pkg, args[0], index})
+				continue
+			}
+		}
+		last := index + 1
+		if params.Variadic() && ref.index == params.Params().Len()-1 {
+			last = len(args)
+		}
+		for _, arg := range args[min(index, len(args)):min(last, len(args))] {
+			values = append(values, programValue{site.pkg, arg, 0})
+		}
+	}
+	return values
+}
+
+func (p *Program) storedValues(values []programValue, v *types.Var, seen map[valueKey]bool) ([]ast.Node, []ast.Expr) {
+	if seen[valueKey{v, 0}] {
+		return nil, nil
+	}
+	seen[valueKey{v, 0}] = true
 	var targets []ast.Node
-	resolved := true
+	var unfollowed []ast.Expr
 	for _, value := range values {
-		found, ok := p.funcValue(value.pkg, value.expr, seen)
-		targets = append(targets, found...)
-		resolved = resolved && ok
+		found, missed := p.funcValue(value.pkg, value.expr, value.result, seen)
+		targets, unfollowed = append(targets, found...), append(unfollowed, missed...)
 	}
-	return targets, resolved
+	return targets, unfollowed
+}
+
+func (p *Program) returnedValues(pkg *programPackage, call *ast.CallExpr, result int, seen map[valueKey]bool) ([]ast.Node, []ast.Expr) {
+	var targets, callees []ast.Node
+	var unfollowed []ast.Expr
+	id := calledIdent(call.Fun)
+	if id != nil && pkg.info.Uses[id] == nil {
+		for _, arg := range call.Args {
+			if holdsFunc(pkg.info.Types[arg].Type) {
+				found, missed := p.funcValue(pkg, arg, 0, seen)
+				targets, unfollowed = append(targets, found...), append(unfollowed, missed...)
+			}
+		}
+		return targets, unfollowed
+	}
+	switch f := pkg.info.Uses[id].(type) {
+	case *types.Builtin:
+		if f.Name() == "append" {
+			return p.eachValue(pkg, call.Args, seen)
+		}
+		return nil, nil
+	case *types.Func:
+		if seen[valueKey{f.Origin(), result}] {
+			return nil, nil
+		}
+		seen[valueKey{f.Origin(), result}] = true
+		callees = p.funcTargets(f)
+	default:
+		callees, unfollowed = p.funcValue(pkg, call.Fun, 0, seen)
+	}
+	for _, callee := range callees {
+		found, missed := p.returnedBy(callee, result, seen)
+		targets, unfollowed = append(targets, found...), append(unfollowed, missed...)
+	}
+	return targets, unfollowed
+}
+
+func (p *Program) returnedBy(callee ast.Node, result int, seen map[valueKey]bool) ([]ast.Node, []ast.Expr) {
+	pkg := p.owners[callee]
+	var signature *types.Signature
+	switch callee := callee.(type) {
+	case *ast.FuncDecl:
+		signature, _ = pkg.info.Defs[callee.Name].Type().(*types.Signature)
+	case *ast.FuncLit:
+		signature, _ = pkg.info.Types[callee].Type.(*types.Signature)
+	}
+	var targets []ast.Node
+	var unfollowed []ast.Expr
+	follow := func(found []ast.Node, missed []ast.Expr) {
+		targets, unfollowed = append(targets, found...), append(unfollowed, missed...)
+	}
+	ast.Inspect(bodyOf(callee), func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			switch {
+			case len(node.Results) == 0:
+				if signature != nil && result < signature.Results().Len() {
+					named := signature.Results().At(result)
+					follow(p.storedValues(p.assigned[named], named, seen))
+				}
+			case len(node.Results) == 1:
+				follow(p.funcValue(pkg, node.Results[0], result, seen))
+			case result < len(node.Results):
+				follow(p.funcValue(pkg, node.Results[result], 0, seen))
+			}
+		}
+		return true
+	})
+	return targets, unfollowed
+}
+
+func holdsFunc(t types.Type) bool {
+	for range 8 {
+		if t == nil {
+			return false
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Signature:
+			return true
+		case *types.Slice:
+			t = u.Elem()
+		case *types.Array:
+			t = u.Elem()
+		case *types.Map:
+			t = u.Elem()
+		case *types.Chan:
+			t = u.Elem()
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func funcTyped(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
 }
 
 func (p *Program) callsValue(pkg *programPackage, fun ast.Expr) bool {
@@ -790,7 +1007,7 @@ func (p *Program) returnFlow(decl *ast.FuncDecl) flow {
 	return f
 }
 
-type sinkSite struct {
+type callSite struct {
 	pkg  *programPackage
 	call *ast.CallExpr
 }
@@ -804,22 +1021,16 @@ func calledName(call *ast.CallExpr) string {
 
 func (p *Program) sinks(statements Statements) map[ast.Node]map[int]bool {
 	sinks := map[ast.Node]map[int]bool{}
-	callers := map[*ast.FuncDecl][]sinkSite{}
-	var queue []sinkSite
+	var queue []callSite
 	for node, pkg := range p.owners {
 		ast.Inspect(bodyOf(node), func(x ast.Node) bool {
 			if _, ok := x.(*ast.FuncLit); ok && x != node {
 				return false
 			}
-			call, ok := x.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if decl := p.staticDecl(pkg, call); decl != nil {
-				callers[decl] = append(callers[decl], sinkSite{pkg, call})
-			}
-			if _, ok := statements.Slots[calledName(call)]; ok {
-				queue = append(queue, sinkSite{pkg, call})
+			if call, ok := x.(*ast.CallExpr); ok {
+				if _, ok := statements.Slots[calledName(call)]; ok {
+					queue = append(queue, callSite{pkg, call})
+				}
 			}
 			return true
 		})
@@ -837,7 +1048,7 @@ func (p *Program) sinks(statements Statements) map[ast.Node]map[int]bool {
 				}
 				sinks[ref.owner][ref.index] = true
 				if decl, ok := ref.owner.(*ast.FuncDecl); ok {
-					queue = append(queue, callers[decl]...)
+					queue = append(queue, p.callers[decl]...)
 				}
 			}
 		}
@@ -888,8 +1099,13 @@ func (p *Program) effect(pkg *programPackage, call *ast.CallExpr, statements Sta
 // started or in line, and answers each call they make that has the effect statements finds or
 // reaches it or one of targets, each an import path, a dot, an optional receiver type and a dot,
 // and a function name: a call of a function outside the package, or a call with the effect itself.
-// A variable called or passed as a function is followed to each function the program assigns it,
-// and Calls fails, naming each by file and line, on a function value it cannot follow so.
+// A variable or a call's result, called or passed as a function, is followed to each function
+// the program assigns the variable or the called function returns, an element of a slice, map
+// or channel to each function the program puts in it, and a parameter that a function outside
+// the package stores in a field, a package variable, a slice, a map or a channel to the argument
+// of each call of that function; this holds in the functions outside the package that a call
+// reaches too, and Calls fails, naming each by file and line, on a function value of the
+// package's own functions it cannot follow so.
 func (p *Program) Calls(entry string, statements Statements, targets []string) ([]Call, error) {
 	var start *ast.FuncDecl
 	for node, pkg := range p.owners {
@@ -1055,6 +1271,9 @@ func (w *bootWalk) operand(pkg *programPackage, label string, expr ast.Expr, sta
 		switch x := x.(type) {
 		case *ast.CallExpr:
 			w.call(pkg, label, x, started)
+			if funcTyped(pkg.info.Types[x].Type) {
+				values = append(values, w.resolve(pkg, label, x)...)
+			}
 			return false
 		case *ast.FuncLit:
 			if lexical {
@@ -1079,10 +1298,14 @@ func (w *bootWalk) operand(pkg *programPackage, label string, expr ast.Expr, sta
 }
 
 func (w *bootWalk) resolve(pkg *programPackage, label string, expr ast.Expr) []ast.Node {
-	targets, ok := w.p.funcValue(pkg, expr, map[*types.Var]bool{})
-	if !ok {
-		w.unresolved[fmt.Sprintf("%s: %s: %s is a function value this reading cannot resolve to the functions it may hold",
-			w.p.position(expr.Pos()), label, types.ExprString(expr))] = true
+	targets, unfollowed := w.p.funcValue(pkg, expr, 0, map[valueKey]bool{})
+	for _, value := range unfollowed {
+		problem := fmt.Sprintf("%s: %s: %s is a function value this reading cannot resolve to the functions it may hold",
+			w.p.position(expr.Pos()), label, types.ExprString(expr))
+		if value != expr {
+			problem += fmt.Sprintf(": it cannot follow %s at %s", types.ExprString(value), w.p.position(value.Pos()))
+		}
+		w.unresolved[problem] = true
 	}
 	return targets
 }
@@ -1104,6 +1327,9 @@ func (w *bootWalk) call(pkg *programPackage, label string, call *ast.CallExpr, s
 			w.walk(pkg, label, lit.Body, true)
 			return
 		}
+		if made, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok {
+			w.call(pkg, label, made, started)
+		}
 		inside, outside := w.split(w.resolve(pkg, label, call.Args[0]))
 		for _, node := range inside {
 			w.visit(node, true)
@@ -1116,6 +1342,8 @@ func (w *bootWalk) call(pkg *programPackage, label string, call *ast.CallExpr, s
 		w.walk(pkg, label, fun.Body, started)
 	case *ast.SelectorExpr:
 		w.operand(pkg, label, fun.X, started, true)
+	case *ast.CallExpr:
+		w.call(pkg, label, fun, started)
 	}
 	var targets []ast.Node
 	if decl := w.p.staticDecl(pkg, call); decl != nil {

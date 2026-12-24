@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/natsconn"
 )
@@ -121,6 +122,7 @@ type backgroundLoopDef struct {
 	uncounted      string
 	unmeasuredWhen string
 	unmeasuredWhy  string
+	held           func(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, cancels []cancel.Entry) (heldCount, error)
 }
 
 type backgroundConsumer struct {
@@ -153,6 +155,8 @@ func runBackground(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	natsURL := fs.String("nats", "", "the copy's NATS URL, whose consumers and CI bucket hold the NATS loops' owed work; without it those loops are written unmeasured, with no count")
+	mergeGroupCancels := fs.String("merge-group-cancels", "", "the copy's DISPATCH_MERGE_GROUP_CANCELS, owner/name/workflow file entries split by commas: "+
+		"the merge-group cancel's count adds an event for each entry of a merge_group delivery's repository that the delivery intake's consumer holds")
 	phase := fs.String("phase", "", "before (the pre-window phase's step 0), drain (its step 1), held (its step 2), start (the window's start, which raises each re-mark loop first) or end (the window's end) (required)")
 	multiple := fs.Float64("multiple", 1, "the run's multiple M, at least 1; -phase start raises each re-mark loop by M × max(B, R) − R, and every phase records it")
 	beforePath := fs.String("before", "", "with -phase start: the -phase before file, which holds each loop's count B")
@@ -168,13 +172,15 @@ func runBackground(args []string) error {
 	apiPods := fs.Int("api-pods", 0, "with -phase before -url: how many api pods take the setup wait's reads, which the file records beside each loop's rate")
 	out := fs.String("out", "", "where the file is written, <step>/background-<phase>.json (required)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-copy <copy.json>] [-embed-pending <n>] [-url <dispatch> -token-file <path> [-api-pods <n>]] [-before <file> -held <file> -phase-record <phase.json>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-copy <copy.json>] [-embed-pending <n>] [-url <dispatch> -token-file <path> [-api-pods <n>]] [-before <file> -held <file> -phase-record <phase.json>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] [-merge-group-cancels <entries>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Counts the owed work of each background loop R20 covers, from the copy's database and NATS, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured","inactive","parts":[{"name","owed","unit"}]}],`)
 		_, _ = fmt.Fprintln(fs.Output(), `"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise","prewindow":{"duration","last_write",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","deployment","gone_at","seconds_after_last_write"}]}}. A multi-input loop records each part separately.`)
 		_, _ = fmt.Fprintln(fs.Output(), "Its owed count is their sum, in input debts, not distinct recomputations. A loop that runs in one CI lane mode alone")
-		_, _ = fmt.Fprintln(fs.Output(), "(ci_lane_serving) is, in the other, written inactive with why, owing 0, and neither drained nor judged. With -phase start,")
+		_, _ = fmt.Fprintln(fs.Output(), "(ci_lane_serving) is, in the other, written inactive with why, owing 0, with no class, and neither drained nor judged;")
+		_, _ = fmt.Fprintln(fs.Output(), "in its own, a stream or durable consumer of it that the copy's NATS lacks leaves it unmeasured, naming that, and stops")
+		_, _ = fmt.Fprintln(fs.Output(), "the drains of steps 0 and 1 naming it. With -phase start,")
 		_, _ = fmt.Fprintln(fs.Output(), "-before, -held and -phase-record it first raises each re-mark loop by M × max(B, R) − R, by marking done work owed")
 		_, _ = fmt.Fprintln(fs.Output(), "again (the check states settler's: each issue no mark names that a trigger of check_states_owed can mark, by issue")
 		_, _ = fmt.Fprintln(fs.Output(), "key), and stops naming a loop whose done work is too little, first logging what that loop's count counted where")
@@ -259,6 +265,10 @@ func runBackground(args []string) error {
 	if _, ok := parsePG(pg); !ok {
 		return fmt.Errorf("-pg %s is not a Postgres URL", redactPG(pg))
 	}
+	cancels, err := parseMergeGroupCancels(*mergeGroupCancels)
+	if err != nil {
+		return err
+	}
 	if *copyPath != "" {
 		rec, _, err := readCopyRecordPath(*copyPath)
 		if err != nil {
@@ -312,7 +322,7 @@ func runBackground(args []string) error {
 		if err != nil {
 			return err
 		}
-		if file, err = countBackground(ctx, conn, js, *phase, *multiple, before, held, time.Now, newLogger("background")); err != nil {
+		if file, err = countBackground(ctx, conn, js, cancels, *phase, *multiple, before, held, time.Now, newLogger("background")); err != nil {
 			return err
 		}
 		file.Setup, file.Prewindow = setup, prewindow
@@ -374,7 +384,7 @@ func backgroundLoopNames() string {
 	return strings.Join(names, ", ")
 }
 
-func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, phase string, multiple float64, before, held *backgroundFile, now func() time.Time, lg *log.Logger) (backgroundFile, error) {
+func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, cancels []cancel.Entry, phase string, multiple float64, before, held *backgroundFile, now func() time.Time, lg *log.Logger) (backgroundFile, error) {
 	missing := make([]string, len(backgroundLoops))
 	for i, def := range backgroundLoops {
 		for _, table := range def.tables {
@@ -422,7 +432,7 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		case missing[i] != "":
 			loop.How = missing[i]
 		case def.inactive(serving) != "":
-			loop.Inactive = def.inactive(serving)
+			loop.Class, loop.Inactive = "", def.inactive(serving)
 			loop.How = "inactive: " + loop.Inactive
 		case def.count != "":
 			var unmeasured bool
@@ -440,12 +450,28 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			if loop.Owed, loop.Parts, err = countBackgroundParts(ctx, conn, def); err != nil {
 				return backgroundFile{}, fmt.Errorf("%s: count its owed %s: %w", def.name, def.unit, err)
 			}
+			if def.held == nil {
+				break
+			}
+			intake, err := def.held(ctx, conn, js, cancels)
+			if err != nil {
+				return backgroundFile{}, fmt.Errorf("%s: count what its intake holds: %w", def.name, err)
+			}
+			if intake.unmeasured != "" {
+				loop.Owed, loop.Parts, loop.Unmeasured, loop.How = 0, nil, intake.unmeasured, "unmeasured: "+intake.unmeasured
+				break
+			}
+			loop.Owed, loop.How = loop.Owed+intake.owed, loop.How+"; "+intake.where
 		case js == nil:
 			loop.Unmeasured = "no -nats was given, so the copy's NATS, which holds its owed work, was not read"
 			loop.How = "unmeasured: " + loop.Unmeasured
 		default:
 			n, where, err := countNATSLoop(ctx, js, def)
+			var absent laneConsumerMissing
 			switch {
+			case errors.As(err, &absent):
+				loop.Unmeasured = string(absent)
+				loop.How = "unmeasured: " + loop.Unmeasured
 			case err != nil && def.keys != nil && def.keys.owes != nil:
 				loop.Unmeasured = "the copy's NATS gave no read of bucket " + def.keys.bucket + ", whose records hold its owed work: " + err.Error()
 				loop.How = "unmeasured: " + loop.Unmeasured
@@ -497,6 +523,10 @@ func (f *backgroundFile) owed(loop string) (int64, error) {
 	return 0, fmt.Errorf("the %s file holds no count of %s", f.Phase, loop)
 }
 
+type laneConsumerMissing string
+
+func (e laneConsumerMissing) Error() string { return string(e) }
+
 func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def backgroundLoopDef) (owed int64, where string, err error) {
 	read, cancel := context.WithTimeout(ctx, backgroundNATSWait)
 	defer cancel()
@@ -533,6 +563,8 @@ func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def background
 		if !known {
 			limit, err := streamLimits(read, js, c.stream)
 			switch {
+			case errors.Is(err, nats.ErrStreamNotFound) && def.lane != nil:
+				return 0, "", laneConsumerMissing(fmt.Sprintf("the copy's NATS holds no stream %s, whose consumer %s the loop reads in the copy's CI lane mode, so what it owes there cannot be counted", c.stream, c.durable))
 			case errors.Is(err, nats.ErrStreamNotFound):
 				limits = append(limits, "the copy's NATS holds no stream "+c.stream+", so no intake has bound a consumer of it")
 			case err != nil:
@@ -546,11 +578,13 @@ func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def background
 			continue
 		}
 		info, err := js.ConsumerInfo(c.stream, c.durable, nats.Context(read))
-		if errors.Is(err, nats.ErrConsumerNotFound) {
+		switch {
+		case errors.Is(err, nats.ErrConsumerNotFound) && def.lane != nil:
+			return 0, "", laneConsumerMissing(fmt.Sprintf("the copy's NATS holds no consumer %s of %s, which the loop reads in the copy's CI lane mode, so what it owes there cannot be counted", c.durable, c.stream))
+		case errors.Is(err, nats.ErrConsumerNotFound):
 			parts = append(parts, fmt.Sprintf("the copy's NATS holds no consumer %s of %s, so no intake has bound it", c.durable, c.stream))
 			continue
-		}
-		if err != nil {
+		case err != nil:
 			return 0, "", fmt.Errorf("consumer %s of %s: %w", c.durable, c.stream, err)
 		}
 		owed += int64(info.NumPending) + int64(info.NumAckPending)

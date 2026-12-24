@@ -546,6 +546,13 @@ case $verb in
         fi
         if [ -f "$FAKE_DIR/events.json" ]; then print_json_file "$FAKE_DIR/events.json"; else echo '{"items": []}'; fi
         ;;
+      # The CI lane's read of the listener's two CI settings before its switch: ENVOY_CI_VERIFY as
+      # FAKE_DIR/listener-verify holds it (on, as up applies it, where there is no such file) and
+      # ENVOY_GITHUB_CI_COPIES=on where FAKE_DIR/listener-copies is, as the fake's set env leaves them.
+      *'get deployment listener -o jsonpath={.spec.template.spec.containers[?(@.name=="envoy-listener")].env}')
+        jq -cn --arg v "$(cat "$FAKE_DIR/listener-verify" 2>/dev/null || echo on)" --argjson c "$([ -f "$FAKE_DIR/listener-copies" ] && echo true || echo false)" \
+          '[{name: "ENVOY_CI_VERIFY", value: $v}] + (if $c then [{name: "ENVOY_GITHUB_CI_COPIES", value: "on"}] else [] end)'
+        ;;
       *"get deployment listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
         # The listener principal up applied in manifests/listener.yaml.
         awk '$1 == "-" && $2 == "name:" && $3 == "ENVOY_DISPATCH_PRINCIPAL" { getline; print $2; exit }' "$FAKE_DIR/applied.yaml"
@@ -974,11 +981,10 @@ case $verb in
       *"/work/loadgen fleet-peers"*)
         printf '%s\n' "$c" >>"$FAKE_DIR/fleet-peers-runs"
         ;;
-      # The CI lane's read of a database outside the pod (cilane.sh ci_lane_read_guarded): loadgen
-      # ci-lane through the copy target guard, answered from FAKE_DIR/ci-lane as the Postgres pod's
-      # read is, each read recorded in ci-lane-reads and ci-lane-guarded. FAKE_CI_LANE_VIEW=f answers
-      # a build with no ci_lane_serving; FAKE_CI_LANE_GUARD=production refuses, as the guard refuses
-      # production's instance.
+      # The CI lane's read (cilane.sh ci_lane_read): loadgen ci-lane through the copy target guard,
+      # answered from FAKE_DIR/ci-lane, each read recorded in ci-lane-reads and ci-lane-guarded.
+      # FAKE_CI_LANE_VIEW=f answers a build with no ci_lane_serving; FAKE_CI_LANE_GUARD=production
+      # refuses, as the guard refuses production's instance.
       *"/work/loadgen ci-lane "*)
         lane_flags=${cmd[2]##*/work/loadgen ci-lane }
         printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${lane_flags%$'\n'}" >>"$FAKE_DIR/ci-lane-guarded"
@@ -1087,7 +1093,7 @@ case $verb in
       # replay-prepare: the dump streamed into the Postgres pod, its sha256 there, the restore.
       'sh -c cat >"$1" sh '*) cat >"$FAKE_DIR/pod-dump" ;;
       "sha256sum "*) sha256sum "$FAKE_DIR/pod-dump" ;;
-      pg_restore*)
+      "env PGOPTIONS=-c max_parallel_maintenance_workers=0 pg_restore --no-owner --no-privileges "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/restores"
         rm -f "$FAKE_DIR/seed-migrated"
         ;;
@@ -1168,12 +1174,6 @@ case $verb in
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream rm ENVOY_TEST_FIXTURE -f") rm -f "$FAKE_DIR/fixture-marker" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
-      *"to_regclass('public.ci_lane_serving')"*) echo "${FAKE_CI_LANE_VIEW:-t}" ;;
-      *"from ci_lane_serving s left join lateral"*)
-        [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
-        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$(cat "$FAKE_DIR/ci-lane")" >>"$FAKE_DIR/ci-lane-reads"
-        cat "$FAKE_DIR/ci-lane"
-        ;;
       *"from pull_request_heads where state in ('open', 'merged')"*) echo "${FAKE_CI_LANE_OWNERS-acme cybermonklabs}" ;;
       *"interval '10 minutes'"*) echo 30 ;;
       # A restored seed with no older id map to move.
@@ -1472,7 +1472,17 @@ case $verb in
       printf 'deployment.apps/%s\nREVISION  CHANGE-CAUSE\n1         <none>\n2         <none>\n' "${args##*deployment/}"
     fi
     ;;
-  set) [[ " $* " != *" set env deployment/listener ENVOY_GITHUB_CI_COPIES=on "* ]] || : >"$FAKE_DIR/listener-copies" ;;
+  set)
+    if [[ " $* " == *" set env deployment/listener "* ]]; then
+      for setting in "$@"; do
+        case $setting in
+          ENVOY_GITHUB_CI_COPIES=on) : >"$FAKE_DIR/listener-copies" ;;
+          ENVOY_GITHUB_CI_COPIES-) rm -f "$FAKE_DIR/listener-copies" ;;
+          ENVOY_CI_VERIFY=*) printf '%s\n' "${setting#*=}" >"$FAKE_DIR/listener-verify" ;;
+        esac
+      done
+    fi
+    ;;
   scale | wait | patch) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
@@ -1840,12 +1850,35 @@ cat >"$bin/git" <<'EOF'
 # The fake git: the git store holds a commit SHA when FAKE_DIR/git-trees/SHA lists its tree's files,
 # and its tree holds each listed file and each directory above one, each file empty unless
 # FAKE_DIR/git-files/SHA/<path> holds its content; `cat-file -p SHA:PATH` prints a file, and
-# `archive SHA PATH...` writes a tar of those files under the PATHs. `diff A B -- PATH...` prints
+# `archive SHA PATH...` writes a tar of those files under the PATHs. `diff A B [-- PATH...]` prints
 # FAKE_DIR/git-diffs/A..B, the whole patch, or none where there is no such file; with --name-only,
-# the name of each of its files that a PATH names or holds.
+# the name of each of its files, or of each that a PATH names or holds. The checkout's head is
+# FAKE_DIR/git-head's commit (`rev-parse HEAD^{commit}`), `merge-base` answers
+# FAKE_DIR/git-merge-base's commit, `rev-list --parents -n 1 SHA` adds FAKE_DIR/git-parents/SHA's
+# parents to SHA, and `rev-parse SHA:PATH` gives a file its tree holds a blob id, its content's
+# sha256.
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
 case ${1:-} in
+  rev-parse)
+    obj=${!#}
+    case $obj in
+      'HEAD^{commit}') cat -- "$FAKE_DIR/git-head" 2>/dev/null ;;
+      *:*)
+        tree=$FAKE_DIR/git-trees/${obj%%:*} path=${obj#*:}
+        [ -f "$tree" ] && grep -qxF -- "$path" "$tree" || exit 1
+        content=$FAKE_DIR/git-files/${obj%%:*}/$path
+        if [ -f "$content" ]; then sha256sum <"$content" | cut -d' ' -f1; else printf '' | sha256sum | cut -d' ' -f1; fi
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  merge-base) cat -- "$FAKE_DIR/git-merge-base" 2>/dev/null ;;
+  rev-list)
+    printf '%s' "${!#}"
+    [ ! -f "$FAKE_DIR/git-parents/${!#}" ] || printf ' %s' "$(cat -- "$FAKE_DIR/git-parents/${!#}")"
+    printf '\n'
+    ;;
   cat-file)
     obj=$3
     case $2:$obj in
@@ -1900,6 +1933,7 @@ case ${1:-} in
       exit 0
     fi
     sed -n 's|^diff --git a/\([^ ]*\) b/.*$|\1|p' "$patch" | while IFS= read -r p; do
+      ((${#paths[@]} > 0)) || { printf '%s\n' "$p"; continue; }
       for want in "${paths[@]}"; do
         [[ $p != "$want"* ]] || { printf '%s\n' "$p"; break; }
       done
@@ -2121,8 +2155,8 @@ reset_fake() {
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" \
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
-    "$fake/github-fake-admin" "$fake/listener-copies" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
-    "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json"
+    "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
+    "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-merge-base"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -5970,7 +6004,9 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 mark=$(wc -l <"$fake/kubectl.log")
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare on a build that carries migrate exited $RC: $(cat "$tmp/out")"
-restore=$(kube_after "$mark" 'pg_restore --no-owner')
+restore=$(kube_after "$mark" '-- env PGOPTIONS=-c max_parallel_maintenance_workers=0 pg_restore --no-owner --no-privileges ')
+[ -n "$restore" ] ||
+  fail "replay-prepare's restore did not run pg_restore with PGOPTIONS='-c max_parallel_maintenance_workers=0', --no-owner and --no-privileges: $(grep -F pg_restore "$fake/kubectl.log" | tail -n 1)"
 prepare=$(kube_after "$mark" '-- replay fixture preparation ')
 creates=$(job_creates migrate-dispatch "$mark")
 create=$(head -n1 <<<"$creates")
@@ -5980,7 +6016,7 @@ scale=$(kube_after "$mark" 'scale deployment dispatch --replicas 1')
   ((restore < prepare && prepare < create && create < complete && complete < scale)); } ||
   fail "replay-prepare order was not restore, fixture preparation, one migrate Job, completion, scale"
 [ "$(wc -l <<<"$creates")" = 1 ] || fail "replay-prepare ran the migrate Job $(wc -l <<<"$creates") times on a seed it migrates in one step"
-pass "replay-prepare runs the migrate Job of the run's build on the restored seed and sees it complete before it scales Dispatch on the seed"
+pass "replay-prepare restores the seed with pg_restore --no-owner --no-privileges under PGOPTIONS='-c max_parallel_maintenance_workers=0', then runs the migrate Job of the run's build on the restored seed and sees it complete before it scales Dispatch on the seed"
 
 for err in "$refusal" "$other"; do
   rm -f -- "$fake/replay-template"

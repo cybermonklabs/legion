@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple float64, before, held *backgroundFile, missing []string) ([]string, error) {
@@ -225,25 +226,24 @@ func raiseReferenceExcerpts(ctx context.Context, tx pgx.Tx, extra int64) (int64,
 	var raised int64
 	if err := tx.QueryRow(ctx, `
 		with pick as (
-			select r.from_kind, r.from_id, r.to_kind, r.to_id from refs r
-			where r.from_kind = 'artifact' and r.excerpt_version is not null
-			  and not exists (select 1 from artifact_retirements x where x.artifact_id = r.from_id::uuid)
-			order by r.from_id, r.to_kind, r.to_id
+			select d.from_id from (select distinct r.from_id from refs r where r.from_kind = 'artifact') d
+			where d.from_id not in (`+referenceExcerptsOwing+`)
+			  and not `+refs.DocumentRetired("d.from_id::uuid")+`
+			order by d.from_id
 			limit $1
-			for update skip locked
 		), marked as (
 			update refs r set excerpt_version = null
 			from pick p
-			where r.from_kind = p.from_kind and r.from_id = p.from_id and r.to_kind = p.to_kind and r.to_id = p.to_id
-			returning 1
+			where r.from_kind = 'artifact' and r.from_id = p.from_id
+			returning r.from_id
 		)
-		select count(*) from marked`, extra).Scan(&raised); err != nil {
+		select count(distinct from_id) from marked`, extra).Scan(&raised); err != nil {
 		return 0, "", err
 	}
 	if _, err := tx.Exec(ctx, `select pg_notify('dispatch_excerpts_owed', '')`); err != nil {
 		return 0, "", err
 	}
-	return raised, fmt.Sprintf("cleared the excerpt version of %d stored mentions, which the reconciliation cuts again", raised), nil
+	return raised, fmt.Sprintf("cleared the excerpt version of every mention of %d stored documents that owed none, which the reconciliation cuts again", raised), nil
 }
 
 func raiseCheckStates(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {

@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -104,6 +106,21 @@ func (c backgroundCopy) file(phase, multiple string) string {
 	return filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
 }
 
+func (c backgroundCopy) provisionCIEvidence(t *testing.T) {
+	t.Helper()
+	if err := bustest.ProvisionCIEvidence(c.js, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c backgroundCopy) bindCIRepairDurable(t *testing.T) {
+	t.Helper()
+	if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: bus.DispatchCINotificationsDurable, AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: contracts.GithubCIRepairFilter()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	t.Helper()
 	dir := filepath.Join(c.dir, "phase-"+strconv.Itoa(multiple))
@@ -135,19 +152,20 @@ func copyFile(t *testing.T, multiple int) string {
 }
 
 // TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR: on a Dispatch database that owes 3
-// embeddings, 5 events to the keyword fill and 5 to the suggestion sweep, 2 queued search items, 2
-// mention excerpts and a check states settle of 1 of its 4 issues with check states, loadgen
+// embeddings, 5 events to the keyword fill and 5 to the suggestion sweep, 2 queued search items, the
+// excerpts of 2 documents and a check states settle of 1 of its 4 issues with check states, loadgen
 // background at the window's start with no counts of a pre-window phase and -multiple 1 counts
 // those and changes nothing (the control), and its file records multiple 1. Counted before the
 // phase (B), then with one owed embedding done (R = 2), -phase start -multiple 3 raises each re-mark
 // loop by 3 × max(B, R) − R, to 3 × max(B, R), by marking work it had done owed again: the queue's
 // 9 pending rows, the keyword fill's and the sweep's cursors 10 events back (the fill's keyword
 // rows and spec marks of those events deleted and its reach lowered), 4 more stored items queued,
-// 4 more stored excerpts cleared and 2 more issues owed a settle. Its file records multiple 3. A
-// loop the pre-window phase raises (the outbox's unpublished events) counts the same before and
-// after, and so does the task progress reconciliation, which owes the 4 issues whose own triggers
-// owed their counts (one of them twice), each counted once. Control: count task_progress_owed's
-// rows rather than its issues, and the loop owes 5. At the window's end it only counts.
+// the excerpts of 4 more stored documents cleared and 2 more issues owed a settle. Its file records
+// multiple 3. A loop the pre-window phase raises (the outbox's unpublished events) counts the same
+// before and after, and so does the task progress reconciliation, out of R20, which owes the 4
+// issues whose own triggers owed their counts (one of them twice), each counted once. Control:
+// count task_progress_owed's rows rather than its issues, and the loop owes 5. At the window's end
+// it only counts.
 func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
@@ -293,6 +311,69 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	}
 }
 
+// TestTheReferenceExcerptCountAndRaiseReadTheServersPredicate: the reference excerpt
+// reconciliation owes each document the server's own drift listing names (refs.DriftedExcerptsAt):
+// one whose mention holds no excerpt stamp, and one whose owed version is past its freshness while
+// it holds a mention, each once however many of its mentions owe; not one owed a version at its
+// freshness, one owed a version with no mention, or a retired one. Its raise takes the documents
+// that owe none, lowest first, clears the excerpt stamp of every mention of each and counts
+// documents, and stops at the last such document.
+func TestTheReferenceExcerptCountAndRaiseReadTheServersPredicate(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	retired := c.documents(t, "RET", 1)[0]
+	c.exec(t, `insert into artifact_retirements (artifact_id) values ($1)`, retired)
+	stamped, unstamped, owedWhole, owedAtFreshness, unmentioned :=
+		"10000000-0000-4000-a000-000000000001", "10000000-0000-4000-a000-000000000002", "10000000-0000-4000-a000-000000000003",
+		"10000000-0000-4000-a000-000000000004", "10000000-0000-4000-a000-000000000005"
+	c.exec(t, `insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version) values
+		('artifact', $1, 'issue', 'FIX-1', 1), ('artifact', $1, 'issue', 'FIX-2', 1),
+		('artifact', $2, 'issue', 'FIX-1', null), ('artifact', $2, 'issue', 'FIX-2', null),
+		('artifact', $3, 'issue', 'FIX-1', 2), ('artifact', $3, 'issue', 'FIX-2', 2),
+		('artifact', $4, 'issue', 'FIX-1', 2),
+		('artifact', $5, 'issue', 'FIX-1', null)`, stamped, unstamped, owedWhole, owedAtFreshness, retired)
+	c.exec(t, `insert into reference_excerpt_freshness (artifact_id, version) values ($1, 2), ($2, 2)`, owedWhole, owedAtFreshness)
+	c.exec(t, `insert into reference_excerpt_owed (artifact_id, version) values ($1, 3), ($2, 2), ($3, 4)`, owedWhole, owedAtFreshness, unmentioned)
+	owing := func(want int64) {
+		t.Helper()
+		future := time.Now().Add(24 * time.Hour)
+		drifted, err := refs.DriftedExcerptsAt(ctx, c.database.Pool, 100, &future)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, loops := c.run(t, backgroundPhaseEnd, "1")
+		if got := loops["reference excerpt reconciliation"]; got.Owed != want || got.Unit != "documents" || len(drifted) != int(want) {
+			t.Errorf("the reconciliation owes %d %s, and the server's drift listing names %d documents (%+v), want %d of each", got.Owed, got.Unit, len(drifted), drifted, want)
+		}
+	}
+	owing(2)
+	conn := openBackgroundConn(t, c)
+	raise := func(extra, want int64) {
+		t.Helper()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raised, how, err := raiseReferenceExcerpts(ctx, tx, extra)
+		if err != nil || raised != want {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("a raise of %d took %d documents (%s), %v, want %d", extra, raised, how, err, want)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raise(1, 1)
+	var cleared int64
+	if err := c.database.Pool.QueryRow(ctx, `select count(*) from refs where from_id = $1 and excerpt_version is null`, stamped).Scan(&cleared); err != nil || cleared != 2 {
+		t.Errorf("the raise cleared %d of the 2 mentions of the document it took (%v), want both", cleared, err)
+	}
+	owing(3)
+	raise(5, 1)
+	owing(4)
+}
+
 // TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor: a copy whose embedding queue owes 1
 // row and holds 2 embedded rows cannot raise the queue by 5 × max(1, 1) − 1 = 4, so loadgen
 // background at -multiple 5 fails naming the loop, and the queue still owes its 1 row; at
@@ -394,7 +475,7 @@ func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	var logged strings.Builder
-	_, err = countBackground(ctx, conn, c.js, backgroundPhaseStart, 2, before, held, time.Now, newLogger("background", &logged))
+	_, err = countBackground(ctx, conn, c.js, nil, backgroundPhaseStart, 2, before, held, time.Now, newLogger("background", &logged))
 	if want := "check states settler: the raise M × max(B, R) − R = 2 × max(5, 5) − 5 = 5 needs 5 done issues to mark owed again, and the copy holds 1"; err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("the raise of 5 on 1 issue with check states and no mark: %v, want %q", err, want)
 	}
@@ -673,19 +754,14 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 // TestBackgroundCountsEachCILaneLoopInItsMode: the CI intake owes what its three consumers hold, the
 // copies stream's, the receipts stream's and the notification stream's repairs, and the CI verify
 // what the CI state bucket's requests are. With no control serving the CI lane, loadgen background
-// counts the verify request and writes the CI intake inactive, owing 0, with why; once a control
-// serves, it counts the intake's 2 copies, 1 receipt and 1 repair, one copy fetched and not
-// acknowledged, and writes the CI verify inactive, owing 0, with why.
+// counts the verify request and writes the CI intake inactive, owing 0, with why and with no class;
+// once a control serves, it counts the intake's 2 copies, 1 receipt and 1 repair, one copy fetched
+// and not acknowledged, and writes the CI verify inactive, owing 0, with why and with no class.
 func TestBackgroundCountsEachCILaneLoopInItsMode(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
-	if err := bustest.ProvisionCIEvidence(c.js, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: bus.DispatchCINotificationsDurable, AckPolicy: natsgo.AckExplicitPolicy,
-		FilterSubject: contracts.GithubCIRepairFilter()}); err != nil {
-		t.Fatal(err)
-	}
+	c.provisionCIEvidence(t)
+	c.bindCIRepairDurable(t)
 	for _, subject := range []string{cievidence.CopiesSubjectPrefix + "acme.app.check_run", cievidence.CopiesSubjectPrefix + "acme.app.check_suite",
 		cievidence.ReceiptsSubjectPrefix + "acme.app.check_run", contracts.GithubCIRepairSubject("acme", "app")} {
 		if _, err := c.js.Publish(subject, []byte("{}")); err != nil {
@@ -709,32 +785,141 @@ func TestBackgroundCountsEachCILaneLoopInItsMode(t *testing.T) {
 	intake, verify := loopDef(t, "CI intake"), loopDef(t, "CI verify")
 
 	_, legacy := c.run(t, backgroundPhaseEnd, "1")
-	if l := legacy["CI intake"]; l.Inactive != intake.lane.why || l.Owed != 0 || l.Unmeasured != "" {
-		t.Errorf("with no control serving the CI lane, the CI intake is %+v, want it inactive, owing 0, saying %q", l, intake.lane.why)
+	if l := legacy["CI intake"]; l.Inactive != intake.lane.why || l.Owed != 0 || l.Unmeasured != "" || l.Class != "" {
+		t.Errorf("with no control serving the CI lane, the CI intake is %+v, want it inactive, owing 0, with no class, saying %q", l, intake.lane.why)
 	}
-	if l := legacy["CI verify"]; l.Inactive != "" || l.Owed != 1 {
-		t.Errorf("with no control serving the CI lane, the CI verify is %+v, want its 1 request counted", l)
+	if l := legacy["CI verify"]; l.Inactive != "" || l.Owed != 1 || l.Class != verify.class.String() {
+		t.Errorf("with no control serving the CI lane, the CI verify is %+v, want its 1 request counted, classed %q", l, verify.class)
 	}
-	c.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
-		values (1, 'activate', 'test-serving', 'test', now(), 1, 1, 'lane-control:1:test-serving', '{}', now(), true)`)
+	c.exec(t, ciLaneServingSQL)
 	_, serving := c.run(t, backgroundPhaseEnd, "1")
-	if l := serving["CI intake"]; l.Inactive != "" || l.Owed != 4 {
-		t.Errorf("with the CI lane serving, the CI intake is %+v, want its 2 copies, 1 receipt and 1 repair counted", l)
+	if l := serving["CI intake"]; l.Inactive != "" || l.Owed != 4 || l.Class != intake.class.String() {
+		t.Errorf("with the CI lane serving, the CI intake is %+v, want its 2 copies, 1 receipt and 1 repair counted, classed %q", l, intake.class)
 	}
-	if l := serving["CI verify"]; l.Inactive != verify.lane.why || l.Owed != 0 || l.Unmeasured != "" {
-		t.Errorf("with the CI lane serving, the CI verify is %+v, want it inactive, owing 0, saying %q", l, verify.lane.why)
+	if l := serving["CI verify"]; l.Inactive != verify.lane.why || l.Owed != 0 || l.Unmeasured != "" || l.Class != "" {
+		t.Errorf("with the CI lane serving, the CI verify is %+v, want it inactive, owing 0, with no class, saying %q", l, verify.lane.why)
 	}
 }
 
-// TestBackgroundCountsTheOneSourceQueuesInTheRefsFormsReconciliation: the refs forms
-// reconciliation's count holds the one source rule's live and seed queues beside the forms queues.
-func TestBackgroundCountsTheOneSourceQueuesInTheRefsFormsReconciliation(t *testing.T) {
+// TestTheRefsFormsReconciliationOwesTheQueueRowsThisBuildsWritesLeave: the refs forms
+// reconciliation, a loop the pre-window phase drains and feeds, owes the ask of each ask block a
+// document's block index adds or drops, which this build's own triggers owe it (migration
+// 20261224033131), and counts each of its queues' rows, a text two queues hold once in each, the
+// one source rule's live and seed queues among them.
+func TestTheRefsFormsReconciliationOwesTheQueueRowsThisBuildsWritesLeave(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
-	c.exec(t, `insert into refs_one_source_owed (kind, id) values ('comment', gen_random_uuid())`)
+	ctx := context.Background()
+	if def := loopDef(t, "refs forms reconciliation"); !def.class.covered() || !def.class.drained() {
+		t.Errorf("the refs forms reconciliation is classed %q, want a covered loop the pre-window phase drains: this build's writes fill its queues", def.class)
+	}
+	doc := c.documents(t, "FRM", 1)[0]
+	var ask string
+	if err := c.database.Pool.QueryRow(ctx, `insert into asks (author, question, artifact_id, block_artifact_id, block_id)
+		values ('{"kind":"user","id":"alice"}'::jsonb, 'Which?', $1, $1, 'b-ask1') returning id::text`, doc).Scan(&ask); err != nil {
+		t.Fatal(err)
+	}
+	settle := func() {
+		t.Helper()
+		c.exec(t, `delete from refs_forms_owed`)
+		for _, queue := range []string{"refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed", "refs_one_source_owed"} {
+			c.exec(t, `delete from `+queue)
+		}
+	}
+	owed := func(want int64, what string) {
+		t.Helper()
+		_, loops := c.run(t, backgroundPhaseEnd, "1")
+		if got := loops["refs forms reconciliation"]; got.Owed != want || got.Unit != "queue rows" {
+			t.Errorf("the refs forms reconciliation owes %d %s, want %d queue rows: %s", got.Owed, got.Unit, want, what)
+		}
+	}
+	settle()
+	c.exec(t, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		values ($1, 'b-ask1', 'node-ask1', 'ask', 'sha', 'Which?', 1, now())`, doc)
+	owed(1, "the ask whose block the document's index added")
+	settle()
+	c.exec(t, `delete from document_blocks where artifact_id = $1`, doc)
+	owed(1, "the ask whose block the document's index dropped")
+	c.exec(t, `insert into refs_one_source_owed (kind, id) values ('ask', $1::uuid)`, ask)
 	c.exec(t, `insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()), ('artifact', gen_random_uuid())`)
-	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops["refs forms reconciliation"].Owed != 3 {
-		t.Errorf("the refs forms reconciliation is %+v, want the 3 texts the one source queues owe", loops["refs forms reconciliation"])
+	owed(4, "the ask once in each of two queues, and the seed's two texts")
+}
+
+// TestTheBlockIndexReconciliationOwesTheWindowsItsArmLists: the block index reconciliation, a loop
+// the pre-window phase drains and feeds, owes the windows of each document and item its window arm
+// lists, as the server lists them (refs.DocumentsOwedWindows, refs.ItemsOwedWindows): a document
+// whose version write marked it, and a retired one; a marked document owed a block index that
+// holds no block is no window the arm writes, and the index part owes it instead.
+func TestTheBlockIndexReconciliationOwesTheWindowsItsArmLists(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	if def := loopDef(t, "block index reconciliation"); !def.class.covered() || !def.class.drained() {
+		t.Errorf("the block index reconciliation is classed %q, want a covered loop the pre-window phase drains: this build's writes owe it windows", def.class)
+	}
+	docs := c.documents(t, "BIX", 3)
+	written, retired, unindexed := docs[0], docs[1], docs[2]
+	c.exec(t, `insert into artifact_retirements (artifact_id) values ($1)`, retired)
+	for _, table := range []string{"document_block_versions", "block_grammar_owed", "refs_grammar_owed"} {
+		c.exec(t, `delete from `+table)
+	}
+	for _, table := range []string{"comment_block_state", "message_block_state", "ask_block_state"} {
+		c.exec(t, `update `+table+` set owed_at = null, windows_owed_at = null`)
+	}
+	c.exec(t, `insert into document_block_versions (artifact_id, version, store_version, windows_owed_at)
+		values ($1, 1, 1, now()), ($2, null, null, now()), ($3, null, null, now())`, written, retired, unindexed)
+	documents, err := refs.DocumentsOwedWindows(ctx, c.database.Pool, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := len(documents)
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		items, err := refs.ItemsOwedWindows(ctx, c.database.Pool, kind, "", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed += len(items)
+	}
+	_, loops := c.run(t, backgroundPhaseEnd, "1")
+	got := loops["block index reconciliation"]
+	parts := map[string]int64{}
+	for _, p := range got.Parts {
+		parts[p.Name] = p.Owed
+	}
+	if listed != 2 || parts["windows"] != int64(listed) || parts["index"] != 1 || got.Owed != 3 {
+		t.Errorf("the block index reconciliation owes %+v, and the server's window arm lists %d, want 2 windows, as many as it lists, and 1 document owed its index", got, listed)
+	}
+}
+
+// TestTheDeliveryReconcileIsCountedByPart: the delivery reconcile, out of R20 for the bounded
+// batches its passes take, is counted in the report by part: the heads a write left unread and
+// those a read stamped below this build's attribution rule, which together are what the server's
+// pass lists (delivery.ListStalePullRequestHeads), and the deliveries the intake could not store;
+// a head read through a fork and a closed one are neither.
+func TestTheDeliveryReconcileIsCountedByPart(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_via) values
+		('acme/app', 1, repeat('1', 40), 'open', null, 0, null),
+		('acme/app', 2, repeat('2', 40), 'merged', now(), 0, null),
+		('acme/app', 3, repeat('3', 40), 'open', now(), $1, null),
+		('acme/app', 4, repeat('4', 40), 'open', null, 0, 'acme/fork'),
+		('acme/app', 5, repeat('5', 40), 'closed', null, 0, null)`, delivery.AttributionRuleVersion)
+	c.exec(t, `insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action) values ('guid-1', 'notifications.github.acme.app.pr', '{}', 'pr', 'opened')`)
+	stale, err := delivery.ListStalePullRequestHeads(ctx, c.database.Pool, delivery.PullRequestHeadBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loops := c.run(t, backgroundPhaseEnd, "1")
+	got := loops["delivery reconcile"]
+	parts := map[string]int64{}
+	for _, p := range got.Parts {
+		parts[p.Name] = p.Owed
+	}
+	if got.Class != classOut.String() || got.Owed != 3 || parts["unread heads"] != 1 || parts["heads below the rule"] != 1 || parts["owed deliveries"] != 1 ||
+		int64(len(stale)) != parts["unread heads"]+parts["heads below the rule"] {
+		t.Errorf("the delivery reconcile is %+v, and the server's pass lists %d stale heads, want it out of R20 owing 1 unread head, 1 below the rule and 1 delivery, the heads as many as the pass lists", got, len(stale))
 	}
 }
 

@@ -52,14 +52,7 @@ func runMixCredentialsCommand(args []string) error {
 	out := fs.String("out", "", "private output directory for personal-token, broker-token, broker-key.pem, daemon-broker-tokens.json and introspections.json (required)")
 	lifetime := fs.Duration("lifetime", 24*time.Hour, "lifetime of the broker tokens; must cover every replay window")
 	var cfg copyCLIConfig
-	fs.StringVar(&cfg.target, "target", "", "guarded copy target: incluster or cloudsql (required)")
-	fs.StringVar(&cfg.namespace, "namespace", "", "namespace of the copy's Postgres Service")
-	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "copy's Postgres Service")
-	fs.StringVar(&cfg.serviceRun, "service-run", "", "Postgres Service's dispatch-loadtest/run label, with -lock-run")
-	fs.StringVar(&cfg.lockRun, "lock-run", "", "copy lock ConfigMap's run id, with -service-run")
-	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL copy instance name")
-	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production IP address the Cloud SQL guard refuses")
-	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL copy instance name prefix")
+	copyTargetFlags(fs, &cfg, "")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}

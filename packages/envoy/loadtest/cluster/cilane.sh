@@ -10,17 +10,18 @@ CI_BACKFILL_FAKE_CORE=250000
 CI_BACKFILL_POD=ci-backfill
 CI_BACKFILL_POD_SECONDS=600
 CI_BACKFILL_POD_RESOURCES='{"requests":{"cpu":"1","memory":"2Gi","ephemeral-storage":"1Gi"},"limits":{"cpu":"1","memory":"2Gi","ephemeral-storage":"1Gi"}}'
-CI_BACKFILL_MIGRATIONS=packages/envoy/internal/dispatch/store/migrations/
 CI_BACKFILL_PACE=packages/envoy/cmd/dispatch/ci_backfill_pace.go
+CI_BACKFILL_MAIN_REF=refs/remotes/origin/main
 CI_BACKFILL_HOOK=(
-  packages/envoy/cmd/dispatch/ci-backfill-job.jq=e752228a96a5cba987f5b3762a4b291d65f69db0350c81a53bfbe455d1b6881e
-  packages/envoy/cmd/dispatch/ci_backfill.go=accba4127593b3ed7d3decb83033f656cd342ae2b33c4b326380f69e5a691ff4
-  packages/envoy/cmd/dispatch/ci_backfill_pace.go=27611dbe935b1772d50151ee0c8b8d5399ec2b762bd811055cc94f3569ba9948
-  packages/envoy/cmd/dispatch/ci_backfill_spacing_test.go=d5db10a7a9ae03838ac72ee7824103f29f785680948bae4cc3c9ce3b02015c95
+  packages/envoy/cmd/dispatch/ci-backfill-job.jq
+  packages/envoy/cmd/dispatch/ci_backfill.go
+  packages/envoy/cmd/dispatch/ci_backfill_pace.go
+  packages/envoy/cmd/dispatch/ci_backfill_spacing_test.go
+  packages/envoy/cmd/dispatch/test_hooks.go
 )
 CI_LANE_JSON=null CI_LANE_BACKFILL=null
 CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS=""
-CI_BACKFILL_COMMIT="" CI_BACKFILL_IMAGE="" CI_BACKFILL_CHECK=null
+CI_BACKFILL_COMMIT="" CI_BACKFILL_IMAGE="" CI_BACKFILL_CHECK=null CI_BACKFILL_CHECKED=""
 
 ci_lane_check_opts() {
   local cmd=$1
@@ -35,108 +36,130 @@ ci_lane_check_opts() {
       die "$cmd: --ci-backfill-image and --ci-backfill-check belong to --ci-backfill-commit"
     return 0
   fi
-  [ -n "${OPT[ci-lane]:-}" ] ||
-    die "$cmd: --ci-backfill-commit runs the switch's backfill beside the measured build, and only --ci-lane serve switches the lane"
+  [ "${OPT[database]:-incluster}" = incluster ] ||
+    die "$cmd: --ci-backfill-commit runs the backfill of the run's switch of the copy's CI lane, which the run makes only in the copy's Postgres pod, and --database ${OPT[database]} is a database outside the pod"
   valid commit "$CI_BACKFILL_COMMIT" || die "$cmd: --ci-backfill-commit '$CI_BACKFILL_COMMIT' is not a full 40-hex commit sha"
   incluster_arm_image "$cmd" "$CI_BACKFILL_COMMIT" ci-backfill-image
   if [ -n "$IN_CLUSTER" ]; then
     [ -n "${OPT[ci-backfill-check]:-}" ] ||
-      die "$cmd (in-cluster): --ci-backfill-check FILE is required with --ci-backfill-commit: in-cluster mode has no git to compare the head with the measured build, so run-job compares them and carries its record in that file"
+      die "$cmd (in-cluster): --ci-backfill-check FILE is required with --ci-backfill-commit: in-cluster mode has no git to check the backfill commit against the checkout's head and the main commit it last merged, and no registry to read the commit's image, so run-job checks them and carries its record in that file"
     [ -f "${OPT[ci-backfill-check]}" ] || die "$cmd: --ci-backfill-check '${OPT[ci-backfill-check]}' is not a file"
   else
     [ -z "${OPT[ci-backfill-check]:-}" ] ||
-      die "$cmd: --ci-backfill-check is run-job's record for in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1); outside it cluster.sh compares the commits itself"
+      die "$cmd: --ci-backfill-check is run-job's record for in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1); outside it cluster.sh checks the backfill commit itself"
   fi
 }
 
-ci_backfill_hook_json() {
-  local entry
-  for entry in "${CI_BACKFILL_HOOK[@]}"; do printf '%s\n' "$entry"; done |
-    jq -Rsc 'split("\n") | map(select(. != "") | capture("^(?<k>[^=]+)=(?<v>.*)$") | {key: .k, value: .v}) | from_entries'
+ci_backfill_hook_json() { jq -nc '$ARGS.positional' --args "${CI_BACKFILL_HOOK[@]}"; }
+
+ci_backfill_hook_file() {
+  local file
+  for file in "${CI_BACKFILL_HOOK[@]}"; do [ "$1" != "$file" ] || return 0; done
+  return 1
 }
 
-ci_backfill_digest() {
-  awk -v f="$1" '/^diff --git / { on = ($0 == "diff --git a/" f " b/" f) }
-    on && !/^index / { sub(/^@@ -[0-9,]+ \+[0-9,]+ @@/, "@@"); print }' | sha256sum | cut -d' ' -f1
-}
+ci_backfill_blob() { git -C "$REPO_DIR" rev-parse -q --verify "$1:$2" 2>/dev/null || true; }
 
 ci_backfill_hook_required() {
   local cmd=$1 main=$2 text
-  command -v git >/dev/null || die "$cmd: --ci-lane serve reads whether measured build $main's ci-backfill takes the spacing hook in this checkout's git store, and git is not on PATH"
+  command -v git >/dev/null || die "$cmd: the CI lane's switch reads whether measured build $main's ci-backfill takes the spacing hook in this checkout's git store, and git is not on PATH"
   git -C "$REPO_DIR" cat-file -e "$main^{commit}" 2>/dev/null ||
-    die "$cmd: --ci-lane serve reads whether measured build $main's ci-backfill takes the spacing hook, and $main is not a commit in this checkout's git store ($REPO_DIR); fetch it (jj git fetch); nothing was started"
+    die "$cmd: the CI lane's switch reads whether measured build $main's ci-backfill takes the spacing hook, and $main is not a commit in this checkout's git store ($REPO_DIR); fetch it (jj git fetch); the run stops before load"
   text=$(git -C "$REPO_DIR" cat-file -p "$main:$CI_BACKFILL_PACE" 2>/dev/null) || text=""
   [[ $text == *DISPATCH_TEST_CI_BACKFILL_SPACING* ]] ||
-    die "$cmd: --ci-lane serve runs the full backfill, and measured build $main's $CI_BACKFILL_PACE reads no DISPATCH_TEST_CI_BACKFILL_SPACING, so its calls would go 1 s apart, a ten-times copy's backfill ~55 h, past CI_BACKFILL_SECONDS; give --ci-backfill-commit <head>, whose envoy-dispatch runs it in a pod of its own; nothing was started"
+    die "$cmd: the CI lane's switch runs the full backfill, and measured build $main's $CI_BACKFILL_PACE reads no DISPATCH_TEST_CI_BACKFILL_SPACING, so its calls would go 1 s apart, a ten-times copy's backfill ~55 h, past CI_BACKFILL_SECONDS; give --ci-backfill-commit, main plus the spacing hook, whose envoy-dispatch runs it in a pod of its own; the run stops before load"
 }
 
 ci_backfill_check() {
-  local cmd=$1 main=$2 head=$3 c changed patch entry file got files='{}'
-  command -v git >/dev/null || die "$cmd: --ci-backfill-commit compares the head with the measured build in this checkout's git store, and git is not on PATH"
-  for c in "$main" "$head"; do
-    git -C "$REPO_DIR" cat-file -e "$c^{commit}" 2>/dev/null ||
-      die "$cmd: $c is not a commit in this checkout's git store ($REPO_DIR); fetch it (jj git fetch); nothing was started"
+  local cmd=$1 main=$2 backfill=$3 head last parents changed file others="" image
+  local -a hooked=()
+  command -v git >/dev/null ||
+    die "$cmd: --ci-backfill-commit is checked against this checkout's head and the main commit it last merged, in its git store, and git is not on PATH"
+  head=$(git -C "$REPO_DIR" rev-parse -q --verify 'HEAD^{commit}') ||
+    die "$cmd: this checkout ($REPO_DIR) has no head commit to check --ci-backfill-commit $backfill against; nothing was started"
+  last=$(git -C "$REPO_DIR" merge-base "$head" "$CI_BACKFILL_MAIN_REF" 2>/dev/null) ||
+    die "$cmd: this checkout's head $head and $CI_BACKFILL_MAIN_REF have no merge base in its git store ($REPO_DIR), so the main commit the head last merged is unknown; fetch main (jj git fetch); nothing was started"
+  [ "$main" = "$last" ] ||
+    die "$cmd: the measured build $main is not $last, the main commit this checkout's head $head last merged (their merge base with $CI_BACKFILL_MAIN_REF); measure $last, or check out the head that last merged $main; nothing was started"
+  git -C "$REPO_DIR" cat-file -e "$backfill^{commit}" 2>/dev/null ||
+    die "$cmd: --ci-backfill-commit $backfill is not a commit in this checkout's git store ($REPO_DIR); fetch it (jj git fetch); nothing was started"
+  parents=$(git -C "$REPO_DIR" rev-list --parents -n 1 "$backfill") ||
+    die "$cmd: reading the parents of --ci-backfill-commit $backfill failed"
+  parents=${parents#"$backfill"}
+  parents=${parents# }
+  [ "$parents" = "$main" ] ||
+    die "$cmd: --ci-backfill-commit $backfill's parents are '$parents', not the measured build $main alone: the backfill commit is main plus the spacing hook's files; the run stops before load"
+  changed=$(git -C "$REPO_DIR" diff --name-only --no-renames "$main" "$backfill") ||
+    die "$cmd: git diff of --ci-backfill-commit $backfill against the measured build $main failed"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    if ci_backfill_hook_file "$file"; then hooked+=("$file"); else others+=" $file"; fi
+  done <<<"$changed"
+  [ -z "$others" ] ||
+    die "$cmd: --ci-backfill-commit $backfill changes, beside the spacing hook's files, the measured build $main's$others, so its backfill could write what the measured build's would not; the run stops before load"
+  for file in "${CI_BACKFILL_HOOK[@]}"; do
+    [ "$(ci_backfill_blob "$backfill" "$file")" = "$(ci_backfill_blob "$head" "$file")" ] ||
+      die "$cmd: --ci-backfill-commit $backfill's $file is not byte-equal to this checkout's head $head's, so its backfill is not main's with the head's spacing hook alone; the run stops before load"
   done
-  [ "$main" != "$head" ] ||
-    die "$cmd: --ci-backfill-commit $head is the measured build itself, whose own envoy-dispatch runs the backfill in its pod; drop it"
-  changed=$(git -C "$REPO_DIR" diff --name-only "$main" "$head" -- "$CI_BACKFILL_MIGRATIONS") ||
-    die "$cmd: git diff of $CI_BACKFILL_MIGRATIONS between $main and $head failed"
-  [ -z "$changed" ] ||
-    die "$cmd: head $head changes the measured build $main's migrations ($(paste -sd' ' <<<"$changed")), so its backfill would write to another schema than the measured build serves; the run stops before load"
-  patch=$(git -C "$REPO_DIR" diff --no-color --no-ext-diff --no-renames "$main" "$head" -- "${CI_BACKFILL_HOOK[@]%%=*}") ||
-    die "$cmd: git diff of the backfill's files between $main and $head failed"
-  for entry in "${CI_BACKFILL_HOOK[@]}"; do
-    file=${entry%%=*}
-    got=$(ci_backfill_digest "$file" <<<"$patch")
-    [ "$got" = "${entry#*=}" ] ||
-      die "$cmd: head $head's diff from the measured build $main on $file is not the spacing hook alone (its digest $got, the hook's ${entry#*=}), so its backfill could write what the measured build's would not; the run stops before load"
-    files=$(jq -c --arg f "$file" --arg d "$got" '. + {($f): $d}' <<<"$files")
-  done
-  jq -nc --arg m "$main" --arg h "$head" --arg at "$(utc_now)" --arg mig "$CI_BACKFILL_MIGRATIONS" --argjson f "$files" \
-    '{main: $m, head: $h, checked_at: $at, migrations: $mig, files: $f}'
+  image=$(resolve_image "$ENVOY_IMAGE_REPO:$backfill") ||
+    die "$cmd: no image $ENVOY_IMAGE_REPO:$backfill, which the backfill pod runs: publish the backfill commit's own image (An image for a commit, above); the run stops before load"
+  jq -nc --arg h "$head" --arg m "$main" --arg b "$backfill" --arg i "$image" --arg at "$(utc_now)" --argjson hook "$(ci_backfill_hook_json)" \
+    '{head: $h, main: $m, backfill: $b, image: $i, checked_at: $at, hook: $hook, files: $ARGS.positional}' --args "${hooked[@]}"
 }
 
-ci_lane_builds_check() {
+ci_lane_hook_check() {
   local cmd=$1 main=$2
-  { [ -n "${OPT[ci-lane]:-}" ] && [ -n "$main" ]; } || return 0
   if [ -n "$IN_CLUSTER" ]; then
-    [ -n "$CI_BACKFILL_COMMIT" ] || return 0
-    CI_BACKFILL_CHECK=$(jq -ce --arg m "$main" --arg h "$CI_BACKFILL_COMMIT" --argjson f "$(ci_backfill_hook_json)" \
-      'select(.main == $m and .head == $h and .files == $f)' "${OPT[ci-backfill-check]}" 2>/dev/null) ||
-      die "$cmd: --ci-backfill-check '${OPT[ci-backfill-check]}' is not run-job's record of measured build $main against head $CI_BACKFILL_COMMIT under this cluster.sh's hook; nothing was started"
+    if [ -n "$CI_BACKFILL_COMMIT" ]; then
+      CI_BACKFILL_CHECK=$(jq -ce --arg m "$main" --arg b "$CI_BACKFILL_COMMIT" --arg i "${OPT[ci-backfill-image]}" --argjson hook "$(ci_backfill_hook_json)" \
+        'select(.main == $m and .backfill == $b and .image == $i and .hook == $hook and (.head | type == "string"))' "${OPT[ci-backfill-check]}" 2>/dev/null) ||
+        die "$cmd: --ci-backfill-check '${OPT[ci-backfill-check]}' is not run-job's record of backfill commit $CI_BACKFILL_COMMIT, its image ${OPT[ci-backfill-image]}, on measured build $main under this cluster.sh's hook files; nothing was started"
+    elif [ -z "${OPT[ci-lane]:-}" ]; then
+      die "$cmd: the copy serves the CI lane as restored, so the run switches it, and in-cluster mode has no git to read whether measured build $main's ci-backfill takes the spacing hook; give --ci-lane serve, which run-job checks before it prints the Job, or --ci-backfill-commit with run-job's record; the run stops before load"
+    fi
   elif [ -n "$CI_BACKFILL_COMMIT" ]; then
     CI_BACKFILL_CHECK=$(ci_backfill_check "$cmd" "$main" "$CI_BACKFILL_COMMIT") || exit 1
   else
     ci_backfill_hook_required "$cmd" "$main"
-    return 0
   fi
-  CI_BACKFILL_IMAGE=$(image_for_commit "$CI_BACKFILL_COMMIT")
-  note "$cmd: the CI lane's backfill runs envoy-dispatch of head $CI_BACKFILL_COMMIT ($CI_BACKFILL_IMAGE) in a pod of its own beside measured build $main: the head changes no migration and the backfill's files by the spacing hook alone"
+  CI_BACKFILL_CHECKED=1
+  [ -n "$CI_BACKFILL_COMMIT" ] || return 0
+  CI_BACKFILL_IMAGE=$(jq -r .image <<<"$CI_BACKFILL_CHECK")
+  note "$cmd: the CI lane's backfill runs envoy-dispatch of backfill commit $CI_BACKFILL_COMMIT ($CI_BACKFILL_IMAGE), measured build $main with head $(jq -r .head <<<"$CI_BACKFILL_CHECK")'s spacing hook files alone, in a pod of its own"
 }
 
-# shellcheck disable=SC2034 # cluster.sh's cmd_run_job reads RUNJOB_CI_CHECK
+ci_lane_builds_check() {
+  local cmd=$1 main=$2
+  { [ -n "$main" ] && [ -n "${OPT[ci-lane]:-}$CI_BACKFILL_COMMIT" ]; } || return 0
+  ci_lane_hook_check "$cmd" "$main"
+}
+
 ci_lane_runjob() {
   local -a args=("$@")
-  local i lane="" main="" head=""
-  RUNJOB_CI_CHECK=""
+  local i lane="" main="" backfill="" image="" record want
   for ((i = 0; i < ${#args[@]}; i++)); do
     case ${args[i]} in
       --ci-lane) lane=${args[i + 1]:-} ;;
       --dispatch-commit) main=${args[i + 1]:-} ;;
-      --ci-backfill-commit) head=${args[i + 1]:-} ;;
+      --ci-backfill-commit) backfill=${args[i + 1]:-} ;;
+      --ci-backfill-image) image=${args[i + 1]:-} ;;
       --ci-backfill-check) die "run-job: --ci-backfill-check is the record run-job writes itself from --dispatch-commit and --ci-backfill-commit; drop it" ;;
     esac
   done
-  [ "$lane" = serve ] || return 0
+  { [ "$lane" = serve ] || [ -n "$backfill" ]; } || return 0
   [ -n "$main" ] ||
-    die "run-job: --ci-lane serve's backfill is checked against the measured build, --dispatch-commit, before the Job is printed, and the args name none (tenfold takes it)"
+    die "run-job: the CI lane's switch is checked against the measured build, --dispatch-commit, before the Job is printed, and the args name none (tenfold takes it)"
   valid commit "$main" || die "run-job: --dispatch-commit '$main' is not a full 40-hex commit sha"
-  if [ -z "$head" ]; then
+  if [ -z "$backfill" ]; then
     ci_backfill_hook_required run-job "$main"
     return 0
   fi
-  valid commit "$head" || die "run-job: --ci-backfill-commit '$head' is not a full 40-hex commit sha"
-  RUNJOB_CI_CHECK=$(ci_backfill_check run-job "$main" "$head") || exit 1
+  valid commit "$backfill" || die "run-job: --ci-backfill-commit '$backfill' is not a full 40-hex commit sha"
+  record=$(ci_backfill_check run-job "$main" "$backfill") || exit 1
+  want=$(jq -r .image <<<"$record")
+  [ "$image" = "$want" ] ||
+    die "run-job: --ci-backfill-image '$image' is not backfill commit $backfill's image $want ($ENVOY_IMAGE_REPO:$backfill), which the Job's backfill pod runs; no manifest was printed"
+  printf '%s\n' "$record"
 }
 
 ci_lane_run_check() {
@@ -148,29 +171,7 @@ ci_lane_run_check() {
 }
 
 ci_lane_read() {
-  local name=$1 has line
-  if [ "$(state '.database // "incluster"')" != incluster ]; then
-    line=$(ci_lane_read_guarded "$name") || exit 1
-  else
-    has=$(psql_at dispatch "select to_regclass('public.ci_lane_serving') is not null") ||
-      die "replay-mix $name: the CI lane: reading whether the copy holds the view ci_lane_serving failed in its Postgres pod"
-    line=""
-    if [ "$has" = t ]; then
-      line=$(psql_at dispatch "select s.serving, coalesce(c.generation, 0), coalesce(c.op, 'none'), exists (select from ci_check_runs) from ci_lane_serving s left join lateral (select generation, op from ci_lane_controls order by generation desc limit 1) c on true") ||
-        die "replay-mix $name: the CI lane: reading ci_lane_serving, the latest row of ci_lane_controls and whether ci_check_runs holds a row failed in the copy's Postgres pod"
-    fi
-  fi
-  if [ -z "$line" ]; then
-    CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS=""
-    return 0
-  fi
-  IFS='|' read -r CI_LANE_SERVING CI_LANE_GENERATION CI_LANE_OP CI_LANE_CHECK_RUNS <<<"$line"
-  [[ $CI_LANE_SERVING =~ ^[tf]$ && $CI_LANE_GENERATION =~ ^[0-9]+$ && $CI_LANE_OP =~ ^(activate|suspend|none)$ && $CI_LANE_CHECK_RUNS =~ ^[tf]$ ]] ||
-    die "replay-mix $name: the CI lane: the copy answered '$line', not serving|generation|op|check runs"
-}
-
-ci_lane_read_guarded() {
-  local name=$1 script out err why
+  local name=$1 script out err why line
   copy_load_state
   put_loadgen
   err=$(mktemp "${TMPDIR:-/tmp}/ci-lane-read.XXXXXX") || die "replay-mix $name: the CI lane: making a file for loadgen ci-lane's errors failed"
@@ -178,11 +179,18 @@ ci_lane_read_guarded() {
   if ! out=$(runner_exec -i sh -c "$script" sh </dev/null 2>"$err"); then
     why=$(tr '\n' ' ' <"$err")
     rm -f -- "$err"
-    die "replay-mix $name: the CI lane: loadgen ci-lane read nothing of run $RUN's database outside the pod through the copy target guard ($COPY_TARGET_NOTE): $why; the run stops before load"
+    die "replay-mix $name: the CI lane: loadgen ci-lane read nothing of run $RUN's database through the copy target guard ($COPY_TARGET_NOTE): $why; the run stops before load"
   fi
   rm -f -- "$err"
-  jq -er 'if .view then "\(if .serving then "t" else "f" end)|\(.generation)|\(.op)|\(if .check_runs > 0 then "t" else "f" end)" else "" end' <<<"$out" 2>/dev/null ||
+  line=$(jq -er 'if .view then "\(if .serving then "t" else "f" end)|\(.generation)|\(.op)|\(if .check_runs > 0 then "t" else "f" end)" else "" end' <<<"$out" 2>/dev/null) ||
     die "replay-mix $name: the CI lane: loadgen ci-lane answered '$out', not its reading of the lane"
+  if [ -z "$line" ]; then
+    CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS=""
+    return 0
+  fi
+  IFS='|' read -r CI_LANE_SERVING CI_LANE_GENERATION CI_LANE_OP CI_LANE_CHECK_RUNS <<<"$line"
+  [[ $CI_LANE_SERVING =~ ^[tf]$ && $CI_LANE_GENERATION =~ ^[0-9]+$ && $CI_LANE_OP =~ ^(activate|suspend|none)$ && $CI_LANE_CHECK_RUNS =~ ^[tf]$ ]] ||
+    die "replay-mix $name: the CI lane: loadgen ci-lane answered '$out', not serving, generation, op and check runs"
 }
 
 ci_lane_empty() {
@@ -339,12 +347,13 @@ ci_lane_backfill() {
     '{started_at: $s, ended_at: $e, heads_listed: $l, heads_written: $n, objects_published: $m, last_line: $line,
       spacing: $sp, fake_core_limit: $up, fake_core_limit_after: $back, fake_ci_made_at: $made,
       commit: $commit, image: $image, pod: $pod, measured_commit: $measured}
-      + (if $check == null then {} else {check: $check} end)')
+      + (if $check == null then {} else {head: $check.head, check: $check} end)')
   note "replay-mix $name: the CI lane: $line"
 }
 
 ci_lane_setup() {
-  local name=$1 dir=$2 why="" pod runner text owners=() gen suspended=null evidence pause copied
+  local name=$1 dir=$2 why="" copied before
+  local -a restore=()
   CI_LANE_JSON=null CI_LANE_BACKFILL=null
   ci_lane_read "$name"
   if [ -z "$CI_LANE_SERVING" ]; then
@@ -364,11 +373,24 @@ ci_lane_setup() {
   [ -z "${OPT[ci-lane]:-}" ] || why="--ci-lane serve${why:+, and $why}"
   if [ -z "$why" ]; then
     CI_LANE_JSON=$(jq -nc --argjson c "$copied" '{copied: $c, switched: false}')
-    note "replay-mix $name: the CI lane: the copy does not serve it (its latest control as restored: generation $CI_LANE_GENERATION, $CI_LANE_OP), and the run does not switch it, so its results routes read GitHub, here the GitHub fake"
+    note "replay-mix $name: the CI lane: the copy does not serve it (its latest control as restored: generation $CI_LANE_GENERATION, $CI_LANE_OP), and the run does not switch it, so its results routes read GitHub, here the GitHub fake${CI_BACKFILL_COMMIT:+, and no backfill runs from --ci-backfill-commit $CI_BACKFILL_COMMIT}"
     return 0
   fi
   [ -n "$(state '.github_fake // empty | .latency')" ] ||
     die "replay-mix $name: the CI lane's step stopped the run before load: $why, and its full backfill reads GitHub, and run $RUN names no --github-fake to answer it"
+  [ -n "$CI_BACKFILL_CHECKED" ] || ci_lane_hook_check "replay-mix $name" "$(state .dispatch_commit)"
+  before=$(ci_lane_listener_settings "$name") || exit 1
+  mapfile -t restore <<<"$before"
+  isolated ci_lane_switch "$name" "$dir" "$why" "$copied"
+  if ((ISOLATED_RC != 0)); then
+    ci_lane_listener "$name" "${restore[@]}"
+    die "replay-mix $name: the CI lane's switch stopped the run before load (above), and deployment listener is back to ${restore[*]}, its settings before the switch"
+  fi
+  CI_LANE_JSON=$(jq -ce . "$dir/$CI_LANE_FILE") || die "replay-mix $name: reading the CI lane's switch record $dir/$CI_LANE_FILE failed"
+}
+
+ci_lane_switch() {
+  local name=$1 dir=$2 why=$3 copied=$4 pod runner text owners=() gen suspended=null evidence pause
   pod=$(find_pod dispatch) && [ -n "$pod" ] ||
     die "replay-mix $name: the CI lane's step stopped the run before load: no running Dispatch pod to run envoy-dispatch ci-lane in"
   text=$(psql_at dispatch "select coalesce(string_agg(distinct lower(split_part(repo, '/', 1)), ' '), '') from pull_request_heads where state in ('open', 'merged')") ||
@@ -376,7 +398,7 @@ ci_lane_setup() {
   read -r -a owners <<<"$text"
   ((${#owners[@]} > 0)) ||
     die "replay-mix $name: the CI lane's step stopped the run before load: the copy holds no open or merged pull request head, so a full backfill lists none and ci-lane serve has no backfill to serve from"
-  note "replay-mix $name: the CI lane: switching it to serving ($why): ci-lane activate, the full ci-backfill and ci-lane serve, each envoy-dispatch of the build in $pod${CI_BACKFILL_COMMIT:+, but the backfill that of head $CI_BACKFILL_COMMIT in a pod of its own}"
+  note "replay-mix $name: the CI lane: switching it to serving ($why): ci-lane activate, the full ci-backfill and ci-lane serve, each envoy-dispatch of the build in $pod${CI_BACKFILL_COMMIT:+, but the backfill that of backfill commit $CI_BACKFILL_COMMIT in a pod of its own}"
   gen=$((CI_LANE_GENERATION + 1))
   if [ "$CI_LANE_OP" = activate ]; then
     note "replay-mix $name: the CI lane: the copy's latest control, generation $CI_LANE_GENERATION, is an activation, and an activation follows only a suspension: ci-lane suspend --generation $gen first"
@@ -403,21 +425,32 @@ ci_lane_setup() {
   [ "$CI_LANE_SERVING" = t ] ||
     die "replay-mix $name: the CI lane's step stopped the run before load: ci_lane_serving reads '${CI_LANE_SERVING:-absent}' after envoy-dispatch ci-lane serve --generation $gen"
   [ "$CI_LANE_CHECK_RUNS" = t ] || ci_lane_empty "$name" "after its backfill"
-  CI_LANE_JSON=$(jq -nc --argjson c "$copied" --arg why "$why" --argjson s "$suspended" --argjson a "$gen" --argjson b "$CI_LANE_BACKFILL" --argjson e "$evidence" \
+  jq -nc --argjson c "$copied" --arg why "$why" --argjson s "$suspended" --argjson a "$gen" --argjson b "$CI_LANE_BACKFILL" --argjson e "$evidence" \
     '{copied: $c, switched: true, why: $why} + (if $s == null then {} else {suspended: $s} end)
-      + {activated: $a, evidence: $e, listener: {ENVOY_GITHUB_CI_COPIES: "on", ENVOY_CI_VERIFY: "off"}, backfill: $b}')
+      + {activated: $a, evidence: $e, listener: {ENVOY_GITHUB_CI_COPIES: "on", ENVOY_CI_VERIFY: "off"}, backfill: $b}' >"$dir/$CI_LANE_FILE" ||
+    die "replay-mix $name: writing the CI lane's switch record $dir/$CI_LANE_FILE failed"
   note "replay-mix $name: the CI lane: ci_lane_serving reads true; the copy serves activation $gen's record, which its own backfill wrote"
 }
 
+ci_lane_listener_settings() {
+  local name=$1 env
+  env=$(kube_read get deployment listener -o 'jsonpath={.spec.template.spec.containers[?(@.name=="envoy-listener")].env}') ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: reading deployment listener's settings before the switch failed"
+  jq -r '(. // []) as $e | ("ENVOY_GITHUB_CI_COPIES", "ENVOY_CI_VERIFY") as $n | ([$e[] | select(.name == $n)][0]) as $v
+    | if $v == null then "\($n)-" else "\($n)=\($v.value // "")" end' <<<"${env:-null}" 2>/dev/null ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: deployment listener's settings '$env' are not the list kubectl gives"
+}
+
 ci_lane_listener() {
-  local name=$1 setting=$2
+  local name=$1
+  shift
   copy_is_ours "deployment listener" ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: the lock does not give this run deployment listener to set $setting on"
-  kube set env deployment/listener "$setting" >/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: kubectl could not set $setting on deployment listener"
+    die "replay-mix $name: the CI lane's step stopped the run before load: the lock does not give this run deployment listener to set $* on"
+  kube set env deployment/listener "$@" >/dev/null ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: kubectl could not set $* on deployment listener"
   kube_for 960 rollout status deployment/listener --timeout=900s >/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: deployment listener did not finish rolling to $setting within 900 s"
-  note "replay-mix $name: the CI lane: the copy's listener rolled to $setting"
+    die "replay-mix $name: the CI lane's step stopped the run before load: deployment listener did not finish rolling to $* within 900 s"
+  note "replay-mix $name: the CI lane: the copy's listener rolled to $*"
 }
 
 ci_lane_evidence() {

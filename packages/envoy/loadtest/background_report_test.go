@@ -218,6 +218,83 @@ func TestTheReportSaysWhatTheSetupWaitSetApartAndWhetherTheSweepRan(t *testing.T
 	}
 }
 
+// TestTheReportGivesALoopTheSetupWaitSkippedWithItsReason: a setup wait in the legacy CI lane mode
+// gives the CI intake as not drained, with its reason, never as owing 0; where nothing else owed,
+// it found no loop owing work, and where a loop owed, it drained that loop's work.
+func TestTheReportGivesALoopTheSetupWaitSkippedWithItsReason(t *testing.T) {
+	t.Parallel()
+	intake := loopDef(t, "CI intake")
+	skipped := backgroundDebt{Loop: intake.name, Unit: intake.unit, Skipped: intake.lane.why}
+	notDrained := "- CI intake: not drained: " + intake.lane.why + ".\n"
+	var b strings.Builder
+	renderSetupMarkdown(&b, &backgroundSetup{APIPods: 2, Drained: []backgroundDebt{skipped}})
+	got := b.String()
+	for _, want := range []string{"Step 0's setup wait found no loop the pre-window phase feeds owing work.\n", notDrained} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a legacy-mode setup wait that owed nothing else lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "owed at its start") || strings.Contains(got, "drained the work") {
+		t.Errorf("a legacy-mode setup wait that owed nothing else gives the skipped CI intake as owing or drained:\n%s", got)
+	}
+
+	b.Reset()
+	renderSetupMarkdown(&b, &backgroundSetup{APIPods: 2, Drained: []backgroundDebt{skipped,
+		{Loop: "outbox publisher", Unit: "events", OwedAtStart: 2, DrainStartSeconds: 95, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100}}})
+	got = b.String()
+	for _, want := range []string{"Step 0's setup wait drained the work the copy or the setup left owed, on 2 api pods:\n", notDrained, "- outbox publisher: 2 events owed at its start"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a legacy-mode setup wait that drained the outbox lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "CI intake: 0 messages owed") || strings.Contains(got, "found no loop") {
+		t.Errorf("a legacy-mode setup wait that drained the outbox gives the skipped CI intake as owing 0, or says it found no loop owing work:\n%s", got)
+	}
+}
+
+// TestThePrewindowTablesGiveAnInactiveLoopAsInactiveWithItsReason: a loop the run's CI lane mode
+// stops, which loadgen background writes inactive and with no class, is given in the pre-window
+// table as inactive, at each count it is inactive in, with no start over base even beside a base
+// that counted it, and with its reason under the table; step 1's drains give it as not drained,
+// with its reason; and a loop the mode runs keeps its class, counts and drain.
+func TestThePrewindowTablesGiveAnInactiveLoopAsInactiveWithItsReason(t *testing.T) {
+	t.Parallel()
+	intake := loopDef(t, "CI intake")
+	why := intake.lane.why
+	loops := func(outbox int64) *backgroundFile {
+		return &backgroundFile{Multiple: 1, Loops: []backgroundLoop{
+			{Loop: intake.name, Unit: intake.unit, Inactive: why, How: "inactive: " + why},
+			{Loop: "outbox", Owed: outbox, Unit: "events", Class: classPhase.String()},
+		}}
+	}
+	base := &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1, Loops: []backgroundLoop{
+		{Loop: intake.name, Owed: 50, Unit: intake.unit, Class: classPhase.String()},
+		{Loop: "outbox", Owed: 200, Unit: "events", Class: classPhase.String()},
+	}}
+	p := &reportPrewindow{Multiple: 1, Before: loops(30), Held: loops(0), Base: base,
+		Drain: &backgroundFile{Phase: backgroundPhaseDrain, Drained: []backgroundDrained{
+			{Loop: intake.name, How: intake.drain.how, BoundSeconds: 300, Skipped: why},
+			{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30},
+		}}}
+	var b strings.Builder
+	renderBackgroundMarkdown(&b, reportBackground{Start: loops(200), End: loops(0), Prewindow: p})
+	got := b.String()
+	for _, want := range []string{
+		"| CI intake | inactive | inactive | inactive | inactive | inactive | 50 | — |\n",
+		"\nCI intake is inactive where a count says so: neither covered nor drained, since " + why + ".\n",
+		"| CI intake | — | — | — | — | not drained: " + why + " |\n",
+		"| outbox | covered, by the pre-window phase | 30 | 0 | 200 | 0 | 200 | 1.00 |\n",
+		"| outbox | 30 | 0 | 12 s | 120 s | waits for the publisher |\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the pre-window tables lack %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "| CI intake | covered") || strings.Contains(got, "| CI intake | 0 |") {
+		t.Errorf("the pre-window tables give the inactive CI intake as covered or drained:\n%s", got)
+	}
+}
+
 // TestARunAtMultipleOneIsItsOwnBase: with no base file, a phase at multiple 1 takes its own start
 // counts as each loop's base, and one above 1 says it has none rather than dividing by its own.
 func TestARunAtMultipleOneIsItsOwnBase(t *testing.T) {

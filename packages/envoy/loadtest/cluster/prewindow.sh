@@ -9,6 +9,7 @@ PR_SUBSCRIBERS_TRIES=100
 SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
 SETTLER_CI_READ='msg="dispatch: read the CI record of a head whose check states are owed'
 PREWINDOW_SINCE=""
+BACKGROUND_CANCELS=()
 
 prewindow_check_opts() {
   local cmd=$1 f
@@ -71,12 +72,20 @@ background_multiple_fits() {
     die "$1: --background-multiple ${OPT[background-multiple]} is above the copy's multiple $2 ($3): the pre-window phase writes each of its items to that many replicas, and the copy holds $2 of each; nothing was started"
 }
 
+background_cancels() {
+  local cancels
+  cancels=$(state '.github_fake.merge_group_cancels // ""') || die "reading the copy's merge-group cancels from state.json failed"
+  BACKGROUND_CANCELS=()
+  [ -z "$cancels" ] || BACKGROUND_CANCELS=(-merge-group-cancels "$cancels")
+}
+
 replay_background() {
   local name=$1 phase=$2 job=background-$2-$1 m=${OPT[background-multiple]:-1} rc
   endpoints "$job"
+  background_cancels
   note "replay-mix $name: counting each background loop's owed work at the window's $phase (loadgen background -phase $phase -multiple $m)"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "$m" \
-    -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
+    -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222" ${BACKGROUND_CANCELS[@]+"${BACKGROUND_CANCELS[@]}"}
   rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" != 0 ] || return 0
   note "replay-mix $name: loadgen background -phase $phase ended with $rc, so the report has no $phase count; see $RUN_DIR/steps/$name/$job.log"
@@ -85,6 +94,7 @@ replay_background() {
 replay_phase_count() {
   local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=() wait=$BACKGROUND_SECONDS pods=0 d n replicas
   endpoints "$job"
+  background_cancels
   case $phase in
     before)
       replicas=$(dispatch_replicas) || die "replay-mix $name: reading the run's Dispatch Deployments from state.json for step 0 failed"
@@ -98,7 +108,7 @@ replay_phase_count() {
   esac
   note "replay-mix $name: the pre-window phase's count at $phase (loadgen background -phase $phase -multiple ${OPT[background-multiple]})"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "${OPT[background-multiple]}" ${args[@]+"${args[@]}"} \
-    -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
+    -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222" ${BACKGROUND_CANCELS[@]+"${BACKGROUND_CANCELS[@]}"}
   rc=$(runner_wait "$job" "$wait" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] || {
     replay_settler_log "$name"

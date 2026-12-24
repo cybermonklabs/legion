@@ -182,10 +182,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 
 const oidcDiscoveryRetryBound = time.Second
 
-func testHooksOn(env settingValues) bool {
-	return env.get("DISPATCH_TEST_HOOKS") == "1"
-}
-
 func testHookDuration(env settingValues, name string, testHooksEnabled bool, target *time.Duration) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
