@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The push sender's and an enrollment's lock on the push waits, and a subscription write's lock on its person's row, now wait for their holder past the role's 30 s default `statement_timeout` (`store.ExecLockWait`), as every lock-only statement of the server does, rather than ending with SQLSTATE 57014 and failing the write. The sender's two row locks whose answers it reads stay under the default. The code-rule analyzer `lockwaits` lists all four, so nogo passes on `internal/dispatch/push` and `push/pushstore` again.
+time: 2026-12-24T04:45:00Z
+custom:
+  Issue: INFRA-7287

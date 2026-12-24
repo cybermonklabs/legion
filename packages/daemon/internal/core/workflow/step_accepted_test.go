@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// The start a sign-off's move enters names the place of the step the owner accepted (Owe.Accepted,
-// LEGION's decision of 2026-12-18 00:59Z and 01:16Z, INFRA-3570 S4), so no reader infers it from
-// the state's shape: the retro's start after the sign-off of task a at its acceptance, place 3,
-// names 2, the reviewer's step, by the settle's sign-off pass and by the sign_off event alike, and
-// so does the agent wait that holds that start where the retro's agent is busy, whose kept start
-// names none. Every other start names none: the agent wait an AwaitAgent event answers with, and
-// the start an agent's release owes.
 func TestASignOffsStartNamesTheAcceptedPlace(t *testing.T) {
 	t.Parallel()
 	owes := func(effects []Effect) (kinds []EffectKind, accepted []int64) {

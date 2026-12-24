@@ -12,6 +12,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import { MarginProvider } from "./margin-context";
 import { anchoredAsk, issue } from "./margin-fixture";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -46,8 +47,12 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   });
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["asks", issue.key], [unanchoredAsk]);
+  queryClient.setQueryData(
+    ["asks", issue.key, "document", issue.primary_artifact_id, "include-open"],
+    [unanchoredAsk]
+  );
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     answers: [],
     ask: unanchoredAsk,
