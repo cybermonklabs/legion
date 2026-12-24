@@ -58,7 +58,7 @@ func withTheEarlierWordIndex(t *testing.T, store *Store) {
 func withProductionSearchIndexes(t *testing.T, store *Store) {
 	t.Helper()
 	dropSearchIndexes(t, store)
-	for _, statement := range productionSearchIndexes {
+	for _, statement := range slices.Concat(productionSearchIndexes, pgmigrate.Statements(manualCompactionFile(t, "up"))) {
 		if _, err := store.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}

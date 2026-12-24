@@ -37,6 +37,7 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
+	afterCompactionStep            func(ctx context.Context, tx pgx.Tx) error
 	locking                        pgmigrate.Locking
 }
 

@@ -58,6 +58,7 @@ func (startup *startupState) startStoreLoops() {
 		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors, boot.MeaningVectorPrewarm)
 	}
 	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
+	go api.RunSearchIndexCompaction(ctx, database)
 	go func() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
