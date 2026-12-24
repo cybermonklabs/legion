@@ -2022,11 +2022,17 @@ var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumen
 
 var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')`
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'),
+		       ` + issueEngineColumns
 
-const issueRowFrom = `
-		from issues i
+const (
+	issueEngineColumns   = `coalesce(issue_state.run_epoch, 1), coalesce(issue_state.mode, 'a1'), coalesce(issue_state.mode_epoch, 1)`
+	issueEngineStateJoin = `
+		left join issue_engine_state issue_state on issue_state.issue_key = i.key`
+	issueRowFrom = `
+		from issues i` + issueEngineStateJoin + `
 		`
+)
 
 var issueRowJoins = `
 		` + issueAdvancesJoin + `
@@ -2101,7 +2107,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
-	targets = append(targets, &issue.DueDate)
+	targets = append(targets, &issue.DueDate, &issue.RunEpoch, &issue.Mode, &issue.ModeEpoch)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

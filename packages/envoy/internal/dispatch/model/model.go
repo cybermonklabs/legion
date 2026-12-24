@@ -871,6 +871,9 @@ type Issue struct {
 	Number                 int             `json:"number"`
 	Title                  string          `json:"title"`
 	Status                 string          `json:"status"`
+	RunEpoch               int64           `json:"run_epoch,omitempty"`
+	Mode                   string          `json:"mode,omitempty" enum:"a1,a2"`
+	ModeEpoch              int64           `json:"mode_epoch,omitempty"`
 	Priority               *int            `json:"priority"`
 	ResolvedPriority       *int            `json:"resolved_priority"`
 	PriorityFrom           *string         `json:"priority_from"`
