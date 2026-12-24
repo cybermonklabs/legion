@@ -331,3 +331,47 @@ func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) 
 		})
 	}
 }
+
+func TestAWaitDeclaredBeforeAStopWakesNoAgentAfterTheStopOrTheResume(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []struct {
+		name     string
+		labelled bool
+		status   string
+	}{
+		{"a person's backlog", true, "backlog"},
+		{"the removal of the legion label", false, "in_progress"},
+	} {
+		t.Run(stop.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			if _, err := rig.pool.Exec(t.Context(), `update issues set handed_over = true where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("label the running issue: %v", err)
+			}
+			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, wakeToken(t, claim.RoleImplementer))
+			wait := declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wait-across-the-stop", wakeAt)
+
+			applyWaitFacts(t, rig.pool, rig.engine, "the-stop", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2,
+				Type: "issue.updated", Status: stop.status, Title: "root", Rank: "U", HandedOver: stop.labelled, PersonActor: "smoke"})
+			ended := runWaitOf(t, rig.pool, run.Ref)
+			if ended.Wait == nil || ended.Wait.EndedAt == nil {
+				t.Fatalf("the wait after %s = %+v, want it ended by the stop", stop.name, ended.Wait)
+			}
+
+			rig.clock.now = wait.Wait.WakeAt
+			applyWaitFacts(t, rig.pool, rig.engine, "due-after-the-stop", intake.WaitDue{Issue: "LEGION-208", ID: wait.Wait.ID})
+			if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 0 {
+				t.Fatalf("the wait's time after %s queued %+v, want no start: the stop ended the wait (cause %q)", stop.name, starts, ended.Wait.EndCause)
+			}
+
+			if _, err := rig.pool.Exec(t.Context(), `update issues set phase = 'implementing', status = 'todo', dispatch_status = 'todo',
+				generation = generation + 1, linger_until = null, handed_over = true where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("put the issue back in the workflow at its next generation, as a re-admission does: %v", err)
+			}
+			applyWaitFacts(t, rig.pool, rig.engine, "due-after-the-resume", intake.WaitDue{Issue: "LEGION-208", ID: wait.Wait.ID})
+			if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 0 {
+				t.Fatalf("the old wait's time after the resume queued %+v, want no start", starts)
+			}
+		})
+	}
+}
