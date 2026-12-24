@@ -52,11 +52,11 @@ func optedOutOfHandoff(body listenerwire.MessageBody) bool {
 	return body.Handoff != nil && !*body.Handoff
 }
 
-func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
+func noLiveSession(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := listenerwire.NoLiveSessionRefusal{
 		Error:    contracts.NoLiveSession + " " + sessionID,
 		State:    state,
-		LastSeen: lastSeenOf(sessions, sessionID, entry),
+		LastSeen: shownLastSeen(sessions, hold, sessionID, entry),
 	}
 	if refusal.LastSeen == 0 {
 		refusal.Error += "; this listener does not know when it last registered"
@@ -65,16 +65,31 @@ func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry se
 }
 
 func noLiveSessionLookup(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
-	refusal := noLiveSession(d.sessions, sessionID, entry, state)
+	refusal := noLiveSession(d.sessions, hold, sessionID, entry, state)
 	refusal.Handoff = d.handoff.handsOffSession(ctx, sessionID, state, hold)
 	return refusal
 }
 
 func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) int64 {
+	return lastSeenEntry(sessions, sessionID, entry).UpdatedAt
+}
+
+func lastSeenEntry(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) session.SessionEntry {
 	if entry.UpdatedAt != 0 {
-		return entry.UpdatedAt
+		return entry
 	}
-	return sessions.LastSeen(sessionID)
+	return sessions.LastSeenEntry(sessionID)
+}
+
+func shownLastSeen(sessions *session.SessionRegistry, hold *privateHold, sessionID string, entry session.SessionEntry) int64 {
+	seen := lastSeenEntry(sessions, sessionID, entry)
+	if seen.UpdatedAt == 0 {
+		return 0
+	}
+	if hidden, err := hold.hidesScope(entryScope(seen)); hidden || err != nil {
+		return 0
+	}
+	return seen.UpdatedAt
 }
 
 type roleSetResponse struct {
@@ -788,7 +803,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				wakeOwed = true
 				if !recorded && repeat == nil {
 					wake()
-					record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
+					record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, hold, targetSession, target, recipientState))
 					return
 				}
 			}
@@ -1479,7 +1494,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 	case hidden:
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, session.Gone))
+		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, d.privateProjects.holdOf(r), sessionID, entry, session.Gone))
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
@@ -1508,14 +1523,14 @@ func writeLiveMoveRegistration(ctx context.Context, w http.ResponseWriter, r *ht
 		writeBusUnavailable(w, err)
 		return
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, session.Gone))
+		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, d.privateProjects.holdOf(r), sessionID, entry, session.Gone))
 		return
 	case err != nil:
 		writeBusUnavailable(w, err)
 		return
 	}
 	if state := d.sessions.EntryState(entry); state != session.Live {
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, state))
+		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, d.privateProjects.holdOf(r), sessionID, entry, state))
 		return
 	}
 	known, found, err := d.known.Read(ctx, sessionID)

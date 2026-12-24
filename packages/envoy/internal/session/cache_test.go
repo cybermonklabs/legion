@@ -149,7 +149,7 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
 	r.lastSeen["ses_lapsed"] = lastSeenSession{
-		lastSeen:  clock.Now().Add(-2 * time.Minute).UnixMilli(),
+		entry:     SessionEntry{UpdatedAt: clock.Now().Add(-2 * time.Minute).UnixMilli()},
 		expiresAt: clock.Now().Add(-time.Minute),
 	}
 	if got := r.LastSeen("ses_lapsed"); got != 0 {
@@ -188,7 +188,7 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	r := followingRegistry(t)
 	r.mu.Lock()
 	r.lastSeen["ses_lapsed"] = lastSeenSession{
-		lastSeen:  now.Add(-time.Minute).UnixMilli(),
+		entry:     SessionEntry{UpdatedAt: now.Add(-time.Minute).UnixMilli()},
 		expiresAt: now.Add(time.Minute),
 	}
 	r.mu.Unlock()

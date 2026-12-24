@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +65,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 		relay.arm(" "+contracts.LegacyAgentSubject(target)+" ", 1)
 		deadline := fake.Now().Add(sendRequestBudget)
-		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
+		status, body, _, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			if err := testwait.Receive(t, "the target's plug-in to answer the connection probe", probed); err != nil {
 				t.Fatalf("answer %s's connection probe: %v", target, err)
@@ -94,7 +95,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return status, status == natsgo.RECONNECTING
 		})
 		started := fake.Now()
-		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
+		status, body, retryAfter, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			fake.Set(deadline)
@@ -103,24 +104,28 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if status != http.StatusServiceUnavailable || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "" {
 			t.Fatalf("the send that could not reconnect was answered %d %s; want a 503 with no code", status, body)
 		}
+		if !strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") || retryAfter != "1" {
+			t.Fatalf("the send that could not reconnect was answered %s with Retry-After %q; want an error that opens with %q and Retry-After 1", body, retryAfter, contracts.MessageNotSentPrefix+": ")
+		}
 		if errors.Is(err, dispatchenvoy.ErrStoreUnconfirmed) || !errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			t.Fatalf("Dispatch's client read it as %v; want ErrUnavailable and not ErrStoreUnconfirmed", err)
 		}
 	})
 }
 
-func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (int, string, error) {
+func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (status int, body, retryAfter string, err error) {
 	t.Helper()
 	routes, tokenFile := dispatchsListener(t, d, mux)
 	type answer struct {
-		status int
-		body   string
+		status     int
+		body       string
+		retryAfter string
 	}
 	answered := make(chan answer, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := httptest.NewRecorder()
 		routes.ServeHTTP(recorder, r)
-		answered <- answer{recorder.Code, recorder.Body.String()}
+		answered <- answer{recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After")}
 		for key, values := range recorder.Header() {
 			w.Header()[key] = values
 		}
@@ -138,9 +143,9 @@ func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target
 		clientDone <- err
 	}()
 	drive()
-	err := testwait.Receive(t, "Dispatch's send to "+target+" to return the listener's answer", clientDone)
+	err = testwait.Receive(t, "Dispatch's send to "+target+" to return the listener's answer", clientDone)
 	got := testwait.Receive(t, "the HTTP listener to record the send's answer", answered)
-	return got.status, got.body, err
+	return got.status, got.body, got.retryAfter, err
 }
 
 func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T) {

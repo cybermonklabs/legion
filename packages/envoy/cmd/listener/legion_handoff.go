@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -125,11 +124,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
-	oldID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
+	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
 	if target.msgID != "" {
 		lane := bus.ExceptionTopicPrefix + target.envelope.Topic
 		if h.client.UndeployedRefusal(ctx, lane) == nil {
-			seq, found, err := h.client.StoredUnderID(ctx, lane, oldID)
+			seq, found, err := h.client.StoredUnderID(ctx, lane, msgID)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
 			}
@@ -137,6 +136,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 				handoff.subject, handoff.ack = subject, bus.StoredAck{Sequence: seq, Duplicate: true}
 				return &handoff, nil
 			}
+			msgID = target.msgID
 		}
 	}
 	if target.stampSender {
@@ -146,7 +146,6 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
-	msgID := cmp.Or(target.msgID, oldID)
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})

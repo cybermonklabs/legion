@@ -148,11 +148,12 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 		holdMessage     bool
 		wantStatus      int
 		wantCode        string
+		wantNotSent     bool
 		wantUnconfirmed bool
 	}{
-		{"unanswered_lookup_is_not_sent", true, false, http.StatusServiceUnavailable, "", false},
-		{"control_unanswered_message_publish_may_be_stored", false, true, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, true},
-		{"control_absent_id_allows_the_message_publish", false, false, http.StatusOK, "", false},
+		{"unanswered_lookup_is_not_sent", true, false, http.StatusServiceUnavailable, "", true, false},
+		{"control_unanswered_message_publish_may_be_stored", false, true, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, false, true},
+		{"control_absent_id_allows_the_message_publish", false, false, http.StatusOK, "", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			uri := testnats.URL(t)
@@ -176,7 +177,7 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 				relay.arm(" "+subject+" ", 1)
 			}
 			deadline := fake.Now().Add(sendRequestBudget)
-			status, body, sendErr := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
+			status, body, retryAfter, sendErr := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 				if row.holdLookup || row.holdMessage {
 					fake.AwaitArmedAt(t, "the keyed send's request budget", deadline)
 					testwait.Receive(t, "the relay to hold the selected exact publish subject", relay.swallowed)
@@ -194,6 +195,9 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 				var refusal listenerwire.APIError
 				if err := json.Unmarshal([]byte(body), &refusal); err != nil || refusal.Code != row.wantCode {
 					t.Errorf("refusal = %s (%v); want code %q", body, err, row.wantCode)
+				}
+				if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != row.wantNotSent || retryAfter != "1" {
+					t.Errorf("refusal = %s with Retry-After %q; want Retry-After 1, and an error opening with %q is %t", body, retryAfter, contracts.MessageNotSentPrefix+": ", row.wantNotSent)
 				}
 				if !errors.Is(sendErr, dispatchenvoy.ErrUnavailable) || errors.Is(sendErr, dispatchenvoy.ErrStoreUnconfirmed) != row.wantUnconfirmed || errors.Is(sendErr, dispatchenvoy.ErrReceiptTimeout) {
 					t.Errorf("Dispatch read the failure as %v; want unavailable, store-unconfirmed %t, and no receipt timeout", sendErr, row.wantUnconfirmed)
@@ -337,14 +341,17 @@ func TestAKeyedRetryKeepsAHandoffStoredUnderTheOldID(t *testing.T) {
 			for _, row := range []struct {
 				name          string
 				key           string
+				undeployed    bool
 				wantCount     uint64
 				wantDuplicate bool
 			}{
-				{"retry_preserves_the_retained_old_id_handoff", "before-upgrade:steer", 1, true},
-				{"control_an_unrelated_key_stores_a_new_handoff", "after-upgrade:steer", 2, false},
+				{"retry_preserves_the_retained_old_id_handoff", "before-upgrade:steer", false, 1, true},
+				{"control_an_unrelated_key_stores_a_new_handoff", "after-upgrade:steer", false, 2, false},
+				{"undeployed_lookup_lane_retry_preserves_the_retained_old_id_handoff", "before-upgrade:steer", true, 1, true},
+				{"undeployed_lookup_lane_control_an_unrelated_key_stores_a_new_handoff", "after-upgrade:steer", true, 2, false},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					rig := newKnownSessionRig(t)
+					rig := newKnownSessionRig(t, bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 					useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 					const target = "ses_keyed_upgrade_target"
 					entry := legionAgentEntry(target, "INFRA-206", "reviewer")
@@ -386,6 +393,14 @@ func TestAKeyedRetryKeepsAHandoffStoredUnderTheOldID(t *testing.T) {
 					}
 					decodeHandoff(t, data)
 					subject := "notifications.legion.infra.agents.ses_keyed_upgrade_target"
+					if row.undeployed {
+						lane := bus.ExceptionTopicPrefix + original.Topic
+						bustest.NarrowStream(t, rig.harness.client.JS(), func(subject string) bool { return !bus.SubjectContains(subject, lane) })
+						bustest.AwaitDeployedCapture(t, rig.harness.client, lane, false)
+						if !rig.harness.client.DeployedStreamCaptures(subject) || !rig.harness.client.DeployedStreamCaptures(original.Topic) {
+							t.Fatalf("the narrowed stream does not capture %s and %s, so neither the hand-off nor a copy could be stored", subject, original.Topic)
+						}
+					}
 					msgID := "legion.handoff." + original.DedupeKey + ":" + subject
 					seed, err := rig.harness.client.PublishRetained(testwait.Context(t), subject, data, msgID)
 					if err != nil || seed.Duplicate {
