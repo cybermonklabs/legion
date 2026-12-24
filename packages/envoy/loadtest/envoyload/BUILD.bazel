@@ -78,6 +78,32 @@ go_library(
     ],
 )
 
+# The tests run the listener and the probe, each as `go build` makes it with no flag or with the
+# observation tag alone. Bazel builds them once here; built with the host go in each part, they
+# took more than the parts' 60 s deadline.
+_TEST_BINARIES = {
+    "envoy-listener": [
+        ([], "//packages/envoy/cmd/listener:listener_test_default"),
+        (
+            [
+                "-tags",
+                "envoy_observation_test",
+            ],
+            "//packages/envoy/cmd/listener:listener_test_observation_tag",
+        ),
+    ],
+    "envoy-probe": [
+        ([], "//packages/envoy/cmd/envoy-probe"),
+        (
+            [
+                "-tags",
+                "envoy_observation_test",
+            ],
+            "//packages/envoy/cmd/envoy-probe:probe_test_observation",
+        ),
+    ],
+}
+
 go_test(
     name = "envoyload_test",
     size = "small",
@@ -144,13 +170,28 @@ go_test(
         "//packages/envoy/cmd/listener:session_relay.go",
         "//packages/envoy/internal/webhook:slack_fixtures",
         "//packages/envoy/scripts:files_fixtures_github_any",
-    ],
+    ] + [binary for binaries in _TEST_BINARIES.values() for _, binary in binaries],  # keep
     deadline = 60,  # keep
     embed = [":envoyload"],
     embedsrcs = [
         "spike/observe.py",
         "spike/check.py",
     ],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [
+                    {
+                        "flags": flags,
+                        "path": "$(rlocationpath %s)" % binary,
+                    }
+                    for flags, binary in binaries
+                ],
+                "command": command,
+            }
+            for command, binaries in _TEST_BINARIES.items()
+        ]),
+    },  # keep
     shared_inner = True,  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

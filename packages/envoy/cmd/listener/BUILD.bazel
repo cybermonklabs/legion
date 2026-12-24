@@ -262,7 +262,10 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
+    ],
 )
 
 # keep
@@ -435,6 +438,15 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["census_records"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_tag",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )
 
 # keep
