@@ -687,6 +687,7 @@ export type ArchitectEngineEvent =
       readonly "multiple"?: boolean;
     };
     readonly "reason"?: string;
+    readonly "instructions"?: string;
   };
   readonly "references_changed"?: ReadonlyArray<{
     readonly "kind": ("issue" | "ask" | "artifact" | "block") & string;
