@@ -33,6 +33,9 @@ const getRoutes: readonly (readonly string[])[] = Object.entries(
 )
   .filter(([, item]) => plainObject(item)?.get !== undefined)
   .map(([route]) => route.split("/"));
+
+const meRoute = "/api/v2/me";
+
 if (getRoutes.length === 0) {
   throw new Error(
     `${OPENAPI_FILE.pathname} names no GET route: every read would be one of no route`
@@ -42,6 +45,7 @@ if (getRoutes.length === 0) {
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 
 function routeOf(path: string): string | undefined {
+  if (path === meRoute) return meRoute;
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {

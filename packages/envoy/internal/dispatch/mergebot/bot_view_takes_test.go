@@ -125,16 +125,11 @@ func appendEvent(t *testing.T, w *botWindow, issue, kind string) {
 	}
 }
 
-// The bot's view keeps a WouldTake answer by the digest of what it was decided from, and the Apps
-// the rules take each required check from (mergewindow.BranchRules.CheckApps) are part of it:
-// #1's ci-ok passed in GitHub Actions' run, which the rules take it from, so the bot would take #1.
-// The rules then take ci-ok from another App, whose run of it at the same head is still queued, so
-// #1 is one the bot would take once that CI passes, not the take the view kept.
 func TestMergeBotWouldTakeAnswersAgainWhereTheRulesRepinACheck(t *testing.T) {
 	t.Parallel()
 	const repinned int64 = 4242
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, Stagings: designGateReads{open: new(true)},
-		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 	pr := readyPull(1, 1)

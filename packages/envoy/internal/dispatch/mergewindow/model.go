@@ -29,8 +29,9 @@ const (
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
 // (githubrate.WithCaller): the reconcile's complete passes and refreshes
 // (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
-// among them, and its check-run reads and writes. Dispatch's GitHub rate reading counts the
-// window's calls of each installation under it, apart from every other caller.
+// among them, its check-run reads and writes, and its writes of HeldLabel (Evaluator.Labels).
+// Dispatch's GitHub rate reading counts the window's calls of each installation under it, apart
+// from every other caller.
 const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
@@ -48,12 +49,12 @@ const MergeWindowChannel = "dispatch_merge_window"
 // (Ready): an unread reviews fact in review mode alone, an unread approval check in check mode
 // alone.
 const (
-	UnreadState         = "state"          // the head the facts were read at and its draft flag
-	UnreadReviews       = "reviews"        // the reviewers' opinions
-	UnreadChecks        = "checks"         // the checks at the head
-	UnreadStack         = "stack"          // the GitHub stack the pull request is in
-	UnreadQueue         = "queue"          // whether it is in the merge queue
-	UnreadApprovalCheck = "approval_check" // the approval check at the head
+	UnreadState         = "state"
+	UnreadReviews       = "reviews"
+	UnreadChecks        = "checks"
+	UnreadStack         = "stack"
+	UnreadQueue         = "queue"
+	UnreadApprovalCheck = "approval_check"
 )
 
 // UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
@@ -87,16 +88,12 @@ const (
 type DeliveryRank struct {
 	Known             bool
 	Unread            string
+	LinkUnread        bool
 	HasIssue          bool
 	IssueKey, Project string
 	Ranked            deliveryrank.Ranked
-	// Priority is the priority the issue resolves to (its own, else its nearest ancestor's; nil
-	// for none) and BoardRank its own board rank, as the snapshot read them for a known rank. No
-	// rule of the window reads either: CompareRank, the verdicts, the cap's order and the check
-	// run's text read Ranked alone. They are carried for readers that show or compare the issue's
-	// facts.
-	Priority  *int
-	BoardRank string
+	Priority          *int
+	BoardRank         string
 }
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
@@ -156,15 +153,13 @@ type StackPlace struct {
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
-// head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
+// head's checks (cievents.WindowChecks), so no name is in two. NotPassedChecks is, by name, why a
+// name the view holds reads neither passed nor failed (unread, or ambiguous, with the detail),
+// nil where none does. SuccessfulChecks holds the names
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
-// strict successes. Statuses are the commit statuses at ChecksHead, each with its context and its
-// state (success, failure, error or pending), in context order: the four lists merge their results
-// with the check runs' of the same name, so a reader of check runs alone can tell a name a status
-// shares, and R12's running holder counts each status by its own state (RunningRequiredChecks).
-// CheckRuns holds the newest run of each name per App, each with its own state. A rule that pins a
-// check to an App reads that App's run (checkRunOfApp). StackKnown says the stack was read at Head
-// and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
+// strict successes. CheckRuns holds the newest run of each name per App. A rule that pins a check
+// to an App reads that App's run (checkRunOfApp). StackKnown says the stack was read at Head and
+// BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
@@ -192,13 +187,6 @@ type StackPlace struct {
 // writer approves. ReviewDecision is GitHub's review decision of the pull request as a read at
 // Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
 // none), "" where no read at Head answered it.
-//
-// RequiredCheckStart is the head's first required-check start as its checks row stores it (spec
-// R12, "The limit"; RequiredCheckStartedAt, judged once, by the rules in force at the read that
-// stored it, and moved only to an earlier read), zero where none is stored. RunningHolderEnded is
-// whether the repository's running-holder limit from that start ended before the pass's now
-// (RunningHolderLimits.Apply), so the first pass after the limit is a change of the input
-// (fingerprintOf) and judges the repository.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -210,9 +198,12 @@ type PullRequest struct {
 	FailedChecks                      []string
 	PassedChecks                      []string
 	RunningChecks                     []string
+	NotPassedChecks                   map[string]string `json:",omitempty"`
 	SuccessfulChecks                  []string
-	Statuses                          []CommitStatus `json:",omitempty"`
+	StatusContexts                    []string       `json:",omitempty"`
+	EventCIEvidence                   bool           `json:",omitempty"`
 	CheckRuns                         []CheckRun     `json:",omitempty"`
+	Statuses                          []CommitStatus `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -227,11 +218,11 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	Labels                            []string
 	RequiredCheckStart                time.Time `json:",omitzero"`
 	RunningHolderEnded                bool      `json:",omitempty"`
 }
 
-// CommitStatus is one commit status at a pull request's ChecksHead: its context and its state.
 type CommitStatus struct {
 	Context, State string
 }
@@ -242,8 +233,6 @@ type CommitStatus struct {
 // whether that conclusion failed or was cancelled (Failed). PullRequest.CheckRuns holds one run of
 // each name and App, so a newer run of a name by another App hides no run of the App that the
 // rules pin the check to. A commit status is no check run.
-// Running says GitHub has not completed the run: it is queued or in progress, with no conclusion
-// yet. A run that completed with no conclusion yet is not Running.
 type CheckRun struct {
 	Name, Conclusion string
 	App              int64

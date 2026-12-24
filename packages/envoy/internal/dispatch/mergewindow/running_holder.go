@@ -9,24 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// RunningHolderLimits is each repository's running-holder limit (spec R12, "The limit"), by the
-// repository's name as the window's repository list names it, read from the setting that sets the
-// limits (ParseRunningHolderLimits). A repository it does not name has no running holder.
 type RunningHolderLimits map[string]time.Duration
 
-// ParseRunningHolderLimits reads the limits' setting, raw: comma-separated `owner/name=<limit>`
-// entries, each owner/name trimmed and lowercased as repos, the window's repository list, names
-// it, one of repos and named once, and each limit a Go duration of at least a minute, such as 90m.
-// A blank raw names no limit. Any other entry is refused, naming it.
 func ParseRunningHolderLimits(raw string, repos []string) (RunningHolderLimits, error) {
 	return parseRunningHolderLimits(raw, repos, true)
 }
 
-// CheckRunningHolderLimits refuses the limits' setting, raw, where ParseRunningHolderLimits refuses
-// it whatever the window's repository list: an entry that is not owner/name=<limit>, a limit that is
-// not a Go duration of at least a minute, an entry whose repository is not a GitHub owner/name
-// (conflicts.CheckRepo), or a repository named twice. It holds no entry to a repository list, for a
-// caller whose list was itself refused.
 func CheckRunningHolderLimits(raw string) error {
 	_, err := parseRunningHolderLimits(raw, nil, false)
 	return err
@@ -61,12 +49,6 @@ func parseRunningHolderLimits(raw string, repos []string, listed bool) (RunningH
 	return limits, nil
 }
 
-// Apply is s at now with its repository's running-holder limit (Snapshot.RunningHolderLimit), and
-// each pull request's RunningHolderEnded: whether now is after the end of that limit from the
-// first required-check start its head's checks store. It is the one place the setting's value
-// enters a snapshot, and the one place the pass's clock decides a hold: the end of a limit changes
-// the snapshot, so the first pass after it judges the repository (fingerprintOf), and no other timer
-// is added. It judges no start: a change of the rules moves no stored start.
 func (limits RunningHolderLimits) Apply(s Snapshot, now time.Time) Snapshot {
 	s.RunningHolderLimit = limits[s.Repo]
 	s.PullRequests = slices.Clone(s.PullRequests)

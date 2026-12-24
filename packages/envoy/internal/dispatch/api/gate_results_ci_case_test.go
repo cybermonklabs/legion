@@ -1,26 +1,19 @@
 package api
 
 import (
-	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// TestGateResultsCarryTheCICase holds c-running-holder's gate cases (spec R12, "Not ready"): the
-// results the gate hands the window (gateResultsOf) name a failing before_merge check whose run at
-// the head has not concluded with the `ci` case not_completed (NotCompleted), so a running holder
-// passes it, and never one whose run failed or beside a failure that stands for the check there.
-// Each case records go-checks' runs at #70's head in the listener's CI record and delivers its
-// settlement, so delivery derives the window's view of them (a queued or in-progress run, one that
-// completed with no conclusion, a failure), and the window's snapshot of #70 is the one the merge
-// bot reads; the snapshot reduction (mergebot.SnapshotChecksOf) hands it to the gate's read at that
-// head (GateReader.ResultsAt), which lists no check run, for c1, a check CI proves from go-checks.
 func TestGateResultsCarryTheCICase(t *testing.T) {
 	t.Parallel()
 	const actions, other = "15368", "5341240"
@@ -45,13 +38,18 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 			t.Parallel()
 			gate, issue, h := newCICaseGateRig(t)
 			head := h.Origin.SHA("p11")
-			newest := row.runs[len(row.runs)-1]
-			state := cistore.State{Number: "70", Checks: map[string]cistore.Check{"go-checks": newest}}
-			for _, older := range row.runs[:len(row.runs)-1] {
-				state.ChecksByApp = map[string]map[string]cistore.AppRun{"go-checks": {older.AppID: {
-					CheckRunID: older.CheckRunID, Status: older.Status, Conclusion: older.Conclusion}}}
+			record := cievents.Head{Suites: []cievents.Suite{{ID: 1, AppID: 15368, AppSlug: "github-actions",
+				Workflow: &cievents.Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: 1,
+					Attempts: []cievents.Attempt{{Number: 1}}}}}}
+			for _, run := range row.runs {
+				app, err := strconv.ParseInt(run.AppID, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Runs = append(record.Runs, cievidence.CheckRun{Name: run.Name, ID: int64(run.CheckRunID), AppID: app, CheckSuiteID: 1,
+					Status: cievidence.RunStatus(run.Status), Conclusion: cievidence.Conclusion(run.Conclusion)})
 			}
-			h.CI.Put(head, state)
+			h.CI.Replace(head, record)
 			h.SettleAsRecorded(70, head)
 			snapshot, err := delivery.NewAttributor().LoadEveryWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 			if err != nil {
@@ -67,7 +65,7 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 				"failed beside running": {true, true, false}}[row.reduced]; [3]bool{failed, running, unconcluded} != want {
 				t.Fatalf("the snapshot reduction carries go-checks failed %t, running %t, unconcluded %t (%+v); want it %s", failed, running, unconcluded, checks, row.reduced)
 			}
-			results, err := gate.ResultsAt(t.Context(), issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70, checks)
+			results, err := gate.ResultsAt(t.Context(), issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70)
 			if err != nil || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
 				t.Fatalf("the gate answers %+v (%v); want the results read, c1 failing", results, err)
 			}
@@ -86,8 +84,7 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 func newCICaseGateRig(t *testing.T) (*GateReader, string, *mergewindowtest.Harness) {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{mergewindowtest.Repo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{mergewindowtest.Repo: true}, github)
 	issue := issueInRepository(t, handler, "GATE", mergewindowtest.Repo, "The gate's ci case at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	h := mergewindowtest.NewHarness(t, database)
@@ -96,5 +93,6 @@ func newCICaseGateRig(t *testing.T) (*GateReader, string, *mergewindowtest.Harne
 	writeHead(t, database, mergewindowtest.Repo, 70, head, "open", issue.Key)
 	deps := served.deps
 	deps.GitHub = h.GitHubClient()
+	deps.CIEvidence = h.CI
 	return NewGateReader(deps, h.Evaluator.Worker), issue.Key, h
 }

@@ -25,8 +25,9 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		Repos:               repos,
 		ClaimRepos:          mergeBotRepositories(boot.MergeBotModes, repos),
 		QueueCaps:           boot.MergeWindowQueueCaps,
-		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
 		Log:                 slog.Default(),
+		CIGate:              boot.MergeWindowCIGate,
+		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {

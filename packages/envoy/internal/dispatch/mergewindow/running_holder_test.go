@@ -13,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -167,7 +169,27 @@ func (r *holderRig) read(n int, head string, in holderRead) {
 		}
 		state.Statuses[context] = cistore.Status{Context: context, State: s, CreatedAt: r.h.Clock.Now().UTC().Format(time.RFC3339Nano)}
 	}
-	r.h.CI.Put(head, state)
+	record := cievents.Head{Suites: []cievents.Suite{{ID: 1, AppID: holderActions, AppSlug: "github-actions",
+		Workflow: &cievents.Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: 1,
+			Attempts: []cievents.Attempt{{Number: 1}}}}}}
+	add := func(name, app, status, conclusion string, id int64) {
+		number, err := strconv.ParseInt(app, 10, 64)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		record.Runs = append(record.Runs, cievidence.CheckRun{Name: name, AppID: number, CheckSuiteID: 1, ID: id,
+			Status: cievidence.RunStatus(status), Conclusion: cievidence.Conclusion(conclusion)})
+	}
+	for name, run := range state.Checks {
+		add(name, run.AppID, run.Status, run.Conclusion, int64(run.CheckRunID))
+		for app, other := range state.ChecksByApp[name] {
+			add(name, app, other.Status, other.Conclusion, int64(other.CheckRunID))
+		}
+	}
+	for _, status := range state.Statuses {
+		record.Statuses = append(record.Statuses, cievidence.Status{Context: status.Context, State: cievidence.StatusState(status.State), CreatedAt: r.h.Clock.Now()})
+	}
+	r.h.CI.Replace(head, record)
 	r.h.SettleAsRecorded(n, head)
 }
 
@@ -182,7 +204,7 @@ func (r *holderRig) at(start time.Time, d time.Duration) {
 func (r *holderRig) started(head string) time.Time {
 	r.t.Helper()
 	var start *time.Time
-	if err := r.h.Store.Pool.QueryRow(r.t.Context(), `select required_check_started_at from pull_request_window_checks where repo = $1 and number = 1 and head_sha = $2`,
+	if err := r.h.Store.Pool.QueryRow(r.t.Context(), `select required_check_started_at from pull_request_window_check_first_reads where repo = $1 and number = 1 and head_sha = $2`,
 		mergewindowtest.Repo, head).Scan(&start); err != nil || start == nil {
 		r.t.Fatalf("the first required-check start of #1 at %s: %v, %v; want one stored", head, start, err)
 	}
@@ -267,7 +289,7 @@ func (r *holderRig) readResultsInProductionOf(verification string) {
 	}); err != nil {
 		r.t.Fatalf("record ACME-1's owner acceptance at #1's head: %v", err)
 	}
-	gate := api.NewGateReader(api.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), Docs: holderDocuments{id: id, text: verification}}, nil)
+	gate := api.NewGateReader(api.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), CIEvidence: r.h.CI, Docs: holderDocuments{id: id, text: verification}}, nil)
 	r.h.Evaluator.Bot.(mergebot.View).Bot.Results = gate.ResultsAt
 }
 
@@ -294,11 +316,6 @@ func (r *holderRig) mergeMain(head string) string {
 	return merge
 }
 
-// TestMergeWindowRunningHolder holds c-running-holder's cases (spec R12, "Running holders"): A's
-// only missing facts of R1 wait for the CI of its head, so A holds B, whose change conflicts with
-// it, until the first pass after its limit, and nothing else makes A a holder. Each case runs the
-// evaluator's real passes on the window's fixed clock. The label assertions of the check wait for
-// R13's label writer (cybermonklabs/legion#11123): these cases assert the verdicts and the limit.
 func TestMergeWindowRunningHolder(t *testing.T) {
 	t.Parallel()
 
@@ -544,10 +561,6 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 	})
 }
 
-// A check run that completed with no conclusion shows no CI that still runs (spec R12, "The
-// facts"): beside ci-ok with no run, Actions' test-x86_64 (1) completed with none is no evidence
-// for ci-ok, so A is no running holder and B is free. A run of it still in progress is evidence
-// (no_run_yet_holds).
 func TestMergeWindowRunningHolderTakesNoCompletedRunAsEvidence(t *testing.T) {
 	t.Parallel()
 	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("test-x86_64 (1)", "", holderActions)}}
@@ -556,11 +569,6 @@ func TestMergeWindowRunningHolderTakesNoCompletedRunAsEvidence(t *testing.T) {
 	r.requireFreed("ci-ok with no run beside Actions' test-x86_64 (1) completed with no conclusion")
 }
 
-// The rules can take merge-bot from an App other than the bot's own (mergewindow.MergeBotApp):
-// then it is a check the bot does not post, and A needs its run as any required check's. Its
-// failure at A's head, while A's ci-ok is queued, makes A no running holder, so B is free. The
-// control is merge-bot taken from the bot's own App, the bot's output: its failure leaves A a
-// running holder of B.
 func TestMergeWindowRunningHolderRequiresMergeBotOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -585,10 +593,6 @@ func TestMergeWindowRunningHolderRequiresMergeBotOfAnotherApp(t *testing.T) {
 	}
 }
 
-// A's issue is of a private project, and GitHub shows the check run at B's head to every reader
-// of the repository: B's held line names go-checks, the check run c1 waits for, and nothing of A's
-// issue, neither a block id of its Verification document nor that an issue's result waits, which
-// would tell a reader A has an issue, as rankText does not (spec R12, "What it shows").
 func TestMergeWindowRunningHolderNamesOnlyPublicChecksOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions),
@@ -607,8 +611,6 @@ func TestMergeWindowRunningHolderNamesOnlyPublicChecksOfAPrivateProject(t *testi
 	}
 }
 
-// A ci_repo that names A's own repository, in any case, scopes c1 to it as no ci_repo does: B's
-// held line names go-checks, the check run c1 waits for (spec R12, "What it shows").
 func TestMergeWindowRunningHolderNamesTheCheckOfAResultScopedToItsOwnRepository(t *testing.T) {
 	t.Parallel()
 	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions),
@@ -620,10 +622,6 @@ func TestMergeWindowRunningHolderNamesTheCheckOfAResultScopedToItsOwnRepository(
 	r.requireHolds("c1 of ci_repo "+strings.ToUpper(mergewindowtest.Repo)+" alone not_completed", "go-checks shows it, and a before_merge result of its issue waits for it", r.a)
 }
 
-// A run of merge-bot that the rules take from an App other than the bot's own is a run of a
-// required check, so it starts a head's limit (spec R12, "The limit"; RequiredCheckStartedAt), at
-// its first read; a run of the bot's own merge-bot, the bot's output, starts none. ci-ok, the head's
-// other required check, has no run and no evidence there.
 func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	required := []string{"ci-ok", checknames.MergeBotCheck}
@@ -645,10 +643,6 @@ func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
 	}
 }
 
-// A head's first required-check start is the earliest first read of a fact that counts by the
-// rules a pass reads, whatever was read before it or after (spec R12, "The limit"): a read of a
-// check no rule requires starts nothing, and a later read of a required check's run keeps the
-// earlier read of that check's status, or of a running run that shows its CI runs.
 func TestRequiredCheckStartedAtIsTheEarliestReadThatCounts(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
@@ -675,8 +669,6 @@ func TestRequiredCheckStartedAtIsTheEarliestReadThatCounts(t *testing.T) {
 	}
 }
 
-// A read whose transaction commits after a later read's keeps its own moment: merged in either
-// order, each fact keeps its earlier read (CheckReads.Merge, the deep review's case of #12545).
 func TestCheckReadsKeepTheEarlierReadInEitherOrder(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
@@ -695,12 +687,6 @@ func TestCheckReadsKeepTheEarlierReadInEitherOrder(t *testing.T) {
 	}
 }
 
-// The deep review's case (1) of #12545: a change of the rules moves no stored start (spec R12,
-// "The limit": the head's first required-check start is stored with the head). The rules require
-// ci-ok alone, from App X. A's first read at T holds X's queued ci-ok, so A holds B from T. An hour
-// on, a read holds Y's queued ci-ok and a passed pr-title, and the rules then take ci-ok from Y. A
-// still holds B, by the limit from T: the first pass after T+90m frees B, where a start judged
-// again by the new rules, T+60m, would hold B until T+150m.
 func TestARepinMovesNoRunningHolderLimit(t *testing.T) {
 	t.Parallel()
 	const appX, appY int64 = 1001, 1002

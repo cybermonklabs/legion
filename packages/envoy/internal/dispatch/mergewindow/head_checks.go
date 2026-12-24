@@ -11,8 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// RequiredHeadChecks puts the ruleset's whole-CI gate first. The window and bot's own checks
-// are excluded to avoid circular readiness.
+// RequiredHeadChecks puts the ruleset's whole-CI gate first. The window's checks are excluded to
+// avoid circular readiness. Merge-bot stays: the rules that judge a head's checks
+// (requiredChecksRefusal, FirstUnsuccessfulCheck) take it only from an App other than the bot's
+// own (otherAppsMergeBot).
 func RequiredHeadChecks(rules []string) []string {
 	checks := make([]string, 0, len(rules))
 	for _, verdict := range []string{contracts.CIOKJob, contracts.CIJob} {
@@ -21,12 +23,23 @@ func RequiredHeadChecks(rules []string) []string {
 		}
 	}
 	for _, name := range rules {
-		if IsMergeOutputCheck(name) || slices.Contains(checks, name) {
+		if name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)
 	}
 	return checks
+}
+
+// IsMergeOutputRun is whether a run of name by app is an outcome of the merge window or the merge
+// bot, under pins, the Apps the rules take name from alone: the window's check by either name, and
+// merge-bot from any App but one other than the bot's own (MergeBotApp) that pins name, as
+// otherAppsMergeBot keeps them. A run of merge-bot from such an App is an input of readiness.
+func IsMergeOutputRun(name string, app int64, pins []int64) bool {
+	if name == checknames.MergeBotCheck {
+		return app == MergeBotApp || !slices.Contains(pins, app)
+	}
+	return IsMergeOutputCheck(name)
 }
 
 // IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
@@ -47,11 +60,17 @@ func otherAppsMergeBot(pins []int64) []int64 {
 // head. Each App named in BranchRules.CheckApps must have a run of the check that concluded
 // success and that the view does not group failed. An unpinned check succeeds
 // by SuccessfulChecks, which holds strict successes only, so a running, skipped, neutral or
-// cancelled check, and one with no recorded conclusion, is unsuccessful. The window in stage and
-// land mode and the bot's readiness judge head checks by this one rule.
+// cancelled check, and one with no recorded conclusion, is unsuccessful. Merge-bot counts only by
+// the runs of the Apps other than the bot's own that the rules take it from (otherAppsMergeBot).
+// The window in stage and land mode and the bot's readiness judge head checks by this one rule.
 func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][]int64) (string, bool) {
 	for _, name := range required {
 		pins := apps[name]
+		if name == checknames.MergeBotCheck {
+			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
+				continue
+			}
+		}
 		if len(pins) == 0 && !slices.Contains(pr.SuccessfulChecks, name) {
 			return name, true
 		}
@@ -65,8 +84,6 @@ func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][
 	return "", false
 }
 
-// checkRunOfApp finds one rule's exact check producer. A status or a run from another App
-// supplies no result for that rule.
 func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
 	for _, run := range runs {
 		if run.Name == name && run.App == app {
@@ -76,9 +93,6 @@ func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
 	return CheckRun{}, false
 }
 
-// RunningCheck is one required check whose CI still runs at a pull request's head (spec R12,
-// "The facts"): its name, and, where it has no run of its own there yet, Evidence, the name of the
-// check run that shows its CI runs.
 type RunningCheck struct {
 	Name, Evidence string
 }
@@ -92,14 +106,6 @@ const (
 	checkEnded
 )
 
-// RunningRequiredChecks is the required checks of required, in its order, whose CI still runs at
-// pr's ChecksHead, and ok, whether every other one passed there (spec R12, "The facts"). Each is
-// judged by R1's producer rules with apps, the Apps the rules take each check from alone
-// (requiredCheckStanding), which omit the window's checks, the bot's own merge-bot and merge-bot
-// pinned to no App (IsMergeOutputCheck, otherAppsMergeBot), and, in check mode, approvalCheck's own
-// App, which checkApproval judges, as requiredChecksRefusal omits them. Merge-bot the rules take
-// from another App is judged by that App's run. ok is false where a required check failed, was
-// cancelled or ended without success, or has no run and no check run that shows its CI runs.
 func RunningRequiredChecks(pr PullRequest, required []string, apps map[string][]int64, approvalCheck ApprovalCheck) ([]RunningCheck, bool) {
 	var running []RunningCheck
 	for _, name := range required {
@@ -118,6 +124,9 @@ func RunningRequiredChecks(pr PullRequest, required []string, apps map[string][]
 			if pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == approvalCheck.AppID }); len(pins) == 0 {
 				continue
 			}
+		}
+		if _, unread := pr.NotPassedChecks[name]; unread {
+			return nil, false
 		}
 		switch standing, evidence := requiredCheckStanding(pr, name, pins); standing {
 		case checkEnded, checkNoRun:
@@ -213,21 +222,12 @@ func evidenceRun(runs []CheckRun, from func(CheckRun) bool) string {
 	return ""
 }
 
-// CheckReads is the moment of Dispatch's earliest read of each of a head's check facts that can
-// start its running-holder limit (spec R12, "The limit"): each check run of a name by an App (Runs,
-// by name and then App, 0 for none), each commit status of a context (Statuses), and each queued or
-// in-progress check run by an App, the evidence that a required check's CI runs (Running). The
-// head's checks keep it from their first read on, whatever rules were known then, so the first
-// required-check start can be judged once the rules are known (RequiredCheckStartedAt), and a read
-// before the repository's first rules were recorded still counts at its own moment.
 type CheckReads struct {
 	Runs     map[string]map[int64]time.Time `json:"runs,omitempty"`
 	Statuses map[string]time.Time           `json:"statuses,omitempty"`
 	Running  map[int64]time.Time            `json:"running,omitempty"`
 }
 
-// Add is reads with each fact of runs and statuses, a head's check runs and commit statuses, read
-// at at: a fact reads lacks, or holds at a later moment, takes at. reads itself is not changed.
 func (reads CheckReads) Add(runs []CheckRun, statuses []CommitStatus, at time.Time) CheckReads {
 	read := CheckReads{}
 	for _, run := range runs {
@@ -242,9 +242,6 @@ func (reads CheckReads) Add(runs []CheckRun, statuses []CommitStatus, at time.Ti
 	return reads.Merge(read)
 }
 
-// Merge is reads with other: each fact at the earlier of its two moments, where both hold it, and
-// at its one moment where one does. Neither is changed: a read whose transaction commits after a
-// later read's keeps its own moment.
 func (reads CheckReads) Merge(other CheckReads) CheckReads {
 	merged := CheckReads{Statuses: maps.Clone(reads.Statuses), Running: maps.Clone(reads.Running)}
 	for name, byApp := range reads.Runs {
@@ -284,14 +281,6 @@ func earliest(runs map[string]map[int64]time.Time, name string, byApp map[int64]
 	return runs
 }
 
-// RequiredCheckStartedAt is a head's first required-check start by reads, its first reads of its
-// check facts (spec R12, "The limit"): the earliest read of a run or a status of a check of required
-// that counts by R1's producer rules with apps (requiredCheckStanding), or of a check run that counts
-// as evidence for one (evidenceRun), and false where reads holds none. A check the rules pin to Apps
-// counts by those Apps' runs and running runs alone; another counts by its runs of every App, its
-// statuses and every running run. The window's checks, the bot's own merge-bot and merge-bot pinned
-// to no App are no required check here (IsMergeOutputCheck, otherAppsMergeBot); merge-bot the rules
-// take from another App is, by that App's runs.
 func RequiredCheckStartedAt(reads CheckReads, required []string, apps map[string][]int64) (time.Time, bool) {
 	var start time.Time
 	found := false

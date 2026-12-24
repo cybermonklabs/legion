@@ -15,13 +15,18 @@ func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string
 	if read[sha] {
 		return "", "", nil
 	}
-	if kind, err = g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil, "cat-file", "-t", sha); err != nil {
+	answer, err := g.batchCheck(ctx, dir, fetchesNothing, "%(objecttype)", []string{sha})
+	if err != nil {
 		return "", "", err
 	}
-	kind = strings.TrimSpace(kind)
+	switch kind = strings.TrimSuffix(answer, "\n"); kind {
+	case "blob", "tree", "commit", "tag":
+	default:
+		return "", "", fmt.Errorf("git cat-file answered %q for object %s", kind, sha)
+	}
 	for kind == "tag" && !read[sha] {
 		read[sha] = true
-		out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil, "cat-file", "tag", sha)
+		out, err := g.gitFed(ctx, child{dir: dir, env: slices.Concat(fetchesNothing, untranslated)}, nil, "cat-file", "tag", sha)
 		if err != nil {
 			return "", "", err
 		}

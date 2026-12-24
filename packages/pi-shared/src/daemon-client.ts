@@ -5,6 +5,9 @@ import {
   LegionAgentActionResponse,
   LegionChildRequest,
   LegionClaimRequest,
+  type LegionClaimTask,
+  LegionClaimTaskRequest,
+  LegionClaimTaskResponse,
   LegionCompactResponse,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
@@ -38,7 +41,6 @@ import {
   LegionOwedResponse,
   LegionP0BoundResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -102,6 +104,7 @@ export interface ExitInput {
 export type ActivityInput = z.input<typeof LegionActivityRequest>;
 
 export type OwedInput = z.input<typeof LegionOwedRequest>;
+export type TaskInput = z.input<typeof LegionClaimTaskRequest>;
 export type WaitNewsInput = z.input<typeof LegionWaitNewsRequest>;
 
 export interface StateReader {
@@ -151,6 +154,10 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
+  readonly task: (
+    input: TaskInput,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<LegionClaimTask>;
   readonly releaseRecords: (
     input: z.input<typeof LegionReleaseRecordsRequest>
   ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
@@ -222,9 +229,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly phaseRetry: (
-    input: z.input<typeof LegionPhaseRetryRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly escalate: (
     input: z.input<typeof LegionEscalateRequest>
@@ -779,6 +783,14 @@ export function createLegionDaemonClient(
     },
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
+    task: async (input, options) =>
+      post(
+        "/legion/v1/claims/task",
+        LegionClaimTaskRequest,
+        LegionClaimTaskResponse,
+        input,
+        options?.signal
+      ),
     declareWait: (input) =>
       post("/legion/v1/claims/wait", LegionWaitRequest, LegionWaitResponse, input),
     waitNews: (input, options) =>
@@ -901,8 +913,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
-    phaseRetry: (input) =>
-      post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
     escalate: (input) =>
       post("/legion/v1/escalations", LegionEscalateRequest, LegionEmptyResponse, input),
     stallStopped: (input) =>

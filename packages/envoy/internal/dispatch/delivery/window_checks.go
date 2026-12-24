@@ -16,9 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type CIRecords interface {
+	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+}
 
 type windowRunClass int
 
@@ -50,7 +54,7 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 
 func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
 	if held == nil {
-		return windowView(in.CheckRuns, mergeWindowAppRuns(nil, windowAppRuns(in), true), in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
+		return legacyWindowView(in.CheckRuns, mergeWindowAppRuns(nil, windowAppRuns(in), true), in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
 	}
 	known := windowCheckRuns(*held)
@@ -134,6 +138,14 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	return failed, passed, running, strict
 }
 
+func windowStatusContexts(s cistore.Summary) []string {
+	var names []string
+	for _, status := range s.Statuses {
+		names = append(names, status.Context)
+	}
+	return names
+}
+
 func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
 	if len(s.Statuses) == 0 {
 		return nil
@@ -145,7 +157,7 @@ func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
 	return statuses
 }
 
-func windowPullRequestCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
+func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	refs := windowAppRuns(s)
 	if len(refs) == 0 {
 		return nil
@@ -261,13 +273,13 @@ func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cist
 	for _, run := range fence {
 		refs = append(refs, run.ref)
 	}
-	return windowView(refs, mergeWindowAppRuns(windowAppRuns(held), windowAppRuns(in), true), in.Generation, in.Snapshot,
+	return legacyWindowView(refs, mergeWindowAppRuns(windowAppRuns(held), windowAppRuns(in), true), in.Generation, in.Snapshot,
 		decided(kept(in.Failed.Checks, held.Failed.Checks), windowRunFailed),
 		decided(kept(in.Cancelled.Checks, held.Cancelled.Checks), windowRunCancelled),
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
 }
 
-func windowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) cistore.Summary {
+func legacyWindowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) cistore.Summary {
 	runs = slices.Clone(runs)
 	slices.SortFunc(runs, func(a, b cistore.CheckRunRef) int {
 		switch {
@@ -366,88 +378,166 @@ func withWindowCheckRules(ctx context.Context, rules windowCheckRules) context.C
 	return context.WithValue(ctx, windowCheckRulesKey{}, rules)
 }
 
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, now time.Time, then func(pgx.Tx) error) (bool, error) {
+type windowReadAtKey struct{}
+
+func withWindowReadAt(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, windowReadAtKey{}, at)
+}
+
+func windowObservedAt(ctx context.Context) time.Time {
+	if at, ok := ctx.Value(windowReadAtKey{}).(time.Time); ok {
+		return at
+	}
+	return time.Now()
+}
+
+func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head string, read mergewindow.CheckReads) (bool, error) {
+	required, apps, known, err := windowCheckRulesOf(ctx, tx, repo)
+	if err != nil {
+		return false, err
+	}
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		return false, err
+	}
+	var start *time.Time
+	if at, started := mergewindow.RequiredCheckStartedAt(read, required, apps); known && started {
+		start = &at
+	}
+	tag, err := tx.Exec(ctx, `insert into pull_request_window_check_first_reads (repo, number, head_sha, records, required_check_started_at)
+		values ($1, $2, $3, $4, $5) on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, start)
+	if err != nil || tag.RowsAffected() == 1 {
+		return tag.RowsAffected() == 1, err
+	}
+	var raw []byte
+	var heldStart *time.Time
+	if err := tx.QueryRow(ctx, `select records, required_check_started_at from pull_request_window_check_first_reads
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &heldStart); err != nil {
+		return false, err
+	}
+	var held mergewindow.CheckReads
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return false, err
+	}
+	merged := held.Merge(read)
+	if heldStart == nil && known {
+		if at, started := mergewindow.RequiredCheckStartedAt(merged, required, apps); started {
+			start = &at
+		}
+	}
+	encoded, err = json.Marshal(merged)
+	if err != nil {
+		return false, err
+	}
+	tag, err = tx.Exec(ctx, `update pull_request_window_check_first_reads
+		set records = $4, updated_at = now(), required_check_started_at = least(required_check_started_at, $5::timestamptz)
+		where repo = $1 and number = $2 and head_sha = $3
+		and (records is distinct from $4::jsonb or $5::timestamptz is not null and (required_check_started_at is null or $5 < required_check_started_at))`,
+		repo, number, head, encoded, start)
+	return tag.RowsAffected() != 0, err
+}
+
+func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	required, apps, rulesKnown, err := windowCheckRulesOf(ctx, tx, repo)
-	if err != nil {
-		return false, err
-	}
-	thisRead := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowStatuses(in), now)
+	at := windowObservedAt(ctx)
+	stamp := mergewindow.CheckReads{}.Add(legacyWindowCheckRuns(in), windowStatuses(in), at)
 	first := reduceWindowChecks(nil, in)
 	encoded, err := json.Marshal(first)
 	if err != nil {
 		return false, err
 	}
-	reads, err := json.Marshal(thisRead)
-	if err != nil {
-		return false, err
-	}
-	var start *time.Time
-	if at, started := mergewindow.RequiredCheckStartedAt(thisRead, required, apps); rulesKnown && started {
-		start = &at
-	}
 	tag, err := tx.Exec(ctx, `
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, check_first_reads, required_check_started_at)
-		values ($1, $2, $3, $4, $5, $6, $7)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks(), reads, start)
+		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
 	if err != nil {
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
+		if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
+			return false, err
+		}
 		return true, commitWindowObservation(ctx, tx, then)
 	}
-	var raw, heldReadsRaw []byte
+	var raw []byte
 	var unread bool
-	var heldStart *time.Time
 	if err := tx.QueryRow(ctx, `
-		select settlement, unread, coalesce(check_first_reads, '{}'::jsonb), required_check_started_at from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread, &heldReadsRaw, &heldStart); err != nil {
+		select settlement, unread from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
 		return false, err
 	}
 	var held cistore.Summary
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 	}
-	var heldReads mergewindow.CheckReads
-	if err := json.Unmarshal(heldReadsRaw, &heldReads); err != nil {
-		return false, fmt.Errorf("decode the first check reads of %s#%d at %s: %w", repo, number, head, err)
-	}
 	view := reduceWindowChecks(&held, in)
-	before, err := json.Marshal(heldReads)
+	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
 	if err != nil {
 		return false, err
 	}
-	merged := heldReads.Merge(thisRead)
-	if reads, err = json.Marshal(merged); err != nil {
-		return false, err
-	}
-	if heldStart == nil {
-		start = nil
-		if at, started := mergewindow.RequiredCheckStartedAt(merged, required, apps); rulesKnown && started {
-			start = &at
-		}
-	}
-	moves := start != nil && (heldStart == nil || start.Before(*heldStart))
-	if !unread && !moves && string(before) == string(reads) && windowViewsEqual(held, view) {
-		return false, commitWindowObservation(ctx, tx, then)
+	if !unread && windowViewsEqual(held, view) {
+		return advanced, commitWindowObservation(ctx, tx, then)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `
-		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now(), check_first_reads = $6,
-			required_check_started_at = least(required_check_started_at, $7::timestamptz)
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks(), reads, start); err != nil {
+		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
 		return false, err
 	}
 	return true, commitWindowObservation(ctx, tx, then)
+}
+
+func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
+	number, err := e.number()
+	if err != nil {
+		return false, err
+	}
+	settlement, err := decodeLegacyWindowSettlement(e.fields)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errWindowMalformed, err)
+	}
+	var asked bool
+	var ask func(pgx.Tx) error
+	if check.Name != "" {
+		if i := slices.IndexFunc(settlement.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name }); i >= 0 {
+			ref := settlement.CheckRuns[i]
+			ask = func(tx pgx.Tx) (err error) {
+				event, err := cievents.Serving(ctx, tx)
+				if err != nil || event {
+					return err
+				}
+				asked, err = askWindowApprovalCheckRead(ctx, tx, e.repo, number, e.p["sha"], check.Name,
+					cievents.RunRef{ID: int64(ref.ID), Name: ref.Name, Conclusion: ref.Conclusion})
+				return err
+			}
+		}
+	}
+	wrote, err := recordLegacyWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement, ask)
+	return wrote || asked && err == nil, err
+}
+
+func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
+	var settlement cistore.Summary
+	for name, into := range map[string]any{
+		"check_runs": &settlement.CheckRuns, "check_runs_by_app": &settlement.CheckRunsByApp,
+		"generation": &settlement.Generation, "snapshot": &settlement.Snapshot,
+		"failed": &settlement.Failed, "cancelled": &settlement.Cancelled, "statuses": &settlement.Statuses,
+	} {
+		if raw, ok := fields[name]; ok {
+			if err := json.Unmarshal(raw, into); err != nil {
+				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
+			}
+		}
+	}
+	return settlement, nil
 }
 
 func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
