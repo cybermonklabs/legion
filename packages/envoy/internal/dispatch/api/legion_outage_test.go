@@ -25,11 +25,14 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	caller := newBrokerCaller(t)
 	body := map[string]any{"action": "join", "item": 1, "effect": 1, "kind": "start", "subject": project + "-1/task", "episode": 1, "last_error": "launch refused"}
 	path := "/api/v2/projects/" + project + "/legion-outages"
+	rig.broker.Says("non-daemon", liveNamedToken(caller.jkt))
+	rig.requireCreateRefused(t, func() *http.Request {
+		return caller.presenting(t, http.MethodPost, path, "non-daemon", body)
+	})
 	for _, tc := range []struct {
 		name   string
 		answer ciphertoken.Introspection
 	}{
-		{"non-daemon", liveNamedToken(caller.jkt)},
 		{"other-project daemon", func() ciphertoken.Introspection {
 			v := liveDaemonToken(caller.jkt)
 			v.Session = "legion-daemon:OTHER"

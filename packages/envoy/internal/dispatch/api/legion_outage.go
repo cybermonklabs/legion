@@ -52,6 +52,13 @@ func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !writer.provesProjectDaemon(project) {
+		if input.Action == "join" {
+			// The outage grant belongs to the proven daemon, not to this caller.
+			if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, project, false, false); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven daemon of this project can write its outage")
 		return
 	}
