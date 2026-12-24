@@ -196,6 +196,7 @@ go_test(
         "hold_full_live_test.go",
         "hold_live_test.go",
         "hold_runs_live_test.go",
+        "hold_test.go",
         "hub_export_test.go",
         "hub_gate_live_test.go",
         "hub_rule_seam_internal_test.go",

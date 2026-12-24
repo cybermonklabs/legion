@@ -171,6 +171,9 @@ func (s *Service) renewContextHold(ctx context.Context, conn *bus.Client, held *
 		if err := ctx.Err(); err != nil {
 			return context.Cause(ctx)
 		}
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 		s.hooks.bucketWrites(attempt, held.subject)
 		err := s.hooks.conditional(attempt, kindHoldRenewal, held.subject, held.revision)
