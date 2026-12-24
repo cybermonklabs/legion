@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -9,19 +10,28 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testing.T) {
+func TestALiveTerminalFactQueuedPastTheBootBudgetIsApplied(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &deadlineReadingFactHandler{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1), limits: replayLimits}
+	logged := &testlog.Buffer{}
+	log := slog.New(slog.NewJSONHandler(logged, nil))
+	alerts, err := alertline.NewRoute(context.Background(), log, "LEGION", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: log, alerts: alerts, dispatchProject: "LEGION",
+		limits: replayLimits}
 	token, err := claim.NewToken("legion", "LEGION-1001", claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
@@ -62,10 +72,8 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 	case <-held.Done():
 		t.Fatalf("the terminal fact had not returned %s after the serializer was freed", 30*time.Second)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("a failure fact that waited on the serializer stopped the workflow: %v", err)
-	default:
+	if unapplied, alerted := jsonLines(t, logged, terminalUnappliedLine), jsonLines(t, logged, alertline.Message); len(unapplied) != 0 || len(alerted) != 0 {
+		t.Fatalf("a failure fact that waited on the serializer was left unapplied (%+v) and alerted (%+v), want it applied", unapplied, alerted)
 	}
 	want := intake.ClaimFailed{Issue: failed.Issue, Role: failed.Role, Reason: failed.Failure, Cause: failed.FailureCause, Budgets: failed.Budgets, Limits: replayLimits}
 	if facts := handler.facts(); len(facts) != 1 || facts[0] != want {
@@ -73,12 +81,12 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 	}
 	if deadlines := handler.deadlinesSeen(); len(deadlines) != 0 {
 		t.Fatalf("the terminal fact was applied under a context with the deadlines %v, want none: a fact queued on the serializer past its "+
-			"deadline is given up and stops the workflow, as one bounded by bootTimeout (%s) was at 52f51bd6", deadlines, bootTimeout)
+			"deadline is given up and left unapplied, as one bounded by bootTimeout (%s) was at 52f51bd6", deadlines, bootTimeout)
 	}
 	if cancellable := handler.cancellableSeen(); cancellable != 0 {
 		t.Fatalf("the terminal fact was applied under a context that can be cancelled (%d of %d facts), want one that carries no "+
 			"cancellation (workflowRuntime.terminal): a timer or a caller that cancels it gives the fact up queued on the serializer, "+
-			"and that stops the workflow as a deadline would", cancellable, len(handler.facts()))
+			"and that leaves it unapplied as a deadline would", cancellable, len(handler.facts()))
 	}
 	if limits := handler.timeoutsSeen(); len(limits) != 0 {
 		t.Fatalf("the terminal fact's transaction carried %v, want no lock_timeout, statement_timeout or transaction_timeout: Postgres "+

@@ -131,8 +131,8 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
-	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
-	tx, err := s.store.Pool.Begin(ctx)
+	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -177,9 +177,12 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 }
 
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, fmt.Sprintf("take the revision fence of document %s", artifactID), `
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
 		select 1 from document_block_versions where artifact_id = $1 for no key update
 	`, artifactID)
+		return nil
+	})
 }
 
 func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, settleOutcome) {

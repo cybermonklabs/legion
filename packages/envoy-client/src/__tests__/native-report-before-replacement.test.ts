@@ -519,6 +519,9 @@ interface BeginOptions {
       });
       await until("E1 report held", () => steps(first.host, "gap", "called").length === 1);
       await reportRetryArmed(first.clock, E1_E2, before);
+      // A marker of R1 would reach the first run's live subscription and start a tail check that
+      // takes R1 in force, so the first run would never send its E1 acknowledgement.
+      service.leaveUnmarked(E1_E2);
       const rival = await begin(E1_E2);
       await until("R1 committed", () => commits(E1_E2).length === 2);
       forget(rival.session);
