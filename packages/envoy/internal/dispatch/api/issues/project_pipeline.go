@@ -33,14 +33,14 @@ func (query ProjectPipelineQuery) atOr(now time.Time, parseRFC3339 func(string, 
 }
 
 type projectPipelineResponse struct {
-	Project     string               `json:"project"`
-	Days        []string             `json:"days" nullable:"false"`
-	ComputedAt  time.Time            `json:"computed_at"`
+	Project     string                    `json:"project"`
+	Days        []string                  `json:"days" nullable:"false"`
+	ComputedAt  time.Time                 `json:"computed_at"`
 	Telemetry   telemetry.TelemetryStatus `json:"telemetry"`
-	CIRuns      []telemetry.CIRun    `json:"ci_runs" nullable:"false"`
-	SlowestJobs []telemetry.CIJob    `json:"slowest_jobs" nullable:"false"`
-	FailingJobs []telemetry.CIJob    `json:"failing_jobs" nullable:"false"`
-	LeadTimes   []telemetry.LeadTime `json:"lead_times" nullable:"false"`
+	CIRuns      []telemetry.CIRun         `json:"ci_runs" nullable:"false"`
+	SlowestJobs []telemetry.CIJob         `json:"slowest_jobs" nullable:"false"`
+	FailingJobs []telemetry.CIJob         `json:"failing_jobs" nullable:"false"`
+	LeadTimes   []telemetry.LeadTime      `json:"lead_times" nullable:"false"`
 }
 
 func (s *ProjectPipeline) Get(w http.ResponseWriter, r *http.Request) {

@@ -11,13 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 type projectTelemetryPageAnswer struct {
-	Project   string            `json:"project"`
-	Telemetry telemetryStatus   `json:"telemetry"`
-	Window    map[string]string `json:"window"`
-	Days      []string          `json:"days"`
+	Project   string                    `json:"project"`
+	Telemetry telemetry.TelemetryStatus `json:"telemetry"`
+	Window    map[string]string         `json:"window"`
+	Days      []string                  `json:"days"`
 }
 
 var projectTelemetryPageLists = map[string][]string{
@@ -41,7 +42,7 @@ func requireTelemetryNotConfigured(t *testing.T, what, page string, response *ht
 	}
 	answer := decodeBody[projectTelemetryPageAnswer](t, response)
 	members := decodeBody[map[string]json.RawMessage](t, response)
-	if answer.Telemetry.State != telemetryNotConfigured || answer.Telemetry.Note == nil || *answer.Telemetry.Note != "telemetry not configured" {
+	if answer.Telemetry.State != telemetry.StatusNotConfigured || answer.Telemetry.Note == nil || *answer.Telemetry.Note != "telemetry not configured" {
 		t.Errorf("%s: telemetry=%s, want state not_configured with the note \"telemetry not configured\"", what, members["telemetry"])
 	}
 	for _, list := range projectTelemetryPageLists[page] {

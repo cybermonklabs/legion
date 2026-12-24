@@ -108,7 +108,7 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 			project: "ACME",
 			cards:   map[string][]legionBoardCard{column: {{Key: key, Phase: phase}}},
 			telemetry: legionBoardTelemetry{
-				State:  telemetryConfigured,
+				State:  telemetry.StatusConfigured,
 				Window: delivery.DeliveryWindowView{From: clock.AddDate(0, 0, -legionBoardTelemetryDays), To: clock},
 				Segments: []telemetry.IssueSegment{{
 					Project: "ACME", IssueKey: key, Kind: "stage", Segment: "implementing", Segments: 1, Minutes: minutes, ComputedAt: at,
