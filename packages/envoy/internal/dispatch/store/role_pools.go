@@ -188,6 +188,17 @@ func (e *PoolSizeError) Error() string { return e.Setting + ": " + e.err.Error()
 func (e *PoolSizeError) Unwrap() error { return e.err }
 
 func (s PoolSizes) Check(set roles.Set) error {
+	var refused []error
+	for _, err := range s.Refusals(set) {
+		refused = append(refused, err)
+	}
+	return errors.Join(refused...)
+}
+
+// Refusals is each configured size that the roles refuse, in the pool table's order: a size for a
+// pool the roles do not open, below the pool's floor for them, or above the most a pool holds.
+func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
+	var refused []*PoolSizeError
 	for kind, row := range poolTable {
 		if !row.Configurable {
 			continue
@@ -197,16 +208,16 @@ func (s PoolSizes) Check(set roles.Set) error {
 			continue
 		}
 		if err := row.checkRoles(set); err != nil {
-			return &PoolSizeError{row.Setting, err}
+			refused = append(refused, &PoolSizeError{row.Setting, err})
+			continue
 		}
 		if floor := row.FloorFor(set); *size < floor {
-			return &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d is below its floor of %d", row.Name, *size, floor)}
-		}
-		if *size > math.MaxInt32 {
-			return &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d exceeds the maximum of %d", row.Name, *size, math.MaxInt32)}
+			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d is below its floor of %d", row.Name, *size, floor)})
+		} else if *size > math.MaxInt32 {
+			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d exceeds the maximum of %d", row.Name, *size, math.MaxInt32)})
 		}
 	}
-	return nil
+	return refused
 }
 
 type effectivePoolSizes [poolKindCount]int

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -87,6 +88,20 @@ func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSi
 		*pool.Size = new(n)
 	}
 	return sizes
+}
+
+func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
+	for _, refused := range sizes.Refusals(set) {
+		problems.invalid(refused.Setting, refused)
+	}
+	var names []string
+	for _, pool := range sizes.Settings() {
+		names = append(names, pool.Setting)
+	}
+	if problems.has(names...) {
+		return 0
+	}
+	return store.ConnectionsFor(set, sizes)
 }
 
 var removedSettings = []removedSetting{

@@ -63,10 +63,9 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		problems.invalid("DISPATCH_ROLES", fmt.Errorf("DISPATCH_ROLES: %w", err))
 	}
 	boot.Roles = set
-	before := len(problems.found)
 	boot.PoolSizes = collectPoolSizes(env, problems)
 	var perProcess int
-	if err == nil && len(problems.found) == before {
+	if err == nil {
 		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
 	}
 	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {

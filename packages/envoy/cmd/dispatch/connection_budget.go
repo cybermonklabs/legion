@@ -1,13 +1,9 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
-
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type connectionBudget struct{ Budget, Processes, ConnectionsPerProcess int }
@@ -43,24 +39,6 @@ func collectConnectionBudget(env settingValues, perProcess int, problems *settin
 		return connectionBudget{}
 	}
 	return connectionBudget{Budget: budget, Processes: processes, ConnectionsPerProcess: perProcess}
-}
-
-func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
-	err := sizes.Check(set)
-	if err == nil {
-		return store.ConnectionsFor(set, sizes)
-	}
-	var refused *store.PoolSizeError
-	if errors.As(err, &refused) {
-		problems.invalid(refused.Setting, err)
-		return 0
-	}
-	for _, pool := range sizes.Settings() {
-		if *pool.Size != nil {
-			problems.invalid(pool.Setting, err)
-		}
-	}
-	return 0
 }
 
 func logConnectionBudget(budget connectionBudget) {
