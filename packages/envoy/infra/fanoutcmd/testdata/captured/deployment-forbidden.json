@@ -1,0 +1,13 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "secrets \"envoy-turn-on-check-absent\" is forbidden: User \"serviceAccount:example-project.svc.id.goog[example-namespace/example-account]\" cannot get resource \"secrets\" in API group \"\" in the namespace \"kube-system\": default: requires one of [\"container.secrets.get\"] permission(s) in Cloud IAM or a Kubernetes RBAC role with verb \"get\" for resource \"secrets\". (Error ID: CiQwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDASAA==)",
+  "reason": "Forbidden",
+  "details": {
+    "name": "envoy-turn-on-check-absent",
+    "kind": "secrets"
+  },
+  "code": 403
+}

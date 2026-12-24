@@ -1,0 +1,14 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "deployments.apps \"envoy-turn-on-check-absent\" not found",
+  "reason": "NotFound",
+  "details": {
+    "name": "envoy-turn-on-check-absent",
+    "group": "apps",
+    "kind": "deployments"
+  },
+  "code": 404
+}
