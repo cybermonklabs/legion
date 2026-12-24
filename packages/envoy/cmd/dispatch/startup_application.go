@@ -5,7 +5,6 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -16,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
+func (startup *startupState) buildAppContext() bool {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
-	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
+	appCfg, natsClient := startup.appCfg, startup.natsClient
 	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
@@ -29,27 +28,15 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
-	ciInstance := &registeredInstance{}
-	ciVerifyWatch := newCIVerifyWatch()
-	endWatch := func() { endCIVerifyWatch(clock.Real(), ciVerifyWatch.End, startup.exitDeadline) }
-	returned := false
-	defer func() {
-		if !returned {
-			endWatch()
-		}
-	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
-	if err != nil {
-		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		startup.exitBoot()
-	}
+	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}
-		built.CheckStatesCurrentHeadExpiry = reconciler == nil
+		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
+	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
@@ -74,7 +61,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv)
 		if ctx.Err() != nil {
 			slog.Info("dispatch: stopped during the parent status repair")
-			return nil, false
+			return false
 		}
 		if err != nil {
 			slog.Error("dispatch: run the parent status repair", "error", err)
@@ -88,10 +75,9 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	}
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval
-	startup.ciInstance = ciInstance
-	startup.reconciler = reconciler
+	startup.ciInstance = &registeredInstance{}
+	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
-	returned = true
-	return endWatch, true
+	return true
 }

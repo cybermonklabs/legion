@@ -36,8 +36,8 @@ import (
 
 // The test build of Dispatch that each live line test of event_lines_live_test.go
 // starts: its marks come every eventLinesMarkEvery, so a mark follows the run's last line within
-// the run, and its delivery intake gives an envelope whose head row is not stored up at its
-// eventLinesHeadWriteCap-th delivery, each hand-back redelivered after eventLinesRedeliverAfter;
+// the run, and its delivery intake stops handing back an envelope whose head row is not stored at
+// its eventLinesHeadWriteCap-th delivery, each hand-back redelivered after eventLinesRedeliverAfter;
 // its github_rate pass first runs eventLinesGitHubRateFirstAfter after its start, so a rig that
 // waits for the pass's first read of ClickHouse's durable waits that long, not up to a minute
 // (main's build settings; cmd/dispatch/BUILD.bazel declares the same build as
@@ -47,8 +47,11 @@ const (
 	eventLinesHeadWriteCap         = 2
 	eventLinesRedeliverAfter       = 10 * time.Millisecond
 	eventLinesGitHubRateFirstAfter = time.Second
-	// eventLinesRefusedHead is the pull request whose head row the test's database refuses.
-	eventLinesRefusedHead = 9301
+	// The pull requests whose head rows the test's database refuses: eventLinesOwedHead's merged
+	// close, which the intake keeps for reconcile once its deliveries are spent, and
+	// eventLinesGivenUpHead's opening, which needs no replay, so the intake gives it up.
+	eventLinesOwedHead    = 9301
+	eventLinesGivenUpHead = 9303
 )
 
 // eventLinesCommand is that build.
@@ -261,8 +264,9 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	return rig
 }
 
-// refuseHeadWrites has the test's database refuse every write of the head row of pull request
-// eventLinesRefusedHead, so the delivery intake hands its envelope back until the cap gives it up.
+// refuseHeadWrites has the test's database refuse every write of the head rows of pull requests
+// eventLinesOwedHead and eventLinesGivenUpHead, so the delivery intake hands each of their
+// envelopes back until the cap.
 func (r *eventLinesRig) refuseHeadWrites(t *testing.T) {
 	t.Helper()
 	if _, err := r.database.Pool.Exec(context.Background(), `
@@ -272,9 +276,9 @@ func (r *eventLinesRig) refuseHeadWrites(t *testing.T) {
 		end
 		$$;
 		create trigger event_lines_refuse_head before insert or update on pull_request_heads
-		for each row when (new.number = `+strconv.Itoa(eventLinesRefusedHead)+`) execute function event_lines_refuse_head();
+		for each row when (new.number in (`+strconv.Itoa(eventLinesOwedHead)+`, `+strconv.Itoa(eventLinesGivenUpHead)+`)) execute function event_lines_refuse_head();
 	`); err != nil {
-		t.Fatalf("have the database refuse the head row of pull request %d: %v", eventLinesRefusedHead, err)
+		t.Fatalf("have the database refuse the head rows of pull requests %d and %d: %v", eventLinesOwedHead, eventLinesGivenUpHead, err)
 	}
 }
 
@@ -606,16 +610,21 @@ func quoteSQL(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-// countAnswers is how many lines of lines are fact's: its durable, stream sequence and outcome.
+// countAnswers is how many lines of lines are fact's (answerOf).
 func countAnswers(lines []keptLine, fact ackFact) int {
 	n := 0
 	for _, line := range lines {
-		f := line.fields
-		if f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq) && f["outcome"] == fact.outcome {
+		if answerOf(line, fact) {
 			n++
 		}
 	}
 	return n
+}
+
+// answerOf reports whether line is fact's: its durable, stream sequence and outcome.
+func answerOf(line keptLine, fact ackFact) bool {
+	f := line.fields
+	return f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq) && f["outcome"] == fact.outcome
 }
 
 // frozenLines waits for a mark that names the number of every line kept before the wait, which a
@@ -744,7 +753,7 @@ const heldLookups = 2
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
 	heldCreateCaller     = "refusalReads.AddConsumer"
-	ciReadCaller         = "Client.CIConsumerInfo"
+	ciReadCaller         = "Client.CIConsumerInfoOn"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
 )
 

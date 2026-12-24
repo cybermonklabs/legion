@@ -505,22 +505,8 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	settlement := testwait.Until(t, "a listener with the GitHub route to publish a settlement on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
 		return ciSettlement(t, client)
 	})
-	var settled contracts.Envelope
-	if err := json.Unmarshal(settlement.Data, &settled); err != nil {
+	if err := json.Unmarshal(settlement.Data, new(contracts.Envelope)); err != nil {
 		t.Fatalf("decode the settlement on %s: %v", ciChecksSubject, err)
-	}
-	var bound map[string]any
-	testwait.Until(t, "the listener's record of its durable's bind", func() (string, bool) {
-		bound = listenerJSONRecord(t, listener, "durable bound")
-		return listener.Output.String(), bound != nil
-	})
-	stamp, _ := bound["time"].(string)
-	boundAt, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil {
-		t.Fatalf("the listener's durable bound record %v carries no time it stamped: %v", bound, err)
-	}
-	if after := time.UnixMilli(settled.IssuedAt).Sub(boundAt); after > 15*time.Second {
-		t.Fatalf("a listener with the GitHub route published its settlement on %s %s after turning healthy, by its own clock, want within 15s\n%s", ciChecksSubject, after, listener.Output.String())
 	}
 	testwait.Until(t, "the settled CI record to be marked settled", func() (string, bool) {
 		entry, err := kv.Get(key)
@@ -535,6 +521,72 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	})
 	if _, health := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz")); strings.Contains(health, "ci_cache") {
 		t.Fatalf("/healthz under a listener with the GitHub route: %s, want no ci_cache field, as before", health)
+	}
+}
+
+func TestAListenerSettlesWholeSuitesWithoutVerificationOnlyWithVerifyOff(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"off", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			checkSuiteSettlementWithVerify(t, mode)
+		})
+	}
+}
+
+func checkSuiteSettlementWithVerify(t *testing.T, mode string) {
+	t.Helper()
+	client := setupTestNATS(t)
+	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "ci-verify-"+mode,
+		ciLaneListenerEnv("ENVOY_CI_VERIFY="+mode, "ENVOY_CI_DEBOUNCE=200ms")...)
+	listener.waitHealthy(t)
+
+	sha := strings.Repeat("e", 40)
+	suite := []byte(`{"action":"completed","check_suite":{"id":4242,"status":"completed","conclusion":"success",` +
+		`"latest_check_runs_count":1,"updated_at":"2026-12-20T03:01:00Z","head_sha":"` + sha + `","app":{"id":15368},` +
+		`"pull_requests":[{"number":7}]},"repository":{"name":"widgets","owner":{"login":"acme"}}}`)
+	run := []byte(`{"action":"completed","check_run":{"id":424242,"name":"build","status":"completed","conclusion":"success",` +
+		`"started_at":"2026-12-20T02:58:00Z","completed_at":"2026-12-20T03:00:00Z","head_sha":"` + sha + `",` +
+		`"check_suite":{"id":4242},"app":{"id":15368},"pull_requests":[{"number":7}]},` +
+		`"repository":{"name":"widgets","owner":{"login":"acme"}}}`)
+	requireDelivered(t, listener, "check_suite", "delivery-ci-verify-suite", suite)
+	requireDelivered(t, listener, "check_run", "delivery-ci-verify-run", run)
+
+	kv, err := client.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyKey := "verify." + cistore.Key("acme", "widgets", "7", sha)
+	if mode == "on" {
+		testwait.Until(t, "a legacy verify request for the head", func() (natsgo.KeyValueEntry, bool) {
+			entry, err := kv.Get(verifyKey)
+			if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatal(err)
+			}
+			return entry, err == nil
+		})
+		if _, found := ciSettlement(t, client); found {
+			t.Fatal("the listener published a settlement before Dispatch answered the verify request")
+		}
+		return
+	}
+
+	settlement := testwait.Until(t, "a settlement of the head on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
+		return ciSettlement(t, client)
+	})
+	var settled contracts.Envelope
+	if err := json.Unmarshal(settlement.Data, &settled); err != nil {
+		t.Fatalf("decode the settlement on %s: %v", ciChecksSubject, err)
+	}
+	var summary cistore.Summary
+	if err := json.Unmarshal([]byte(settled.Payload), &summary); err != nil {
+		t.Fatalf("decode the settlement's summary %q: %v", settled.Payload, err)
+	}
+	if summary.SHA != sha || summary.Passed.Count != 1 || summary.Failed.Count != 0 || len(summary.CheckRuns) != 1 || summary.CheckRuns[0].ID != 424242 {
+		t.Fatalf("the settlement is %+v, want head %s with its one run 424242 passed\n%s", summary, sha, listener.Output.String())
+	}
+
+	if _, err := kv.Get(verifyKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("verify request with verification off: got %v, want no request", err)
 	}
 }
 

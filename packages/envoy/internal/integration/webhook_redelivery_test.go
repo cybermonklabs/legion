@@ -94,23 +94,34 @@ func TestWebhookRedelivery_ASlackRetryLandsOnceAndAnotherEventLands(t *testing.T
 
 type refusingRecorder struct{ t *testing.T }
 
-func (r refusingRecorder) refuse(kind string) (cistore.Decision, error) {
+func (r refusingRecorder) refuse(kind string) error {
 	r.t.Helper()
 	r.t.Errorf("unexpected CI record (%s): the fixture is not the event it claims to be", kind)
-	return cistore.DecisionNew, nil
+	return nil
 }
 
 func (r refusingRecorder) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return r.refuse("check")
+	return cistore.DecisionNew, r.refuse("check")
 }
 
 func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return r.refuse("suite")
+	return cistore.DecisionNew, r.refuse("suite")
+}
+
+func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return r.refuse("suite event")
+}
+
+func (r refusingRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, r.refuse("suite event")
 }
 
 func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
-	_, err := r.refuse("held")
-	return nil, err
+	return nil, r.refuse("held")
+}
+
+func (r refusingRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, r.refuse("status")
 }
 
 func postGitHub(t *testing.T, handler http.Handler, event, delivery, body string) {

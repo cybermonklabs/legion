@@ -117,6 +117,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
+			b.created = rev == 0
 			bounded.warn(s.logger, identity)
 			return bounded.refused
 		case errors.Is(err, errKVUnanswered):
@@ -162,13 +163,14 @@ type boundWrite struct {
 	buf             []byte
 	refused         error
 	refusedStatuses []string
+	refusedNotes    []string
 	refusedFor      error
 	dropped         int
 	droppedFor      error
 }
 
 func (w boundWrite) warn(logger *logging.Logger, head State) {
-	if len(w.refusedStatuses) == 0 && w.dropped == 0 {
+	if len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 {
 		return
 	}
 	attrs := []slog.Attr{
@@ -181,6 +183,10 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 		logger.Warn("ci record refused a commit status past its bound",
 			append(attrs, slog.String("context", name), slog.String("error", w.refusedFor.Error()))...)
 	}
+	for _, name := range w.refusedNotes {
+		logger.Warn("ci record refused a note past its bound",
+			append(attrs, slog.String("note", name), slog.String("error", w.refusedFor.Error()))...)
+	}
 	if w.dropped > 0 {
 		logger.Warn("ci record dropped its commit statuses to keep a check within its bound",
 			append(attrs, slog.Int("statuses", w.dropped), slog.String("error", w.droppedFor.Error()))...)
@@ -188,7 +194,7 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 }
 
 func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
-	bounded := boundWrite{refusedStatuses: b.statuses(), refusedFor: refused}
+	bounded := boundWrite{refusedStatuses: b.statuses(), refusedNotes: b.notes(), refusedFor: refused}
 	fit := func(drop bool) ([]byte, error) {
 		st, err := stored()
 		if err != nil {
@@ -203,7 +209,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		return sealRecord(key, &st, existing, hash, generation)
 	}
-	if len(bounded.refusedStatuses) > 0 {
+	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
 		buf, err := fit(false)
 		if err == nil {
 			bounded.buf = buf

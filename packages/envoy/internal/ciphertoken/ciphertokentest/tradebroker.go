@@ -16,9 +16,9 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -104,6 +104,7 @@ func (b *TradeBroker) trade(w http.ResponseWriter, r *http.Request) {
 		Active: true, Session: r.PostForm.Get(oauthwire.FormSession), Person: "person@example.com",
 		ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 		Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: b.now.Now().Add(time.Hour).Unix(),
+		ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 	}
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")

@@ -59,6 +59,7 @@ type ciIntakeMetrics struct {
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
 	refused       *metrics.Counter
+	repairAnswers *metrics.Counter
 }
 
 var ciApplyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
@@ -94,6 +95,7 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 			"Replay messages (parked messages published again) the CI intake applied, by kind"),
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
 			"CI messages acknowledged and refused by the intake, by reason (subject or duplicate)"),
+		repairAnswers: cievents.RepairAnswers(registry),
 	}
 }
 

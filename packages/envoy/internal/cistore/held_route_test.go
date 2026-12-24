@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -48,9 +48,7 @@ func (p *heldRoutePublisher) PublishEachWithin(_ context.Context, item contracts
 	return nil
 }
 
-func (*heldRoutePublisher) MaxPayload(context.Context) (int64, bool) {
-	return 0, false
-}
+func (*heldRoutePublisher) MaxPayload(context.Context) (int64, bool) { return 0, false }
 
 func (p *heldRoutePublisher) count() int {
 	p.mu.Lock()

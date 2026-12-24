@@ -84,8 +84,9 @@ const heldStopTakes = 2 * time.Second
 // the Log's writer, as a standard error that takes nothing would, so the drain runs to that
 // deadline, and a rename waiting on a lock the test holds keeps the ordered stop going for
 // heldStopTakes after the signal.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break: the rename it releases at heldStopTakes, and the ordered stop after it, must end before the drain's deadline half a second before heldLinesGrace.
 func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
-	t.Parallel()
 	database := storetest.Open(t)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Binary: cmdtest.BuildCommand(t, heldLinesCommand())})
 	p.waitHealthy(t)
@@ -125,8 +126,9 @@ const failedStopWrite = 5 * time.Second
 // The build's SIGUSR2 closes the socket the server is served on, which ends Serve with an error; a
 // rename waiting on a lock the test holds keeps the ordered stop going until heldStopTakes after the
 // failure, past the signal; and the Log's writer is held, so the write runs to its end.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break, as TestASignalledStopExitsByItsBudgetWithStandardErrorHeld does: its two rows run beside each other and no other test.
 func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		command cmdtest.Command

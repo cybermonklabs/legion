@@ -66,7 +66,7 @@ func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 
 func putOlderBuildRecord(t *testing.T, conn *natsgo.Conn, key string) {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestANewerBuildsFieldDoesNotHideARecord(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	registry := openBindingRegistry(t, client)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}

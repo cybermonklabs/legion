@@ -29,6 +29,7 @@ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs i
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/envoy/internal/headadds/*_test.go no CI job runs it: the l-v-no-counters comparison behind //go:build headadds runs base and head builds of the four programs with go test -tags headadds by hand as a before-merge check
 packages/envoy/internal/measurebounds/census/programs_test.go no CI job runs it: the census of each JetStream API call site of the four programs, whose go list -deps -export over them took 131-155 s on the remote runner, runs with go test as the t-jsapi before-merge guard
+packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
 '
 
 excluded_patterns=()
@@ -117,6 +118,7 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes  # noqa: E402
 
 scratch = Path(sys.argv[1])
@@ -225,7 +227,11 @@ else:
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
-check_test_sizes(graph, scratch)
+base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
+if any("--junit" in graph.values(name, "args") for name in tests):
+    from casecap.bun_timeouts import check as check_bun_timeouts
+
+    check_bun_timeouts(graph, scratch, base)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
@@ -272,24 +278,28 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
 }] as $rules
 | [$rules[] | select(.class == "timed_service_test") | .attrs.service.values[]?] as $service_internals
 | [$rules[] | select(.class == "service_test" or .class == "service_test_binary") | .attrs.test.values[]?] as $run_internals
-| [$rules[] | select(.name as $n | (($service_internals + $run_internals) | index($n)) == null)
-            | select(tagged("ci-inner") | not)] as $outer
+| INDEX($rules[]; .name) as $by_name
+| INDEX(($service_internals + $run_internals)[]; .) as $internal
+| INDEX($rules[] | select(tagged("manual") or tagged("ci-inner")); .name) as $held_names
+| (reduce $rules[] as $rule ({}; reduce ($rule.attrs.data.values // [] | unique[] |
+      select($held_names[.] != null)) as $data (.; .[$data] += [$rule.name]))) as $by_data
 | ($rules[] | select(tagged("manual") and (tagged("ci-inner") | not)) | . as $held
-   | [$rules[] | select((.attrs.data.values // []) | any(.[]; . == $held.name))
+   | [($by_data[$held.name] // [])[] | $by_name[.]
       | select((.class == "timed_service_test" and
                 ((.attrs.service.values // []) | index($held.name) != null)) | not)] as $holders
    | select($holders | length > 0)
    | "\($held.name) is tagged manual but not ci-inner, and \([$holders[].name] | join(", ")) holds it in its data: the legs select every test not tagged ci-inner and run it by its label, which manual does not stop, so it runs apart from that test too; tag it ci-inner as well"),
   ($rules[] | select(.class == "service_test" or .class == "service_test_binary") | . as $wrapper | (.attrs.test.values // [])[] as $run
-   | [$rules[] | select(.name == $run)][0] as $runner
+   | $by_name[$run] as $runner
    | select($runner != null and ($runner | tagged("ci-service-inner") | not))
    | "\($run) is the test of the service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run without the environment and servers \($wrapper.name) gives it; tag it ci-service-inner and manual"),
   ($rules[] | select(.class == "timed_service_test") | . as $wrapper | (.attrs.service.values // [])[] as $svc
-   | [$rules[] | select(.name == $svc)][0] as $service
+   | $by_name[$svc] as $service
    | select($service != null and ($service | tagged("ci-service-inner") | not))
    | "\($svc) is the service of the timed service wrapper \($wrapper.name) but is not tagged ci-service-inner: the legs select every test not tagged ci-inner or ci-service-inner and run it by its label, so it would run outside the deadline \($wrapper.name) gives it; tag it ci-service-inner and manual"),
   ($rules[] | select(tagged("ci-inner")) | . as $inner
-  | [$outer[] | select((.attrs.data.values // []) | any(.[]; . == $inner.name))] as $wrappers
+  | [($by_data[$inner.name] // [])[] | select($internal[.] == null) | $by_name[.]
+     | select(tagged("ci-inner") | not)] as $wrappers
   | (if tagged("manual") or (.class | endswith("_test") | not) then empty else
        "\($inner.name) is tagged ci-inner but not manual: tag it manual too, so that no wildcard builds or runs it apart from its wrapper"
      end),
@@ -301,7 +311,7 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
      | ($inner.attrs[$attr] // {set: false, values: []}) as $i
      | select($i.set)
      | (if $wrapper.class == "timed_service_test" and ($attr == "env" or $attr == "env_inherit") then
-          ([$rules[] | select(.name as $n | ($wrapper.attrs.service.values // []) | index($n) != null)][0].attrs[$attr] // {set: false, values: []})
+          ($by_name[$wrapper.attrs.service.values[0]].attrs[$attr] // {set: false, values: []})
         else ($wrapper.attrs[$attr] // {set: false, values: []}) end) as $w
      | (if $attr == "size" or $attr == "timeout" then (if $w.set then [] else $i.values end)
         else [$i.values[]
@@ -338,6 +348,12 @@ if [ -s "$scratch/test-size-problems" ]; then
   while IFS= read -r problem; do
     echo "::error::test size ratchet: $problem"
   done < "$scratch/test-size-problems"
+  failed=1
+fi
+if [ -s "$scratch/test-case-problems" ]; then
+  while IFS= read -r problem; do
+    echo "::error::test case ratchet: $problem"
+  done < "$scratch/test-case-problems"
   failed=1
 fi
 exit "$failed"

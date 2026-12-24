@@ -240,7 +240,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 
 func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 	held := []cistore.HeldRecord{{CIHead: contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}, Decision: cistore.DecisionTransition, Changed: true}}
-	const topic = "notifications.github.example-org.example-repo.ci.check_run.completed"
+	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
 	for _, row := range []struct {
 		name            string
 		heldErr         error
@@ -257,7 +257,7 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 			logged := captureLog(t)
 			recorder := &mockRecorder{heldRecords: held, heldErr: row.heldErr}
 			publisher := &mockPublisher{err: row.copyErr}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies())
 			response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
 			if response.Code != row.wantCode || len(recorder.heldCalls) != 1 {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)

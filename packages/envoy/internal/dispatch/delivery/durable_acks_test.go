@@ -46,11 +46,13 @@ func awaitDurableAckLines(t *testing.T, lines *eventlinetest.Lines, durable stri
 }
 
 // The delivery intake writes one line for each answer it sends its durable: an acknowledgement, a
-// hand-back of an envelope whose head row was not stored, and the acknowledgement that gives that
-// envelope up once the head-write cap is spent, which is a give_up line and no ack line. The cap is
-// shrunk to two deliveries (capHeadWriteDeliveriesAt), and branch_commits is away, so a merge's head
-// write fails at every delivery (withoutBranchCommits), as
-// TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap drives it.
+// hand-back of an envelope whose head row was not stored, the acknowledgement of a merge's envelope
+// that it keeps for reconcile once the head-write cap is spent, an ack line since reconcile's replay
+// applies it, and the acknowledgement that gives up one it could not keep, a give_up line and no ack
+// line. The cap is shrunk to two deliveries (capHeadWriteDeliveriesAt), and branch_commits is away,
+// so a merge's head write fails at every delivery (withoutBranchCommits), as
+// TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap drives it; with the table of owed
+// envelopes away too, the keep fails until twice the cap's deliveries.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
@@ -68,7 +70,7 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
-	spent := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9201, map[string]string{
+	kept := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9201, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": "9201", "author": "octocat", "base_ref": "integration/x",
 		"head_sha":         "5555555555555555555555555555555555555555",
@@ -79,13 +81,32 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	handled := streamLastSeq(t, natsClient)
 	awaitAcknowledged(t, natsClient)
 
-	// A hand-back at the envelope's first delivery; a give-up and no acknowledgement at its second,
-	// the cap's last; and an acknowledgement of the envelope handled.
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
-		fmt.Sprintf("%d github nak 1", spent),
-		fmt.Sprintf("%d github give_up 2", spent),
+	// A hand-back at the envelope's first delivery; its keep for reconcile at its second, the cap's
+	// last; and an acknowledgement of the envelope handled.
+	want := []string{
+		fmt.Sprintf("%d github nak 1", kept),
+		fmt.Sprintf("%d github ack 2", kept),
 		fmt.Sprintf("%d github ack 1", handled),
+	}
+	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+
+	if _, err := pool.Exec(ctx, "drop table delivery_owed_envelopes"); err != nil {
+		t.Fatalf("drop delivery_owed_envelopes: %v", err)
+	}
+	lost := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9203, map[string]string{
+		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
+		"number": "9203", "author": "octocat", "base_ref": "integration/x",
+		"head_sha":         "7777777777777777777777777777777777777777",
+		"merge_commit_sha": "8888888888888888888888888888888888888888",
 	})
+	// Hand-backs while the keep fails, and a give-up and no acknowledgement at the fourth delivery,
+	// twice the cap, with the envelope kept nowhere.
+	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, append(want,
+		fmt.Sprintf("%d github nak 1", lost),
+		fmt.Sprintf("%d github nak 2", lost),
+		fmt.Sprintf("%d github nak 3", lost),
+		fmt.Sprintf("%d github give_up 4", lost),
+	))
 }
 
 // The job intake acknowledges each job message as it takes it, and writes that acknowledgement's

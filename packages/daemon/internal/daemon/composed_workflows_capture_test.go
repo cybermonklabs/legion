@@ -246,29 +246,34 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 
 func composedDump(t *testing.T, name, dsn string) {
 	t.Helper()
+	composedPostgresTool(t, "pg_dump", dsn, "--format=custom", "--no-owner", "--no-acl", "--no-password",
+		"--file", filepath.Join(composedEvidence(t), name))
+}
+
+func composedPostgresTool(t *testing.T, tool, dsn string, args ...string) {
+	t.Helper()
 	config, err := pgconn.ParseConfig(dsn)
 	if err != nil {
-		t.Fatalf("capture %s: pgx refuses the test database connection", name)
+		t.Fatalf("%s: pgx refuses the test database connection", tool)
 	}
 	if config.Database == "" {
-		t.Fatalf("capture %s: the test connection names no database", name)
+		t.Fatalf("%s: the test connection names no database", tool)
 	}
 	plain, err := testdb.DatabaseURL(dsn, config.Database)
 	if err != nil {
-		t.Fatalf("capture %s: normalize the test database connection: %v", name, err)
+		t.Fatalf("%s: normalize the test database connection: %v", tool, err)
 	}
 	resolved, err := exec.Command("python3", "-I", "-c", "import sys; print(sys.executable)").Output()
 	python := strings.TrimSpace(string(resolved))
 	if err != nil || !filepath.IsAbs(python) {
-		t.Fatalf("capture %s: python3 on PATH named no interpreter by its absolute path (sys.executable %q): %v", name, python, err)
+		t.Fatalf("%s: python3 on PATH named no interpreter by its absolute path (sys.executable %q): %v", tool, resolved, err)
 	}
 	if _, err := os.Stat(python); err != nil {
-		t.Fatalf("capture %s: the interpreter python3 named: %v", name, err)
+		t.Fatalf("%s: the interpreter python3 named: %v", tool, err)
 	}
-	command := exec.CommandContext(t.Context(), python, "-c", composedDumpRunner,
-		filepath.Join(liveCLICheckout(t), "scripts", "e2e", "lib", "loopback-dsn.py"),
-		"--format=custom", "--no-owner", "--no-acl", "--no-password",
-		"--file", filepath.Join(composedEvidence(t), name))
+	command := exec.CommandContext(t.Context(), python, "-c", composedDumpRunner, tool,
+		filepath.Join(liveCLICheckout(t), "scripts", "e2e", "lib", "loopback-dsn.py"))
+	command.Args = append(command.Args, args...)
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 	for _, variable := range os.Environ() {
 		if strings.HasPrefix(variable, "PG") {
@@ -287,7 +292,7 @@ func composedDump(t *testing.T, name, dsn string) {
 				message = strings.ReplaceAll(message, secret, "<redacted>")
 			}
 		}
-		t.Fatalf("capture %s with pg_dump: %v: %s", name, err, message)
+		t.Fatalf("run %s on the scratch database: %v: %s", tool, err, message)
 	}
 }
 
@@ -297,27 +302,28 @@ import os
 import runpy
 import sys
 
-guard = runpy.run_path(sys.argv[1])
+tool = sys.argv[1]
+guard = runpy.run_path(sys.argv[2])
 try:
     library = guard["libpq"]()
 except guard["Refusal"]:
-    sys.exit("pg_dump: cannot load libpq to read the test connection")
+    sys.exit(tool + ": cannot load libpq to read the test connection")
 dsn = os.environ.pop("LEGION_E2E_COMPOSED_DUMP_DSN")
 message = ctypes.c_char_p()
 options = library.PQconninfoParse(os.fsencode(dsn), ctypes.byref(message))
 if not options:
-    sys.exit("pg_dump: libpq refuses the normalized test connection")
+    sys.exit(tool + ": libpq refuses the normalized test connection")
 try:
     index = 0
     while options[index].keyword:
         option = options[index]
         if option.val is not None:
             if not option.envvar:
-                sys.exit("pg_dump: no environment variable for libpq option " + option.keyword.decode())
+                sys.exit(tool + ": no environment variable for libpq option " + option.keyword.decode())
             value = os.fsdecode(option.val)
             os.environ[option.envvar.decode()] = value
         index += 1
 finally:
     library.PQconninfoFree(options)
-os.execvpe("pg_dump", ["pg_dump", *sys.argv[2:]], os.environ)
+os.execvpe(tool, [tool, *sys.argv[3:]], os.environ)
 `

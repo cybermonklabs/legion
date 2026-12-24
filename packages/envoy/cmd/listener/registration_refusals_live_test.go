@@ -412,6 +412,7 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 			Active: true, Session: sessionID, Person: "outside-person@example.test",
 			ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
 			ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+			ValidFor: new(int64(8)),
 		})
 		return token
 	}
@@ -537,7 +538,7 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 	rows.row(t, refusedMembershipLapsed, func(t *testing.T) map[registrationRefusal]int {
 		const sessionID = "ses_refused_lapsed"
 		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
-			answer.NotHeldUntil = time.Now().Add(-time.Hour).Unix()
+			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
 		})))
 		requireAnswer(t, "a registration whose not-held answer has lapsed", status, body, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE")
 		return oneRefusal(refusedMembershipLapsed)
