@@ -10080,7 +10080,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAConfirmationDoesNotSurviveHalfWritten"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAConfirmedDeliveryLeftBehindByACrashIsRetiredBeforeTheNextTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAControllerSessionReplacementIsLoggedAndTold"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAControllerTurnOpenPastItsBoundIsEnded"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAControllersResumeOfASessionTheClaimDoesNotHoldIsRefused"]	300	-
@@ -10426,6 +10425,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARepeatedReadyIsAcceptedWithoutMovingTheClaim"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARepeatedRegistrationDoesNotPutTheDeadlineOff"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAReplacedControllerSessionGetsNoPreface"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing"]	300	-
