@@ -39,6 +39,7 @@ func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, De
 }
 
 func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -14,6 +14,7 @@ import (
 )
 
 func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -99,6 +100,7 @@ func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
 }
 
 func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -131,6 +133,7 @@ func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
 }
 
 func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	st := migratedStore(t)
 	records := NewStore()
@@ -193,6 +196,7 @@ func (tx *dropBeforeRead) QueryRow(ctx context.Context, sql string, args ...any)
 }
 
 func TestARecordWhoseRowIsDeletedBeforeItsReadRecordsItsOwn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

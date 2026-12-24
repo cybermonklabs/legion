@@ -52,6 +52,7 @@ func holdsValues(t *testing.T, tx pgx.Tx, key, after string, want map[string]cop
 }
 
 func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	for i, tc := range []struct {
@@ -110,6 +111,7 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 }
 
 func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -137,6 +139,7 @@ func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
 }
 
 func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	parent := func(tx pgx.Tx) (string, int64) {
@@ -166,6 +169,7 @@ func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
 }
 
 func TestDispatchChildrenReadsEveryProject(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -188,6 +192,7 @@ func TestDispatchChildrenReadsEveryProject(t *testing.T) {
 }
 
 func TestEachValueKeepsItsOwnSequence(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -212,6 +217,7 @@ func TestEachValueKeepsItsOwnSequence(t *testing.T) {
 }
 
 func TestAReadingThatCarriesNoValueIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -231,6 +237,7 @@ func TestAReadingThatCarriesNoValueIsRefused(t *testing.T) {
 }
 
 func TestOnlyAnAppliedReadingRaisesTheAppliedSequence(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -262,6 +269,7 @@ func TestOnlyAnAppliedReadingRaisesTheAppliedSequence(t *testing.T) {
 }
 
 func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -292,6 +300,7 @@ func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
 }
 
 func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
+	t.Parallel()
 	records := NewStore()
 	t.Run("a key with no row gets none", func(t *testing.T) {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
@@ -335,6 +344,7 @@ func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
 }
 
 func TestDispatchIssuesListsOneProject(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -360,6 +370,7 @@ func TestDispatchIssuesListsOneProject(t *testing.T) {
 }
 
 func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	read := func(tx pgx.Tx) DispatchIssueRow {
@@ -401,6 +412,7 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 }
 
 func TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -423,6 +435,7 @@ func TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept(t *testing.T) {
 }
 
 func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	put := func(tx pgx.Tx, key string) {
@@ -482,6 +495,7 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 }
 
 func TestTheCopyIndexesItsParentColumn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		type index struct {

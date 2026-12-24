@@ -6,6 +6,7 @@ import (
 )
 
 func TestTheClosedCheckFailedNoticeIsTheControllersAlone(t *testing.T) {
+	t.Parallel()
 	if class, classed := ControllerNoticeClass(ClosedCheckFailedNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ClosedCheckFailedNotice, class, classed)
 	}

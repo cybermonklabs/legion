@@ -23,25 +23,25 @@ var rigMomentRoles = map[string]claim.Role{
 }
 
 type rigWorldFile struct {
-	World        string           `json:"world"`
-	Daemon       string           `json:"daemon"`
-	Issue        string           `json:"issue"`
-	Role         string           `json:"role"`
-	Moment       string           `json:"moment"`
-	Phase        phase.Phase      `json:"phase"`
-	Steps        []string         `json:"steps"`
-	Title        string           `json:"title"`
-	Repository   string           `json:"repository"`
-	Pull         int              `json:"pull"`
-	Passes       []string         `json:"passes"`
-	MergeForward bool             `json:"mergeForward"`
-	Parent       string           `json:"parent"`
-	RootIssue    string           `json:"rootIssue"`
-	RootPhase    phase.Phase      `json:"rootPhase"`
-	Child        *rigWorldChild   `json:"child"`
-	MergeHolds   bool             `json:"mergeHolds"`
-	Evidence     rigWorldEvidence `json:"evidence"`
-	Case         *rigWorldCase    `json:"case"`
+	World       string           `json:"world"`
+	Daemon      string           `json:"daemon"`
+	Issue       string           `json:"issue"`
+	Role        string           `json:"role"`
+	Moment      string           `json:"moment"`
+	Phase       phase.Phase      `json:"phase"`
+	Steps       []string         `json:"steps"`
+	Title       string           `json:"title"`
+	Repository  string           `json:"repository"`
+	Pull        int              `json:"pull"`
+	Passes      []string         `json:"passes"`
+	UpdatesHead bool             `json:"mergeForward"`
+	Parent      string           `json:"parent"`
+	RootIssue   string           `json:"rootIssue"`
+	RootPhase   phase.Phase      `json:"rootPhase"`
+	Child       *rigWorldChild   `json:"child"`
+	MergeHolds  bool             `json:"mergeHolds"`
+	Evidence    rigWorldEvidence `json:"evidence"`
+	Case        *rigWorldCase    `json:"case"`
 }
 
 type rigWorldEvidence struct {
@@ -123,7 +123,7 @@ func (w rigWorldFile) paneStartsFirst() bool {
 }
 
 func (w rigWorldFile) watchesPushes() bool {
-	return w.MergeForward || w.Moment == "implementing"
+	return w.UpdatesHead || w.Moment == "implementing"
 }
 
 type rigDaemonPush struct {

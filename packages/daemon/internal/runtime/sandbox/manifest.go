@@ -169,6 +169,7 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
+		poolTokenVolume, storeTokenVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -227,6 +228,7 @@ type launch struct {
 	cacheURL         string
 	gitCacheURL      string
 	gitHubDirs       map[claim.Role][]string
+	gitHubOwners     []string
 	gitHubDefault    string
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
@@ -234,6 +236,7 @@ type launch struct {
 	omp              ompInputs
 	kept             *keptPod
 	gatewayMark      gatewayMark
+	pool             bool
 }
 
 type gatewayMark struct {
@@ -477,7 +480,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
@@ -485,13 +488,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
-	switch {
-	case spec.Role == claim.RoleController:
-	case l.virtual != nil:
-		l.gitCacheURL = gitCacheRepository(l.virtual.GitCache, spec.Repository)
-	default:
-		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
-	}
+	r.workspaceCache(&l)
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
 	}
@@ -549,6 +546,18 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("%w", err)
 	}
 	return l, nil
+}
+
+func (r *Runtime) workspaceCache(l *launch) {
+	if _, issue := l.kind.(issuePod); !issue {
+		return
+	}
+	l.cacheURL, l.gitCacheURL = "", ""
+	if l.virtual != nil {
+		l.gitCacheURL = gitCacheRepository(l.virtual.GitCache, l.spec.Repository)
+	} else {
+		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, l.spec.Repository))
+	}
 }
 
 func SessionOnVolume(file, root string) (string, error) {
@@ -722,7 +731,23 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 
 func (r *Runtime) launcherContainer(l launch, providersMounts []corev1.VolumeMount) corev1.Container {
 	resolved, _ := r.launchEnvironment(l)
+	if l.microVM != nil && l.microVM.Metadata != nil {
+		resolved = r.appendLauncherMetadataEnv(resolved)
+	}
 	return l.kind.launcherContainer(r, l, resolved, providersMounts)
+}
+
+func (r *Runtime) appendLauncherMetadataEnv(env []corev1.EnvVar) []corev1.EnvVar {
+	for _, name := range [...]string{
+		launcher.MetadataProjectNumberVariable,
+		launcher.MetadataInstanceIDVariable,
+		launcher.MetadataInstanceZoneVariable,
+	} {
+		if value := r.pod.Env[name]; value != "" {
+			env = append(env, corev1.EnvVar{Name: name, Value: value})
+		}
+	}
+	return env
 }
 
 func kubeletLiteral(c *corev1.Container) {
@@ -743,16 +768,20 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
 	for _, role := range l.roles {
+		token := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
+			DefaultMode: new(int32(0o440)),
+		}}
+		if l.pool {
+			token = memory
+		}
 		roleVolumes = append(roleVolumes,
-			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
-				DefaultMode: new(int32(0o440)),
-			}}},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: token},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumePrivate, role), VolumeSource: memory},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
+		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 && !l.pool {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
 				Items:       items,

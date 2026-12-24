@@ -248,12 +248,6 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		text = retroAfterCloseTask(stood, at, topic)
 	case plan.mergeTaken:
 		text = retroMergedTask(stood, at, pr == nil)
-	case record.MergedIntoIssueBranch(pr):
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return err
-		}
-		text = retroStackedMergeTask(stood, at, topic, pr.Base)
 	default:
 		text = retroBesideMergeTask(stood, at)
 	}
@@ -360,19 +354,6 @@ func retroMergedTask(stood record.Issue, at Standing, linked bool) string {
 	}
 	return retroTask(stood, at, openMergedFindingsClause, " This issue is not closed: "+pullRequest+" merged before the merge's start, so no merger runs, "+
 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
-}
-
-func retroStackedMergeTask(stood record.Issue, at Standing, topic, base string) string {
-	if claim.JoinedBranch(base) != base {
-		return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into the join branch `"+base+"`. "+
-			joinMergeWords+" The retro moves the issue nowhere.")
-	}
-	closer := "a person or its architect writes done."
-	if claim.IsTreeRoot(stood.Key, stood.Tree) {
-		closer = "a person writes done: `close_root` refuses it once its phase has started."
-	}
-	return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch, "+
-		"and it stays in merging until "+closer+" The retro moves the issue nowhere.")
 }
 
 func retroTask(stood record.Issue, at Standing, findings, stands string) string {

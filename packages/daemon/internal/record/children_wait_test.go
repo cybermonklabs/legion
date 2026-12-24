@@ -14,6 +14,7 @@ import (
 )
 
 func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -73,6 +74,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 }
 
 func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
+	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
 	const parent, child = "LEGION-220", "LEGION-230"
 	const project, repo = "LEGION", "acme/widgets"
@@ -163,6 +165,7 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 }
 
 func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
+	t.Parallel()
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
 	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {

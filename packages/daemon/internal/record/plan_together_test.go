@@ -15,6 +15,7 @@ import (
 )
 
 func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := joinedPlan(planIssue, 1)

@@ -15,6 +15,7 @@ import (
 )
 
 func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305", "LEGION-306"}
@@ -51,6 +52,7 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 }
 
 func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const key, generation = "LEGION-310", 3

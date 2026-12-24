@@ -19,6 +19,7 @@ func noListener(t *testing.T, path string) string {
 }
 
 func TestAStreamAckedAfterFailuresStartsThePausesAgain(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	clock := newClock()
 	run(t, config(t, path, newOMP(t)), clock)

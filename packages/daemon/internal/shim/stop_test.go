@@ -109,7 +109,7 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		}
 	})
 
-	t.Run("the daemon's shutdown, with the commands' whole stop span spent inside the agent's grace", func(t *testing.T) {
+	t.Run("the daemon's shutdown, with the one command returned inside the agent's grace", func(t *testing.T) {
 		r, p, _, clock := shimRunningACommand(t, t.TempDir(), shimwire.WorkspaceWork{
 			ID: "read-4", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 		}, "FAKE_OMP_IGNORE_SIGTERM=1")
@@ -129,11 +129,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 			default:
 				t.Fatalf("the shim sent %#v, want the agent's notice of its SIGTERM or the read's answer", frame)
 			}
-		}
-		answered := time.Now()
-
-		if left := procgroup.StopGrace + procgroup.WaitDelay - time.Since(answered); left > 0 {
-			time.Sleep(left)
 		}
 		clock.next(t, grace).elapse()
 		r.awaitExit(t)

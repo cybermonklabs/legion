@@ -130,55 +130,33 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 	}
 }
 
-func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
+func TestTheRetroAfterAMergeIntoAnyBaseNamesReportDefect(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		base    string
-		stacked bool
-		beside  bool
-	}{
-		{name: "retro phase after a stacked merge", base: "legion/LEGION-209", stacked: true},
-		{name: "beside a stacked merge", base: "legion/LEGION-209", stacked: true, beside: true},
-		{name: "merged into main", base: "main"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, base := range []string{"legion/LEGION-209", "main"} {
+		t.Run("merged into "+base, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			taskTree(t, r, 44)
-			signedOff := phase.Merging
-			if !tc.beside {
-				walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
-				signedOff = phase.Retro
-			}
+			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
 			r.walkTo(t, "LEGION-210", phase.Testing)
-			r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44", Base: tc.base})
-			if got := recordedPR(t, r.pool, "LEGION-210"); got.State != record.PullRequestMerged || got.MergedIntoIssueBase != tc.stacked {
-				t.Fatalf("the grandchild's pull request after its merge into %s = %s, merged into another issue's branch %t; want merged, %t",
-					tc.base, got.State, got.MergedIntoIssueBase, tc.stacked)
+			r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44", Base: base})
+			if got := recordedPR(t, r.pool, "LEGION-210"); got.State != record.PullRequestMerged || got.Base != base || !got.MergedAsOwn {
+				t.Fatalf("the grandchild's pull request after its merge into %s = %+v, want it merged there as its task's own merge", base, got)
 			}
 			mark := lastOutboxID(t, r.pool)
-			for _, to := range []phase.Phase{phase.Reviewing, phase.Accepting, signedOff} {
+			for _, to := range []phase.Phase{phase.Reviewing, phase.Accepting, phase.Retro} {
 				r.walkTo(t, "LEGION-210", to)
 				issueStandsIn(t, r.pool, "LEGION-210", to)
 			}
 
-			starts := supervisesSince(t, r.pool, "LEGION-210", mark)
-			retro := phaseStartsOf(starts, phase.Retro)
-			if tc.beside {
-				retro = retroStartsOf(starts)
-			}
+			retro := phaseStartsOf(supervisesSince(t, r.pool, "LEGION-210", mark), phase.Retro)
 			if len(retro) != 1 {
 				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
 			}
 			task, root := retro[0].Task, architectTopic(t, "LEGION-208")
-			if tc.stacked && (!strings.Contains(task, findingsClause(root)) || strings.Contains(task, openMergedFindingsClause)) {
-				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to send its findings to %s, the root architect's topic, and not to report_defect:\n%s",
-					tc.base, root, task)
-			}
-			if !tc.stacked && (!strings.Contains(task, openMergedFindingsClause) || strings.Contains(task, root)) {
+			if !strings.Contains(task, openMergedFindingsClause) || strings.Contains(task, root) {
 				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name no %s, the root architect's topic:\n%s",
-					tc.base, root, task)
+					base, root, task)
 			}
 		})
 	}
