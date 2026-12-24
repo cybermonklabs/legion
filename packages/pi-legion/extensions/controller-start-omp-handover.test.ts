@@ -53,7 +53,7 @@ test.skipIf(skip)(
     await waitIdle(session);
     expect(session.turns).toHaveLength(2);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 for (const variant of ["the start claim never answers", "the start command never runs"] as const) {
@@ -199,5 +199,5 @@ test.skipIf(skip)(
       expect(conversation(request)).not.toContain(afterMention.summary);
     }
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

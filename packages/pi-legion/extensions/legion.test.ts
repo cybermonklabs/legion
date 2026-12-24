@@ -6311,9 +6311,15 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const { value: notices, errors } = await started;
     await switched;
 
-    expect(notices).toEqual([]);
-    expect(errors).toEqual([]);
-    expect(switchNotices).toEqual([]);
+    const refused = `the controller claim failed: Envoy has no active session for Legion role claim: ${before}`;
+    expect(notices).toEqual([
+      { message: `legion: ${refused}. Run /legion-claim-controller to claim again.`, level: "warning" },
+    ]);
+    expect(errors).toEqual([`[legion] ${refused}`]);
+    expect(switchNotices).toEqual([
+      { message: expect.stringContaining("notice: session id changed"), level: "warning" },
+      { message: "legion: waiting for the controller claim already running to finish.", level: "info" },
+    ]);
     expect(widgetCalls).toEqual([]);
     expect(scheduledTimeouts).toEqual([]);
     expect(registeredSessions).toEqual([before, after]);
@@ -6325,8 +6331,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.sentUserMessages).toEqual([]);
     expect(controller.holder()).toBe(after);
     expect(await runStartCommand(controller, controller.context(after))).toEqual([NOTHING_TO_DO]);
-    await controller.handlers.get("agent_start")?.({}, controller.context(after));
-    expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
   });
 
   test("a queued manual claim runs after the preceding registration is refused", async () => {

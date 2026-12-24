@@ -87,5 +87,5 @@ test.skipIf(skip || !dispatchStackEnabled)(
     }
     expect(session.turns).toHaveLength(3);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

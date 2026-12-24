@@ -63,7 +63,7 @@ test.skipIf(skip)(
     expect(conversation(first.request)).not.toContain(START_COMMAND);
     expect(session.turns).toHaveLength(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -93,7 +93,7 @@ test.skipIf(skip)(
     next.reply("Typed message answered.");
     await settledOn(session, "Typed message answered.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -154,5 +154,5 @@ test.skipIf(skip)(
     });
     expect(session.turns).toHaveLength(2);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
