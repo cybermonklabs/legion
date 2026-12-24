@@ -33,7 +33,7 @@ title: Identity
   A rotation of `DISPATCH_SIGNING_KEY` signs nobody out when it is made in three steps, each rolled to every process before the next:
   (a) add the new key second, after the current one; (b) move it first; (c) remove the old key, no sooner than 30 days after (b), the session cookie's lifetime.
   A cookie made under the old key verifies until it expires, and a refresh token sealed under it is sealed again under the new key by the person's next hourly confirmation.
-  Each step passes the [boot's key check](/legion/dispatch/server/processes/) beside processes still on the step before.
+  Each step passes the key check of a process's registration ([`processes.Register`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/processes/processes.go)) beside processes still on the step before.
   Replacing the key in one step fails that check beside a live process that holds only the old key, and on a lone process signs everyone out.
   Removing a key revokes no refresh token at the pool:
   whoever holds a backup and the old key can still redeem the tokens sealed under it until they expire, so after a key leak, sign each person out at the pool.
