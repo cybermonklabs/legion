@@ -3,7 +3,7 @@ body: |-
   An admission pass passes over a waiting issue whose key a hold still covers (the boot's hold
   for the Dispatch consumer, or the boot catch-up's) and goes on down the line, as it does for an
   issue that waits on another one. The held issue keeps its place, and from the first pass after
-  its hold releases it takes the next free slot ahead of the issues behind it; until then those
+  its last hold releases it takes the next free slot ahead of the issues behind it; until then those
   issues take the free slots. Before, the first held issue in the line stopped the whole pass, so
   after a boot whose Dispatch consumer was behind, no issue behind that one started while slots
   stood free.
