@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -19,16 +20,8 @@ import (
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
 const startLine = "Start your working copy at this change's branch before you change a file: " +
-	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
-	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-209 --branch main && ` +
-	`t=$(jj log --no-graph -r 'exactly(legion/LEGION-209, 1)' -T commit_id) && o=$(jj log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-209", exact:"origin"), 1)' -T commit_id) && ` +
-	`if [ "$t" != "$o" ]; then echo 'The copy did not move. Bookmark legion/LEGION-209 does not stand where origin'\''s does: push it, or set it to origin'\''s, then run this again.' >&2; false; ` +
-	`else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then ` +
-	`w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(0000000000000000000000000000000000000003))) ~ (empty() & description(exact:""))') && ` +
-	`if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)` +
-	"`.\n\n"
-
-const fallbackLabel = "With a `legion` that has no working-copy command: `"
+	"`if legion working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null; then " +
+	"legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003; else "
 
 func nextChangeTask() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
@@ -37,7 +30,9 @@ func nextChangeTask() RequestDeliver {
 
 func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
 
-func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
+// The implementer receives the next-change preparation command on every send. A reader's
+// carried delivery can still hold the old metadata, but that does not assign branch writes.
+func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
 	implementer, tester := twoClaimsOfOneIssue(t)
 
 	implementer.conn.SetStreaming(true)
@@ -51,14 +46,28 @@ func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
 	implementer.must(StreamPromptResult{Claim: testToken, DeliveryID: sends[1].DeliveryID, AgentInvoked: true, Status: "completed"})
 
 	tester.must(RequestDeliver{Claim: testerToken, Task: "test the next change", Phase: phase.Testing, Generation: 6, StartAt: nextChangeAt})
+	if sent := tester.wantPrompts(1)[0].Message; sent != "test the next change" {
+		t.Errorf("the tester was sent %q, want its task without a branch preparation command", sent)
+	}
+	planner := Delivery{Phase: phase.Planning, Task: "plan the next change", StartAt: nextChangeAt}
+	if sent, _ := planner.message(Claim{Role: claim.RolePlanner}); sent != planner.Task {
+		t.Errorf("the planner was sent %q, want its task without a branch preparation command", sent)
+	}
+	custom := Delivery{Phase: phase.Step, Task: "implement the next change", StartAt: nextChangeAt}
+	if sent, _ := custom.message(Claim{Role: "coder"}); sent != custom.Task {
+		t.Errorf("the custom role was sent %q without a stored implementation mark", sent)
+	}
+	custom.StartAt.ImplementationRole = true
+	if sent, _ := custom.message(Claim{Role: "coder"}); !opensWith(sent, startLine) {
+		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", sent)
+	}
 
 	for name, sent := range map[string]string{
 		"the implementer's first send":                     sends[0].Message,
 		"the implementer's send again after a busy answer": sends[1].Message,
-		"the tester's, after the implementer's turn ran":   tester.wantPrompts(1)[0].Message,
 	} {
-		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy") != 1 {
-			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and name no other command", name, sent, startLine)
+		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy --branch") != 1 {
+			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and one branch preparation command", name, sent, startLine)
 		}
 	}
 
@@ -92,7 +101,7 @@ func TestANextChangesTaskAsksTheRuntimeForNothing(t *testing.T) {
 	if asked := h.rt.Methods()[before:]; len(asked) != 0 {
 		t.Fatalf("the next change's task asked the runtime %v, want nothing: the role starts its copy in its own turn", asked)
 	}
-	if sent := h.wantPrompts(1)[0]; sent.Message != startLine+"implement the next change" {
+	if sent := h.wantPrompts(1)[0]; !strings.HasPrefix(sent.Message, startLine) || !strings.HasSuffix(sent.Message, "\n\nimplement the next change") {
 		t.Fatalf("sent %q, want the start line and then the task", sent.Message)
 	}
 }
@@ -147,7 +156,7 @@ func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsO
 				t.Fatal("the end of the agent's own turn sent nothing, want the task")
 			}
 			sent := prompts[len(prompts)-1]
-			if sent.DeliveryID != h.pending().ID || sent.Message != startLine+"implement the next change" {
+			if sent.DeliveryID != h.pending().ID || !strings.HasPrefix(sent.Message, startLine) || !strings.HasSuffix(sent.Message, "\n\nimplement the next change") {
 				t.Fatalf("the send at the end of the agent's own turn = %+v, want the task behind its start line under its pending id", sent)
 			}
 			h.must(StreamTurnStart{Claim: testToken})
@@ -158,15 +167,89 @@ func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsO
 	}
 }
 
-func startFallbackOf(t *testing.T, at StartAt) string {
+func startCommandOf(t *testing.T, at StartAt) string {
 	t.Helper()
 	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})
-	_, rest, labelled := strings.Cut(line, fallbackLabel)
-	fallback, _, closed := strings.Cut(rest, "`.\n\n")
-	if !labelled || !closed || fallback == "" {
-		t.Fatalf("the start line %q gives no plain jj after %q", line, fallbackLabel)
+	_, rest, opened := strings.Cut(line, "`")
+	command, _, closed := strings.Cut(rest, "`")
+	if !opened || !closed || command == "" {
+		t.Fatalf("the start line %q gives no shell command", line)
 	}
-	return fallback
+	return command
+}
+
+func TestTheStartLineSelectsWorkingCopyByCapability(t *testing.T) {
+	t.Parallel()
+	const branch, base = "legion/LEGION-209", "release$channel"
+	l := fixturegit.NewIssueLayout(t, branch, "legion-209")
+	l.Push(l.Head("main"), base)
+	head := l.Push(l.Commit(branch, map[string]string{"change.txt": "before squash\n"}, "the change"), branch)
+	merged := l.SquashMerge(branch, base)
+	l.Push(head, branch)
+	at := StartAt{Bookmark: branch, Base: base, MergedHead: head}
+	cli := `#!/bin/sh
+if [ "$1" = working-copy ] && [ "$2" = --help ]; then
+    printf '  --base string\n  --branch string\n  --merged-head string\n'
+    if [ "$LEGION_TEST_CLI" != old ]; then printf '  --from string\n'; fi
+    exit 0
+fi
+case "$LEGION_TEST_CLI" in
+    old)
+        echo 'old working-copy ran'
+        cd "$LEGION_WORKSPACE" &&
+            jj git fetch --ignore-working-copy --branch "$3" &&
+            exec jj new "$7"
+        ;;
+    current)
+        printf '%s\n' "$@"
+        ;;
+    refused)
+        echo 'working-copy refused' >&2
+        exit 17
+        ;;
+esac
+`
+	if err := execfile.Write(filepath.Join(l.Root, "bin", "legion"), []byte(cli), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(t *testing.T, mode string) (string, error) {
+		t.Helper()
+		return l.Shell("export LEGION_TEST_CLI=" + mode + "; " + startCommandOf(t, at))
+	}
+	parent := func() string {
+		return l.Do(l.Issue, l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy")
+	}
+	t.Run("old CLI on the pre-squash branch", func(t *testing.T) {
+		before := parent()
+		out, err := run(t, "old")
+		if strings.Contains(out, "old working-copy ran") {
+			t.Fatalf("the start line ran the old working-copy on origin's pre-squash branch: %s", out)
+		}
+		if err == nil || !strings.Contains(out, "Use a newer Legion binary") || parent() != before || l.Head(branch) != head {
+			t.Fatalf("start on the pre-squash branch = %v (%s), parent %s, origin %s; want upgrade instruction, parent %s and origin %s",
+				err, out, parent(), l.Head(branch), before, head)
+		}
+	})
+	t.Run("current CLI receives the exact arguments", func(t *testing.T) {
+		out, err := run(t, "current")
+		want := "working-copy\n--branch\n" + branch + "\n--base\n" + base + "\n--merged-head\n" + head
+		if err != nil || strings.TrimSpace(out) != want {
+			t.Fatalf("current working-copy received %q (%v), want %q", out, err, want)
+		}
+	})
+	t.Run("current CLI failure does not run the fallback", func(t *testing.T) {
+		l.Push(merged, branch)
+		out, err := run(t, "refused")
+		var exited *exec.ExitError
+		if !errors.As(err, &exited) || exited.ExitCode() != 17 || strings.TrimSpace(out) != "working-copy refused" {
+			t.Fatalf("a refused working-copy returned %v (%q), want exit 17 and its own diagnostic", err, out)
+		}
+	})
+}
+
+func startFallbackOf(t *testing.T, at StartAt) string {
+	t.Helper()
+	return "legion() { return 127; }; " + startCommandOf(t, at)
 }
 
 func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) {
@@ -226,24 +309,54 @@ func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) 
 	}
 }
 
+func TestTheStartLinesPlainJJDoesNotStartOnAnUnpreparedBranch(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-209"
+	for _, keep := range []bool{false, true} {
+		name := "deleted"
+		if keep {
+			name = "kept"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := fixturegit.NewIssueLayout(t, branch, "legion-209")
+			h := l.Push(l.Commit(branch, map[string]string{"change.txt": "before squash\n"}, "the change"), branch)
+			l.SquashMerge(branch, "main")
+			if keep {
+				l.Push(h, branch)
+			} else {
+				l.Do(l.Seed, "git", "push", "origin", ":"+branch)
+			}
+			parent := func() string {
+				t.Helper()
+				return l.Do(l.Issue, l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy")
+			}
+			before := parent()
+			out, err := l.Shell(startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: h}))
+			if err == nil || !strings.Contains(out, "Use a newer Legion binary") || parent() != before {
+				t.Fatalf("fallback with %s branch: %v (%s), parent %s; want upgrade instruction and parent left at %s", name, err, out, parent(), before)
+			}
+		})
+	}
+}
+
 func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	t.Parallel()
 	at := nextChangeAt
 	at.Base = "release$channel"
-	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})
-	_, rest, _ := strings.Cut(line, "`legion ")
-	command, _, closed := strings.Cut(rest, "`")
-	if !closed {
-		t.Fatalf("the start line %q gives no `legion` command", line)
-	}
-	sh := exec.CommandContext(testwait.Context(t), "sh", "-c", `set -- `+command+`; printf '%s\n' "$@"`)
+	command := startCommandOf(t, at)
+	sh := exec.CommandContext(testwait.Context(t), "sh", "-c", `
+legion() {
+    if [ "$2" = --help ]; then printf '  --from string\n'; else printf '%s\n' "$@"; fi
+}
+`+command)
 	sh.Env = []string{"PATH=" + os.Getenv("PATH")}
 	read, err := sh.Output()
 	if want := strings.Join([]string{"working-copy", "--branch", at.Bookmark, "--base", at.Base, "--merged-head", at.MergedHead}, "\n") + "\n"; err != nil || string(read) != want {
 		t.Fatalf("sh read the start line's command %q as %q (%v), want the words %q", command, read, err, want)
 	}
-	if fallback := startFallbackOf(t, at); !strings.Contains(fallback, " --branch 'release$channel' ") {
-		t.Fatalf("the start line's plain jj %q does not name the base as the one word 'release$channel'", fallback)
+	if fallback := startFallbackOf(t, at); !strings.Contains(fallback, ` --branch 'exact:"release$channel"' `) {
+		t.Fatalf("the start line's plain jj %q does not name the base as one literal pattern", fallback)
 	}
 }
 
@@ -271,6 +384,7 @@ func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 		l, jj := layout(t)
 		onBranch := l.Push(l.Commit(branch, map[string]string{"one.txt": "one\n"}, "one"), branch)
 		second := l.Push(l.Commit("main", map[string]string{"two.txt": "two\n"}, "two"), "other")
+		l.Push(onBranch, "main")
 		jj("git", "fetch", "--branch", branch, "--branch", "other")
 		jj("bookmark", "track", "other@origin")
 		jj("new", onBranch, second)
@@ -328,6 +442,7 @@ func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 		t.Parallel()
 		l, jj := layout(t)
 		target := l.Push(l.Commit(branch, map[string]string{"t.txt": "t\n"}, "t"), branch)
+		l.Push(target, "main")
 		elsewhere := l.Push(l.Commit("main", map[string]string{"x.txt": "x\n"}, "x"), "other")
 		jj("git", "fetch", "--branch", "other")
 		bin := t.TempDir()
