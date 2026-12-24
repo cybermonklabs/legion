@@ -171,11 +171,11 @@ go_test_part(
         ]),
     ],
     data = [
+        "native_clock_compatibility.diff",
         ":native_clock_carried_tar",
         ":native_clock_results",
         ":native_clock_tagged",
         ":native_clock_targets",
-        "native_clock_compatibility.diff",
         "@native_clock_carried//.native-clock-pin:files.txt",
         "@native_clock_carried//.native-clock-pin:pin.txt",
     ],
