@@ -24,14 +24,28 @@ import (
 // computes nothing for it.
 const workflowFeedMark = "NO-ISSUE-0"
 
+type workflowFeedFixture struct {
+	*WorkflowSignals
+	marks <-chan struct{}
+}
+
 // workflowFeed is the consumer's Deps.Workflow as the server wires it: ListenForWorkflow on a
 // listener hub of its own over the history's database (pglisten.Hub), once its LISTEN holds, and
 // stop, which takes the hub's connection away for good, as a process whose listener is down has
 // none.
-func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
+func workflowFeed(t *testing.T, c *consumer) (*workflowFeedFixture, func()) {
 	t.Helper()
 	hub := &pglisten.Hub{Owner: "legionfacts workflow feed test", Dial: c.database.Pool.Listener}
 	feed := ListenForWorkflow(hub)
+	marks := make(chan struct{}, 1)
+	hub.Handle(workflowstore.PlansChannel, func(key string) {
+		if key == workflowFeedMark {
+			select {
+			case marks <- struct{}{}:
+			default:
+			}
+		}
+	})
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -46,7 +60,7 @@ func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 	})
 	t.Cleanup(stop)
 	testwait.Receive(t, "the LISTEN of the workflow feed", connected)
-	return feed, stop
+	return &workflowFeedFixture{WorkflowSignals: feed, marks: marks}, stop
 }
 
 // delivered notifies workflowFeedMark on workflowstore.PlansChannel and waits until the feed
@@ -56,20 +70,22 @@ func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 // by then: a key it lacks is one no notification it listens for carried. The mark goes on the
 // plans' channel whichever channel the write signalled, so a feed that does not listen on the
 // runs' channel lacks the key of a run write rather than waiting for a mark it never hears.
-func delivered(t *testing.T, c *consumer, feed *WorkflowSignals) map[string]bool {
+func delivered(t *testing.T, c *consumer, feed *workflowFeedFixture) map[string]bool {
 	t.Helper()
 	c.exec(t, "notify the mark on the plans' channel", `select pg_notify($1, $2)`, workflowstore.PlansChannel, workflowFeedMark)
-	return testwait.Until(t, "the mark notified after the write to reach the workflow feed", func() (map[string]bool, bool) {
-		feed.mu.Lock()
-		defer feed.mu.Unlock()
-		held := maps.Clone(feed.keys)
-		return held, held[workflowFeedMark]
-	})
+	testwait.Receive(t, "the mark notified after the write to reach the workflow feed", feed.marks)
+	feed.mu.Lock()
+	defer feed.mu.Unlock()
+	held := maps.Clone(feed.keys)
+	if !held[workflowFeedMark] {
+		t.Fatalf("the workflow feed received the mark but holds only %v", held)
+	}
+	return held
 }
 
 // requireSignalled requires the feed to hold the issue's key once the write that came before it
 // committed, and the loop's wake to be set.
-func requireSignalled(t *testing.T, c *consumer, feed *WorkflowSignals, issue, when string) {
+func requireSignalled(t *testing.T, c *consumer, feed *workflowFeedFixture, issue, when string) {
 	t.Helper()
 	if held := delivered(t, c, feed); !held[issue] {
 		t.Errorf("%s, the workflow feed holds %v and not %s: the write signalled nothing the listener heard", when, slices.Sorted(maps.Keys(held)), issue)
@@ -83,7 +99,7 @@ func requireSignalled(t *testing.T, c *consumer, feed *WorkflowSignals, issue, w
 
 // owesCompare is whether the feed owes the next pass the compare of every stored row's
 // plan_tuples and run_tuples with their counts now.
-func owesCompare(feed *WorkflowSignals) bool {
+func owesCompare(feed *workflowFeedFixture) bool {
 	feed.mu.Lock()
 	defer feed.mu.Unlock()
 	return feed.compare
@@ -235,7 +251,7 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 	}
 
 	feed, stop := workflowFeed(t, run)
-	run.deps.Workflow = feed
+	run.deps.Workflow = feed.WorkflowSignals
 	run.pass(t)
 	if owesCompare(feed) {
 		t.Fatal("the first pass left the compare the feed owes at the consumer's start, so the pass after the plan write would compare as well")
@@ -270,7 +286,7 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 	run.at = run.at.Add(time.Minute)
 	run.restart()
 	feed, _ = workflowFeed(t, run)
-	run.deps.Workflow = feed
+	run.deps.Workflow = feed.WorkflowSignals
 	changed = run.pass(t)
 	found := storedComputation(t, run, issue, "after the consumer started again")
 	recomputed("after the consumer started again", changed, planned, found, true)
@@ -361,7 +377,7 @@ func TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T)
 	}
 
 	feed, stop := workflowFeed(t, run)
-	run.deps.Workflow = feed
+	run.deps.Workflow = feed.WorkflowSignals
 	run.pass(t)
 	if owesCompare(feed) {
 		t.Fatal("the first pass left the compare the feed owes at the consumer's start, so the pass after the run write would compare as well")
@@ -407,7 +423,7 @@ func TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T)
 	run.at = run.at.Add(time.Minute)
 	run.restart()
 	feed, _ = workflowFeed(t, run)
-	run.deps.Workflow = feed
+	run.deps.Workflow = feed.WorkflowSignals
 	changed = run.pass(t)
 	found := storedComputation(t, run, issue, "after the consumer started again")
 	rewrote("after the consumer started again", changed)
