@@ -24,7 +24,7 @@ The driver verifies the image change itself, without changing resources or addin
 
 - The dirty case also closes a dirty child through its Dispatch close event and previews and releases the root through `legion project release`.
   The preview preserves the pod, processes and claim without publishing or recording a release.
-  The release sends a push request, stops the role and deletes the pod.
+  The release asks the role nothing and sends no push request; it stops the role and deletes the pod.
 
 The driver observes worker-stream requests, Kubernetes operations and Dispatch asks and notices.
 It also reads the actual pod identity, Sandbox ownership and the new image from Kubernetes.
