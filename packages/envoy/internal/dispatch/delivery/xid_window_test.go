@@ -64,10 +64,14 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6,
+	// Each lock wait in the transaction after its first write sends its lift in a round trip of its
+	// own (store.ExecLockWait, store.LockOwners, store.WriteBatch.Send): the owners' lock and the
+	// append batch's lock of each of the two owners.
+	const lockWaits = 3
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6+lockWaits,
 		"the row's locked read of the issue it held, the row's upsert, the lock of both issues' owners, "+
 			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+
-			"the write of the delivery row's issue, and the COMMIT"))
+			"the write of the delivery row's issue, the COMMIT, and a round trip for each lock wait's lift"))
 }
 
 // If this test fails because it is brittle, delete it.
@@ -104,10 +108,14 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12,
+	// Each lock wait in the transaction after its first write sends its lift in a round trip of its
+	// own (store.ExecLockWait, store.LockOwners, store.WriteBatch.Send): the row's advisory lock, the
+	// owners' lock and the append batch's lock of each of the two owners.
+	const lockWaits = 4
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12+lockWaits,
 		"the delivery's claim, the row's advisory lock, the read of the commit's holds, their delete, "+
 			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
 			"the attribution's claim, the lock of both issues' owners, one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
-			"the write of the delivery row's issue, and the COMMIT"))
+			"the write of the delivery row's issue, the COMMIT, and a round trip for each lock wait's lift"))
 }
