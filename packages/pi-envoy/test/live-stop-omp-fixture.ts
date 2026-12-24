@@ -323,6 +323,19 @@ async function openSession<H>(
       cacheNow = `${statSync(diagParseCache).size} bytes`;
     } catch {}
     console.error(`[diag] parse cache ${when}: ${cacheNow} (seeded: ${diagSeeded})`);
+    const logs = join(home, ".omp", "logs");
+    try {
+      for (const name of readdirSync(logs, { recursive: true }).map(String)) {
+        const file = join(logs, name);
+        if (!statSync(file).isFile()) continue;
+        const tail = readFileSync(file, "utf8").split("\n").slice(-60);
+        console.error(
+          `[diag] omp log ${name} ${when}, last lines:\n${tail.map((line) => `[diag]   ${line.slice(0, 400)}`).join("\n")}`
+        );
+      }
+    } catch (error) {
+      console.error(`[diag] no omp logs: ${String(error)}`);
+    }
   };
   let diagSeen = 0;
   const diagTimer = setInterval(() => {
@@ -346,6 +359,7 @@ async function openSession<H>(
         DISPATCH_URL: base,
         DISPATCH_TOKEN: fixtureSecret("dsp"),
         ENVOY_DIAG_TIMELINE: diagFile,
+        PI_DEBUG_STARTUP: "1",
       },
     },
     (error) => {
