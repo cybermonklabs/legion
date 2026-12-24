@@ -692,6 +692,16 @@ func MarkedClosedByClient(ctx context.Context) bool {
 	return rec != nil && rec.closedByClient
 }
 
+// ClientEnded reports whether ctx carries a request's line and that request's own context has
+// ended canceled: its client ended it while its handler ran (MarkClosedByClient), or net/http did
+// once the handler returned. A context no request made and one Detached masks answer false. A
+// context.WithoutCancel of the request's context still carries its line, so a caller that must
+// tell an ended request's statement from a detached one also reads that context's own end.
+func ClientEnded(ctx context.Context) bool {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	return rec != nil && errors.Is(rec.request.Err(), context.Canceled)
+}
+
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
 // one on the line. A connection that resolves its caller again on its credential check
 // (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)

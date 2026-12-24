@@ -39,6 +39,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgconn/ctxwatch",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
@@ -54,6 +55,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
+        "//packages/envoy/cmd/dispatch:reads_store",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep

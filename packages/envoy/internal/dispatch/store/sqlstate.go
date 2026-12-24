@@ -79,6 +79,16 @@ func ReadCancellation(ctx context.Context, err error) Cancellation {
 	return TimedOut
 }
 
+const cancelRequestedMessage = "canceling statement due to user request"
+
+// CancelRequested reports whether err's chain holds a *pgconn.PgError 57014 that a cancel request
+// ended, as against one of a statement_timeout, which shares the code. A server whose lc_messages
+// words it in another language answers false.
+func CancelRequested(err error) bool {
+	state := ReadSQLState(err)
+	return state.Is(pgerrcode.QueryCanceled) && state.PgError().Message == cancelRequestedMessage
+}
+
 func TextNamesSQLState(text string, codes ...string) bool {
 	const codeLen = 5
 	for {
