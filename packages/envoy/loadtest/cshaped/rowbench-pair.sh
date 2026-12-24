@@ -98,6 +98,29 @@ rowbench_read() {
   echo "${out%% *}"
 }
 
+# owed <db>: corpus.sh's owed, with the block index counted only over documents that hold a version.
+# The copy's seed wrote documents with blocks and no version, and a migration of main owes a block
+# index to each document with a block of no position, those included; the block index skips a
+# document whose newest document version is 0 and leaves it owed (docs.Service.indexOwedDocument),
+# so no build drains them. Dispatch writes a document's blocks from one of its versions, so a
+# database it wrote holds none.
+owed() {
+  q "$1" "select 'grammar=' || (select count(*) from refs_grammar_owed) || ' forms=' || (select count(*) from refs_forms_owed)
+    || ' block_grammar=' || (select count(*) from block_grammar_owed)
+    || ' excerpts=' || (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)
+    || ' search_queue=' || (select count(*) from search_items_queue) || ' search_fill=' || (select count(*) from search_items_fill where not done)
+    || ' priority_fill=' || (select count(*) from priority_members_fill where not done)
+    || ' document_index=' || (select count(*) from document_block_versions b where (b.version is null or b.store_owed_at is not null)
+      and exists (select from artifact_versions v where v.artifact_id = b.artifact_id))
+    || ' windows=' || ($(window_owed documents) + $(window_owed comments) + $(window_owed messages) + $(window_owed asks))"
+}
+
+# owed_unversioned <db>: the block index owed to documents that hold no version, which owed leaves out.
+owed_unversioned() {
+  q "$1" "select count(*) from document_block_versions b where (b.version is null or b.store_owed_at is not null)
+    and not exists (select from artifact_versions v where v.artifact_id = b.artifact_id)"
+}
+
 # rowbench_warmup <name> <binary> <db> <port> <side> [VAR=value...]: the attribution Job's warm-up
 # (live_warmup): the server's start applies its migrations, five reads of each issue in each form,
 # settle, the ask kept count settled, stop, vacuum analyze.
@@ -107,6 +130,7 @@ rowbench_warmup() {
   before=$(q "$db" 'select max(version) from schema_migrations')
   start_server "$name" "$binary" "$db" "$port" "$@"
   say "WARMUP $name applied=$(q "$db" "select coalesce(string_agg(version::text, ',' order by version), 'none') from schema_migrations where version > '$before'")"
+  say "OWED-UNVERSIONED $db document_index=$(owed_unversioned "$db") (documents with blocks and no version, which no build's block index indexes: the settle leaves them out)"
   for k in $THREE; do
     for f in $FORMS; do
       for n in 1 2 3 4 5; do rowbench_read "$name" "$port" "$side" "$k" "$f" "$n" > /dev/null; done
