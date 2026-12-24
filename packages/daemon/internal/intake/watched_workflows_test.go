@@ -392,7 +392,9 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 		{"replaced", true, nil, false, ""},
 		{"not replaced", false, nil, true, base},
 		{"read failed", false, errors.New("GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"), true,
-			base + "; whether a newer run replaced it was not read: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
+			base + "; could not determine whether a newer run replaced it: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
+		{"deadline while waiting to recheck", false, fmt.Errorf("wait to read the runs of acme/gadgets/nightly.yaml on main again: %w", context.DeadlineExceeded), true,
+			base + "; could not determine whether a newer run replaced it: wait to read the runs of acme/gadgets/nightly.yaml on main again: context deadline exceeded"},
 	} {
 		var asked []WatchedRun
 		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: newUnreadClock(t), WatchedRunReplaced: func(ctx context.Context, run WatchedRun) (bool, error) {

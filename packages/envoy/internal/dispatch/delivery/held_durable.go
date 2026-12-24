@@ -75,11 +75,12 @@ type bindThrottle struct {
 	mu            sync.Mutex
 	standby       time.Time
 	standbyReason string
+	everyDecision bool
 }
 
 func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) {
 	t.mu.Lock()
-	if t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
+	if !t.everyDecision && t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
 		t.mu.Unlock()
 		return
 	}
@@ -126,7 +127,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{
-		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{},
+		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.reportEveryStandby},
 		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
 		clock: tuning.clock, holdClock: clock.Real(),
 	}

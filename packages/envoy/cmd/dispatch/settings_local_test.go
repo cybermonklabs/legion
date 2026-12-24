@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -19,8 +20,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 	"DISPATCH_API_V1_END": func(t *testing.T) {
-		// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
-		// ignored; unset or empty, /api/v1 has no end.
 		want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
 		boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})
 		if _, offset := boot.APIV1End.Zone(); !boot.APIV1End.Equal(want) || offset != 9*60*60 {
@@ -31,13 +30,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_API_V1_END=%q: APIV1End = %v, want no end", unset, boot.APIV1End)
 			}
 		}
-		// A value time.RFC3339 does not read refuses the boot, a date alone and a time with no
-		// offset among them, rather than serve /api/v1 past an end the deployment set.
 		for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
 			refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
 		}
-		// The router main serves holds the /api/v1 paths to it: with the end a day ahead an
-		// unknown path's 404 carries Sunset naming it, and with it a day back the path is 410.
 		unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
 			boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})
 			response := httptest.NewRecorder()
@@ -57,8 +52,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_DEV_SIGNIN=1: DevSignIn %t, %v", boot.DevSignIn, err)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN": "yes"}, "DISPATCH_DEV_SIGNIN")
-		// The route the flag mounts: a sign-in as any email sets its session cookie, and
-		// without the flag the route is not there.
 		t.Run("router", func(t *testing.T) {
 			for value, want := range map[string]int{"1": http.StatusFound, "": http.StatusNotFound} {
 				boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN": value}))
@@ -74,10 +67,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY": func(t *testing.T) {
-		// Without dev sign-in nothing would sign with it, so a boot that sets it is refused.
 		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": "harness-secret"}, "DISPATCH_DEV_SIGNIN_SHARED_KEY")
-		// The key set one dev-sign-in process signs cookies with, each in a data dir of its own:
-		// always one key, so the registry of live server processes compares one fingerprint.
 		devKey := func(t *testing.T, shared string) auth.SigningKeys {
 			t.Helper()
 			boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": shared}))
@@ -98,13 +88,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 			return cookie.Value
 		}
-		// Two processes of one harness: a session minted on A authenticates on B.
 		a, b := devKey(t, "harness-secret"), devKey(t, "harness-secret")
 		if session, ok := auth.VerifySession(cookieOf(t, "alice@example.com", a), b); !ok || session.Login != "alice@example.com" {
 			t.Errorf("a cookie process A minted verified on process B as %#v, %t; want alice@example.com", session, ok)
 		}
-		// The value is never the key itself: a production DISPATCH_SIGNING_KEY pasted here mints
-		// nothing its own server accepts, and that server's cookies sign no one in here.
 		production := auth.SingleSigningKey("harness-secret")
 		if slices.Equal(a.Fingerprints(), production.Fingerprints()) {
 			t.Error("dev sign-in signs with DISPATCH_DEV_SIGNIN_SHARED_KEY's own value")
@@ -115,12 +102,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, ok := auth.VerifySession(cookieOf(t, "alice@example.com", production), a); ok {
 			t.Error("a dev-sign-in process accepted a cookie signed with the shared value itself")
 		}
-		// Another harness's value is another key, and with none each process keeps its own.
 		if slices.Equal(devKey(t, "another-harness").Fingerprints(), a.Fingerprints()) {
 			t.Error("two shared values derived one key")
 		}
 		if slices.Equal(devKey(t, "").Fingerprints(), devKey(t, "").Fingerprints()) {
 			t.Error("two dev-sign-in processes with no shared value signed with one key")
+		}
+	},
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
+		dir := t.TempDir()
+		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required")
+		if !startup.CutoverTestHooks {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, "requires a build with the testhooks tag")
+			return
 		}
 	},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
@@ -131,12 +126,41 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const name = "DISPATCH_TEST_STREAM_KEEP_PERIOD"
 		refusedWith(t, map[string]string{name: "2s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BLOCK_INDEX_WAKE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	migrateTestRetryBudgetSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{migrateTestRetryBudgetSetting: "6s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	cursorFillBatchSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{cursorFillBatchSetting: "16"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
 		const name = "DISPATCH_TEST_MIGRATE_WAIT_ONCE"
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_RECONCILE_AT_START"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_RECONCILE_INTERVAL"
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"
+		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
+		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS"
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
@@ -161,6 +185,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
 			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
+	},
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")

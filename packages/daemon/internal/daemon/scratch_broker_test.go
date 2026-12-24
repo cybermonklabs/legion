@@ -10,10 +10,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-jose/go-jose/v4"
 
@@ -39,6 +42,31 @@ const (
 type scratchBroker struct {
 	url, accountFile, machineTokenFile string
 	tokens                             sync.Map
+
+	panesMu sync.Mutex
+	panes   map[scratchPaneKey]scratchPaneRow
+}
+
+const (
+	scratchPaneSessionTokenType = "urn:envoy:params:oauth:token-type:pane-session"
+	scratchPaneRegistrar        = "account:scratch-daemon"
+	scratchPaneRetention        = 24 * time.Hour
+	scratchPersonPodPrefix      = "pod/"
+)
+
+var scratchThumbprintShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+type scratchPaneKey struct{ registrar, session string }
+
+type scratchPaneRow struct {
+	thumbprint string
+	generation int64
+	expiresAt  time.Time
+	released   bool
+}
+
+func (row scratchPaneRow) live(now time.Time) bool {
+	return !row.released && now.Before(row.expiresAt)
 }
 
 var (
@@ -52,7 +80,7 @@ func sharedScratchBroker() *scratchBroker {
 		if err != nil {
 			panic(err)
 		}
-		b := &scratchBroker{accountFile: filepath.Join(dir, "account-token"), machineTokenFile: filepath.Join(dir, "machine-token")}
+		b := &scratchBroker{accountFile: filepath.Join(dir, "account-token"), machineTokenFile: filepath.Join(dir, "machine-token"), panes: map[scratchPaneKey]scratchPaneRow{}}
 		for path, value := range map[string]string{b.accountFile: scratchBrokerAccount, b.machineTokenFile: "scratch-daemon-subject-token"} {
 			if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
 				panic(err)
@@ -71,6 +99,10 @@ func (b *scratchBroker) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/introspect" && r.Header.Get("Authorization") == "Bearer "+scratchBrokerAccount && r.ParseForm() == nil:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(b.answer(r.PostForm.Get("token")))
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/exchange/pane-sessions":
+		b.registerPane(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/exchange/pane-sessions/release":
+		b.releasePane(w, r)
 	default:
 		http.Error(w, "unexpected broker request", http.StatusBadRequest)
 	}
@@ -84,6 +116,11 @@ func (b *scratchBroker) trade(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request", "error_description": "the trade needs a DPoP proof of a key and a session"})
 		return
 	}
+	if r.PostForm.Get("subject_token_type") == scratchPaneSessionTokenType && !b.paneAdmits(r.PostForm.Get("subject_token"), session, jkt) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "no live pane session registration admits this trade's session for this machine and the key this trade proved"})
+		return
+	}
 	project, daemon := strings.CutPrefix(session, dispatch.DaemonSession(""))
 	if !daemon {
 		project = ""
@@ -92,6 +129,120 @@ func (b *scratchBroker) trade(w http.ResponseWriter, r *http.Request) {
 		"access_token": b.mint(session, project, daemon, jkt), "token_type": "DPoP", "expires_in": 3600,
 		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 	})
+}
+
+func (b *scratchBroker) registerPane(w http.ResponseWriter, r *http.Request) {
+	registrar, ok := paneRegistrar(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Session    string `json:"session"`
+		Thumbprint string `json:"thumbprint"`
+		Generation int64  `json:"generation"`
+	}
+	switch {
+	case !readPaneBody(w, r, &body):
+		return
+	case !scratchPaneSessionShaped(body.Session):
+		refusePaneBody(w, "session is required, and a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes")
+		return
+	case !scratchThumbprintShape.MatchString(body.Thumbprint):
+		refusePaneBody(w, "thumbprint is required, and is a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded")
+		return
+	case body.Generation < 0:
+		refusePaneBody(w, "generation is 0 or more")
+		return
+	case scratchPaneSessionReserved(body.Session):
+		refusePane(w, http.StatusBadRequest, "SESSION_INVALID", "the session is another caller's own: a person's pod's or a Legion daemon's")
+		return
+	}
+	now, key := time.Now(), scratchPaneKey{registrar: registrar, session: body.Session}
+	b.panesMu.Lock()
+	row, found := b.panes[key]
+	if !found || !row.live(now) || body.Generation >= row.generation {
+		row = scratchPaneRow{thumbprint: body.Thumbprint, generation: body.Generation, expiresAt: now.Add(scratchPaneRetention).UTC()}
+		b.panes[key] = row
+	}
+	b.panesMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"machine": registrar, "session": body.Session, "thumbprint": row.thumbprint, "generation": row.generation, "expires_at": row.expiresAt,
+	})
+}
+
+func (b *scratchBroker) releasePane(w http.ResponseWriter, r *http.Request) {
+	registrar, ok := paneRegistrar(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Session    string `json:"session"`
+		Generation int64  `json:"generation"`
+	}
+	if !readPaneBody(w, r, &body) {
+		return
+	}
+	if body.Generation < 0 {
+		refusePaneBody(w, "generation is 0 or more")
+		return
+	}
+	released, key := 0, scratchPaneKey{registrar: registrar, session: body.Session}
+	b.panesMu.Lock()
+	if row, found := b.panes[key]; found && row.generation <= body.Generation && time.Now().Before(row.expiresAt) {
+		row.released, released = true, 1
+		b.panes[key] = row
+	}
+	b.panesMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"session": body.Session, "released": released})
+}
+
+func (b *scratchBroker) paneAdmits(registrar, session, jkt string) bool {
+	b.panesMu.Lock()
+	defer b.panesMu.Unlock()
+	row, found := b.panes[scratchPaneKey{registrar: registrar, session: session}]
+	return found && row.live(time.Now()) && row.thumbprint == jkt
+}
+
+func paneRegistrar(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer || token == "" || r.Header.Get("X-Subject-Token-Type") == "" {
+		refusePane(w, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", "a pane-session call presents the box's machine subject token as its bearer beside X-Subject-Token-Type")
+		return "", false
+	}
+	return scratchPaneRegistrar, true
+}
+
+func readPaneBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil || decoder.More() {
+		refusePaneBody(w, "the body is not the route's exact shape")
+		return false
+	}
+	return true
+}
+
+func refusePaneBody(w http.ResponseWriter, why string) {
+	refusePane(w, http.StatusBadRequest, "INVALID_REQUEST", "body must be one valid JSON object: "+why)
+}
+
+func refusePane(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
+}
+
+func scratchPaneSessionShaped(name string) bool {
+	if name == "" || name == scratchPersonPodPrefix || len(name) > 200 || !utf8.ValidString(name) || strings.ContainsAny(name, "*>") {
+		return false
+	}
+	return !strings.ContainsFunc(name, func(c rune) bool { return unicode.IsSpace(c) || !unicode.IsPrint(c) })
+}
+
+func scratchPaneSessionReserved(name string) bool {
+	return strings.HasPrefix(name, scratchPersonPodPrefix) || strings.HasPrefix(name, dispatch.DaemonSessionPrefix)
 }
 
 func (b *scratchBroker) mint(session, project string, legionStatus bool, jkt string) string {
@@ -177,6 +328,11 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(caller)
+		return true
+	case minted && r.Method == http.MethodGet && len(answer.Projects) == 1 &&
+		r.URL.Path == "/api/v1/projects/"+answer.Projects[0]+"/legion/daemon":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("null"))
 		return true
 	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
 		var binding dispatch.ProjectControllerPublication

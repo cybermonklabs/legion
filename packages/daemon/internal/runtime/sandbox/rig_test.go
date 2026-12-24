@@ -1963,24 +1963,15 @@ func modePatched(t *testing.T, body, mode string) bool {
 	return false
 }
 
-func withLaggingSandboxInformer(delay time.Duration) rigOption {
-	return func(g *rig, _ *Options) {
-		g.dyn.PrependWatchReactor("sandboxes", func(a k8stesting.Action) (bool, watch.Interface, error) {
-			upstream, err := sandboxTrackerWatch(g, a)
-			if err != nil {
-				return true, nil, err
-			}
-			events := make(chan watch.Event)
-			go func() {
-				defer close(events)
-				for ev := range upstream.ResultChan() {
-					time.Sleep(delay)
-					events <- ev
-				}
-			}()
-			return true, watch.NewProxyWatcher(events), nil
-		})
-	}
+func withHeldSandboxInformer(hold, release <-chan struct{}) rigOption {
+	return withHeldSandboxEvents(release, func(watch.Event) bool {
+		select {
+		case <-hold:
+			return true
+		default:
+			return false
+		}
+	})
 }
 
 type breakableFeeds struct {

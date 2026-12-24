@@ -9,8 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -127,50 +130,128 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	owner, name, token, importErr := i.resolve(ctx, &source)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr, flight)
+		return i.failed(ctx, parent, source, importErr, flight, nil)
+	}
+	mapRepo := refs.RepoKey(source.Repo)
+	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
+	orphaned := false
+	if !authority && defaultBranch != "" {
+		imported, err := i.sourceImports(ctx, mapRepo, defaultBranch)
+		if err != nil {
+			return model.ArchitectureSource{}, err
+		}
+		orphaned = !imported
+	}
+	var readSeq int64
+	var headMap *ciChecksMapHead
+	if authority || orphaned {
+		if readSeq, headMap, err = i.ciChecksMapRead(ctx, mapRepo); err != nil {
+			return model.ArchitectureSource{}, err
+		}
+	}
+	var retirement *ciChecksMapWrite
+	if orphaned {
+		retirement = &ciChecksMapWrite{repo: mapRepo, readSeq: readSeq, retiredFor: defaultBranch}
 	}
 	flight.headAt = time.Now()
 	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr, flight)
+		return i.failed(ctx, parent, source, importErr, flight, retirement)
 	}
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
-		return i.touch(ctx, source, commit)
+		switch {
+		case !authority:
+			return i.touch(ctx, source, commit, retirement)
+		case headMap != nil && headMap.commit == commit:
+			write := headMap.write(mapRepo, commit)
+			write.readSeq = readSeq
+			return i.touch(ctx, source, commit, write)
+		case i.refusedAtCommit(mapRepo, commit):
+			return i.touch(ctx, source, commit, nil)
+		}
 	}
-	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
+	dispatchListing, importErr := i.github.Dir(ctx, token, owner, name, commit, dispatchDir, isDispatchEntry)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr, flight)
+		return i.failed(ctx, parent, source, importErr, flight, retirement)
 	}
-	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
-		return i.touch(ctx, source, commit)
-	}
-	files, importErr := i.github.DirFiles(ctx, token, owner, name, listing)
-	if importErr != nil {
-		if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
-			githubreads.NoteFailure(ctx, importErr)
+	var archEntry, mapEntry *githubapp.DirFile
+	for index := range dispatchListing.Files {
+		entry := &dispatchListing.Files[index]
+		switch entry.Name {
+		case archSubdirName:
+			archEntry = entry
+		case cichecks.FileName:
+			mapEntry = entry
 		}
-		return i.failed(ctx, parent, source, importErr, flight)
+	}
+	archTreeSHA := ""
+	if archEntry != nil {
+		archTreeSHA = archEntry.SHA
+	}
+	mapBlob := ""
+	if mapEntry != nil {
+		mapBlob = mapEntry.SHA
+	}
+	var mapWrite *ciChecksMapWrite
+	switch {
+	case !authority:
+		mapWrite = retirement
+	case headMap != nil && headMap.blob == mapBlob:
+		mapWrite = headMap.write(mapRepo, commit)
+	default:
+		mapWrite, err = i.storedCIChecksMap(ctx, mapRepo, commit, mapBlob)
+		if err != nil {
+			return model.ArchitectureSource{}, err
+		}
+		if mapWrite == nil {
+			mapWrite, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry)
+			if importErr != nil {
+				githubreads.NoteFailure(ctx, importErr)
+				return i.failed(ctx, parent, source, importErr, flight, nil)
+			}
+		}
+	}
+	if mapWrite != nil {
+		mapWrite.readSeq = readSeq
+	}
+	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
+		return i.touch(ctx, source, commit, mapWrite)
+	}
+	files := map[string][]byte{}
+	if archEntry != nil {
+		listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
+		if importErr != nil {
+			githubreads.NoteFailure(ctx, importErr)
+			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+		}
+		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
+		if importErr != nil {
+			if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
+				githubreads.NoteFailure(ctx, importErr)
+			}
+			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+		}
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		return i.failed(ctx, parent, source, importErr, flight)
+		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
-	updated, importErr := i.project(ctx, source, commit, listing.SHA, files, parsed, flight)
+	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
 		!errors.Is(importErr, errSuperseded) {
-		return i.failed(ctx, parent, source, importErr, flight)
+		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
 	return updated, importErr
 }
 
-func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight) (model.ArchitectureSource, error) {
+func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	recordCtx := ctx
 	if ctx.Err() != nil {
 		recordCtx = parent
 	}
-	updated, err := i.recordFailure(recordCtx, source, importErr, flight)
+	updated, err := i.recordFailure(recordCtx, source, importErr, flight, mapWrite)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}

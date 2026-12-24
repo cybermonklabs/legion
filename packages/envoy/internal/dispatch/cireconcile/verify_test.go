@@ -795,67 +795,47 @@ func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 	if request.ClaimID == "" {
 		t.Fatal("the real listener wrote no claim ID")
 	}
-	started := h.ciClock.Now()
-	var stopped cistore.State
-	for episode, backoff := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
-		if episode > 0 {
-			previous := request
-			h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt))
-			request = h.waitForRequest(previous.Revision)
-			if request.Episode == previous.Episode || request.ClaimID == previous.ClaimID {
-				t.Fatalf("a successor reused its retired episode or claim: previous %+v, successor %+v", previous, request)
-			}
-		}
-		before, _, _ := h.record()
-		readAt := h.ciClock.Now()
+	before, _, _ := h.record()
+	readAt := h.ciClock.Now()
+	h.verifyPass()
 
-		h.verifyPass()
-
-		stopped, _, _ = h.record()
-		if stopped.Claim != nil || stopped.Generation <= request.Episode || stopped.SettledEmitted ||
-			stopped.VerifiedRev != 0 || stopped.VerifyStopped != before.Claim.Hash ||
-			stopped.VerifyStops != episode+1 || stopped.Hash() != before.Hash() {
-			t.Fatalf("the obsolete episode was not stopped without an answer or snapshot change: before %+v, after %+v", before, stopped)
-		}
-		if want := readAt.Add(backoff).UnixMilli(); stopped.VerifyRetryAt != want {
-			t.Fatalf("stop %d retries at %d, want %d", episode+1, stopped.VerifyRetryAt, want)
-		}
-		testwait.Until(t, "the retired request removed from the verify watch", func() (listed, bool) {
-			got := h.listing()
-			return got, got.Err == nil && !got.holdsHead(request.Head)
-		})
-		h.noSettlement(settlements, "after retiring an obsolete running-suite episode")
-		lines := h.lines(verifyRetired)
-		if len(lines) != episode+1 {
-			t.Fatalf("retirements logged = %d, want %d", len(lines), episode+1)
-		}
-		line := lines[episode]
-		if line["level"] != "INFO" || line["repository"] != gitHubRepository || line["pr"] != pullNumber ||
-			line["sha"] != headSHA || number(t, line, "request") != int(request.Revision) ||
-			number(t, line, "episode") != int(request.Episode) || number(t, line, "stop_revision") == 0 ||
-			line["pull_state"] != pullState || line["pull_head_sha"] != pullSHA ||
-			line["pull_read_at"] != readAt.UTC().Format(time.RFC3339Nano) {
-			t.Fatalf("retirement logged incomplete or wrong evidence: %v", line)
-		}
+	stopped := h.requireProofStop(request)
+	if stopped.VerifyStopped != before.Claim.Hash || stopped.VerifyStops != 1 ||
+		stopped.VerifyRetryAt != 0 || stopped.Hash() != before.Hash() {
+		t.Fatalf("the obsolete episode did not stop without a retry or snapshot change: before %+v, after %+v", before, stopped)
 	}
-	h.advanceSummaryTo(started.Add(31 * time.Minute))
+	h.requireProofRequestGone(request)
+	h.noSettlement(settlements, "after retiring an obsolete running-suite episode")
+	lines := h.lines(verifyRetired)
+	if len(lines) != 1 {
+		t.Fatalf("retirements logged = %d, want one", len(lines))
+	}
+	line := lines[0]
+	if line["level"] != "INFO" || line["repository"] != gitHubRepository || line["pr"] != pullNumber ||
+		line["sha"] != headSHA || number(t, line, "request") != int(request.Revision) ||
+		number(t, line, "episode") != int(request.Episode) || number(t, line, "stop_revision") == 0 ||
+		line["pull_state"] != pullState || line["pull_head_sha"] != pullSHA ||
+		line["pull_read_at"] != readAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("retirement logged incomplete or wrong evidence: %v", line)
+	}
+	h.advanceSummaryTo(readAt.Add(31 * time.Minute))
 	h.verifyPass()
 	h.noSettlement(settlements, "past the old give-up point with obsolete running suites")
-	if got := h.verifyRequestWrites(writes); got != 3 {
-		t.Fatalf("the listener wrote %d verify requests, want three episodes with one request each", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("the listener wrote %d verify requests, want the retired episode alone", got)
 	}
 	if errors := strings.Count(h.loopLogs.String(), "ERROR"); errors != 0 {
 		t.Fatalf("retired episodes logged %d listener errors:\n%s", errors, h.loopLogs.String())
 	}
-	if got := len(h.lines(verifyRetired)); got != 3 {
-		t.Fatalf("retirements logged = %d, want three", got)
+	if got := len(h.lines(verifyRetired)); got != 1 {
+		t.Fatalf("retirements logged = %d, want one", got)
 	}
-	h.assertRunningSuiteReads(3, 3)
+	h.assertRunningSuiteReads(1, 1)
 }
 
 func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	t.Parallel()
-	h, settlements, _ := runningSuiteHarness(t)
+	h, settlements, writes := runningSuiteHarness(t)
 	h.issueInRepository(gitHubRepository, 7)
 	request := h.waitForRequest(0)
 	if request.ClaimID == "" {
@@ -875,10 +855,242 @@ func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	if lines := h.lines(verifyFormerEnded); len(lines) != 1 || number(t, lines[0], "stop_revision") == 0 {
 		t.Fatalf("the end of the former head's episode logged %v, want one line naming its stop's revision", lines)
 	}
-	h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Minute))
-	h.noSettlement(settlements, "after the former head's episode ended")
+	h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
+	h.verifyPass()
+	h.noSettlement(settlements, "past the maximum backoff after the former head's episode ended")
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("the listener wrote %d requests for the former head; want the retired episode alone", got)
+	}
 	if strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) || strings.Contains(h.loopLogs.String(), "ERROR") {
 		t.Fatalf("the listener gave the former head's episode up with an ERROR:\n%s", h.loopLogs.String())
+	}
+}
+
+func TestAFormerHeadThatReturnedBeforeRetirementKeepsItsClaim(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	standing, err := h.reconciler.openHead(h.ctx, h.pool, request.Head, time.Time{})
+	if err != nil || !standing.former {
+		t.Fatalf("observe A as a former head: %+v, %v", standing, err)
+	}
+	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	if row := h.ciRow(gitHubRepository, 7); row.read != headSHA {
+		t.Fatalf("the returned head was not stamped: %+v", row)
+	}
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.reconciler.verifyFormer(h.ctx, writer, request, retirementFields(request))
+	state, _, _ := h.record()
+	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
+		!h.listing().holds(request.Head, request.Revision) {
+		t.Fatalf("the stale former-head read stranded the current, stamped head: record %+v", state)
+	}
+}
+
+func TestAHeadThatReturnedAfterRetirementIsUnreadAgain(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("A returned without a new check or a read of B, but its old read stamp survived: %+v", row)
+	}
+	h.exec(`update pull_request_heads set event_at = now() - interval '1 hour',
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.pass()
+	if len(h.lines(verifyReactivated)) != 1 {
+		t.Fatal("the ordinary pass did not reactivate the returned head")
+	}
+	if next := h.waitForRequest(request.Revision); next.Head != request.Head || next.ClaimID == request.ClaimID {
+		t.Fatalf("the returned head did not start a new episode: retired %+v, next %+v", request, next)
+	}
+}
+
+func TestANamedPullReadCannotRetireAHeadRestoredDuringTheRead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+	h.duringProofRead(namedPullPath, h.verifyPass, func() {
+		h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+		h.requireFormerHead(gitHubRepository, 7, headSHA)
+		h.writeHeadAtSameSecond("", headSHA, false)
+		h.requireHeadAtSameSecond(headSHA)
+	})
+	state, _, _ := h.record()
+	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
+		!h.listing().holds(request.Head, request.Revision) {
+		t.Fatalf("the stale named-pull answer retired a head restored during the read: record %+v", state)
+	}
+}
+
+func TestAStaleCarriageCannotStampARestoredRetiredHead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.reconciler.startRead = true
+	writer := h.interposeProofWriter()
+	interleaved := false
+	writer.afterCarries = func(carriage cistore.Carriage) {
+		if !carriage.Carried || carriage.Stopped {
+			t.Fatalf("the old take-up did not see the current, carried head: %+v", carriage)
+		}
+		interleaved = true
+		writer.afterCarries = nil
+		h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+		h.requireFormerHead(gitHubRepository, 7, headSHA)
+		h.verifyPass()
+		h.requireProofStop(request)
+		h.writeHeadAtSameSecond(head(8).sha, head(9).sha, false)
+		h.requireHeadAtSameSecond(head(9).sha)
+		h.writeHeadAtSameSecond(head(9).sha, headSHA, false)
+		h.requireHeadAtSameSecond(headSHA)
+	}
+	h.pass()
+	if !interleaved {
+		t.Fatal("the ordinary pass never read the live carriage before the pushes")
+	}
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("the ordinary pass used pre-retirement carriage to stamp the returned head: %+v", row)
+	}
+}
+
+func TestAnEqualSecondSynchronizeDoesNotAcceptTheImmediatelyReplacedHead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+	h.requireHeadAtSameSecond(head(8).sha)
+	h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+	h.requireHeadAtSameSecond(head(8).sha)
+}
+
+func TestAnExplicitReopenClearsTheCIStampEvenIfTheCloseWasMissed(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.writeHeadAtSameSecond("", headSHA, true)
+	h.requireHeadAtSameSecond(headSHA)
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("an explicit reopen after a GitHub-only retirement kept its CI read stamp: %+v", row)
+	}
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.pass()
+	if len(h.lines(verifyReactivated)) != 1 {
+		t.Fatal("the ordinary pass did not reactivate the reopened head")
+	}
+	h.waitForRequest(request.Revision)
+}
+
+func TestASynchronizeClearsTheStampWhenThePushAwayWasMissed(t *testing.T) {
+	t.Parallel()
+	for _, repeated := range []bool{false, true} {
+		name := "first observed return"
+		if repeated {
+			name = "same before SHA as the previous return"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			request := h.waitForRequest(0)
+			if repeated {
+				h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+			}
+			h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+				ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+			var versionBefore int64
+			if err := h.pool.QueryRow(h.ctx, `select ci_head_version from pull_request_heads
+				where repo = $1 and number = 7`, gitHubRepository).Scan(&versionBefore); err != nil {
+				t.Fatalf("read the stamped head's version: %v", err)
+			}
+			h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+			h.verifyPass()
+			h.requireProofStop(request)
+			h.requireProofRequestGone(request)
+			h.requireHeadAtSameSecond(headSHA)
+			h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+			h.requireHeadAtSameSecond(headSHA)
+			if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+				t.Fatalf("an applied push back after a missed push away kept the retired head stamped: %+v", row)
+			}
+			var versionAfter int64
+			var readVersion *int64
+			if err := h.pool.QueryRow(h.ctx, `select ci_head_version, ci_read_version from pull_request_heads
+				where repo = $1 and number = 7`, gitHubRepository).Scan(&versionAfter, &readVersion); err != nil ||
+				versionAfter != versionBefore+1 || readVersion != nil {
+				t.Fatalf("the return push changed head version %d to %d, stamp version %v, error %v; want one bump and no stamp",
+					versionBefore, versionAfter, readVersion, err)
+			}
+			h.github.setPull(gitHubRepository, 7, "open", headSHA)
+			h.github.setCheckSuites(gitHubRepository, headSHA)
+			h.pass()
+			if len(h.lines(verifyReactivated)) != 1 {
+				t.Fatal("the ordinary pass did not reactivate the head after the return push")
+			}
+			if next := h.waitForRequest(request.Revision); next.Head != request.Head || next.ClaimID == request.ClaimID {
+				t.Fatalf("the return push did not start a new episode: retired %+v, next %+v", request, next)
+			}
+		})
+	}
+}
+
+func TestARefusedSynchronizePreservesTheHeadVersionAndStamp(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(time.Second))
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+		ci_head_version = 7, ci_read_version = 7 where repo = $1 and number = 7`, gitHubRepository)
+	h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+	var sha, read string
+	var headVersion, readVersion int64
+	err := h.pool.QueryRow(h.ctx, `select head_sha, coalesce(ci_read_sha, ''), ci_head_version, coalesce(ci_read_version, 0)
+		from pull_request_heads where repo = $1 and number = 7`, gitHubRepository).Scan(&sha, &read, &headVersion, &readVersion)
+	if err != nil || sha != headSHA || read != headSHA || headVersion != 7 || readVersion != 7 {
+		t.Fatalf("a refused push changed the head or stamp: head %s version %d, stamp %s version %d, %v",
+			sha, headVersion, read, readVersion, err)
+	}
+}
+
+func TestAnUnversionedCIStampDoesNotHideTheHeadFromThePass(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.waitForRequest(0)
+	h.reconciler.startRead = true
+	for _, version := range []any{nil, int64(7)} {
+		h.exec(`update pull_request_heads set ci_head_version = $2, ci_read_sha = null
+			where repo = $1 and number = 7`, gitHubRepository, version)
+		h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+			ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+		h.pass()
+		if line := h.passLine(); line["listener_marks"] != true || number(t, line, "heads_unread") != 1 {
+			t.Fatalf("the pass trusted a stamp from the previous build: %v", line)
+		}
+		var headVersion, readVersion int64
+		if err := h.pool.QueryRow(h.ctx, `select ci_head_version, ci_read_version from pull_request_heads
+			where repo = $1 and number = 7`, gitHubRepository).Scan(&headVersion, &readVersion); err != nil ||
+			headVersion <= 0 || headVersion != readVersion {
+			t.Fatalf("the fresh stamp did not record the head version: head %d, read %d, %v", headVersion, readVersion, err)
+		}
 	}
 }
 

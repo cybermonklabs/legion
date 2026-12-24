@@ -21,6 +21,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],
@@ -82,10 +83,11 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -96,7 +98,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -107,7 +108,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_resolved_any",
@@ -118,8 +118,6 @@ filegroup(
     ],
 )
 
-# The file packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
-# relative path by //packages/contracts's tests (its _GO_READS).
 # keep
 filegroup(
     name = "reads_contracts",
@@ -127,8 +125,6 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# Job test-arm64: the control patch of composed-workflows.sh that mutates this package, applied to
-# a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_composed_workflows_drop_client_issue",

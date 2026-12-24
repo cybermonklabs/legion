@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -184,6 +186,32 @@ func newProber(ctx context.Context, c runtimeClients, opts Options, clk clock.Cl
 
 func (p *Prober) ProbeImage(ctx context.Context, probe ImageProbe) (bootprobe.ImageReport, error) {
 	return p.r.ProbeImage(ctx, probe)
+}
+
+// ProbeInputDigest binds a verdict to the rendered Pod and the daemon's log checks.
+// The Sandbox name and deadline differ between a preflight and boot and are not probe inputs.
+func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
+	p.CommandBudget = p.commandBudget()
+	in := struct {
+		Pod                podTemplate
+		PaneNATSUser       string
+		RequireSessionID   bool
+		RequireResumeInCWD bool
+	}{
+		Pod:                r.probeManifest("", p, time.Time{}).Spec.PodTemplate,
+		PaneNATSUser:       r.natsUser,
+		RequireSessionID:   r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "",
+		RequireResumeInCWD: p.RequireResumeInCWD,
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		return "", fmt.Errorf("encode boot probe inputs: %w", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+func (p *Prober) ProbeInputDigest(probe ImageProbe) (string, error) {
+	return p.r.ProbeInputDigest(probe)
 }
 
 func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest string) bootprobe.Outcome {

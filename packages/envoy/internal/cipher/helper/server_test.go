@@ -240,6 +240,40 @@ func TestUndrainTakesSessionsAgain(t *testing.T) {
 	}
 }
 
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "")
+	child := sleeper(t)
+	r.callerPID.Store(int64(child.Process.Pid))
+	longest := MaxWaitSeconds
+	inRange := "0 to " + strconv.FormatInt(longest, 10)
+	for _, wait := range []int64{1 << 62, longest + 1, -1} {
+		resp := r.call(t, Request{Op: "register", WaitSeconds: int(wait)})
+		if resp.OK || resp.Code != CodeBadRequest || !strings.Contains(resp.Error, "wait_seconds") || !strings.Contains(resp.Error, inRange) ||
+			strings.Contains(resp.Error, strconv.FormatInt(wait, 10)) {
+			t.Errorf("register with wait_seconds %d = %+v; want BAD_REQUEST naming wait_seconds and the range %s, and not the value", wait, resp, inRange)
+		}
+	}
+	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 0 {
+		t.Fatalf("sessions after registers with their waits out of range: %+v; want none", s.Sessions)
+	}
+	if resp := r.call(t, Request{Op: "register", WaitSeconds: int(longest)}); !resp.OK {
+		t.Fatalf("register with wait_seconds %d = %+v; want the caller registered", longest, resp)
+	}
+	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 1 {
+		t.Fatalf("sessions after the register with the longest wait in range: %+v; want its one session", s.Sessions)
+	}
+}
+func TestTheLongestWaitPlusAnExchangeBoundPastAnHourDoesNotWrap(t *testing.T) {
+	t.Parallel()
+	longest := time.Duration(MaxWaitSeconds) * time.Second
+	for _, bound := range []time.Duration{24 * time.Hour, math.MaxInt64} {
+		s := &Server{ExchangeBound: bound}
+		if span := longest + s.exchangeBound(); span <= longest {
+			t.Errorf("the longest wait plus the exchange bound of a server whose ExchangeBound is %v wraps to %v", bound, span)
+		}
+	}
+}
 func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}

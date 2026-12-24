@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -719,13 +720,15 @@ func TestAWholeAnswerIsRecordedAtItsOwnReadTime(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	captureInTesting(t, pool)
 	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`
+	ladder := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	var served atomic.Int64
 	api := pullStandInWith(t, rest, func(asked []int) string {
-		time.Sleep(300 * time.Millisecond)
-		served.Store(time.Now().UnixNano())
+		ladder.Advance(300 * time.Millisecond)
+		served.Store(ladder.Now().UnixNano())
 		return batchAnswer(t, asked, batchNode(86, "code", "MERGEABLE", "BLOCKED"))
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
+	w.mergeStateClock = ladder
 	if state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
 		t.Fatalf("the read answered %s, %v; want blocked", state, err)
 	}

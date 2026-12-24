@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -53,6 +54,7 @@ const (
 
 type Config struct {
 	Revision         string
+	SourceDigest     [sha256.Size]byte
 	Project          string
 	Port             int
 	Bind             string
@@ -130,7 +132,6 @@ type Config struct {
 	WorkerBackends              map[claim.Role]runtime.Backend
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
-	RolePromptFiles             map[claim.Role]RolePromptFile
 	Models                      []string
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	StallLimits                 StallLimits
@@ -146,7 +147,7 @@ const (
 	defaultPort                 = 13370
 	defaultBind                 = "127.0.0.1"
 	defaultAdmissionCap         = 4
-	defaultWorkerWakesPerMinute = 8
+	defaultWorkerWakesPerMinute = 0
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
@@ -181,6 +182,7 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 }
 
 var migrationKeys = map[string]string{
@@ -256,7 +258,6 @@ type fileConfig struct {
 	WorkerBackends              map[claim.Role]runtime.Backend
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
-	RolePromptFiles             map[claim.Role]string
 	Models                      []string
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
@@ -317,15 +318,8 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
 			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
 		}
-	}
-	if purpose != loadLookup {
-		for _, role := range rolePromptFileRoles {
-			if file, ok := cfg.RolePromptFiles[role]; ok {
-				if _, err := file.Read(role); err != nil {
-					return Config{}, err
-				}
-			}
-		}
+	} else {
+		cfg.SourceDigest = sha256.Sum256(data)
 	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
 		return cfg, nil
@@ -1101,11 +1095,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
-	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err
@@ -1139,11 +1128,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
-	warnings, err := checkDeploymentRoleKeys(cfg)
-	if err != nil {
+	if err := checkDeploymentRoleKeys(cfg); err != nil {
 		return Config{}, err
 	}
-	cfg.Warnings = append(cfg.Warnings, warnings...)
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err

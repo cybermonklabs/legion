@@ -229,6 +229,7 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
 	t.Parallel()
+	m, _, _, _ := newFixture(t)
 	for _, c := range []struct {
 		name      string
 		claim     string
@@ -253,10 +254,11 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 		{name: "a machine whose fleet names no person", machine: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, _, _, _ := newFixture(t)
 			capture := captureRecords(m)
 			fake := clocktest.New(time.Now())
 			m.Clock = fake
+			m.Assignees = nil
+			m.Exchange = nil
 			if !c.noReader && c.assignees != nil {
 				m.Assignees = c.assignees
 				if c.assignees.block != nil {

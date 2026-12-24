@@ -88,6 +88,51 @@ func waiting(z *summarizer) (verifyWait, bool) {
 	return z.waitOf(verifyRecordKey)
 }
 
+func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
+	h := retiringHead(t, time.Hour, 0)
+	_, at := h.retire(t)
+	h.deleteRequest(t)
+
+	s := openStore(t, h.conn, WithTTL(time.Hour), WithVerify(false), WithClock(stampsOn(t, h.fake)))
+	waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifyStopped != "" }, s)
+	z, pub := testSummarizer(s, 0), &recPub{}
+	const currentSHA = "1234567890abcdef1234567890abcdef12345678"
+	first := recordRunsCheck("ci-ok", 2, "completed", "success", at.Format(time.RFC3339))
+	first.SHA = currentSHA
+	if err := s.Record(t.Context(), first); err != nil {
+		t.Fatalf("record the pull request's current head: %v", err)
+	}
+	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 1)
+	z.pass(t.Context(), pub, h.logger, h.fake.Now().UnixMilli())
+	if pub.count() != 1 {
+		t.Fatalf("turning verify off published %d settlements before the retirement could retry; want one", pub.count())
+	}
+
+	h.fake.Set(at.Add(30 * time.Minute))
+	later := recordRunsCheck("lint", 3, "completed", "success", h.fake.Now().Format(time.RFC3339))
+	later.SHA = currentSHA
+	if err := s.Record(t.Context(), later); err != nil {
+		t.Fatalf("record another check run on the current head: %v", err)
+	}
+	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 2)
+	z.pass(t.Context(), pub, h.logger, h.fake.Now().UnixMilli())
+
+	var currentSettlements int
+	for _, envelope := range pub.all() {
+		var sum Summary
+		if err := json.Unmarshal([]byte(envelope.Payload), &sum); err != nil {
+			t.Fatalf("decode the settlement: %v", err)
+		}
+		if sum.SHA != currentSHA {
+			t.Errorf("verify off published a settlement for retired SHA %s after 30 minutes", sum.SHA)
+		} else {
+			currentSettlements++
+		}
+	}
+	if currentSettlements != 2 {
+		t.Fatalf("verify off published %d current-head settlements; want one before and one after the new check run", currentSettlements)
+	}
+}
 func asked(t *testing.T, z *summarizer) uint64 {
 	t.Helper()
 	wait, ok := waiting(z)

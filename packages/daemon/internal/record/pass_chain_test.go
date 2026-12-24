@@ -17,6 +17,7 @@ import (
 )
 
 func TestOnePassWalksOneChain(t *testing.T) {
+	t.Parallel()
 	root := chainIssue("LEGION-900", "LEGION-900", "", phase.Admitted, "in_progress")
 	merging := chainIssue("LEGION-901", "LEGION-900", "LEGION-900", phase.Merging, "needs_review")
 	doneParent := chainIssue("LEGION-902", "LEGION-900", "LEGION-901", phase.Done, "done")
@@ -57,6 +58,7 @@ func allocated(do func()) uint64 {
 }
 
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
+	t.Parallel()
 	const (
 		started      = "LEGION-960"
 		held         = "LEGION-961"

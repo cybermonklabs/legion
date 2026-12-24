@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -170,12 +171,22 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		}
 		return nil
 	}
+	verdictFile, _ := envValue(o.environment(), bootProbeVerdictFile)
 	p.probe = func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error) {
 		sandboxed, ok := rt.(*sandbox.Runtime)
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
-		return sandboxed.ProbeImage(ctx, boot.probe)
+		live := func() (bootprobe.ImageReport, error) { return sandboxed.ProbeImage(ctx, boot.probe) }
+		if verdictFile == "" {
+			return live()
+		}
+		digest, err := sandboxed.ProbeInputDigest(boot.probe)
+		if err != nil {
+			reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
+			return live()
+		}
+		return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
 	}
 	if o.probe != nil {
 		p.probe = o.probe
@@ -635,9 +646,9 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 
 func implementLeases(opts *sandbox.Options, apps appauth.Tokens, serving func(ghrepo.Repository) ghrepo.Repository) error {
 	tokens := newImplementTokens(apps, serving)
-	originTips, err := workspace.NewOriginTips(workspace.GitOrigin{Base: opts.GitBaseURL}, opts.GitCA, tokens.Token)
+	originTips, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: opts.GitBaseURL}, opts.GitCA, tokens.Token)
 	if err != nil {
-		return fmt.Errorf("the reader of origin's branches and tags: %w", err)
+		return fmt.Errorf("the reader of origin's refs: %w", err)
 	}
 	opts.Tokens, opts.OriginTips = tokens, originTips
 	return nil

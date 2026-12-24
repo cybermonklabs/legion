@@ -869,11 +869,19 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 
 func printRequester(stdout io.Writer, addr cipheraddr.Address, result RequestStatus) {
 	if result.SessionID != nil {
+		stored := *result.SessionID
+		if result.SessionIDEscaped {
+			decoded, err := strconv.Unquote(stored)
+			if err != nil {
+				decoded = ""
+			}
+			stored = decoded
+		}
 		var whose string
 		switch own := requestSessionID(); {
 		case own == "":
 			whose = "this process names no session id"
-		case own == *result.SessionID:
+		case own == stored:
 			whose = "this session"
 		default:
 			whose = "differs from this process's session id"

@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -88,6 +89,7 @@ type relaySockets struct {
 	budget, callerBudget      int64
 	buffered                  atomic.Int64
 	now                       func() time.Time
+	newExpiryTimer            func(time.Duration) clock.Timer
 
 	mu      sync.Mutex
 	open    map[string]map[*relaySocket]struct{}
@@ -115,6 +117,7 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		budget:                relaySocketReplicaPendingBytes,
 		callerBudget:          relaySocketCallerPendingBytes,
 		now:                   time.Now,
+		newExpiryTimer:        clock.Real().NewTimer,
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}
@@ -635,9 +638,9 @@ func (socket *relaySocket) watch() {
 	defer ticker.Stop()
 	var expiry <-chan time.Time
 	if !socket.expires.IsZero() {
-		timer := time.NewTimer(socket.expires.Sub(socket.sockets.now()))
+		timer := socket.sockets.newExpiryTimer(socket.expires.Sub(socket.sockets.now()))
 		defer timer.Stop()
-		expiry = timer.C
+		expiry = timer.C()
 	}
 	for {
 		select {

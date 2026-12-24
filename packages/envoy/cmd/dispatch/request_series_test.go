@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reusedWriter is a response writer that keeps nothing and allocates nothing: its header is one
-// map it reuses, so a count of a request's allocations counts the server's alone.
 type reusedWriter struct{ header http.Header }
 
 func (w *reusedWriter) Header() http.Header { return w.header }
@@ -28,8 +26,6 @@ func (*reusedWriter) Write(body []byte) (int, error) { return len(body), nil }
 
 func (*reusedWriter) WriteHeader(int) {}
 
-// baseOf is the context net/http's Serve builds each of s's requests on: what s.BaseContext
-// answers where it is set, and context.Background() where it is not.
 func baseOf(s *http.Server) context.Context {
 	if s.BaseContext == nil {
 		return context.Background()
@@ -37,13 +33,6 @@ func baseOf(s *http.Server) context.Context {
 	return s.BaseContext(nil)
 }
 
-// Timing a request into the request series adds no allocation to it: the server main runs
-// (newHTTPServer) with an observer serves a request, once the request's series exists, with no
-// more allocations than the same server with none. The observer rides the server's base context,
-// which net/http builds once for its listener, and not a wrapper that builds a context and a
-// request for each request. The answer carries the Content-Type of an API answer, a reply, or of
-// an event stream, timed at its first byte: the observer reads it to decide which.
-//
 //nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process.
 func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -57,9 +46,6 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	bare := newHTTPServer(h, time.Now, nil)
 	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(observed))
 	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(bare))
-	// allocs is the fewest allocations a request of three measures of 1000 requests each: an
-	// allocation of the server's comes with every request of each measure, and one of a goroutine
-	// the test binary runs beside it (TestMain's early builds) with some.
 	allocs := func(serve func()) float64 {
 		fewest := testing.AllocsPerRun(1000, serve)
 		for range 2 {
@@ -72,11 +58,8 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 		{"an event stream", "text/event-stream"},
 	} {
 		t.Run(answer.name, func(t *testing.T) {
-			// Each writer's header holds the answer's Content-Type from the start, so the handler
-			// sets no header and allocates none.
 			observedWriter := &reusedWriter{header: http.Header{"Content-Type": {answer.contentType}}}
 			bareWriter := &reusedWriter{header: http.Header{"Content-Type": {answer.contentType}}}
-			// The first request makes the request's series.
 			observed.Handler.ServeHTTP(observedWriter, observedRequest)
 			bare.Handler.ServeHTTP(bareWriter, bareRequest)
 			observedAllocs := allocs(func() { observed.Handler.ServeHTTP(observedWriter, observedRequest) })
@@ -88,17 +71,13 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	}
 }
 
-// The request series is on the server's /metrics. The root handler as serve builds it
-// (dispatchHandler around the router), on the server main runs with an observer, times a request
-// to a route of the API table, a HEAD on that GET route under HEAD, and neither a probe nor a
-// scrape, which write no request line.
+// If this test fails because it is brittle, delete it.
 func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	const person = "alice@example.com"
 	const route = "/api/v1/whoami"
-	// serve answers a server main runs around router with an observer.
 	serve := func(t *testing.T) *httptest.Server {
 		t.Helper()
 		registry := metrics.New()
@@ -110,8 +89,6 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		t.Cleanup(server.Close)
 		return server
 	}
-	// send sends method path to server, signed in as person where signIn is set, and answers the
-	// status and body, read to the end.
 	send := func(t *testing.T, server *httptest.Server, method, path string, signIn bool) (int, string) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, nil)
@@ -132,7 +109,6 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		}
 		return response.StatusCode, string(body)
 	}
-	// requests sends a probe, then a GET and a HEAD of route signed in, each answered 200.
 	requests := func(t *testing.T, server *httptest.Server) {
 		t.Helper()
 		for _, request := range []struct {
@@ -163,8 +139,6 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		t.Parallel()
 		server := serve(t)
 		requests(t, server)
-		// A request is observed as its handler returns, which can come after its client read the
-		// answer: the scrape is read until it holds both.
 		text := testwait.Until(t, "the scrape to hold the GET and the HEAD of "+route, func() (string, bool) {
 			text := scrape(t, server)
 			return text, strings.Contains(text, get+"\n") && strings.Contains(text, head+"\n")
@@ -180,10 +154,6 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	})
 }
 
-// A step-on process times its requests into the request series as a step-off one does. Its server
-// listens before the database, on an observer with no method yet, and serve mounts the router's
-// methods on it before the readiness gate opens, so a request to a route of the API table, once
-// /readyz is ready, is in the series under its own method and not under accesslog.OtherMethod.
 func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -194,8 +164,6 @@ func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
 	const route = "/api/v1/whoami"
 	p.call(t, http.MethodGet, route, "", http.StatusOK)
 	want := accesslog.RequestDurationMetric + `_count{method="GET",route="` + route + `",code="2xx"} 1`
-	// A request is observed as its handler returns, which can come after its client read the
-	// answer: the scrape is read until it holds it.
 	testwait.Until(t, "the scrape to hold the GET of "+route, func() (string, bool) {
 		text := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
 		return text, strings.Contains(text, want+"\n")
