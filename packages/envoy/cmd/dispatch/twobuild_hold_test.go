@@ -1,6 +1,5 @@
 //go:build twobuild
 
-
 package main
 
 import (
@@ -121,9 +120,9 @@ func previousBuildSignIn(t *testing.T, p *dispatchProcess, issuer *oidctest.Issu
 type twoBuildsPerson struct {
 	Subject     string
 	TokenStored bool
-	Held      bool
-	HeldSince *time.Time
-	Confirmed bool
+	Held        bool
+	HeldSince   *time.Time
+	Confirmed   bool
 }
 
 func readTwoBuildsPerson(t *testing.T, pool *store.Pool, email string) twoBuildsPerson {

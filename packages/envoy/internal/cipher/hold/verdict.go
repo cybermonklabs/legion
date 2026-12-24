@@ -28,11 +28,11 @@ const (
 )
 
 type Verdict struct {
-	Kind Kind
-	Person string
-	Until time.Time
+	Kind         Kind
+	Person       string
+	Until        time.Time
 	PendingUntil time.Time
-	Err error
+	Err          error
 }
 
 func (g *Gate) Decide(ctx context.Context, person string) Verdict {

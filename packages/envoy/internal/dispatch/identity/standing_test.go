@@ -219,7 +219,7 @@ func TestHoldTriggerRefusals(t *testing.T) {
 		signIn func(r *holdRig) string
 		refuse func(r *holdRig, email string)
 		held   bool
-		asked bool
+		asked  bool
 	}{
 		{name: "Google refuses the refresh (invalid_grant)", rule: domain, signIn: signInAda,
 			refuse: func(r *holdRig, email string) { r.issuer.RefuseRefreshOf(email) }, held: true, asked: true},

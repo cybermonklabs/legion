@@ -501,7 +501,6 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 	})
 }
 
-//
 // Controls: readCarried ending a held person's call in the words of a broker that requires no
 // deadline (the held row fails naming the cut's words); readCarried leaving a call alone once its
 // person's deadline passed (the lapsed row fails naming ada served).

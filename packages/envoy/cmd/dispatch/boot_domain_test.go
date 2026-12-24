@@ -52,8 +52,8 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 	for _, row := range []struct {
 		name, domain string
 		people       []bootDomainPerson
-		refusal []string
-		census string
+		refusal      []string
+		census       string
 	}{
 		{
 			name: "a mistyped domain", domain: "exampel.com", people: fullMembers("example.com"),

@@ -47,8 +47,8 @@ type Server struct {
 	stall        time.Duration
 	held         map[string]bool
 	answerForms  map[string]AnswerForm
-	until map[string]time.Time
-	asOf time.Time
+	until        map[string]time.Time
+	asOf         time.Time
 }
 
 type rawAnswer struct {

@@ -277,7 +277,7 @@ type Server struct {
 	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
 	clock  clock.Clock
 	// dpopKey is Options.DPoPKey.
-	dpopKey *ecdsa.PrivateKey
+	dpopKey        *ecdsa.PrivateKey
 	grantReadBound time.Duration
 
 	// answers is Options.Answers, which record counts each answer a handler of the port writes

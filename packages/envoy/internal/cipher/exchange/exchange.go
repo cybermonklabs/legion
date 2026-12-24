@@ -137,9 +137,9 @@ func EntryIssuerFields(text string, want int) (fields, names []string, ok bool) 
 
 type Set struct {
 	reservations []Reservation
-	mapped map[string]mapping
-	listed map[string]Listing
-	named map[string]int
+	mapped       map[string]mapping
+	listed       map[string]Listing
+	named        map[string]int
 }
 
 type mapping struct {

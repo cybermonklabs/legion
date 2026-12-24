@@ -182,7 +182,7 @@ func processMintPersonalToken(t *testing.T, p *dispatchProcess, cookie *http.Coo
 }
 
 type brokerStandIn struct {
-	url string
+	url       string
 	tokenFile string
 	token     string
 	stopped   atomic.Bool

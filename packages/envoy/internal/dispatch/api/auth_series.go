@@ -22,8 +22,8 @@ var authSecondsBuckets = []float64{0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 
 type authCredential string
 
 const (
-	authCookie authCredential = "cookie"
-	authHeader authCredential = "header"
+	authCookie        authCredential = "cookie"
+	authHeader        authCredential = "header"
 	authPersonalToken authCredential = "personal_token"
 	authBrokerToken   authCredential = "broker_token"
 	authSharedToken   authCredential = "shared_token"

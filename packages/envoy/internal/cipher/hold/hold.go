@@ -44,11 +44,11 @@ const logEvery = time.Minute
 const maxRemembered = 4096
 
 type Config struct {
-	Access *projectaccess.Client
-	Log *slog.Logger
+	Access  *projectaccess.Client
+	Log     *slog.Logger
 	Metrics *metrics.Registry
-	Now func() time.Time
-	Clock clock.Clock
+	Now     func() time.Time
+	Clock   clock.Clock
 }
 
 type Gate struct {
@@ -56,11 +56,11 @@ type Gate struct {
 	log       *slog.Logger
 	unchecked *metrics.Counter
 	now       func() time.Time
-	clock clock.Clock
+	clock     clock.Clock
 
-	mu            sync.Mutex
-	warned        map[string]time.Time
-	refusalLogged time.Time
+	mu               sync.Mutex
+	warned           map[string]time.Time
+	refusalLogged    time.Time
 	noKindTimeLogged time.Time
 	noHeldLogged     time.Time
 }

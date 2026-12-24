@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	standingWait = 2 * time.Second
+	standingWait  = 2 * time.Second
 	standingPause = 60 * time.Second
-	graceAge = 24 * time.Hour
+	graceAge      = 24 * time.Hour
 )
 
 type HoldRule int
@@ -36,10 +36,10 @@ type StandingReader interface {
 }
 
 type RowFacts struct {
-	Held, EarlierAccount bool
+	Held, EarlierAccount    bool
 	TokenStored, Unopenable bool
-	ConfirmedAge time.Duration
-	ReadAt time.Time
+	ConfirmedAge            time.Duration
+	ReadAt                  time.Time
 }
 
 func DecideFromRow(holds bool, f RowFacts) (answer Standing, decided bool) {

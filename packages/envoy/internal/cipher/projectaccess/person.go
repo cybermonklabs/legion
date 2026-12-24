@@ -22,12 +22,12 @@ func (c *Client) failureTTL() time.Duration {
 }
 
 type cachedPerson struct {
-	kind     string
-	kindAsOf time.Time
-	held     *bool
-	asOf     time.Time
-	until    time.Time
-	at       time.Time
+	kind            string
+	kindAsOf        time.Time
+	held            *bool
+	asOf            time.Time
+	until           time.Time
+	at              time.Time
 	pendingHoldSave bool
 }
 
@@ -37,10 +37,10 @@ type failedRead struct {
 }
 
 type personFlight struct {
-	done      chan struct{}
-	startedAt time.Time
-	answer    cachedPerson
-	err       error
+	done         chan struct{}
+	startedAt    time.Time
+	answer       cachedPerson
+	err          error
 	observedHold cachedPerson
 }
 

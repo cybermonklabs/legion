@@ -72,7 +72,7 @@ type cognitoClaims struct {
 type Verifier struct {
 	byAudience []audienceVerifier
 	issuer     string
-	clock clock.Clock
+	clock      clock.Clock
 }
 
 func (v *Verifier) now() time.Time {

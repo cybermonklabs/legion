@@ -47,14 +47,14 @@ type keeping struct {
 	log              *slog.Logger
 	kindUnchecked    *metrics.Counter
 	projectUnchecked *metrics.Counter
-	unkept map[string]unkeptKind
+	unkept           map[string]unkeptKind
 	kindRemoveFailed map[string]struct{}
-	unkeptHeld map[string]cachedPerson
-	unkeptProjects map[accessKey]time.Time
-	unkeptExists map[string]time.Time
-	unkeptPrivate map[string]time.Time
-	kindNoted    map[string]keptNote
-	projectNoted map[accessKey]keptNote
+	unkeptHeld       map[string]cachedPerson
+	unkeptProjects   map[accessKey]time.Time
+	unkeptExists     map[string]time.Time
+	unkeptPrivate    map[string]time.Time
+	kindNoted        map[string]keptNote
+	projectNoted     map[accessKey]keptNote
 }
 
 type unkeptKind struct {

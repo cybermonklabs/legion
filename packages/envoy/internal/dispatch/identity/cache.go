@@ -21,7 +21,7 @@ import (
 
 const (
 	// IdentityCacheTTL is the longest a Cache entry stands from its read: within it, repeated
-	IdentityCacheTTL = 5 * time.Second
+	IdentityCacheTTL     = 5 * time.Second
 	identityCacheEntries = 65536
 	// identityReadTimeout bounds the statements of a joined read (Cache.join), which no request's
 	// end cancels: each reads or writes one row by its key, so the bound is reached only where the

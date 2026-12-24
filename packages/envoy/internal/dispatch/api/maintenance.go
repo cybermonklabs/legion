@@ -29,7 +29,6 @@ const maintenanceLease = "suggestion-outcomes"
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 //
-//
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's
 // rather than on it, finds that interval served; leases is required, as it is of every leased

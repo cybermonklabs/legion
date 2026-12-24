@@ -771,7 +771,7 @@ var (
 )
 
 var (
-	MembershipHeld = both("MEMBERSHIP_HELD", http.StatusUnauthorized)
+	MembershipHeld      = both("MEMBERSHIP_HELD", http.StatusUnauthorized)
 	IdentityUnavailable = both("IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
 )
 

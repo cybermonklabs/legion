@@ -9,18 +9,18 @@ import (
 )
 
 type PersonMembership struct {
-	RefreshToken string
-	Confirmed    bool
-	ConfirmedAge time.Duration
-	Subject      string
-	TokenRead  string
-	Unopenable bool
+	RefreshToken   string
+	Confirmed      bool
+	ConfirmedAge   time.Duration
+	Subject        string
+	TokenRead      string
+	Unopenable     bool
 	Held           bool
 	HeldEarlierSub string
-	SignedOut    bool
-	SignedInAt   time.Time
-	HostedDomain string
-	ReadAt time.Time
+	SignedOut      bool
+	SignedInAt     time.Time
+	HostedDomain   string
+	ReadAt         time.Time
 }
 
 type ConfirmationClaim struct {

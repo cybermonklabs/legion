@@ -19,9 +19,9 @@ var (
 )
 
 var (
-	ErrEndedHeld = fmt.Errorf("%w: the sign-in ended, and the person is held until they sign in again", ErrNoIdentity)
-	ErrEndedKept = fmt.Errorf("%w: the sign-in ended, and its refresh token is kept for membership checks", ErrNoIdentity)
-	ErrEndedForgot = fmt.Errorf("%w: the sign-in ended, and its refresh token is forgotten", ErrNoIdentity)
+	ErrEndedHeld    = fmt.Errorf("%w: the sign-in ended, and the person is held until they sign in again", ErrNoIdentity)
+	ErrEndedKept    = fmt.Errorf("%w: the sign-in ended, and its refresh token is kept for membership checks", ErrNoIdentity)
+	ErrEndedForgot  = fmt.Errorf("%w: the sign-in ended, and its refresh token is forgotten", ErrNoIdentity)
 	ErrEndedNothing = fmt.Errorf("%w: the end wrote nothing, since the address's row changed after the refresh read it", ErrNoIdentity)
 )
 

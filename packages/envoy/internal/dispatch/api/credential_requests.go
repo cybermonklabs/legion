@@ -183,7 +183,6 @@ func brokerDecisionMessage(body json.RawMessage, fallback string) string {
 	return fallback
 }
 
-
 func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

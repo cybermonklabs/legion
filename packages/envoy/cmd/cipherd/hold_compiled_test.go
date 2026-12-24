@@ -69,15 +69,15 @@ type holdPerson struct {
 	login                       string
 	deploySecret, airlockSecret string
 
-	machineKey    *ecdsa.PrivateKey
-	credential    string
-	machineToken  string
-	enrollment    string
-	sessionKey    *ecdsa.PrivateKey
-	grant         string
-	proxyPassword string
-	sessionToken  string
-	browser       *ciphertest.Browser
+	machineKey      *ecdsa.PrivateKey
+	credential      string
+	machineToken    string
+	enrollment      string
+	sessionKey      *ecdsa.PrivateKey
+	grant           string
+	proxyPassword   string
+	sessionToken    string
+	browser         *ciphertest.Browser
 	spareDeviceCode approvedHoldDeviceCode
 }
 

@@ -37,8 +37,8 @@ type Membership struct {
 	Cache *Cache
 
 	refreshes singleflight.Group
-	started sync.Map
-	paused sync.Map
+	started   sync.Map
+	paused    sync.Map
 }
 
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {

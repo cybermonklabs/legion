@@ -470,10 +470,10 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	stub.Says(brokerToken, approveOnlyAnswer(brokerCaller.jkt))
 	stub.Says(sessionToken, personScopedTokenAnswer(brokerCaller.jkt))
 	for _, credential := range []struct {
-		name string
+		name    string
 		earlier string
 		request func(route decisionRoute) *http.Request
-		whoami func() *http.Request
+		whoami  func() *http.Request
 	}{
 		{"alice's personal token", "", func(route decisionRoute) *http.Request {
 			request := httptest.NewRequest(route.method, route.path, nil)

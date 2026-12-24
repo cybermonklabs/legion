@@ -769,7 +769,6 @@ func deadlinesAt(armed []time.Time, at time.Time) int {
 	return count
 }
 
-//
 // The control: carryHold writing holdUnreadable at ERROR whatever ended the check's context; the
 // row fails naming that line.
 func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {

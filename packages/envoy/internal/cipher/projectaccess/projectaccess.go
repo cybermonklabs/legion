@@ -71,11 +71,11 @@ var (
 	ErrListRequired      = errors.New("projectaccess: a restricted member's credential names its projects")
 	ErrUnknownMemberKind = errors.New("projectaccess: dispatch answered a member kind this broker does not know")
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
-	ErrUnchecked = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
-	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
-	ErrNoMemberKindTime = errors.New("projectaccess: dispatch's answer for a person names no member_kind_as_of")
-	errUnavailable = errors.New("projectaccess: dispatch is unavailable")
-	errStillAsking = errors.New("projectaccess: dispatch has not answered a call already in flight")
+	ErrUnchecked         = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
+	ErrNoHeldField       = errors.New("projectaccess: dispatch's answer for a person names no held")
+	ErrNoMemberKindTime  = errors.New("projectaccess: dispatch's answer for a person names no member_kind_as_of")
+	errUnavailable       = errors.New("projectaccess: dispatch is unavailable")
+	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 
 var outageCodes = []string{"DATABASE_UNAVAILABLE", "OIDC_ISSUER_UNAVAILABLE"}

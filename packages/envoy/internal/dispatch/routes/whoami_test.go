@@ -34,7 +34,6 @@ import (
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), and
 // has a past-time answer that names what it may not leave out fail its test
 // (api.PanicOnMisnamedAbsentForTest).
-//
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()

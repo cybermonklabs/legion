@@ -586,7 +586,6 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // token from the same moment, and a kept answer never outlives it: a live token's entry stands for
 // that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
 // IdentityCacheTTL, since neither changes back.
-//
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
 	var token identity.KeptToken
 	var left time.Duration
