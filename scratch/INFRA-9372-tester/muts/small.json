@@ -1,0 +1,608 @@
+[
+ {
+  "id": "q01",
+  "check": "c-message-replay",
+  "control": "1. Leave the replay as main's: the repeat answers 500, 404, or for a broadcast 201 with no recipients, in place of 503, and the row fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestAMessageReplayWithNoMessageAsksAgain$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/messages.go",
+    "old": "if point.MessageID == \"\" && point.CommentID != \"\" {",
+    "new": "if false && point.MessageID == \"\" && point.CommentID != \"\" {"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/messages.go",
+    "old": "if errors.Is(err, pgx.ErrNoRows) && point.MessageID != \"\" {",
+    "new": "if false && errors.Is(err, pgx.ErrNoRows) && point.MessageID != \"\" {"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/broadcasts.go",
+    "old": "if err := s.laterBuildBroadcast(ctx, point.BroadcastID); err != nil {",
+    "new": "if err := error(nil); err != nil {"
+   }
+  ],
+  "expect": [
+   "v1 an agent message whose point names a comment and no message, after the later build's rows: status=500",
+   "v1 an agent message whose point names a message this build does not hold, after the later build's rows: status=404",
+   "v1 an agent message whose point names only a message no row holds, after the later build's rows: status=404",
+   "v1 an issue message whose point names a comment and no message, after the later build's rows: status=500",
+   "v1 an issue message whose point names a message this build does not hold, after the later build's rows: status=404",
+   "v1 an issue message whose point names only a message no row holds, after the later build's rows: status=404",
+   "v1 a broadcast whose copy is a comment, after the later build's rows: status=201",
+   "v2 an agent message whose point names a comment and no message, after the later build's rows: status=500",
+   "v2 an agent message whose point names a message this build does not hold, after the later build's rows: status=404",
+   "v2 an agent message whose point names only a message no row holds, after the later build's rows: status=404",
+   "v2 an issue message whose point names a comment and no message, after the later build's rows: status=500",
+   "v2 an issue message whose point names a message this build does not hold, after the later build's rows: status=404",
+   "v2 an issue message whose point names only a message no row holds, after the later build's rows: status=404",
+   "v2 a broadcast whose copy is a comment, after the later build's rows: status=201",
+   ", want 503 RECOVERY_UNREADABLE"
+  ],
+  "notes": "Head mutation (the architect's ruling replaces a run at the base): the three replay branches this change adds to main are switched off and nothing else changes, so the replay is main's. recoveredMessage's two laterBuildRecovery branches (comment_id with no message_id; a message_id no row holds) get a constant false prefix, so loadMessage answers 500 INTERNAL (empty id) or 404 NOT_FOUND as on main; replayBroadcast no longer calls laterBuildBroadcast, so a broadcast whose copy is a comment replays 201 with no recipients as on main. messageRecovery.CommentID stays decoded and unread; laterBuildBroadcast stays declared and uncalled. Rows that fail: each unread row after the later build's rows, v1 and v2, agent, issue and broadcast (t.Errorf \"%s: status=%d body=%s, want 503 %s\"); the control rows still pass."
+ },
+ {
+  "id": "q02",
+  "check": "c-message-replay",
+  "control": "2. Let the replay answer 503 for an existing message too: the control row fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestAMessageReplayWithNoMessageAsksAgain$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/messages.go",
+    "old": "if errors.Is(err, pgx.ErrNoRows) && point.MessageID != \"\" {",
+    "new": "if (err == nil || errors.Is(err, pgx.ErrNoRows)) && point.MessageID != \"\" {"
+   }
+  ],
+  "expect": [
+   "v1 control: an agent message whose point names a message this build holds, before the later build's rows: status=503",
+   "v1 control: an issue message whose point names a message this build holds, before the later build's rows: status=503",
+   "v2 control: an agent message whose point names a message this build holds, before the later build's rows: status=503",
+   "v2 control: an issue message whose point names a message this build holds, before the later build's rows: status=503",
+   "v1 control: an agent message whose point names a message this build holds, after the later build's rows: status=503",
+   "v1 control: an issue message whose point names a message this build holds, after the later build's rows: status=503",
+   "v2 control: an agent message whose point names a message this build holds, after the later build's rows: status=503",
+   "v2 control: an issue message whose point names a message this build holds, after the later build's rows: status=503",
+   ", want 201 replayed with "
+  ],
+  "notes": "recoveredMessage answers laterBuildRecovery (503 RECOVERY_UNREADABLE) also when loadMessage found the message (err == nil), for any point with a message_id. Rows that fail: the held-message control rows (agent and issue, v1 and v2, before and after the later build's rows), t.Errorf \"%s: status=%d replayed=%v body=%s, want 201 replayed with ...\"."
+ },
+ {
+  "id": "q03",
+  "check": "c-message-replay",
+  "control": "3. Probe comments.broadcast_id with no catalog check: the repeat in a database without the column answers 500, and its row fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestAMessageReplayWithNoMessageAsksAgain$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/broadcasts.go",
+    "old": "\tif messaged || !linked {\n",
+    "new": "\tif messaged {\n"
+   }
+  ],
+  "expect": [
+   "v1 control: a broadcast with no copy that left no session out, before the later build's rows: status=500",
+   "v1 control: a broadcast that left every session out, before the later build's rows: status=500",
+   "v2 control: a broadcast with no copy that left no session out, before the later build's rows: status=500",
+   "v2 control: a broadcast that left every session out, before the later build's rows: status=500"
+  ],
+  "notes": "laterBuildBroadcast ignores the pg_attribute catalog result (if messaged || !linked becomes if messaged) and probes comments.broadcast_id whenever no message copy exists. Before the test adds the column, that query fails with undefined_column, answered 500 INTERNAL. Rows that fail: the broadcast control rows with no message copy before the later build's rows, v1 and v2 (the bare broadcast and the one that left every session out); after the column, the same rows also fail the same-answer-as-before check, as a consequence."
+ },
+ {
+  "id": "n01",
+  "check": "c-no-route-closes",
+  "control": "1. Take the header off the no-route answer: the second request reuses the connection, and the test fails.",
+  "pkg": "./internal/dispatch/routes",
+  "run": "^TestTheNoRouteAnswerClosesItsConnection$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/routes/router.go",
+    "old": "\tw.Header().Set(\"Connection\", \"close\")\n\tapi.WriteJSON(w, status, map[string]string{",
+    "new": "\tapi.WriteJSON(w, status, map[string]string{"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/does-not-exist: the answer carried no Connection: close",
+   "the request after GET /api/v1/does-not-exist went on the connection that answered it",
+   "GET /api/v2/does-not-exist: the answer carried no Connection: close",
+   "the request after GET /api/v2/does-not-exist went on the connection that answered it"
+  ],
+  "notes": "writeNoRoute loses w.Header().Set(\"Connection\", \"close\"); status, code and body are unchanged, so the first assertion holds. Fails the header assertion and the reused-connection assertion for every no-route case, /api/v1 and /api/v2."
+ },
+ {
+  "id": "n02",
+  "check": "c-no-route-closes",
+  "control": "2. A change of the no-route answer's status, code or body fails the first assertion, on which a client's no-route retry depends.",
+  "pkg": "./internal/dispatch/routes",
+  "run": "^TestTheNoRouteAnswerClosesItsConnection$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/routes/router.go",
+    "old": "\"GET /api/v1 lists every route\"",
+    "new": "\"GET /api/v1 lists the routes\""
+   }
+  ],
+  "expect": [
+   "GET /api/v1/does-not-exist: status 404, body {\"code\":\"NOT_FOUND\",\"error\":\"no route for GET /api/v1/does-not-exist\",\"hint\":\"GET /api/v1 lists the routes\"}"
+  ],
+  "notes": "Body half: the /api/v1 no-route hint reads \"GET /api/v1 lists the routes\" in place of \"GET /api/v1 lists every route\"; status, code and the Connection: close header are unchanged. Fails the first assertion (t.Errorf \"%s %s: status %d, body %s; want 404 %v\") for each /api/v1 no-route case."
+ },
+ {
+  "id": "n02a",
+  "check": "c-no-route-closes",
+  "control": "2. A change of the no-route answer's status, code or body fails the first assertion, on which a client's no-route retry depends.",
+  "pkg": "./internal/dispatch/routes",
+  "run": "^TestTheNoRouteAnswerClosesItsConnection$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/routes/router.go",
+    "old": "\tw.Header().Set(\"Connection\", \"close\")\n\tapi.WriteJSON(w, status, map[string]string{",
+    "new": "\tw.Header().Set(\"Connection\", \"close\")\n\tapi.WriteJSON(w, status+1, map[string]string{"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/does-not-exist: status 405, body {",
+   "GET /api/v2/does-not-exist: status 405, body {"
+  ],
+  "notes": "Status half: writeNoRoute answers status+1 (405 in place of 404); code, body and the Connection: close header are unchanged. Fails the first assertion for every no-route case, /api/v1 and /api/v2."
+ },
+ {
+  "id": "n02b",
+  "check": "c-no-route-closes",
+  "control": "2. A change of the no-route answer's status, code or body fails the first assertion, on which a client's no-route retry depends.",
+  "pkg": "./internal/dispatch/routes",
+  "run": "^TestTheNoRouteAnswerClosesItsConnection$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/routes/router.go",
+    "old": "\t\t\"code\":  code,\n",
+    "new": "\t\t\"code\":  code + \"_X\",\n"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/does-not-exist: status 404, body {\"code\":\"NOT_FOUND_X\"",
+   "GET /api/v2/does-not-exist: status 404, body {\"code\":\"NO_ROUTE_X\""
+  ],
+  "notes": "Code half: writeNoRoute's code gets the suffix _X (NOT_FOUND_X on /api/v1, NO_ROUTE_X on /api/v2); status, the rest of the body and the header are unchanged. Fails the first assertion for every no-route case."
+ },
+ {
+  "id": "f01",
+  "check": "c-edge-frames",
+  "control": "1. Take the edge rule off: each direct post frame is withheld, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "\tif err == nil && !direct {\n\t\tdirect, err = dispatchDirectPost(event, delivery, sessionID)",
+    "new": "\tif false && err == nil && !direct {\n\t\tdirect, err = dispatchDirectPost(event, delivery, sessionID)"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_on_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_on_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_on_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_on_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_on_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_on_the_session's_new-form_subject (",
+   "= {action 1, reason \"dispatch_project_unread\"}, want {action 0, reason \"\"}"
+  ],
+  "notes": "Head mutation (the architect's ruling replaces a run at the base): dispatchFrameWithheld never calls dispatchDirectPost (constant false before the call this change adds), so a comment.created direct post falls to dispatch_project_unread as on main. Rows that fail: each of the six frames' pass rows on S's own subject in both forms (and the carried broadcast copy and reply rows)."
+ },
+ {
+  "id": "f02",
+  "check": "c-edge-frames",
+  "control": "2. Drop the check of direct_session_id: the frame that names another session passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "jsonText(post[\"direct_session_id\"]) != sessionID || !jsonNull(post[\"issue_key\"])",
+    "new": "!jsonNull(post[\"issue_key\"])"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_to_another_session (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_to_another_session (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_to_another_session (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_to_another_session (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_to_another_session (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_to_another_session (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "dispatchDirectPost drops the clause jsonText(post[\"direct_session_id\"]) != sessionID. Rows that fail: each frame's 'to another session' row."
+ },
+ {
+  "id": "f03",
+  "check": "c-edge-frames",
+  "control": "3. Drop the payload key list: the frame with a key outside the list passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "if !jsonKeysAmong(post, directPostKeys...) || jsonText(post[\"id\"]) == \"\" ||",
+    "new": "if jsonText(post[\"id\"]) == \"\" ||"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_with_a_payload_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_with_a_payload_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_with_a_payload_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_with_a_payload_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_with_a_payload_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_with_a_payload_key_no_such_frame_carries (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "dispatchDirectPost drops the clause !jsonKeysAmong(post, directPostKeys...); directPostKeys stays declared. The payload key thread_logins (which commentPayload's schema admits) passes. Rows that fail: each frame's 'with a payload key no such frame carries' row."
+ },
+ {
+  "id": "f04",
+  "check": "c-edge-frames",
+  "control": "4. Drop the comment_id check: the frame whose delivery names another comment passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": " || jsonText(line[\"comment_id\"]) != jsonText(post[\"id\"]) ||",
+    "new": " ||"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_delivery_line_is_of_another_comment (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_delivery_line_is_of_another_comment (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_delivery_line_is_of_another_comment (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_delivery_line_is_of_another_comment (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_delivery_line_is_of_another_comment (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_delivery_line_is_of_another_comment (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "dispatchDirectPost drops the clause jsonText(line[\"comment_id\"]) != jsonText(post[\"id\"]). Rows that fail: each frame's 'whose delivery line is of another comment' row."
+ },
+ {
+  "id": "f05",
+  "check": "c-edge-frames",
+  "control": "5. Drop the event key check: the frame with an event key outside directMessageEventKeys passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event[\"type\"]) != \"comment.created\" ||",
+    "new": "if jsonText(event[\"type\"]) != \"comment.created\" ||"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_event_has_a_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_event_has_a_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_event_has_a_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_event_has_a_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_event_has_a_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_event_has_a_key_no_such_frame_carries (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_event_has_a_key_no_such_frame_carries,_valued_null (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_event_has_a_key_no_such_frame_carries,_valued_null (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_event_has_a_key_no_such_frame_carries,_valued_null (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_event_has_a_key_no_such_frame_carries,_valued_null (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_event_has_a_key_no_such_frame_carries,_valued_null (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_event_has_a_key_no_such_frame_carries,_valued_null (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "dispatchDirectPost drops its event-key clause !jsonKeysAmong(event, directMessageEventKeys...) (dispatchDirectMessage keeps its own). Rows that fail: each frame's 'whose event has a key no such frame carries' row and its 'valued null' row."
+ },
+ {
+  "id": "f06",
+  "check": "c-edge-frames",
+  "control": "6. Drop the event issue_key check: the frame whose event issue_key is the empty string passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "\t\t!jsonNull(event[\"issue_key\"]) || !jsonNull(event[\"artifact_id\"]) {",
+    "new": "\t\t!jsonNull(event[\"artifact_id\"]) {"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_event_names_an_issue_by_the_empty_string (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_event_names_an_issue_by_the_empty_string (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_event_names_an_issue_by_the_empty_string (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_event_names_an_issue_by_the_empty_string (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_event_names_an_issue_by_the_empty_string (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_event_names_an_issue_by_the_empty_string (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "dispatchDirectPost drops the clause !jsonNull(event[\"issue_key\"]); an event issue_key of \"\" names no project, so the frame passes. Rows that fail: each frame's 'whose event names an issue by the empty string' row."
+ },
+ {
+  "id": "f07",
+  "check": "c-edge-frames",
+  "control": "7. Drop the broadcast_id type check: the frame whose broadcast_id is a number passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "!jsonEmptyText(post[\"artifact_name\"]) || !jsonNullOrText(post[\"broadcast_id\"]) {",
+    "new": "!jsonEmptyText(post[\"artifact_name\"]) {"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_broadcast_is_a_number (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_broadcast_is_a_number (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_broadcast_is_a_number (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_broadcast_is_a_number (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_broadcast_is_a_number (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_broadcast_is_a_number (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "dispatchDirectPost drops the clause !jsonNullOrText(post[\"broadcast_id\"]); jsonNullOrText becomes unused, which Go accepts. Rows that fail: each frame's 'whose broadcast is a number' row (the object, list and broadcast_id-left-out rows fail too)."
+ },
+ {
+  "id": "f08",
+  "check": "c-edge-frames",
+  "control": "8. Drop the subject check: the frames on a topic of P whose envelope names S's new-form subject or that topic of P pass and reach S, and their rows fail; the frame on another session's agent subject and the frame whose envelope names S's old-form agent subject are withheld under project_not_held by the topic rule in place of dispatch_project_unread, and their rows fail.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "\tcase direct && ownFrameAgentSubject(sessionID, projects, subject):",
+    "new": "\tcase direct:"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_new-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_on_a_topic_of_the_edge_project,_its_envelope_naming_that_topic (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_on_a_topic_of_the_edge_project,_its_envelope_naming_that_topic (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_on_a_topic_of_the_edge_project,_its_envelope_naming_that_topic (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_on_a_topic_of_the_edge_project,_its_envelope_naming_that_topic (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_on_a_topic_of_the_edge_project,_its_envelope_naming_that_topic (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_on_a_topic_of_the_edge_project,_its_envelope_naming_that_topic (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_on_another_session's_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_on_another_session's_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_on_another_session's_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_on_another_session's_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_on_another_session's_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_on_another_session's_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_old-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_old-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_old-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_old-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_old-form_subject (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_on_a_topic_of_the_edge_project,_its_envelope_naming_the_session's_old-form_subject (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}",
+   "= {action 1, reason \"project_not_held\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "dispatchFrameWithheld's direct case drops && ownFrameAgentSubject(sessionID, projects, subject), so a direct post on any subject falls through to edgeFrameVerdict's subject rules: on the topic of PRIV with the envelope naming notifications.agent.PRIV.ses_v or that topic, the frame passes (action 0); on notifications.agent.ses_w, and on the topic with the envelope naming notifications.agent.ses_v, the topic rule withholds it under project_not_held. Rows that fail: the four subject rows of each frame."
+ },
+ {
+  "id": "f09a",
+  "check": "c-edge-frames",
+  "control": "9. Read a missing event artifact_id as null, or a missing payload broadcast_id as null or as the empty string: the frame without the key passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "|| !jsonNull(event[\"artifact_id\"]) {",
+    "new": "|| (event[\"artifact_id\"] != nil && !jsonNull(event[\"artifact_id\"])) {"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_event_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_event_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_event_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_event_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_event_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_event_leaves_artifact_id_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "Reading a (event artifact_id): dispatchDirectPost reads an absent event artifact_id as null. The event schema does not require artifact_id. Rows that fail: each frame's 'whose event leaves artifact_id out' row."
+ },
+ {
+  "id": "f09b",
+  "check": "c-edge-frames",
+  "control": "9. Read a missing event artifact_id as null, or a missing payload broadcast_id as null or as the empty string: the frame without the key passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "|| !jsonNullOrText(post[\"broadcast_id\"]) {",
+    "new": "|| (post[\"broadcast_id\"] != nil && !jsonNullOrText(post[\"broadcast_id\"])) {"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_payload_leaves_broadcast_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_payload_leaves_broadcast_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_payload_leaves_broadcast_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_payload_leaves_broadcast_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_payload_leaves_broadcast_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_payload_leaves_broadcast_id_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "Reading b (payload broadcast_id): dispatchDirectPost accepts an absent payload broadcast_id. jsonNullOrText accepts both null and a string, so reading the absent key as null and reading it as the empty string give the same verdict: this one mutation is both readings. commentPayload's schema does not require broadcast_id. Rows that fail: each frame's 'whose payload leaves broadcast_id out' row."
+ },
+ {
+  "id": "f10a",
+  "check": "c-edge-frames",
+  "control": "10. The frame schema already requires the event's issue_key and the payload's issue_key, artifact_id, ask_id and artifact_name, so for each of those the same control also removes the key from the schema's required list; then the frame without it passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/contracts/dispatch_frame_generated.go",
+    "old": "      \"required\": [\n        \"issue_key\",\n        \"type\",\n        \"actor\",\n        \"payload\"\n      ]",
+    "new": "      \"required\": [\n        \"type\",\n        \"actor\",\n        \"payload\"\n      ]"
+   },
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "\t\t!jsonNull(event[\"issue_key\"]) ||",
+    "new": "\t\t(event[\"issue_key\"] != nil && !jsonNull(event[\"issue_key\"])) ||"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_event_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_event_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_event_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_event_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_event_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_event_leaves_issue_key_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "Event issue_key: the event shape's required list loses issue_key, and dispatchDirectPost reads an absent event issue_key as null (dispatchEventProjects reads it as no issue). Rows that fail: each frame's 'whose event leaves issue_key out' row. The schema edit removes the key from a required list of dispatchFrameSchemaJSON in internal/contracts/dispatch_frame_generated.go, which contracts.DispatchPayloadIsEvent reads in dispatchFrameEvent; the control names that schema change, so the generated file is edited directly (its zod source is not regenerated)."
+ },
+ {
+  "id": "f10b",
+  "check": "c-edge-frames",
+  "control": "10. The frame schema already requires the event's issue_key and the payload's issue_key, artifact_id, ask_id and artifact_name, so for each of those the same control also removes the key from the schema's required list; then the frame without it passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/contracts/dispatch_frame_generated.go",
+    "old": "      \"required\": [\n        \"id\",\n        \"artifact_id\",\n        \"artifact_name\",\n        \"body\",\n        \"reply_to\",\n        \"ask_id\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\",\n        \"issue_key\"\n      ],",
+    "new": "      \"required\": [\n        \"id\",\n        \"artifact_id\",\n        \"artifact_name\",\n        \"body\",\n        \"reply_to\",\n        \"ask_id\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\"\n      ],"
+   },
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "!jsonNull(post[\"issue_key\"])",
+    "new": "(post[\"issue_key\"] != nil && !jsonNull(post[\"issue_key\"]))"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_payload_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_payload_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_payload_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_payload_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_payload_leaves_issue_key_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_payload_leaves_issue_key_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "Payload issue_key: commentPayload's required list loses issue_key, and dispatchDirectPost reads an absent payload issue_key as null. Rows that fail: each frame's 'whose payload leaves issue_key out' row. The schema edit removes the key from a required list of dispatchFrameSchemaJSON in internal/contracts/dispatch_frame_generated.go, which contracts.DispatchPayloadIsEvent reads in dispatchFrameEvent; the control names that schema change, so the generated file is edited directly (its zod source is not regenerated)."
+ },
+ {
+  "id": "f10c",
+  "check": "c-edge-frames",
+  "control": "10. The frame schema already requires the event's issue_key and the payload's issue_key, artifact_id, ask_id and artifact_name, so for each of those the same control also removes the key from the schema's required list; then the frame without it passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/contracts/dispatch_frame_generated.go",
+    "old": "      \"required\": [\n        \"id\",\n        \"artifact_id\",\n        \"artifact_name\",\n        \"body\",\n        \"reply_to\",\n        \"ask_id\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\",\n        \"issue_key\"\n      ],",
+    "new": "      \"required\": [\n        \"id\",\n        \"artifact_name\",\n        \"body\",\n        \"reply_to\",\n        \"ask_id\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\",\n        \"issue_key\"\n      ],"
+   },
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "!jsonNull(post[\"artifact_id\"])",
+    "new": "(post[\"artifact_id\"] != nil && !jsonNull(post[\"artifact_id\"]))"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_payload_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_payload_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_payload_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_payload_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_payload_leaves_artifact_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_payload_leaves_artifact_id_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "Payload artifact_id: commentPayload's required list loses artifact_id, and dispatchDirectPost reads an absent payload artifact_id as null. Rows that fail: each frame's 'whose payload leaves artifact_id out' row. The schema edit removes the key from a required list of dispatchFrameSchemaJSON in internal/contracts/dispatch_frame_generated.go, which contracts.DispatchPayloadIsEvent reads in dispatchFrameEvent; the control names that schema change, so the generated file is edited directly (its zod source is not regenerated)."
+ },
+ {
+  "id": "f10d",
+  "check": "c-edge-frames",
+  "control": "10. The frame schema already requires the event's issue_key and the payload's issue_key, artifact_id, ask_id and artifact_name, so for each of those the same control also removes the key from the schema's required list; then the frame without it passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/contracts/dispatch_frame_generated.go",
+    "old": "      \"required\": [\n        \"id\",\n        \"artifact_id\",\n        \"artifact_name\",\n        \"body\",\n        \"reply_to\",\n        \"ask_id\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\",\n        \"issue_key\"\n      ],",
+    "new": "      \"required\": [\n        \"id\",\n        \"artifact_id\",\n        \"artifact_name\",\n        \"body\",\n        \"reply_to\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\",\n        \"issue_key\"\n      ],"
+   },
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "!jsonNull(post[\"ask_id\"])",
+    "new": "(post[\"ask_id\"] != nil && !jsonNull(post[\"ask_id\"]))"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_payload_leaves_ask_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_payload_leaves_ask_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_payload_leaves_ask_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_payload_leaves_ask_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_payload_leaves_ask_id_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_payload_leaves_ask_id_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "Payload ask_id: commentPayload's required list loses ask_id, and dispatchDirectPost reads an absent payload ask_id as null. Rows that fail: each frame's 'whose payload leaves ask_id out' row. The schema edit removes the key from a required list of dispatchFrameSchemaJSON in internal/contracts/dispatch_frame_generated.go, which contracts.DispatchPayloadIsEvent reads in dispatchFrameEvent; the control names that schema change, so the generated file is edited directly (its zod source is not regenerated)."
+ },
+ {
+  "id": "f10e",
+  "check": "c-edge-frames",
+  "control": "10. The frame schema already requires the event's issue_key and the payload's issue_key, artifact_id, ask_id and artifact_name, so for each of those the same control also removes the key from the schema's required list; then the frame without it passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/contracts/dispatch_frame_generated.go",
+    "old": "      \"required\": [\n        \"id\",\n        \"artifact_id\",\n        \"artifact_name\",\n        \"body\",\n        \"reply_to\",\n        \"ask_id\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\",\n        \"issue_key\"\n      ],",
+    "new": "      \"required\": [\n        \"id\",\n        \"artifact_id\",\n        \"body\",\n        \"reply_to\",\n        \"ask_id\",\n        \"author\",\n        \"created_at\",\n        \"mentions\",\n        \"deliveries\",\n        \"issue_key\"\n      ],"
+   },
+   {
+    "file": "packages/envoy/cmd/listener/edge_frames.go",
+    "old": "!jsonEmptyText(post[\"artifact_name\"])",
+    "new": "(post[\"artifact_name\"] != nil && !jsonEmptyText(post[\"artifact_name\"]))"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_payload_leaves_artifact_name_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_payload_leaves_artifact_name_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_payload_leaves_artifact_name_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_payload_leaves_artifact_name_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_payload_leaves_artifact_name_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_payload_leaves_artifact_name_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "Payload artifact_name: commentPayload's required list loses artifact_name, and dispatchDirectPost reads an absent payload artifact_name as the empty string. Rows that fail: each frame's 'whose payload leaves artifact_name out' row. The schema edit removes the key from a required list of dispatchFrameSchemaJSON in internal/contracts/dispatch_frame_generated.go, which contracts.DispatchPayloadIsEvent reads in dispatchFrameEvent; the control names that schema change, so the generated file is edited directly (its zod source is not regenerated)."
+ },
+ {
+  "id": "f11",
+  "check": "c-edge-frames",
+  "control": "11. Remove attempt from the delivery line's required keys in the frame schema that the edge reads (contracts.DispatchPayloadIsEvent): the frame whose delivery line leaves out attempt passes, and its row fails.",
+  "pkg": "./cmd/listener",
+  "run": "^TestTheEdgePassesADirectPostToItsOwnSession$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/contracts/dispatch_frame_generated.go",
+    "old": "      \"required\": [\n        \"attempt\",\n        \"mode\",\n        \"comment_id\",\n        \"target\"\n      ]\n",
+    "new": "      \"required\": [\n        \"mode\",\n        \"comment_id\",\n        \"target\"\n      ]\n"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_post_that_starts_the_session's_conversation,_whose_delivery_line_leaves_attempt_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_reply_in_the_conversation,_whose_delivery_line_leaves_attempt_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_broadcast's_copy_to_the_session,_whose_delivery_line_leaves_attempt_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/an_Ask_Rewrite_side_question,_whose_delivery_line_leaves_attempt_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/a_Define_side_question,_which_records_no_attempt,_whose_delivery_line_leaves_attempt_out (",
+   "--- FAIL: TestTheEdgePassesADirectPostToItsOwnSession/the_attempt_of_a_carried_direct_message,_whose_delivery_line_leaves_attempt_out (",
+   "= {action 0, reason \"\"}, want {action 1, reason \"dispatch_project_unread\"}"
+  ],
+  "notes": "commentDelivery's required list in dispatchFrameSchemaJSON (read by contracts.DispatchPayloadIsEvent) loses attempt; the edge's own delivery-line check only bounds the keys, so the frame passes. Rows that fail: each frame's 'whose delivery line leaves attempt out' row. The generated file is edited directly (its zod source is not regenerated)."
+ }
+]

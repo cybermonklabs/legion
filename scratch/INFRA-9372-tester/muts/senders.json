@@ -1,0 +1,736 @@
+[
+ {
+  "id": "t01",
+  "check": "c-senders-skip",
+  "control": "1. Take every skip of this change off (each later-release predicate names no row): the lane behind each of the direct post's intents is held, behind the backed-off one by its back-off and behind the due one by the relay, which takes it up and cannot load it, so the base direct message behind each one is not sent, and the rows fail.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "\treturn `(coalesce((select ` + OwnerlessCommentSQL(\"later_post\") + `\n\t\t\tfrom comments later_post where later_post.id = ` + id + `), false)\n\t\tor (coalesce((select true from messages later_message where later_message.id = ` + id + `), false)\n\t\t\tand coalesce((select false from events later_event\n\t\t\t\twhere later_event.type = 'comment.created' and later_event.payload ->> 'id' = (` + id + `)::text\n\t\t\t\tlimit 1), true)))`",
+    "new": "\treturn `(false)`"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "\treturn `coalesce((select true from delivery_intents later_intent\n\t\twhere later_intent.post_kind in ` + kinds + ` and later_intent.post_id = ` + post + `\n\t\t  and later_intent.attempt = ` + attempt + ` limit 1), false)`",
+    "new": "\treturn `(false)`"
+   }
+  ],
+  "expect": [
+   "the first direct message behind the direct post's two intents reads",
+   "the second direct message behind the direct post's two intents reads"
+  ],
+  "notes": "From S01 (edits unchanged; at 888dfacb in batch tA). Head mutation per the architect's ruling: model.LaterReleasePostSQL and intentNamesSQL return (false), so every LaterRelease*SQL predicate names no row everywhere. Expect rewritten to the rows' current names."
+ },
+ {
+  "id": "t01x",
+  "check": "c-senders-skip",
+  "control": "1. Take every skip of this change off (each later-release predicate names no row): the lane behind each of the direct post's intents is held, behind the backed-off one by its back-off and behind the due one by the relay, which takes it up and cannot load it, so the base direct message behind each one is not sent, and the rows fail. [x: beyond V34's words, which name only the outbox's lane rows: the same head mutation run on the check's two api tests, so taking every skip off is seen to fail the sweep's and the delete's rows too.]",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestTheSweepLeavesARelease1PostAlone|TestADeleteSettlesOnlyThisBuildsPendingAttempts)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "\treturn `(coalesce((select ` + OwnerlessCommentSQL(\"later_post\") + `\n\t\t\tfrom comments later_post where later_post.id = ` + id + `), false)\n\t\tor (coalesce((select true from messages later_message where later_message.id = ` + id + `), false)\n\t\t\tand coalesce((select false from events later_event\n\t\t\t\twhere later_event.type = 'comment.created' and later_event.payload ->> 'id' = (` + id + `)::text\n\t\t\t\tlimit 1), true)))`",
+    "new": "\treturn `(false)`"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "\treturn `coalesce((select true from delivery_intents later_intent\n\t\twhere later_intent.post_kind in ` + kinds + ` and later_intent.post_id = ` + post + `\n\t\t  and later_intent.attempt = ` + attempt + ` limit 1), false)`",
+    "new": "\treturn `(false)`"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheSweepLeavesARelease1PostAlone/a_superseded_attempt_a_message_intent_names_after_the_read",
+   "the attempt of this build behind the direct posts reads",
+   "--- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/comment",
+   "--- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/message",
+   "--- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/carried"
+  ],
+  "notes": "From S01api (edits unchanged; batch tF). Same edit as t01, run on the check's api tests."
+ },
+ {
+  "id": "t02",
+  "check": "c-senders-skip",
+  "control": "2. Take the skip off earlierUnreadIntentSQL: the ordinary intent behind the skipped intent in back-off waits, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "\n\t\t        and not ` + model.LaterReleaseIntentSQL(\"earlier\") + `",
+    "new": ""
+   }
+  ],
+  "expect": [
+   "the first direct message behind the direct post's two intents reads",
+   "the second direct message behind the direct post's two intents reads"
+  ],
+  "notes": "From S02 (edit unchanged; batch tA). earlierUnreadIntentSQL loses its skip, so the direct post's backed-off intent holds the lane agent:s-direct; both base messages queue behind it. Expect rewritten to the rows' current names."
+ },
+ {
+  "id": "t03",
+  "check": "c-senders-skip",
+  "control": "3. Take the skip off the due read's past-bound arm: the lane stops at the 30-hour skipped intent, the ordinary intent behind it waits, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "where d.state = 'pending' and `+intentPastBoundOf(\"d\")+`\n\t\t      and not `+model.LaterReleaseIntentSQL(\"d\")+`",
+    "new": "where d.state = 'pending' and `+intentPastBoundOf(\"d\")+`"
+   }
+  ],
+  "expect": [
+   "the first direct message behind the direct post's two intents reads",
+   "the second direct message behind the direct post's two intents reads"
+  ],
+  "notes": "From S03 (edit unchanged; batch tA). The past-bound arm reads the 30-hour direct post intent; its relay cannot load the ownerless comment and the lane stops. Expect rewritten to the rows' current names."
+ },
+ {
+  "id": "t04",
+  "check": "c-senders-skip",
+  "control": "4. Take the skip off adoption's comment arm: the Retry's mirrored comment attempt is adopted, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\n\t\t\t  and not `+model.LaterReleaseCommentAttemptSQL(\"d\")+`",
+    "new": ""
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "laterRelease := model.LaterReleaseCommentAttemptSQL(\"d\")",
+    "new": "laterRelease := \"false\""
+   }
+  ],
+  "expect": [
+   "the comment attempts the later release mirrored of this build's Retries changed",
+   "the comment attempt the later release mirrored of this build's Retry of the reply changed"
+  ],
+  "notes": "From S04 (edits unchanged; batch tA). Comment arm of adoption's read and claim lose the skip; the base Retries' mirrored comment attempts are adopted. At 888dfacb the test now reaches the rows that compare those mirrors, so expect names them."
+ },
+ {
+  "id": "t05",
+  "check": "c-senders-skip",
+  "control": "5. Leave adoption's comment arm without the carried-post skip: the carried issue post's lapsed comment attempt that no comment intent names is adopted (claimed, with a comment intent written for it), and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "and not `+model.LaterReleaseCommentAttemptSQL(\"d\")+`",
+    "new": "and not coalesce((select true from delivery_intents later_intent\n\t\t\t      where later_intent.post_kind in ('message', 'broadcast') and later_intent.post_id = d.comment_id\n\t\t\t        and later_intent.attempt = d.attempt limit 1), false)"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "laterRelease := model.LaterReleaseCommentAttemptSQL(\"d\")",
+    "new": "laterRelease := `coalesce((select true from delivery_intents later_intent\n\t\twhere later_intent.post_kind in ('message', 'broadcast') and later_intent.post_id = d.comment_id\n\t\t  and later_intent.attempt = d.attempt limit 1), false)`"
+   }
+  ],
+  "expect": [
+   "the later release's rows changed"
+  ],
+  "notes": "From S05 (edits unchanged; batch tA). Comment arm keeps only the intentNamesSQL half; the carried post's owed copy is adopted and its row in the later release's rows changes."
+ },
+ {
+  "id": "t06",
+  "check": "c-senders-skip",
+  "control": "6. Take the message arm's predicate off adoption: the message attempt that the comment intent names is adopted, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\n\t\t\t  and not `+model.LaterReleaseMessageAttemptSQL(\"d\")+`",
+    "new": ""
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "laterRelease = model.LaterReleaseMessageAttemptSQL(\"d\")",
+    "new": "laterRelease = \"false\""
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\n\t\t\t\t\t  and not ` + model.LaterReleaseMessageAttemptSQL(\"d\") + `",
+    "new": ""
+   }
+  ],
+  "expect": [
+   "the later release's rows changed"
+  ],
+  "notes": "From S06 (edits unchanged; batch tA). LaterReleaseMessageAttemptSQL off adoption's read, claim and timer; the s-named message attempts are adopted. Expect rewritten: the old s-adopted text is gone at 888dfacb; the named posts are among the later release's rows."
+ },
+ {
+  "id": "t07",
+  "check": "c-senders-skip",
+  "control": "7. Leave adoption's message arm without the skip: the lapsed-claim message attempt that a comment intent names is adopted (claimed, with a message intent written for it), though the relay's own skip leaves it unsent, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\n\t\t\t  and not `+model.LaterReleaseMessageAttemptSQL(\"d\")+`",
+    "new": ""
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "laterRelease = model.LaterReleaseMessageAttemptSQL(\"d\")",
+    "new": "laterRelease = \"false\""
+   }
+  ],
+  "expect": [
+   "the later release's rows changed"
+  ],
+  "notes": "From S07 (edits unchanged; batch tB). Same as t06 without the timer arm. Expect rewritten as for t06."
+ },
+ {
+  "id": "t08a",
+  "check": "c-senders-skip",
+  "control": "8. Take the skip off either arm of adoption's read and keep the claim's: the read is full before it reaches the base attempt behind that arm's batch, which is not adopted, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\n\t\t\t  and not `+model.LaterReleaseCommentAttemptSQL(\"d\")+`",
+    "new": ""
+   }
+  ],
+  "expect": [
+   "the older build's attempt has the intents"
+  ],
+  "notes": "From S08a (edit unchanged; batch tB). Comment arm: only the read loses the skip; the claim refuses each mirrored attempt, the batch is full, and s-adopted (the base attempt behind it) is not adopted."
+ },
+ {
+  "id": "t08b",
+  "check": "c-senders-skip",
+  "control": "8. Take the skip off either arm of adoption's read and keep the claim's: the read is full before it reaches the base attempt behind that arm's batch, which is not adopted, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_adoption.go",
+    "old": "\n\t\t\t  and not `+model.LaterReleaseMessageAttemptSQL(\"d\")+`",
+    "new": ""
+   }
+  ],
+  "expect": [
+   "the older build's attempt has the intents"
+  ],
+  "notes": "From S08b (edit unchanged; batch tB). Message arm: only the read loses the skip; the s-named batch fills the read and s-adopted is not adopted."
+ },
+ {
+  "id": "t09",
+  "check": "c-senders-skip",
+  "control": "9. Leave undeliverableDeliveries without the skip: the pass stops on the batch of direct post attempts, the issue attempt behind them stays pending, and its row fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestTheSweepLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/delivery_sweep.go",
+    "old": "owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL(\"d\") +\n\t\t` and not ` + model.LaterReleaseCommentAttemptSQL(\"d\")",
+    "new": "owedCommentAttempt = `d.state = 'pending' and ` + model.OwedMentionAttemptSQL(\"d\")"
+   }
+  ],
+  "expect": [
+   "the attempt of this build behind the direct posts reads"
+  ],
+  "notes": "From S09 (edit unchanged; batch tB)."
+ },
+ {
+  "id": "t10",
+  "check": "c-senders-skip",
+  "control": "10. Write the probe as a join that scans comments: the plan row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "coalesce((select ` + OwnerlessCommentSQL(\"later_post\") + `\n\t\t\tfrom comments later_post where later_post.id = ` + id + `), false)",
+    "new": "(` + id + `) in (select later_post.id from comments later_post where ` + OwnerlessCommentSQL(\"later_post\") + `)"
+   }
+  ],
+  "expect": [
+   "the intent pass's read of the due intents, at 1000 rows of each reads comments by no index condition"
+  ],
+  "notes": "From S10 (edit unchanged; batch tB)."
+ },
+ {
+  "id": "t11",
+  "check": "c-senders-skip",
+  "control": "11. Drop only the relay destination of the skipped intent and keep its post-intent copy rule: the copy to the issue's session waits (decidePostIntentCopy), and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "`+newerPendingIntentSQL+` as waiting_on_newer",
+    "new": "(`+newerPendingIntentSQL+` or `+model.LaterReleaseIntentSQL(\"d\")+`) as waiting_on_newer"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "where d.event_id = any($1::bigint[]) and not `+model.LaterReleaseIntentSQL(\"d\")+`",
+    "new": "where d.event_id = any($1::bigint[])"
+   }
+  ],
+  "expect": [
+   "want it published: a copy of it waits",
+   "reached no copy on notifications.agent.s-edited"
+  ],
+  "notes": "From S11 (edits unchanged; batch tB). Expect adds the row that the copy to s-edited, the issue's session, never went out."
+ },
+ {
+  "id": "t12",
+  "check": "c-senders-skip",
+  "control": "12. Drop the events probe: the release-1 reply's intent is skipped and the session's copy of its event waits, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "\n\t\tor (coalesce((select true from messages later_message where later_message.id = ` + id + `), false)\n\t\t\tand coalesce((select false from events later_event\n\t\t\t\twhere later_event.type = 'comment.created' and later_event.payload ->> 'id' = (` + id + `)::text\n\t\t\t\tlimit 1), true)))`",
+    "new": "\n\t\tor coalesce((select true from messages later_message where later_message.id = ` + id + `), false))`"
+   }
+  ],
+  "expect": [
+   "the outbox to relay the reply in the carried thread under its comment intent: not so after",
+   "want it published: the copy s-replied's follow of the thread gives it waits"
+  ],
+  "notes": "From S12 (edit unchanged; batch tC). Expect rewritten: at 888dfacb both halves show, the reply's intent left unrelayed and its comment.created held for the copy to s-replied."
+ },
+ {
+  "id": "t13",
+  "check": "c-senders-skip",
+  "control": "13. Leave nextIntentPass without the skip: it names the skipped intent's back-off, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "\n\t\t\t\t  and not `+model.LaterReleaseIntentSQL(\"d\")+eligibility+`",
+    "new": "`+eligibility+`"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheOutboxLeavesARelease1PostAlone/with_only_the_later_release's_intents_in_back-off_the_intent_pass_names_no_time_to_wake",
+   "want one at the back-off of this build's Retries of the mirrored replies"
+  ],
+  "notes": "From S13 (edit unchanged; batch tC). Expect adds the nextIntentPass subtest's --- FAIL line."
+ },
+ {
+  "id": "t14",
+  "check": "c-senders-skip",
+  "control": "14. Leave claim renewal without the skip: the same-mode Retry's intent and attempt, and the comment-side pair's comment intent and attempt, get a new claimed_at, and their row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents_claims.go",
+    "old": "\t\t\t  and not `+model.LaterReleaseIntentSQL(\"renewing\")+`\n",
+    "new": "\t\t\t  and not (`+model.LaterReleaseIntentSQL(\"renewing\")+` and false)\n"
+   }
+  ],
+  "expect": [
+   "after the renewals, want",
+   "the later release's rows changed"
+  ],
+  "notes": "From SRENEW (edit unchanged; batch tF). Renewal's skip becomes `and false`. The Retry intents' claims move (row 'carries the claim ... after the renewals') and the attempts and the comment-side pair's rows change (row 'the later release's rows changed'). timeout 8m dropped: the run took 12s."
+ },
+ {
+  "id": "t15",
+  "check": "c-senders-skip",
+  "control": "15. Keep the 24-hour give-up for an untried intent: the 30-hour intent is recorded failed, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)",
+    "new": "coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, true)"
+   }
+  ],
+  "expect": [
+   "the 30-hour message to s-flaky reads"
+  ],
+  "notes": "From S14 (edit unchanged; batch tC)."
+ },
+ {
+  "id": "t16",
+  "check": "c-senders-skip",
+  "control": "16. Send it from the past-bound arm: it goes out of its lane's order, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "and not `+intentPastBoundOf(\"d\")+`\n",
+    "new": "and not `+intentPastBoundOf(\"d\")+`\n\t\t      and not (d.first_tried_at is null and d.created_at <= now() - `+intervalOf(model.IntentMaxRetryAge)+`)\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "select d.*, true\n\t\t    from delivery_intents d\n\t\t    where d.state = 'pending' and `+intentPastBoundOf(\"d\")+`",
+    "new": "select d.*, `+intentPastBoundOf(\"d\")+`\n\t\t    from delivery_intents d\n\t\t    where d.state = 'pending' and (`+intentPastBoundOf(\"d\")+` or (d.first_tried_at is null and d.created_at <= now() - `+intervalOf(model.IntentMaxRetryAge)+`))"
+   }
+  ],
+  "expect": [
+   "it went out of its lane's order"
+  ],
+  "notes": "From S15 (edits unchanged; batch tC)."
+ },
+ {
+  "id": "t17",
+  "check": "c-senders-skip",
+  "control": "17. Keep the removed Retry rule that answers a release-1 attempt as it stands: the same-mode Retry seed commits no intent, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/message_delivery.go",
+    "old": "\tif err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,\n\t\tfunc(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error {\n\t\t\tvar err error\n\t\t\tattempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)\n\t\t\treturn err\n\t\t},\n\t); err != nil {\n\t\ts.writeHandlerError(w, r, err)\n\t\treturn\n\t}\n",
+    "new": "\tstanding, err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,\n\t\tfunc(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error {\n\t\t\tvar err error\n\t\t\tattempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)\n\t\t\treturn err\n\t\t},\n\t)\n\tif err != nil {\n\t\ts.writeHandlerError(w, r, err)\n\t\treturn\n\t}\n\tif standing != nil {\n\t\tWriteJSON(w, http.StatusCreated, *standing)\n\t\treturn\n\t}\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/message_delivery.go",
+    "old": "func (s *server) recordPendingMessageDelivery(\n\tctx context.Context,\n\tmessage model.Message,\n\tactor model.Actor,\n\tdelivery string,\n\tretry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,\n) error {\n\ttx, err := s.begin(ctx)\n\tif err != nil {\n\t\treturn err\n\t}\n\tdefer tx.Rollback(ctx)\n\tif message.IssueKey != nil {\n\t\tif _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tvar target string\n\tvar deleted bool\n\tif message.IssueKey != nil {\n\t\tif err := tx.QueryRow(ctx, `\n\t\t\tselect target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update\n\t\t`, message.ID).Scan(&target, &message.Body, &message.EditedAt, &deleted); err != nil {\n\t\t\treturn err\n\t\t}\n\t} else if err := tx.QueryRow(ctx, `select target from messages where id = $1 for no key update`, message.ID).Scan(&target); err != nil {\n\t\treturn err\n\t}\n\tif deleted {\n\t\treturn deletedPostError(refs.ItemMessage)\n\t}\n\tresolved := ResolvedMention{Target: target, Delivery: delivery}\n\tvar pending pendingMessageDelivery\n\tvar stranded model.MessageDelivery\n\tvar strandedUrgency *string\n\tvar lapsed bool\n\terr = tx.QueryRow(ctx, `\n\t\tselect attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`\n\t\tfrom message_deliveries\n\t\twhere message_id = $1 and state = 'pending'\n\t\torder by attempt\n\t\tlimit 1\n\t\tfor update\n\t`, message.ID).Scan(\n\t\t&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed,\n\t)\n\tvar superseded *model.Event\n\tswitch {\n\tcase err != nil && !errors.Is(err, pgx.ErrNoRows):\n\t\treturn err\n\tcase err == nil && lapsed:\n\t\tif stranded.SessionID != \"\" {\n\t\t\tresolved.Target, resolved.attemptSessionID = \"session:\"+stranded.SessionID, stranded.SessionID\n\t\t}\n\t\tpending.resolved = resolved\n\t\tif stranded.SessionID != \"\" && stranded.Delivery != resolved.Delivery {\n\t\t\tstranded.MessageID, stranded.State = message.ID, \"failed\"\n\t\t\tfailure := supersededByModeChangeText\n\t\t\tstranded.Error = &failure\n\t\t\tif err := tx.QueryRow(ctx, `\n\t\t\t\tupdate message_deliveries set state = 'failed', error = $3, claimed_at = now()\n\t\t\t\twhere message_id = $1 and attempt = $2 and state = 'pending'\n\t\t\t\treturning attempt\n\t\t\t`, message.ID, stranded.Attempt, failure).Scan(&stranded.Attempt); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t\treceipt, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, stranded, resolved.title))\n\t\t\tif err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t\tsuperseded = &receipt\n\t\t\tif err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t\tbreak\n\t\t}\n\t\tpending.attempt, pending.urgency = stranded.Attempt, strandedUrgency\n\t\tif err := tx.QueryRow(ctx, `\n\t\t\tupdate message_deliveries\n\t\t\tset delivery = $3, session_id = coalesce(nullif(session_id, ''), $4), claimed_at = now()\n\t\t\twhere message_id = $1 and attempt = $2\n\t\t\treturning claimed_at, session_id\n\t\t`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,\n\t\t).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {\n\t\t\treturn err\n\t\t}\n\tdefault:\n\t\tpending.resolved = resolved\n\t\tif err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tvar failed *model.MessageDelivery\n\tif superseded != nil {\n\t\tfailed = &stranded\n\t}\n\tif err := retry(ctx, tx, pending, failed); err != nil {\n\t\treturn err\n\t}\n\tif err := tx.Commit(ctx); err != nil {\n\t\treturn err\n\t}\n\tif superseded != nil {\n\t\ts.publish(ctx, *superseded)\n\t}\n\treturn nil\n}\n",
+    "new": "func (s *server) recordPendingMessageDelivery(\n\tctx context.Context,\n\tmessage model.Message,\n\tactor model.Actor,\n\tdelivery string,\n\tretry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,\n) (*model.MessageDelivery, error) {\n\ttx, err := s.begin(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tdefer tx.Rollback(ctx)\n\tif message.IssueKey != nil {\n\t\tif _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}\n\tvar target string\n\tvar deleted bool\n\tif message.IssueKey != nil {\n\t\tif err := tx.QueryRow(ctx, `\n\t\t\tselect target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update\n\t\t`, message.ID).Scan(&target, &message.Body, &message.EditedAt, &deleted); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t} else if err := tx.QueryRow(ctx, `select target from messages where id = $1 for no key update`, message.ID).Scan(&target); err != nil {\n\t\treturn nil, err\n\t}\n\tif deleted {\n\t\treturn nil, deletedPostError(refs.ItemMessage)\n\t}\n\tresolved := ResolvedMention{Target: target, Delivery: delivery}\n\tvar pending pendingMessageDelivery\n\tvar stranded model.MessageDelivery\n\tvar strandedUrgency *string\n\tvar lapsed bool\n\terr = tx.QueryRow(ctx, `\n\t\tselect attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`\n\t\tfrom message_deliveries\n\t\twhere message_id = $1 and state = 'pending'\n\t\t  and not `+model.LaterReleaseMessageAttemptSQL(\"message_deliveries\")+`\n\t\torder by attempt\n\t\tlimit 1\n\t\tfor update\n\t`, message.ID).Scan(\n\t\t&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed,\n\t)\n\tvar superseded *model.Event\n\tswitch {\n\tcase err != nil && !errors.Is(err, pgx.ErrNoRows):\n\t\treturn nil, err\n\tcase err == nil && lapsed:\n\t\tif stranded.SessionID != \"\" {\n\t\t\tresolved.Target, resolved.attemptSessionID = \"session:\"+stranded.SessionID, stranded.SessionID\n\t\t}\n\t\tpending.resolved = resolved\n\t\tif stranded.SessionID != \"\" && stranded.Delivery != resolved.Delivery {\n\t\t\tstranded.MessageID, stranded.State = message.ID, \"failed\"\n\t\t\tfailure := supersededByModeChangeText\n\t\t\tstranded.Error = &failure\n\t\t\tif err := tx.QueryRow(ctx, `\n\t\t\t\tupdate message_deliveries set state = 'failed', error = $3, claimed_at = now()\n\t\t\t\twhere message_id = $1 and attempt = $2 and state = 'pending'\n\t\t\t\treturning attempt\n\t\t\t`, message.ID, stranded.Attempt, failure).Scan(&stranded.Attempt); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n\t\t\treceipt, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, stranded, resolved.title))\n\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n\t\t\tsuperseded = &receipt\n\t\t\tif err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n\t\t\tbreak\n\t\t}\n\t\tpending.attempt, pending.urgency = stranded.Attempt, strandedUrgency\n\t\tif err := tx.QueryRow(ctx, `\n\t\t\tupdate message_deliveries\n\t\t\tset delivery = $3, session_id = coalesce(nullif(session_id, ''), $4), claimed_at = now()\n\t\t\twhere message_id = $1 and attempt = $2\n\t\t\treturning claimed_at, session_id\n\t\t`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,\n\t\t).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\tdefault:\n\t\tvar standing int\n\t\terr := tx.QueryRow(ctx, `\n\t\t\tselect attempt from message_deliveries\n\t\t\twhere message_id = $1 and state = 'pending'\n\t\t\t  and `+model.LaterReleaseMessageAttemptSQL(\"message_deliveries\")+`\n\t\t\torder by attempt\n\t\t\tlimit 1\n\t\t`, message.ID).Scan(&standing)\n\t\tswitch {\n\t\tcase err == nil:\n\t\t\tattempt, err := loadMessageDeliveryAttempt(ctx, tx, message.ID, standing)\n\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n\t\t\treturn &attempt, tx.Commit(ctx)\n\t\tcase !errors.Is(err, pgx.ErrNoRows):\n\t\t\treturn nil, err\n\t\t}\n\t\tpending.resolved = resolved\n\t\tif err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}\n\tvar failed *model.MessageDelivery\n\tif superseded != nil {\n\t\tfailed = &stranded\n\t}\n\tif err := retry(ctx, tx, pending, failed); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.Commit(ctx); err != nil {\n\t\treturn nil, err\n\t}\n\tif superseded != nil {\n\t\ts.publish(ctx, *superseded)\n\t}\n\treturn nil, nil\n}\n"
+   }
+  ],
+  "expect": [
+   "s-retried's carried message committed the intents [], want one message intent of attempt 2 on agent:s-retried"
+  ],
+  "notes": "From S16 (edits unchanged; batch tC). Restores the removed Retry rule in POST /api/v1/messages/{id}/deliveries."
+ },
+ {
+  "id": "t18",
+  "check": "c-senders-skip",
+  "control": "18. Leave a message intent whose attempt a comment intent names unskipped: the lane stops behind the same-mode Retry's intent and behind the rollback shape's, and their rows fail.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "intentNamesSQL(commentIntentKindsSQL, row+`.post_id`, row+`.attempt`)",
+    "new": "\"(false)\""
+   }
+  ],
+  "expect": [
+   "the direct message behind the Retry of the carried direct message reads",
+   "the issue comment behind the shape a rollback leaves reads"
+  ],
+  "notes": "From S17 (edit unchanged; batch tC). Expect rewritten to show both rows: the same-mode Retry's lane and the rollback shape's lane."
+ },
+ {
+  "id": "t19",
+  "check": "c-senders-skip",
+  "control": "19. Skip only intents of kind message in the due read: the broadcast intent stops its lane, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "\t\t      and not `+model.LaterReleaseIntentSQL(\"d\")+`\n\t\t      and (d.next_attempt_at is null or d.next_attempt_at <= now())",
+    "new": "\t\t      and not (d.post_kind <> 'broadcast' and `+model.LaterReleaseIntentSQL(\"d\")+`)\n\t\t      and (d.next_attempt_at is null or d.next_attempt_at <= now())"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "\t\t    where d.state = 'pending' and `+intentPastBoundOf(\"d\")+`\n\t\t      and not `+model.LaterReleaseIntentSQL(\"d\")+`\n",
+    "new": "\t\t    where d.state = 'pending' and `+intentPastBoundOf(\"d\")+`\n\t\t      and not (d.post_kind <> 'broadcast' and `+model.LaterReleaseIntentSQL(\"d\")+`)\n"
+   }
+  ],
+  "expect": [
+   "the direct message behind the Retry of the carried broadcast copy reads"
+  ],
+  "notes": "From S18 (edits unchanged; batch tD)."
+ },
+ {
+  "id": "t20",
+  "check": "c-senders-skip",
+  "control": "20. Leave a comment intent whose attempt a message intent names unskipped in the due read: the relay reaches it, answers it laterRelease and leaves it unsettled, which stops its lane, so the ordinary intent behind the pair is not sent, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "\t\t      and not `+model.LaterReleaseIntentSQL(\"d\")+`\n\t\t      and (d.next_attempt_at is null or d.next_attempt_at <= now())",
+    "new": "\t\t      and not (`+model.LaterReleaseIntentSQL(\"d\")+` and not (d.post_kind = 'comment' and not `+model.LaterReleasePostSQL(\"d.post_id\")+`))\n\t\t      and (d.next_attempt_at is null or d.next_attempt_at <= now())"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "\t\t    where d.state = 'pending' and `+intentPastBoundOf(\"d\")+`\n\t\t      and not `+model.LaterReleaseIntentSQL(\"d\")+`\n",
+    "new": "\t\t    where d.state = 'pending' and `+intentPastBoundOf(\"d\")+`\n\t\t      and not (`+model.LaterReleaseIntentSQL(\"d\")+` and not (d.post_kind = 'comment' and not `+model.LaterReleasePostSQL(\"d.post_id\")+`))\n"
+   }
+  ],
+  "expect": [
+   "the issue comment behind the comment-side pair reads"
+  ],
+  "notes": "New, rewritten from S19 for V34's 'in the due read': both arms of loadDuePassIntents skip a comment intent only when model.LaterReleasePostSQL holds of its post; message intents keep the skip, and earlierUnreadIntentSQL, nextIntentPass, renewal and the batch read keep the full predicate. The comment-side pair's due comment intent is read; the comment relay's laterReleaseThenDone answers laterRelease, leaving it unsettled, and the lane issue:T-1/session:s-taken stops. Not run yet. S19 (the predicate-wide edit, batch tD) failed this same row at 888dfacb."
+ },
+ {
+  "id": "t21",
+  "check": "c-senders-skip",
+  "control": "21. Skip every message attempt of a moved post: the carried message's attempt that no comment intent names is never sent, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/model/model.go",
+    "old": "\treturn intentNamesSQL(commentIntentKindsSQL, row+`.message_id`, row+`.attempt`)\n",
+    "new": "\treturn `(` + intentNamesSQL(commentIntentKindsSQL, row+`.message_id`, row+`.attempt`) + `\n\t\tor exists (select 1 from comments moved where moved.id = ` + row + `.message_id))`\n"
+   }
+  ],
+  "expect": [
+   "the carried message's attempt no comment intent names has the intents"
+  ],
+  "notes": "From S20 (edit unchanged; batch tD)."
+ },
+ {
+  "id": "t22",
+  "check": "c-senders-skip",
+  "control": "22. Send the early-tried intent once more past its commit plus 24 hours: the early-tried row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "\t\tor (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)",
+    "new": "\t\tor (false and coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/model/delivery_intent.go",
+    "old": "\tday := intent.CreatedAt.Add(IntentMaxRetryAge)\n",
+    "new": "\tday := window\n"
+   }
+  ],
+  "expect": [
+   "the message to s-early, past the day it was first tried in reads"
+  ],
+  "notes": "From S21 (edits unchanged; batch tD)."
+ },
+ {
+  "id": "t23",
+  "check": "c-senders-skip",
+  "control": "23. Send an intent past its window bound once more: it is sent, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/model/delivery_intent.go",
+    "old": "\treturn from.Add(IntentSendWindow)\n",
+    "new": "\treturn from.Add(2 * IntentSendWindow)\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/intents.go",
+    "old": "intervalOf(model.IntentSendWindow)",
+    "new": "intervalOf(2 * model.IntentSendWindow)"
+   }
+  ],
+  "expect": [
+   "the message to s-window, past its window, never tried reads",
+   "the adopted message past its window reads"
+  ],
+  "notes": "From S22 (edits unchanged; batch tD). Expect adds the second row: the adopted intent past creation plus 72 hours."
+ },
+ {
+  "id": "t24",
+  "check": "c-senders-skip",
+  "control": "24. Take the classification off the kept-role expiry pass: the pass stops at the ownerless carried post's owner lock, the ordinary notices behind it stay unsettled, and their rows fail.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+    "old": "select issue_key, artifact_id::text, ask_id::text, `+model.LaterReleasePostSQL(\"comments.id\")+` from comments",
+    "new": "select issue_key, artifact_id::text, ask_id::text, false from comments"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheOutboxLeavesARelease1PostAlone/the_receipts_of_the_comment_behind_a_carried_post",
+   "--- FAIL: TestTheOutboxLeavesARelease1PostAlone/the_receipts_of_the_message_behind_a_carried_post",
+   "behind a carried post has the attempts"
+  ],
+  "notes": "From S23 (edit unchanged; batch tD). Expect rewritten: the old testwait text is gone at 888dfacb; both ordinary notices' rows (attempts and receipts subtests) fail."
+ },
+ {
+  "id": "t25",
+  "check": "c-senders-skip",
+  "control": "25. Write no kept record for a carried post: the row that reads that record fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+    "old": "\tif attempts.laterRelease {\n\t\tif err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {\n\t\t\treturn nil, false, err\n\t\t}\n",
+    "new": "\tif attempts.laterRelease {\n"
+   }
+  ],
+  "expect": [
+   "the recorded ends of kept deliveries are"
+  ],
+  "notes": "From S24 (edit unchanged; batch tE)."
+ },
+ {
+  "id": "t26",
+  "check": "c-senders-skip",
+  "control": "26. Take the owner lock for a post left to release 1: the pass waits on the held lock, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+    "old": "\tif attempts.laterRelease {\n\t\tif err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {\n\t\t\treturn nil, false, err\n\t\t}\n",
+    "new": "\tif attempts.laterRelease {\n\t\tif err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {\n\t\t\treturn nil, false, err\n\t\t}\n\t\tif err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {\n\t\t\treturn nil, false, err\n\t\t}\n"
+   }
+  ],
+  "expect": [
+   "the expiry pass stands at notice"
+  ],
+  "notes": "From S25 (edit unchanged; batch tE). Expect rewritten to the cursor row; the old testwait text is gone at 888dfacb."
+ },
+ {
+  "id": "t27",
+  "check": "c-senders-skip",
+  "control": "27. Let the prune delete a release-1 post's row: the row that reads it after 73 hours fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/store/kept_delivery_expiries.go",
+    "old": "and not (post_kind = 'comment' and `+model.LaterReleasePostSQL(\"kept_delivery_expiries.post_id\")+`)",
+    "new": "and not (false and `+model.LaterReleasePostSQL(\"kept_delivery_expiries.post_id\")+`)"
+   }
+  ],
+  "expect": [
+   "the ends of kept deliveries past their retention after the prune are"
+  ],
+  "notes": "From S26 (edit unchanged; batch tE)."
+ },
+ {
+  "id": "t28",
+  "check": "c-senders-skip",
+  "control": "28. Tell a message notice apart as a post left to release 1: the ordinary message notice's attempt stays queued, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+    "old": "\tvar issueKey *string\n\terr := tx.QueryRow(ctx, `select issue_key from messages where id = $1 and target = $2`, post.ID, target).Scan(&issueKey)\n",
+    "new": "\tvar issueKey *string\n\tvar laterRelease bool\n\terr := tx.QueryRow(ctx, `select issue_key, `+model.LaterReleasePostSQL(\"messages.id\")+` from messages where id = $1 and target = $2`, post.ID, target).Scan(&issueKey, &laterRelease)\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+    "old": "\treturn keptDeliveryAttempts{\n\t\towner:       owner,\n\t\treceiptType: \"message.delivery\",\n",
+    "new": "\treturn keptDeliveryAttempts{\n\t\tlaterRelease: laterRelease,\n\t\towner:       owner,\n\t\treceiptType: \"message.delivery\",\n"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheOutboxLeavesARelease1PostAlone/the_receipts_of_the_message_behind_a_carried_post",
+   "behind a carried post has the attempts"
+  ],
+  "notes": "From S27 (edits unchanged; batch tE). Expect adds the message receipts subtest's --- FAIL line."
+ },
+ {
+  "id": "t29",
+  "check": "c-senders-skip",
+  "control": "29. Record a carried post's end with forward_unconfirmed false: the row of the notice that carries it true fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+    "old": "\tif attempts.laterRelease {\n\t\tif err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {\n",
+    "new": "\tif attempts.laterRelease {\n\t\tnotice.ForwardUnconfirmed = false\n\t\tif err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {\n"
+   }
+  ],
+  "expect": [
+   "the recorded ends of kept deliveries are"
+  ],
+  "notes": "From S28 (edit unchanged; batch tE)."
+ },
+ {
+  "id": "t30",
+  "check": "c-senders-skip",
+  "control": "30. Drop the comment relay's re-read of the predicate after its lock: the comment intent read before the message intent committed is sent, and its row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+    "old": "\tselect ` + model.LaterReleaseCommentAttemptSQL(\"d\") + `\n\tfrom comment_deliveries d\n",
+    "new": "\tselect false\n\tfrom comment_deliveries d\n"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheOutboxLeavesARelease1PostAlone/a_comment_intent_whose_attempt_a_message_intent_comes_to_name_after_the_due_read_is_neither_claimed_nor_sent/a_Retry_of_this_build_commits_its_message_intent_between_the_due_read_and_the_relay",
+   "the relay pass relayed the comment intent"
+  ],
+  "notes": "From SRELAY (edit unchanged; batch tF). Checked at 888dfacb: commentAttemptLeftToLaterRelease, which inspectAndClaim reads through laterReleaseThenDone (api/relay_intent.go) after its for-update select, now selects false, so the done-state check stays and only the rule's re-read goes. Expect adds the subtest's --- FAIL line, since the lock-wait row prints the same text. timeout 8m dropped: the run took 12s."
+ },
+ {
+  "id": "t31",
+  "check": "c-senders-skip",
+  "control": "31. Read the predicate inside the relay's locked select again: the relay that waited on that transaction defers the comment intent, its next_attempt_at moves, and the row fails.",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+    "old": "\nvar commentAttemptLeftToLaterRelease = `\n\tselect ` + model.LaterReleaseCommentAttemptSQL(\"d\") + `\n\tfrom comment_deliveries d\n\twhere d.comment_id = $1 and d.target = $2 and d.attempt = $3`\n\nfunc (c *commentRelay) load(ctx context.Context) (bool, error) {\n",
+    "new": "\nfunc (c *commentRelay) load(ctx context.Context) (bool, error) {\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+    "old": "\tvar heldUntil *time.Time\n\tattempt, err := scanCommentDelivery(tx.QueryRow(ctx, `\n",
+    "new": "\tvar heldUntil *time.Time\n\tvar laterRelease bool\n\tattempt, err := scanCommentDelivery(tx.QueryRow(ctx, `\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+    "old": "\tattempt, err := scanCommentDelivery(tx.QueryRow(ctx, `\n\t\tselect `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`\n\t\tfrom comment_deliveries d\n",
+    "new": "\tattempt, err := scanCommentDelivery(tx.QueryRow(ctx, `\n\t\tselect `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`,\n\t\t       `+model.LaterReleaseCommentAttemptSQL(\"d\")+`\n\t\tfrom comment_deliveries d\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+    "old": "\t\tfor update\n\t`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil)\n\tif errors.Is(err, pgx.ErrNoRows) {\n",
+    "new": "\t\tfor update\n\t`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil, &laterRelease)\n\tif errors.Is(err, pgx.ErrNoRows) {\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/relay_comment_intent.go",
+    "old": "\t}\n\tif state, decided, err := laterReleaseThenDone(ctx, tx, commentAttemptLeftToLaterRelease,\n\t\t[]any{intent.PostID, intent.Target, intent.Attempt}, attempt.State, attempt.Error); err != nil || decided {\n\t\treturn state, err\n\t}\n",
+    "new": "\t}\n\tif laterRelease {\n\t\treturn relayAttemptState{laterRelease: true}, nil\n\t}\n\tif attempt.State != model.DeliveryStatePending {\n\t\treturn relayAttemptState{\n\t\t\tdone: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,\n\t\t}, nil\n\t}\n"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestTheOutboxLeavesARelease1PostAlone/a_comment_intent_whose_attempt_a_message_intent_comes_to_name_after_the_due_read_is_neither_claimed_nor_sent/the_relay's_locked_read_waits_for_a_take_that_commits_a_message_intent",
+   "after the relay reached it, want it as the due read handed it"
+  ],
+  "notes": "From LOCKWAIT (edits unchanged; batch tF). The rule moves into the for-update select's column list, which reads the statement's snapshot from before the lock wait; the take's new claim then makes the relay defer the intent. timeout 8m dropped: the run took 15s."
+ },
+ {
+  "id": "t32",
+  "check": "c-senders-skip",
+  "control": "32. Let the delete treat no attempt as release 1's: it fails release 1's attempt with a receipt, and each delete row fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestADeleteSettlesOnlyThisBuildsPendingAttempts$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/post_history.go",
+    "old": "\t\tlaterRelease: model.LaterReleaseCommentAttemptSQL(\"d\"),\n",
+    "new": "\t\tlaterRelease: \"false\",\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/post_history.go",
+    "old": "\t\tlaterRelease: model.LaterReleaseMessageAttemptSQL(\"d\"),\n",
+    "new": "\t\tlaterRelease: \"false\",\n"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/comment",
+   "--- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/message",
+   "--- FAIL: TestADeleteSettlesOnlyThisBuildsPendingAttempts/carried",
+   "changed the later release's attempt or the intent that names it"
+  ],
+  "notes": "From S29 (edits unchanged; batch tE). Expect adds each delete subtest's --- FAIL line."
+ }
+]
