@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	// listenApplication is the application_name of a Wake or Follow connection, by which an
-	// operator, or a test that cuts it, finds it in pg_stat_activity.
+	// listenApplication begins the application_name of a Wake or Follow connection, which ends
+	// with the name of the component that listens ("wake" for Wake), by which an operator, or a
+	// test that cuts one component's connection, finds it in pg_stat_activity.
 	listenApplication = "legion-harness listen"
 	// listenBuffer is how many values Wake or Follow holds for a reader that is busy.
 	listenBuffer = 256
@@ -41,7 +42,7 @@ const (
 // notifications in between do not move.
 func (l *PG) Wake(ctx context.Context) (<-chan Notice, error) {
 	out := make(chan Notice, listenBuffer)
-	err := l.listenLoop(ctx, func(n Notice) bool { return send(ctx, out, n) }, l.sweeper(ctx, out), func() { close(out) })
+	err := l.listenLoop(ctx, "wake", func(n Notice) bool { return send(ctx, out, n) }, l.sweeper(ctx, out), func() { close(out) })
 	if err != nil {
 		return nil, err
 	}
@@ -49,9 +50,9 @@ func (l *PG) Wake(ctx context.Context) (<-chan Notice, error) {
 }
 
 // Follow dials a connection of its own that LISTENs on Channel and yields every commit's Notice.
-func (l *PG) Follow(ctx context.Context) (<-chan Notice, error) {
+func (l *PG) Follow(ctx context.Context, subscriber string) (<-chan Notice, error) {
 	out := make(chan Notice, listenBuffer)
-	err := l.listenLoop(ctx, func(n Notice) bool { return send(ctx, out, n) },
+	err := l.listenLoop(ctx, subscriber, func(n Notice) bool { return send(ctx, out, n) },
 		func() (time.Duration, error) { return noSweep, nil }, func() { close(out) })
 	if err != nil {
 		return nil, err
@@ -59,12 +60,13 @@ func (l *PG) Follow(ctx context.Context) (<-chan Notice, error) {
 	return out, nil
 }
 
-// listenLoop dials the first LISTEN connection, then serves it on a goroutine until ctx ends:
-// each notification goes to yield, sweep runs after each dial and whenever the wait it answered
-// ends, and a redial yields a Notice whose Session is uuid.Nil. done runs when the loop ends.
-func (l *PG) listenLoop(ctx context.Context, yield func(Notice) bool, sweep func() (time.Duration, error), done func()) error {
+// listenLoop dials the first LISTEN connection, named for subscriber, then serves it on a
+// goroutine until ctx ends: each notification goes to yield, sweep runs after each dial and
+// whenever the wait it answered ends, and a redial yields a Notice whose Session is uuid.Nil. done
+// runs when the loop ends.
+func (l *PG) listenLoop(ctx context.Context, subscriber string, yield func(Notice) bool, sweep func() (time.Duration, error), done func()) error {
 	config := l.pool.Config().ConnConfig.Copy()
-	config.RuntimeParams["application_name"] = listenApplication
+	config.RuntimeParams["application_name"] = listenApplication + " " + subscriber
 	conn, err := l.listen(ctx, config)
 	if err != nil {
 		return err

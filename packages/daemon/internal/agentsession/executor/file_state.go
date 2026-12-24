@@ -14,7 +14,7 @@ import (
 )
 
 type fileStateLifecycle interface {
-	Follow(context.Context) (<-chan sessionlog.Notice, error)
+	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
 	EndedFileSessions(context.Context, []uuid.UUID) ([]uuid.UUID, error)
 }
 
@@ -32,7 +32,7 @@ func (e *Executor) startFileStateCleanup() {
 		refresh := func() {
 			if notices == nil {
 				var err error
-				notices, err = log.Follow(e.ctx)
+				notices, err = log.Follow(e.ctx, "executor")
 				if err != nil && e.ctx.Err() == nil {
 					e.cfg.Logf("executor: follow session ends: %v", err)
 				}

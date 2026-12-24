@@ -158,7 +158,7 @@ func (l *outsideBubbleLog) Range(_ context.Context, sid uuid.UUID, from, to int6
 
 // This test drives the connection, not the commit listener. The stream still
 // reads from PostgreSQL when it starts.
-func (*outsideBubbleLog) Follow(context.Context) (<-chan sessionlog.Notice, error) {
+func (*outsideBubbleLog) Follow(context.Context, string) (<-chan sessionlog.Notice, error) {
 	return nil, nil
 }
 

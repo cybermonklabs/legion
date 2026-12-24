@@ -94,8 +94,9 @@ type Log interface {
 	// The channel closes when ctx ends.
 	Wake(ctx context.Context) (<-chan Notice, error)
 	// Follow yields a Notice for every commit that adds events, until ctx ends. Like Wake it
-	// redials, and after each redial it yields one Notice whose Session is uuid.Nil.
-	Follow(ctx context.Context) (<-chan Notice, error)
+	// redials, and after each redial it yields one Notice whose Session is uuid.Nil. subscriber
+	// names the component that follows: its connection's application_name ends with it.
+	Follow(ctx context.Context, subscriber string) (<-chan Notice, error)
 	// PutAgentDefinition stores an agent definition's body under its digest ("sha256:<hex>") and
 	// answers the digest; a body stored before keeps its row.
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)

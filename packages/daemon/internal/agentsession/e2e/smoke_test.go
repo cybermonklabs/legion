@@ -24,25 +24,23 @@ import (
 
 func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		for _, role := range []string{"gateway", "driver"} {
-			t.Run(role, func(t *testing.T) {
+		// Each role's LISTEN connection carries its subscriber's name: the driver's Wake is "wake",
+		// the gateway's Follow "gateway". In one process the executor follows the log too.
+		for _, role := range []struct{ name, subscriber string }{{"gateway", "gateway"}, {"driver", "wake"}} {
+			t.Run(role.name, func(t *testing.T) {
 				r := newRig(t, m)
-				n, command := int32(1), role
+				command := role.name
 				if m == together {
 					command = "run"
-					if role == "driver" {
-						// In one process the gateway subscribes before the driver starts.
-						n++
-					}
 				}
-				dsn, blocked := holdListenerStartup(t, r.dsn, n)
+				dsn, blocked := holdListenerStartup(t, r.dsn, role.subscriber)
 				r.proxyDSNFile = r.file("held-listener-dsn", dsn+"\n")
 				if command == "gateway" {
 					r.dsnFile = r.proxyDSNFile
 				}
 				p := r.spawn(command)
 				testwait.ReceiveWithin(t, 30*time.Second, "the listener's startup packet", "the proxy must intercept the Postgres subscription", blocked)
-				if m == together && role == "driver" {
+				if m == together && role.name == "driver" {
 					r.waitListening(p, r.gatewayAddr)
 				}
 				if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -60,8 +58,9 @@ func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 	})
 }
 
-// Holding only the target LISTEN connection lets the process finish its other startup steps.
-func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan struct{}) {
+// Holding only the target LISTEN connection, the first one subscriber dials, lets the process
+// finish its other startup steps.
+func holdListenerStartup(t *testing.T, dsn, subscriber string) (string, <-chan struct{}) {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -78,7 +77,8 @@ func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan st
 	params.Set("sslmode", "disable")
 	u.RawQuery = params.Encode()
 	blocked := make(chan struct{})
-	var seen atomic.Int32
+	target := []byte("\x00application_name\x00legion-harness listen " + subscriber + "\x00")
+	var held atomic.Bool
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -100,7 +100,7 @@ func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan st
 				if _, err := io.ReadFull(conn, startup[4:]); err != nil {
 					return
 				}
-				if bytes.Contains(startup, []byte("\x00application_name\x00legion-harness listen\x00")) && seen.Add(1) == nth {
+				if bytes.Contains(startup, target) && held.CompareAndSwap(false, true) {
 					close(blocked)
 					_, _ = io.Copy(io.Discard, conn)
 					return

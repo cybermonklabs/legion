@@ -21,7 +21,7 @@ type fileStateCloseFeed struct {
 	ended   uuid.UUID
 }
 
-func (f fileStateCloseFeed) Follow(context.Context) (<-chan sessionlog.Notice, error) {
+func (f fileStateCloseFeed) Follow(context.Context, string) (<-chan sessionlog.Notice, error) {
 	return f.notices, nil
 }
 

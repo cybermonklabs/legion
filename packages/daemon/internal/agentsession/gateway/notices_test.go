@@ -88,7 +88,7 @@ type stoppingLog struct {
 	notices chan sessionlog.Notice
 }
 
-func (l *stoppingLog) Follow(context.Context) (<-chan sessionlog.Notice, error) {
+func (l *stoppingLog) Follow(context.Context, string) (<-chan sessionlog.Notice, error) {
 	return l.notices, nil
 }
 

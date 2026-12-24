@@ -1388,7 +1388,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		var cut int
 		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 			return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
-				where datname = current_database() and application_name = $1`, listenApplication)).Scan(&cut)
+				where datname = current_database() and application_name = $1`, listenApplication+" wake")).Scan(&cut)
 		})
 		if err != nil || cut != 1 {
 			t.Fatalf("cut Wake's connection: %d backends, %v; want 1", cut, err)

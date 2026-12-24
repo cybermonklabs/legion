@@ -490,7 +490,7 @@ func TestFollowYieldsEveryCommit(t *testing.T) {
 	l := openLog(t, time.Minute)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	follow, err := l.Follow(ctx)
+	follow, err := l.Follow(ctx, "contract-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +522,7 @@ func TestFollowYieldsEveryCommit(t *testing.T) {
 	var cut int
 	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
-			where datname = current_database() and application_name = $1`, listenApplication)).Scan(&cut)
+			where datname = current_database() and application_name = $1`, listenApplication+" contract-test")).Scan(&cut)
 	})
 	if err != nil || cut != 1 {
 		t.Fatalf("cut Follow's connection: %d, %v", cut, err)

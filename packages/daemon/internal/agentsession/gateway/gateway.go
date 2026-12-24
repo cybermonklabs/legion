@@ -45,7 +45,7 @@ type Log interface {
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 	TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
-	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
+	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, *event.WindowHead, error)
 }
@@ -98,7 +98,7 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	notices, err := log.Follow(ctx)
+	notices, err := log.Follow(ctx, "gateway")
 	if err != nil {
 		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
