@@ -242,14 +242,16 @@ private theorem noTimedOffer {merge n p e next label}
     | contradiction
   case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case eligibility => cases tag; exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
-  case dutyInput => cases ‹NativeDuties.Duty› <;> cases tag <;> exact selected
+  case dutyInput => cases ‹NativeDuties.Duty› <;> cases tag <;> cases p <;> exact selected
   case duties =>
     cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at tag
     all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at tag)
     all_goals cases tag
-    all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h) |
-      exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
-  all_goals first | exact selected | (cases tag <;> exact selected)
+    all_goals cases p
+    all_goals first
+      | exact selected
+      | exact selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h)
+      | exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
 
 private theorem noIdle {merge n k} (h : NativeChoice.idleScope (point merge n).fleet k) : False := by
   have same := slotKey h.2.1
