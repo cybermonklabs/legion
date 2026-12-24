@@ -9,17 +9,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 )
 
-const qualifiedTaskStateSQL = `
+const sharedWorkRootSQL = `
 	with recursive ancestors(root, key, parent_key) as (
-	    select key, key, parent_key from issues where key in ($1, $2) and project_key = $4 and mode = $5
+	    select key, key, parent_key from issues where key in ($1, $2) and project_key = $3 and mode = $4
 	    union all
 	    select a.root, p.key, p.parent_key from ancestors a join issues p on p.key = a.parent_key
 	)
-	select t.state from work_tasks t
-	where t.issue_key = $2 and t.task_id = $3 and exists (
-	    select 1 from ancestors a join ancestors b on a.key = b.key where a.root = $1 and b.root = $2
-	)
-	for update of t`
+	select exists (select 1 from ancestors a join ancestors b on a.key = b.key where a.root = $1 and b.root = $2)`
+
+const workTaskStateSQL = `select state from work_tasks where issue_key=$1 and task_id=$2 for update`
+
+func lockWorkTaskState(ctx context.Context, tx pgx.Tx, source, task string) (string, bool, error) {
+	var state string
+	err := tx.QueryRow(ctx, workTaskStateSQL, source, task).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return state, err == nil, err
+}
+
+func lockQualifiedTaskState(ctx context.Context, tx pgx.Tx, issue engineIssue, source, task string) (string, bool, error) {
+	var related bool
+	if err := tx.QueryRow(ctx, sharedWorkRootSQL, issue.Key, source, issue.Project, issue.Mode).Scan(&related); err != nil || !related {
+		return "", false, err
+	}
+	return lockWorkTaskState(ctx, tx, source, task)
+}
 
 func sourceTaskNeedsHold(ctx context.Context, tx pgx.Tx, issueKey, taskID string) (bool, error) {
 	var ready bool
@@ -40,13 +55,12 @@ func claimQualifiedWorkNeeds(ctx context.Context, tx pgx.Tx, issue engineIssue, 
 			continue
 		}
 		source := *need.IssueKey
-		var state string
-		err := tx.QueryRow(ctx, qualifiedTaskStateSQL, issue.Key, source, need.TaskID, issue.Project, issue.Mode).Scan(&state)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
+		state, found, err := lockQualifiedTaskState(ctx, tx, issue, source, need.TaskID)
 		if err != nil {
 			return false, err
+		}
+		if !found {
+			return false, nil
 		}
 		if state != "open" {
 			continue
@@ -118,22 +132,22 @@ func workRequestTaskIssue(ctx context.Context, tx pgx.Tx, issue engineIssue, act
 	if legionProjectOf(source) != issue.Project {
 		return nil, denied, nil
 	}
-	query := `select state from work_tasks where issue_key=$1 and task_id=$2 for update`
-	args := []any{source, action.TaskID}
-	if source != issue.Key {
-		query = qualifiedTaskStateSQL
-		args = []any{issue.Key, source, action.TaskID, issue.Project, issue.Mode}
-	}
 	var state string
-	err := tx.QueryRow(ctx, query, args...).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) && source == issue.Key {
-		return nil, nil, nil
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, denied, nil
+	var found bool
+	var err error
+	if source == issue.Key {
+		state, found, err = lockWorkTaskState(ctx, tx, source, action.TaskID)
+	} else {
+		state, found, err = lockQualifiedTaskState(ctx, tx, issue, source, action.TaskID)
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if !found && source == issue.Key {
+		return nil, nil, nil
+	}
+	if !found {
+		return nil, denied, nil
 	}
 	holder, err := workTaskHolder(ctx, tx, source, action.TaskID, issue.Key)
 	if err != nil {
