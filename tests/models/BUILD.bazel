@@ -48,9 +48,9 @@ _MANIFEST_READS = _CATALOG_READS + [
 
 # keep
 filegroup(
-    name = "model_reads",
+    name = "model_leg_catalog_reads",
     testonly = True,
-    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",

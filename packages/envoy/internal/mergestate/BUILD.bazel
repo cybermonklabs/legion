@@ -54,6 +54,7 @@ go_test(
         "-test.skip",
         anchored(MODEL_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
     data = [
         "//tests/models:stall_notice_envoy",  # keep
     ],
@@ -67,7 +68,6 @@ go_test(
         "//packages/envoy/modelreplay",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
 )
 
 # keep
@@ -83,7 +83,7 @@ with_tools_test(
         "stall-notice-envoy/quint",
     ],
     data = [
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
@@ -123,7 +123,7 @@ with_tools_test(
         ":mergestate_test_inner",
         ":test_files",
         "//bazel/go:test2json",
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tests/models:stall_notice_envoy",
         "//tools/models/cmd/models",
     ],
@@ -137,9 +137,9 @@ with_tools_test(
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [
-        "go-case-cap",
         "block-network",
         "cpu:16",
+        "go-case-cap",
         "resources:memory:4000",
     ],
     test = "//bazel/sh:checkout.sh",

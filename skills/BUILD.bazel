@@ -7,6 +7,12 @@ all_files()
 workspace_sources(name = "tree")
 
 filegroup(
+    name = "markdown",
+    srcs = glob(["**/*.md"]),
+    visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
+)
+
+filegroup(
     name = "skill_files",
     srcs = glob(["*/SKILL.md"]),
     visibility = [
