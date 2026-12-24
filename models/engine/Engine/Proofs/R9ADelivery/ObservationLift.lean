@@ -24,11 +24,18 @@ theorem departedDutyFromLaterObservation {rules : Rules} (r : Runner rules) (b :
     (unread : ∀ k, n ≤ k → k < later → ¬ ReadDuty r b k duty key id)
     (departure : DepartedDuty r b later key duty id) : DepartedDuty r b n key duty id := by
   obtain ⟨cut, after, exactDeparture, unreadFrom, opened, sameClock, rest⟩ := departure
-  refine ⟨cut, Nat.le_trans ordered after, exactDeparture, ?_, opened, sameClock.trans clock.symm, rest⟩
-  intro k lower upper
-  by_cases early : k < later
-  · exact unread k lower early
-  · exact unreadFrom k (Nat.le_of_not_gt early) upper
+  refine ⟨cut, Nat.le_trans ordered after, exactDeparture, ?_, opened, sameClock.trans clock.symm, ?_⟩
+  · intro k lower upper
+    by_cases early : k < later
+    · exact unread k lower early
+    · exact unreadFrom k (Nat.le_of_not_gt early) upper
+  · rcases rest with immediate | deferred
+    · exact Or.inl immediate
+    · obtain ⟨accepted, waits, ask, res, label, empty, registered, unanswered, keyMatch, slots, debt, cleared, service⟩ := deferred
+      refine Or.inr ⟨accepted, waits, ask, res, label, empty, registered, unanswered, keyMatch, slots, ?_, cleared, service⟩
+      intro k lower upper
+      obtain ⟨current, openAt, originalClock⟩ := debt k lower upper
+      exact ⟨current, openAt, originalClock.trans clock.symm⟩
 
 private theorem actualIntakeGuard {s t : RuleRunner.State} {p : Part} {duty : NativeDuties.Duty}
     {id : SessionId} (step : RuleRunner.Step Original s p (.dutyInput duty id) t) :

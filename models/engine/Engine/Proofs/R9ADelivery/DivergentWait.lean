@@ -1228,5 +1228,13 @@ theorem lateReverseTapeInstallNoTypedRows (merge : OpaqueMerge.State) :
 #print axioms lateReverseTapeNoOldSnapshot
 #print axioms lateReverseTapeInstallNoTypedRows
 
+/-- All five ordinary entries of this prefix have recorded receipts
+and actual completion by cut 24. -/
+theorem lateReverseTapeOrdinaryCovered (merge : OpaqueMerge.State) :
+    ((lateReverseTapeState merge 24).native.drain.ledger (lateReverseTapeState merge 24).fleet 0).covered :=
+  ordinaryCoverage merge
+
+#print axioms lateReverseTapeOrdinaryCovered
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery

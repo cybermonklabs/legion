@@ -135,7 +135,7 @@ private theorem seedFenceHasNoEligibleDuty (merge : OpaqueMerge.State) (duty : N
       | none => rfl
       | some debt =>
         have source := (NativeDutyDrain.eligibleSource found).1
-        change (put (fun _ => none) overdue (some ⟨0, 1⟩) parent).map _ = some debt at source
+        change (put (fun _ => none) overdue (some (⟨0, 1⟩ : ParentDuty)) parent).map _ = some debt at source
         simp [put, same] at source
 
 private theorem parentSeedCoverage (merge : OpaqueMerge.State) (generation : Nat) :
@@ -152,10 +152,13 @@ private theorem parentSeedCoverage (merge : OpaqueMerge.State) (generation : Nat
 
 private theorem parentSeedTypedCoverage (merge : OpaqueMerge.State) :
     (restoredParent merge).native.dutyDrain.covered (restoredParent merge).fleet 0 .a2 0 := by
-  intro duty entry found
-  change (NativeDutyDrain.eligible (awayParent merge).fleet 0 duty).orElse (fun _ => none) = some entry at found
-  rw [seedFenceHasNoEligibleDuty merge duty] at found
-  cases found
+  constructor
+  · intro duty entry found
+    change (NativeDutyDrain.eligible (awayParent merge).fleet 0 duty).orElse (fun _ => none) = some entry at found
+    rw [seedFenceHasNoEligibleDuty merge duty] at found
+    cases found
+  · intro duty record found
+    cases found
 
 private def installParentSeed (merge : OpaqueMerge.State) (aborted : Bool) : RuleRunner.State :=
   let s := restoredParent merge
@@ -194,8 +197,9 @@ theorem bothParentConclusionsKeepUntabledReopenedSource (merge : OpaqueMerge.Sta
     ⟨rfl, ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h)⟩, ⟨_, rfl⟩, rfl, rfl⟩
   refine ⟨restoredParent merge, installParentSeed merge false, installParentSeed merge true, restored,
     parentNotCaptured merge, finishParentSeed merge, abortParentSeed merge, rfl, rfl, ?_, ?_⟩
-  · exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ restored
-  · exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩ restored
+  all_goals
+    apply NativeDutyDrain.eligibleOfSource rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩
+    exact ⟨rfl, ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h)⟩, ⟨_, rfl⟩, rfl, rfl⟩
 
 #print axioms bothParentConclusionsKeepUntabledReopenedSource
 
@@ -210,7 +214,7 @@ private theorem parentFleetMove {s : RuleRunner.State} {p : Part} {e : TimedFlee
     (native : Original.permitsNativeFleet s e f) (drain : Original.permitsDrainFleet s e f) :
     RuleRunner.Step Original s p (.fleet e) (followFleet s e f) :=
   .fleet s (.native move) (by intro i bound; rw [attachment] at bound; cases bound)
-    gap trivial (Or.inl rfl) native drain
+    gap (by cases e <;> first | trivial | exact Or.inl rfl) (Or.inl rfl) native drain
 
 private def currentRoot (merge : OpaqueMerge.State) := lateReverseTapeState merge 18
 
@@ -240,6 +244,7 @@ private theorem createTodoStep (s : RuleRunner.State) (issue : Nat) (parent : Op
     · intro i row found
       by_cases same : i = issue
       · subst i
+        change (world s).dispatch.issues issue = some row at found
         rw [absent] at found
         cases found
       · refine ⟨row, ?_, rfl, rfl⟩
@@ -263,7 +268,7 @@ private theorem childEligibleEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (withDest merge) .daemon (.fleet (.base (.engine (.eligibleChild childKey)))) (childEligible merge) := by
   refine parentFleetMove (.base _ _ _ _ (.engine _ _ _ _
     (.eligibleChild _ childKey _ childRow rfl rfl rfl rfl rfl) trivial trivial) trivial trivial) rfl rfl ?_ ?_
-  · exact ⟨Or.inl rfl, trivial⟩
+  · exact ⟨trivial, trivial⟩
   · refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, id⟩ _ captured; cases kind <;> cases captured
     · rintro _ ⟨kind, id⟩ captured; cases kind <;> cases captured
@@ -274,7 +279,7 @@ private def childDue (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private theorem childDueEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (childEligible merge) .daemon (.fleet .tick) (childDue merge) := by
-  refine parentFleetMove (.tick _) rfl rfl ⟨Or.inl rfl, trivial⟩ ?_
+  refine parentFleetMove (.tick _) rfl rfl ⟨trivial, trivial⟩ ?_
   refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro _ ⟨kind, id⟩ _ captured; cases kind <;> cases captured
   · rintro _ ⟨kind, id⟩ captured; cases kind <;> cases captured
@@ -293,15 +298,18 @@ private def parentQueued (merge : OpaqueMerge.State) : RuleRunner.State :=
 private theorem parentQueuedEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (childDue merge) .daemon (.fleet (.base (.engine (.enqueue overdue)))) (parentQueued merge) := by
   have current := parentCurrentWhileDue merge
-  have unadmitted : 1 ∉ (world (childDue merge)).daemon.slots := by decide
+  have unadmitted : 1 ∉ (world (childDue merge)).daemon.slots := by
+    change 1 ∉ ([0] : List IssueId)
+    decide
   refine parentFleetMove (.base _ _ _ _ (.engine _ _ _ _
     (.overdueChild _ overdue 0 1 1 2 rfl current rfl unadmitted (by decide) (Or.inl rfl) rfl)
     trivial trivial) trivial trivial) rfl rfl ?_ ?_
-  · refine ⟨Or.inl rfl, ?_⟩
+  · refine ⟨trivial, ?_⟩
     intro entry _ stored
     have same : entry = parentNotice := Option.some.inj stored.symm
     subst entry
-    exact ⟨⟨current, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, Or.inl rfl, 0, rfl, by decide⟩, rfl, rfl⟩
+    exact ⟨⟨current, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, Or.inl rfl, 0, rfl,
+      (by change 1 ≤ 1; decide)⟩, rfl, rfl⟩
   · refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, id⟩ _ captured; cases kind <;> cases captured
     · rintro _ ⟨kind, id⟩ captured; cases kind <;> cases captured
@@ -315,7 +323,7 @@ private theorem parentRecordedEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentQueued merge) .dispatch (.fleet (.base (.engine (.commit overdue)))) (parentRecorded merge) := by
   refine parentFleetMove (.base _ _ _ _ (.engine _ _ _ _
     (.commitDuty _ overdue parentNotice rfl (parentCurrentWhileDue merge) rfl rfl) trivial trivial) trivial trivial)
-    rfl rfl ⟨Or.inl rfl, trivial⟩ ?_
+    rfl rfl ⟨trivial, trivial⟩ ?_
   refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro _ ⟨kind, id⟩ _ captured; cases kind <;> cases captured
   · rintro _ ⟨kind, id⟩ captured; cases kind <;> cases captured
