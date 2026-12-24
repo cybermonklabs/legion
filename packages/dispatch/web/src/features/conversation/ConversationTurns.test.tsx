@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import type { CommentWithTrees } from "../../api/types";
+import type { Ask, CommentWithTrees, IssueAskThreadRow } from "../../api/types";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { comment } from "../margin/margin-fixture";
 
@@ -149,6 +149,84 @@ test("unvisited turns expose the author and rendered plain text without interact
     expect(preview).toHaveTextContent("older-author");
     expect(preview).toHaveTextContent("An exact phrase for Find.");
     expect(preview?.querySelector("button, form")).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+function completedAsk(id: string, ask: Partial<Ask>): Conversation {
+  const row: IssueAskThreadRow = {
+    anchor: null,
+    answer: null,
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: { id: "session-1", kind: "session" },
+    block_id: null,
+    created_at: at,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    kind: "question",
+    last_reply: null,
+    multiple: false,
+    opened_event_id: 2,
+    options: [
+      { label: "Ship" },
+      { description: "Hold until the review lands.", label: "Hold" },
+      { label: "Rewrite the parser" },
+    ],
+    question: "Which way?",
+    state: "open",
+    thread: {
+      answers: [],
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    },
+    urgency: "med",
+    ...ask,
+  };
+  return { ask: row, at, closed: true, id: `ask:${id}`, kind: "ask" };
+}
+
+test("an unvisited answered or resolved ask exposes every option it shows, so Find reaches an option no one chose", async () => {
+  const client = new QueryClient();
+  const shown: Conversation[] = Array.from({ length: 50 }, (_, i) => handoff(`first-${i}`));
+  shown.push(
+    completedAsk("answered", {
+      answer: { at, selected: ["Ship"], text: null, user: "alice" },
+      state: "answered",
+    }),
+    completedAsk("resolved", {
+      resolution: {
+        actor: { id: "session-1", kind: "session" },
+        at,
+        kind: "retracted",
+        reason: "Duplicate.",
+      },
+      state: "resolved",
+    })
+  );
+  const view = render(drawTurns(client, propsForTurn, shown, STATIC_TURNS));
+  try {
+    for (const id of ["ask:answered", "ask:resolved"]) {
+      await waitFor(() =>
+        expect(view.container.querySelector(`[data-turn="${id}"]`)).not.toBeNull()
+      );
+      const preview = view.container.querySelector(`[data-turn="${id}"]`);
+      expect(preview).toHaveAttribute("data-turn-deferred", "");
+      expect(preview).toHaveTextContent("Rewrite the parser");
+      expect(preview).toHaveTextContent("Hold until the review lands.");
+      expect(preview?.querySelector("button, form")).toBeNull();
+    }
   } finally {
     view.unmount();
     client.clear();
