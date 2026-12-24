@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  The CI intake no longer logs the `dispatch-ci-intake-gap` alarm with reason
+  `receipt_window_incomplete` and field `coverage_unknown_since` when copying was
+  active and its position had no coverage checkpoint inside the receipt window.
+  Receipts are kept 72 hours, no shorter than the CI streams keep messages, so a
+  position that far behind has already recorded a gap, and a gap stops the alarm:
+  it could not fire. A proved prefix whose receipts left the window still raises
+  the same alarm from loss recovery. Dispatch no longer reads or writes
+  `ci_event_positions.receipt_coverage_alarmed`; a later release drops the column.
+time: 2026-12-24T10:01:35Z
+custom:
+  Issue: INFRA-3663
