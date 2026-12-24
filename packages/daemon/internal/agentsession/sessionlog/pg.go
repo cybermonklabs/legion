@@ -1,6 +1,7 @@
 package sessionlog
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"embed"
@@ -46,6 +47,8 @@ type PG struct {
 	pool      *pg.Pool
 	lease     time.Duration
 	operators []string
+	// sweepPage is how many ids a sweep reads at a time; 0 is sweepPage.
+	sweepPage int
 }
 
 var _ Log = (*PG)(nil)
@@ -217,6 +220,17 @@ func (l *PG) CheckSchema(ctx context.Context) error {
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
 func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error) {
+	return l.create(ctx, creator, s, nil, "")
+}
+
+func (l *PG) CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error) {
+	if s.Parent == nil || s.Key == "" || task == "" {
+		return uuid.Nil, fmt.Errorf("sessionlog: create task child: parent, task key and text are required")
+	}
+	return l.create(ctx, event.SessionActor(*s.Parent), s, &parentEpoch, task)
+}
+
+func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, parentEpoch *int64, task string) (uuid.UUID, error) {
 	if !creator.CanAct() {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
 	}
@@ -229,6 +243,13 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 	}
 	var workspace *string
 	if s.Workspace != nil {
+		dir, err := canonicalDirectory(s.Workspace.Dir)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		ref := *s.Workspace
+		ref.Dir = dir
+		s.Workspace = &ref
 		encoded, err := json.Marshal(s.Workspace)
 		if err != nil {
 			return uuid.Nil, err
@@ -265,13 +286,13 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 		if s.Parent != nil {
 			var parentRoot uuid.UUID
 			var parentOwner, parentExecutor, parentDir string
-			var parentHoldsWorkspace bool
+			var parentOpen, closePending, parentHoldsWorkspace bool
 			// Keep the parent's claim in place until the child is visible, even if
 			// the parent is closing or changing workspaces in another transaction.
-			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open' and workspace is not null,
-				coalesce(workspace ->> 'executor_id', ''), coalesce(workspace ->> 'dir', '')
-				from sessions where id = $1 for share`, *s.Parent)).
-				Scan(&parentRoot, &parentOwner, &ancestors, &parentHoldsWorkspace, &parentExecutor, &parentDir)
+			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open',
+				close_pending, workspace is not null, coalesce(workspace ->> 'executor_id', ''),
+				coalesce(workspace ->> 'dir', '') from sessions where id = $1 for share`, *s.Parent)).
+				Scan(&parentRoot, &parentOwner, &ancestors, &parentOpen, &closePending, &parentHoldsWorkspace, &parentExecutor, &parentDir)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNoSession
 			}
@@ -286,8 +307,22 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 			if !access.Permits(relation, access.StartChild) {
 				return forbidden(*s.Parent, creator, relation, access.StartChild)
 			}
+			if !parentOpen || parentEpoch != nil && closePending {
+				return ErrEnded
+			}
+			if parentEpoch != nil {
+				// Check after locking: the parent may have been busy while we waited for it.
+				var live bool
+				if err := tx.QueryRow(ctx, pg.Read(`select coalesce(`+fence("$2", "clock_timestamp()")+`, false) from sessions where id = $1`,
+					*s.Parent, *parentEpoch)).Scan(&live); err != nil {
+					return err
+				}
+				if !live {
+					return ErrFenced
+				}
+			}
 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
-				(s.Workspace.Dir == parentDir || path.Clean(s.Workspace.Dir) == path.Clean(parentDir))
+				s.Workspace.Dir == parentDir
 			ancestors = append(ancestors, *s.Parent)
 			if s.Root == uuid.Nil {
 				root = parentRoot
@@ -312,9 +347,20 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
 					ownerText, key)).Scan(&created)
 			}
-			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+			err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
 				*s.Parent, key)).Scan(&created)
 		}
+		if err != nil || parentEpoch == nil {
+			return err
+		}
+		in, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
+			DeliveryID: "task:" + created.String(), Source: event.SourceParent, Wake: true,
+			Items: []event.Item{event.Text(event.RoleUser, task)},
+		})
+		if err != nil {
+			return err
+		}
+		_, _, err = appendEvents(ctx, tx, created, nil, gatewayDoor, creator, l.operators, AppendOpts{}, []event.Event{in})
 		return err
 	})
 	if err != nil {
@@ -351,20 +397,81 @@ func (l *PG) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, e
 	return epoch, nil
 }
 
-// Renew extends the live lease of epoch by the configured lease from now.
-func (l *PG) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	return l.leaseUpdate(ctx, "renew", sid, epoch,
-		`lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'`, l.lease.Microseconds())
+// Held is a lease a driver holds: its session and its epoch.
+type Held struct {
+	Session uuid.UUID
+	Epoch   int64
+}
+
+// Lease is how long a lease lasts from its acquire or renewal, by the database's clock.
+func (l *PG) Lease() time.Duration { return l.lease }
+
+// Renew extends each of held's leases that is still live by the configured lease from now, in one
+// transaction for all of them, and answers the sessions of those it did not renew. It first locks
+// the rows in session order, then judges each fence on the locked row by the clock read after the
+// locks: Postgres judges an UPDATE's own predicate before it waits on a row lock and, when the
+// holder changed nothing, not again after, so a renewal that waited past its lease would bring
+// the lease back.
+func (l *PG) Renew(ctx context.Context, held ...Held) ([]uuid.UUID, error) {
+	if len(held) == 0 {
+		return nil, nil
+	}
+	held = slices.Clone(held)
+	slices.SortFunc(held, func(a, b Held) int { return bytes.Compare(a.Session[:], b.Session[:]) })
+	ids, epochs := make([]uuid.UUID, len(held)), make([]int64, len(held))
+	for i, h := range held {
+		ids[i], epochs[i] = h.Session, h.Epoch
+	}
+	renewed := make(map[uuid.UUID]bool, len(held))
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		clear(renewed)
+		if _, err := tx.Exec(ctx, pg.Write(`select from sessions where id = any($1) order by id for no key update`, ids)); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
+			from unnest($1::uuid[], $2::bigint[]) as held(id, epoch)
+			where sessions.id = held.id and `+fence("held.epoch", "clock_timestamp()")+` returning sessions.id`,
+			ids, epochs, l.lease.Microseconds()))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			renewed[id] = true
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sessionlog: renew %d leases: %w", len(held), err)
+	}
+	var fenced []uuid.UUID
+	for _, id := range ids {
+		if !renewed[id] {
+			fenced = append(fenced, id)
+		}
+	}
+	return fenced, nil
 }
 
 // Release ends the live lease of epoch now. The epoch stays, so the next Acquire takes a higher one.
 func (l *PG) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	return l.leaseUpdate(ctx, "release", sid, epoch, `lease_owner = null, lease_expires_at = clock_timestamp()`)
+	return l.fencedUpdate(ctx, "release", sid, epoch, `lease_owner = null, lease_expires_at = clock_timestamp()`)
 }
 
-func (l *PG) leaseUpdate(ctx context.Context, what string, sid uuid.UUID, epoch int64, set string, args ...any) error {
+// fencedUpdate sets set on session sid's row while epoch's lease is live. It locks the row first
+// and judges the fence, and reads the clock set uses, only once it holds the lock: the EXISTS is
+// the update's one-time filter, run before its scan. Postgres judges an UPDATE's own predicate
+// before it waits on a row lock and, when the holder changed nothing, not again after.
+func (l *PG) fencedUpdate(ctx context.Context, what string, sid uuid.UUID, epoch int64, set string, args ...any) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		tag, err := tx.Exec(ctx, pg.Write(`update sessions set `+set+` where id = $1 and `+fence("$2", "clock_timestamp()"),
+		tag, err := tx.Exec(ctx, pg.Write(`with locked as materialized (
+				select lease_epoch, lease_expires_at from sessions where id = $1 for no key update
+			)
+			update sessions set `+set+` where id = $1 and exists (select from locked where `+fence("$2", "clock_timestamp()")+`)`,
 			append([]any{sid, epoch}, args...)...))
 		if err != nil {
 			return err

@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -302,23 +302,7 @@
+@@ -330,23 +330,7 @@
  }
  
  func (e *Executor) checkIdentity() error {
@@ -27,18 +27,18 @@
  // toolwrapBeside is the supervisor binary in the directory of the executable self.
 --- a/packages/daemon/internal/agentsession/executor/watch.go
 +++ b/packages/daemon/internal/agentsession/executor/watch.go
-@@ -71,13 +71,7 @@
- 			return err
- 		}
- 		if rec == nil {
--			e.mu.Lock()
--			removed := e.watching[callKey{sid, call}]
--			e.mu.Unlock()
--			if removed {
--				return nil
--			}
--			return e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
-+			return nil
- 		}
- 		out.path = rec.Output
- 		out.epoch = rec.Epoch
+@@ -153,13 +153,7 @@
+ 		return lookWait, &recordError{err}
+ 	}
+ 	if rec == nil {
+-		e.mu.Lock()
+-		removed := e.watching[callKey{sid, call}]
+-		e.mu.Unlock()
+-		if removed {
+-			return lookDone, nil
+-		}
+-		return lookDone, e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
++		return lookDone, nil
+ 	}
+ 	out.path = rec.Output
+ 	out.epoch = rec.Epoch

@@ -36,6 +36,10 @@ type conn struct {
 
 	mu      sync.Mutex
 	streams map[uuid.UUID]*stream
+	// ended is each session whose stream sent its end and retired: the end the stream sent was
+	// the last, so a prompt that waits on the session reads the log for its answer (waitTurn)
+	// rather than stream the session's events to the client again.
+	ended map[uuid.UUID]bool
 	// mine holds the delivery ids of the inputs this connection sent, oldest first: the client
 	// shows those itself, so its streams do not send them back.
 	mine []string
@@ -73,7 +77,7 @@ func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event
 	ctx, cancel := context.WithCancel(ctx)
 	return &conn{
 		g: g, id: uuid.New(), callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
-		streams: map[uuid.UUID]*stream{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
+		streams: map[uuid.UUID]*stream{}, ended: map[uuid.UUID]bool{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
 	}
 }
 
@@ -255,6 +259,7 @@ func (c *conn) close() {
 		c.g.detach(s)
 	}
 	c.streams = map[uuid.UUID]*stream{}
+	clear(c.ended)
 }
 
 // The stream sends live events for sid without another authorization check. Open it only after
@@ -536,13 +541,15 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 // waitTurn waits for the end that answers input seq of sid: the turn_ended that lists it, or the
 // session's end. A connection that streams sid waits on its stream. One that does not starts a
 // stream from seq, so the pump reads every event after the input; for a repeat of an input that
-// may be old, it first reads the events after the input itself, and starts the stream after them,
-// so the client is not sent the session's history.
+// may be old, or of a session whose stream already sent the end and retired, it first reads the
+// events after the input itself, and starts the stream after them, so the client is not sent the
+// session's history.
 func (c *conn) waitTurn(sid uuid.UUID, seq int64, dup bool) (turnEnd, error) {
 	c.mu.Lock()
 	s, ok := c.streams[sid]
+	retired := c.ended[sid]
 	c.mu.Unlock()
-	if !ok && dup {
+	if !ok && (dup || retired) {
 		end, found, next, err := c.scanEnd(sid, seq)
 		if err != nil || found {
 			return end, err

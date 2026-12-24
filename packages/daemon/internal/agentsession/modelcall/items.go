@@ -151,6 +151,10 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 				msg.Blocks = append(msg.Blocks, b)
 			}
 			if len(msg.Blocks) > 0 {
+				switch item.ID {
+				case event.WorkspaceAttachedItem, event.WorkspaceDetachedItem:
+					msg.Blocks[0].ItemID = item.ID
+				}
 				out = append(out, msg)
 			}
 		case event.ItemFunctionCall:

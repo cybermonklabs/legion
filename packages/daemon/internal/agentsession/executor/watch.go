@@ -60,53 +60,61 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 			e.mu.Unlock()
 		}()
 		if err := e.followCall(sid, call, exited); err != nil && e.ctx.Err() == nil {
-			e.cfg.Logf("executor: follow %s/%s: %v", sid, call, err)
+			e.cfg.Logf("executor: stopped following %s/%s: %v", sid, call, err)
 		}
 	}()
 }
 
+// followCall follows the call until its result is in the log, the executor closes, or the log
+// refuses the call's events for good. A record or output it cannot read, or a record it cannot
+// write, is tried again after a backoff, as append's, each failure logged. Once such failures have
+// lasted FollowGiveUp the follower gives up: on the record, the executor is lost, as for a missing
+// record, so its restart registers a new incarnation and the driver reconciles the call; on the
+// output, it reads no more of it, and the call's result says so.
 func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}) error {
-	path := recordPath(e.cfg.Dir, sid, call)
 	out := &output{e: e, sid: sid, call: call}
 	defer out.close()
 	tick := time.NewTicker(e.cfg.Poll)
 	defer tick.Stop()
+	var failing time.Time
+	wait := retryFirst
 	for {
-		rec, err := toolwrap.ReadRecord(path)
-		if err != nil && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.EISDIR) {
+		next, err := e.look(out, sid, call)
+		var record *recordError
+		switch {
+		case err == nil:
+			failing, wait = time.Time{}, retryFirst
+		case e.ctx.Err() != nil:
+			return nil
+		case errors.Is(err, ErrRecordDirLost), errors.Is(err, sessionlog.ErrNoSession), errors.Is(err, sessionlog.ErrNotPlanned),
+			errors.Is(err, sessionlog.ErrWriter):
 			return err
-		}
-		if rec == nil {
-			e.mu.Lock()
-			removed := e.watching[callKey{sid, call}]
-			e.mu.Unlock()
-			if removed {
+		default:
+			if failing.IsZero() {
+				failing = time.Now()
+			}
+			if time.Since(failing) >= e.cfg.FollowGiveUp {
+				if errors.As(err, &record) {
+					return e.lose(fmt.Sprintf("the record of call %s/%s failed for %s: %v", sid, call, e.cfg.FollowGiveUp, record.err))
+				}
+				e.cfg.Logf("executor: gave up reading the output of %s/%s after %s; its result says so: %v", sid, call, e.cfg.FollowGiveUp, err)
+				out.unreadable = err
+				failing, wait = time.Time{}, retryFirst
+				continue
+			}
+			e.cfg.Logf("executor: follow %s/%s, again in %s: %v", sid, call, wait, err)
+			select {
+			case <-e.ctx.Done():
 				return nil
+			case <-time.After(wait):
 			}
-			return e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
-		}
-		out.path = rec.Output
-		out.epoch = rec.Epoch
-		if rec.State == toolwrap.StateExited {
-			return out.finish(rec)
-		}
-		if err := out.pump(false); err != nil {
-			return err
-		}
-		supervised := toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
-		if !supervised && !toolwrap.Alive(rec.PID, rec.Start) {
-			s := e.session(sid)
-			err := e.markLost(sid, call)
-			s.mu.Unlock()
-			if err != nil {
-				return err
-			}
+			wait = min(2*wait, retryLast)
 			continue
 		}
-		if !supervised && rec.State == toolwrap.StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
-			if err := e.endPastDeadline(sid, call); err != nil {
-				return err
-			}
+		switch next {
+		case lookDone:
+			return nil
+		case lookAgain:
 			continue
 		}
 		select {
@@ -119,34 +127,155 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 	}
 }
 
+// collectExited makes one recovery attempt. A failed process stop is a result,
+// not a reason to strand the turn; the saved identities keep the stop retryable.
+func (e *Executor) collectExited(out *output, path string, rec *toolwrap.Record, stop func(string, *toolwrap.Record) error) error {
+	if len(rec.GroupRemaining) != 0 {
+		s := e.lockFollowerSession(out.sid)
+		if s == nil {
+			return e.ctx.Err()
+		}
+		current, err := toolwrap.ReadRecord(path)
+		if err == nil && current != nil {
+			rec = current
+			err = stop(path, rec)
+		}
+		s.unlock()
+		if err != nil {
+			rec.Ended = toolwrap.EndedLost
+			e.cfg.Logf("executor: stop exited group for %s/%s: %v", out.sid, out.call, err)
+		}
+	}
+	return out.finish(rec)
+}
+
+// lookNext is what a follower does after one look at its call.
+type lookNext int
+
+const (
+	// lookWait looks again at the next poll.
+	lookWait lookNext = iota
+	// lookAgain looks again at once: the look changed the record.
+	lookAgain
+	// lookDone ends the follower: the result is in the log, or the record was removed.
+	lookDone
+)
+
+// recordError is a failure to read or write the record of a call, as against its output.
+type recordError struct{ err error }
+
+func (r *recordError) Error() string { return "the call's record: " + r.err.Error() }
+func (r *recordError) Unwrap() error { return r.err }
+
+// look reads the call's record once and acts on it: it appends the output that grew, the result
+// of a call that ended, or the end of a call whose toolwrap is gone.
+func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, error) {
+	path := recordPath(e.cfg.Dir, sid, call)
+	rec, err := toolwrap.ReadRecord(path)
+	if err != nil && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.EISDIR) {
+		return lookWait, &recordError{err}
+	}
+	if rec == nil {
+		e.mu.Lock()
+		removed := e.watching[callKey{sid, call}]
+		e.mu.Unlock()
+		if removed {
+			return lookDone, nil
+		}
+		return lookDone, e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
+	}
+	out.path = rec.Output
+	out.epoch = rec.Epoch
+	if rec.State == toolwrap.StateExited {
+		return lookDone, e.collectExited(out, path, rec, e.stopExited)
+	}
+	if err := out.pump(false); err != nil {
+		return lookWait, err
+	}
+	supervised := toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
+	if !supervised && !toolwrap.Alive(rec.PID, rec.Start) {
+		s := e.lockFollowerSession(sid)
+		if s == nil {
+			return lookDone, e.ctx.Err()
+		}
+		err := e.markLost(sid, call)
+		s.unlock()
+		if err != nil {
+			return lookWait, &recordError{err}
+		}
+		return lookAgain, nil
+	}
+	if !supervised && rec.State == toolwrap.StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
+		if err := e.endPastDeadline(sid, call); err != nil {
+			return lookWait, &recordError{err}
+		}
+		return lookAgain, nil
+	}
+	return lookWait, nil
+}
+
+// Close joins followers but does not join a Run that holds the session's
+// command slot. A follower must be able to leave that wait on shutdown.
+func (e *Executor) lockFollowerSession(sid uuid.UUID) *session {
+	s := e.sessionEntry(sid)
+	if !s.mu.TryLock() {
+		tick := time.NewTicker(e.cfg.Poll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-e.ctx.Done():
+				s.release()
+				return nil
+			case <-tick.C:
+				if s.mu.TryLock() {
+					goto locked
+				}
+			}
+		}
+	}
+locked:
+	if e.ctx.Err() != nil {
+		s.unlock()
+		return nil
+	}
+	return s
+}
+
 // endPastDeadline stops the group of a running call whose toolwrap is gone once its deadline has
 // passed, as toolwrap would have, and records it exited by its deadline.
 func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
-	s := e.session(sid)
-	defer s.mu.Unlock()
+	s := e.lockFollowerSession(sid)
+	if s == nil {
+		return e.ctx.Err()
+	}
+	defer s.unlock()
 	path := recordPath(e.cfg.Dir, sid, call)
 	rec, err := toolwrap.ReadRecord(path)
 	if err != nil || rec == nil || rec.State != toolwrap.StateRunning || toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
 		return err
 	}
 	if start, ok := toolwrap.StartTime(rec.PID); !ok || start == rec.Start {
-		toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
+		if err := toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound); err != nil {
+			return err
+		}
 	}
 	rec.State, rec.Ended = toolwrap.StateExited, toolwrap.EndedTimeout
 	return toolwrap.WriteRecord(path, rec)
 }
 
-// output is a follower's read of one call's output file.
+// output is a follower's read of one call's output file. unreadable is why the follower gave up
+// reading it: no more of it is appended, and the call's result says so.
 type output struct {
-	e     *Executor
-	sid   uuid.UUID
-	call  string
-	epoch int64
-	path  string
-	file  *os.File
-	off   int64
-	sent  int
-	bufs  [chunkBatch][]byte
+	e          *Executor
+	sid        uuid.UUID
+	call       string
+	epoch      int64
+	path       string
+	file       *os.File
+	off        int64
+	sent       int
+	bufs       [chunkBatch][]byte
+	unreadable error
 }
 
 func (o *output) close() {
@@ -175,6 +304,9 @@ func (o *output) open() (bool, error) {
 // chunk as well. A follower that starts again sends from chunk 0: the log keeps the first copy of
 // each chunk number.
 func (o *output) pump(final bool) error {
+	if o.unreadable != nil {
+		return nil
+	}
 	if ok, err := o.open(); !ok || err != nil {
 		return err
 	}
@@ -239,8 +371,8 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	}
 }
 
-// finish appends the rest of the output and the call's result, then deletes the call's record and
-// files: the log holds its bytes and its result now, so the record has nothing left to tell.
+// finish appends the remaining output and the result. It retains the call's record
+// only if it still names processes that need to be stopped.
 func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.pump(true); err != nil {
 		return err
@@ -260,6 +392,14 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if note != "" {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: note})
 	}
+	if o.unreadable != nil {
+		lost := "none of it is in the log"
+		if o.sent > 0 {
+			lost = fmt.Sprintf("output chunks 0 to %d hold what it read before", o.sent-1)
+		}
+		result.Result.Content = append(result.Result.Content, event.Content{Type: "text",
+			Text: fmt.Sprintf("the executor could not read the rest of the output (%v); %s", o.unreadable, lost)})
+	}
 	if o.sent > 0 {
 		result.OutputRef = &event.OutputRef{From: 0, To: o.sent}
 	}
@@ -271,11 +411,20 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.e.append(o.sid, ev); err != nil {
 		return err
 	}
-	s := o.e.session(o.sid)
-	defer s.mu.Unlock()
+	s := o.e.lockFollowerSession(o.sid)
+	if s == nil {
+		return o.e.ctx.Err()
+	}
+	defer s.unlock()
 	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
 		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))
+	}
+	if len(rec.GroupRemaining) != 0 {
+		current, err := toolwrap.ReadRecord(recordPath(o.e.cfg.Dir, o.sid, o.call))
+		if err != nil || (current != nil && len(current.GroupRemaining) != 0) {
+			return nil
+		}
 	}
 	o.e.removeCall(o.sid, o.call, rec.Output)
 	return nil
@@ -286,7 +435,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 // out. The result's event holds it to the text rule (event.New).
 func (o *output) text() (string, error) {
 	total := o.off
-	if total == 0 {
+	if total == 0 || o.unreadable != nil {
 		return "", nil
 	}
 	if total <= 2*HeadTail {
@@ -327,12 +476,22 @@ func (o *output) text() (string, error) {
 // the model why. A call whose tool never ran is StatusNotStarted, which readers match on; its line
 // is for the model alone.
 func ending(rec *toolwrap.Record) (event.ResultStatus, string) {
+	if len(rec.GroupRemaining) != 0 {
+		pids := make([]int, 0, len(rec.GroupRemaining))
+		for _, member := range rec.GroupRemaining {
+			pids = append(pids, member.PID)
+		}
+		return event.StatusError, fmt.Sprintf("the tool exited, but the executor could not stop these processes: %v", pids)
+	}
 	switch rec.Ended {
 	case toolwrap.EndedCancelled:
 		return event.StatusCancelled, "cancelled"
 	case toolwrap.EndedTimeout:
 		return event.StatusTimeout, "timed out"
 	case toolwrap.EndedLost:
+		if rec.ExitCode != nil {
+			return event.StatusError, "the tool exited, but the executor could not confirm that its process group stopped"
+		}
 		return event.StatusError, "the tool's supervisor ended before it recorded how the tool ended, so the exit status is unknown"
 	case toolwrap.EndedNotStarted:
 		return event.StatusNotStarted, "the tool did not run: its executor ended before it released the tool"

@@ -38,6 +38,12 @@ const (
 	ItemCompaction         ItemType = "compaction"
 )
 
+// Workspace notice IDs are local projection markers, never sent as provider item IDs.
+const (
+	WorkspaceAttachedItem = "legion-workspace-attached"
+	WorkspaceDetachedItem = "legion-workspace-detached"
+)
+
 // Role is a message's role.
 type Role string
 

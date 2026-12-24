@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -67,6 +70,67 @@ func mustEnd(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	epoch := acquire(t, l, sid, "driver")
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+}
+
+func TestCannotCreateUnderEndedParent(t *testing.T) {
+	l := migratedActorLog(t)
+	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
+	mustEnd(t, l, parent)
+	_, err := l.Create(t.Context(), event.SessionActor(parent), SessionSpec{Parent: &parent, Key: "late"})
+	if !errors.Is(err, ErrEnded) {
+		t.Fatalf("create child under ended parent: %v; want ErrEnded", err)
+	}
+	children, err := l.Children(t.Context(), parent)
+	if err != nil || len(children) != 0 {
+		t.Fatalf("children after refused Create: %v, %v; want none", children, err)
+	}
+}
+
+func TestTaskChildAndFirstInputCommitTogetherUnderParentsLease(t *testing.T) {
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
+	epoch := acquire(t, l, parent, "driver")
+	spec := SessionSpec{Parent: &parent, Key: "task-call"}
+	if _, err := l.CreateTaskChild(ctx, spec, epoch-1, "first task"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale task creation returned %v; want ErrFenced", err)
+	}
+	installTrigger := func(sql string) {
+		t.Helper()
+		if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(sql))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installTrigger(`create function refuse_task_input() returns trigger language plpgsql as
+		$$ begin raise exception 'test blocked the child input'; end $$`)
+	installTrigger(`create trigger refuse_task_input before insert on events for each row
+		when (new.kind = 'input') execute function refuse_task_input()`)
+	if _, err := l.CreateTaskChild(ctx, spec, epoch, "first task"); err == nil || !strings.Contains(err.Error(), "test blocked the child input") {
+		t.Fatalf("creation with input trigger returned %v; want trigger failure", err)
+	}
+	if children, err := l.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("failed creation leaked a child: %v, %v", children, err)
+	}
+	installTrigger(`drop trigger refuse_task_input on events`)
+	child, err := l.CreateTaskChild(ctx, spec, epoch, "first task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := l.CreateTaskChild(ctx, spec, epoch, "do not replace the task")
+	if err != nil || same != child {
+		t.Fatalf("repeat returned %v, %v; want %v", same, err, child)
+	}
+	evs, err := l.Range(ctx, child, 1, 2)
+	if err != nil || len(evs) != 1 || evs[0].Actor != event.SessionActor(parent) {
+		t.Fatalf("child events %v, %v; want one input from its parent", evs, err)
+	}
+	in, err := event.Decode[event.Input](evs[0].Body)
+	if err != nil || !in.Wake || in.Source != event.SourceParent || in.Items[0].Content[0].Text != "first task" {
+		t.Fatalf("child task %+v, %v; want the first wake input unchanged", in, err)
+	}
 }
 
 func TestActorTable(t *testing.T) {
@@ -307,7 +371,7 @@ func (tr *actorWriteTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 		tr.open[pid] = tr.next
 	case sql == "commit" || sql == "rollback":
 		delete(tr.open, pid)
-	case strings.HasPrefix(sql, "select") && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
+	case (strings.HasPrefix(sql, "select") || strings.HasPrefix(sql, "with")) && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
 		tr.reads = append(tr.reads, tr.open[pid])
 	case strings.HasPrefix(sql, "insert into events"):
 		tr.write = tr.open[pid]
@@ -460,8 +524,8 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 		t.Fatalf("the child naming a different directory in the shared workspace: %v; want ErrForbidden naming %s", err, operator)
 	}
 	mustEnd(t, l, operator)
-	if _, err := l.Create(ctx, event.SessionActor(operator), SessionSpec{Parent: &operator, Workspace: e1s}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("the child of an ended parent claiming its former directory: %v; want ErrForbidden", err)
+	if _, err := l.Create(ctx, event.SessionActor(operator), SessionSpec{Parent: &operator, Workspace: e1s}); !errors.Is(err, ErrEnded) {
+		t.Fatalf("the child of an ended parent claiming its former directory: %v; want ErrEnded", err)
 	}
 	fork := createAs(t, l, event.SessionActor(s), SessionSpec{Workspace: e1s})
 	if h := actorHead(t, l, fork); h.Owner.String() != "session:"+s.String() {
@@ -514,6 +578,83 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 	createAs(t, l, b, SessionSpec{Workspace: e1s})
 
 	testConcurrentWorkspaceClaims(t, l)
+}
+
+func TestWorkspaceAliasesShareOneClaim(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	a, b := event.Person("a@example.com"), event.Person("b@example.com")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	ws := &event.WorkspaceRef{ExecutorID: "one", Dir: alias + "/./"}
+	sid := createAs(t, l, a, SessionSpec{Workspace: ws})
+	if got := actorHead(t, l, sid).Spec.Workspace.Dir; got != dir {
+		t.Errorf("stored directory = %q, want canonical %q", got, dir)
+	}
+	real := &event.WorkspaceRef{ExecutorID: "one", Dir: dir}
+	if _, err := l.Create(ctx, b, SessionSpec{Workspace: real}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("claim by a second owner through a different spelling: %v; want ErrForbidden", err)
+	}
+	other := createAs(t, l, b, SessionSpec{})
+	ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "alias", Workspace: real, Reason: event.WorkspacePause,
+	})
+	if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("switch to a second owner's directory: %v; want ErrForbidden", err)
+	}
+	t.Run("relative-directory", func(t *testing.T) {
+		relative := &event.WorkspaceRef{ExecutorID: "one", Dir: "relative"}
+		if _, err := l.Create(ctx, b, SessionSpec{Workspace: relative}); !errors.Is(err, ErrWriter) {
+			t.Errorf("create with a relative workspace directory: %v; want ErrWriter", err)
+		}
+		before := actorHead(t, l, other).HeadSeq
+		ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+			DeliveryID: "relative", Workspace: relative, Reason: event.WorkspacePause,
+		})
+		if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrWriter) {
+			t.Errorf("set a relative workspace directory: %v; want ErrWriter", err)
+		}
+		if h := actorHead(t, l, other); h.HeadSeq != before || h.Spec.Workspace != nil {
+			t.Errorf("refused workspace change advanced the head or set the workspace: %+v", h)
+		}
+	})
+}
+
+func TestWorkspaceClaimsLookUpEventsByCall(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	var raw []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Observe(`set local enable_seqscan = off`)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, pg.Read(`explain (format json) `+directoryClaimsSQL,
+			"one", uuid.Nil, event.Person("b@example.com").String(), uuid.Nil)).Scan(&raw)
+	})
+	if err != nil {
+		t.Fatalf("explain workspace claims: %v", err)
+	}
+	plan := pgplan.OnePlan(t, raw)
+	if scans := pgplan.SeqScans(t, plan, "events"); len(scans) != 0 {
+		t.Fatalf("workspace claims scan events sequentially: %v\n%s", scans, raw)
+	}
+	scans := pgplan.IndexScans(t, plan, "events")
+	if len(scans) == 0 {
+		t.Fatalf("workspace claims plan has no events lookup:\n%s", raw)
+	}
+	for _, scan := range scans {
+		if !strings.Contains(scan.IndexCond, "call_id =") {
+			t.Errorf("workspace claims scan an events index without a call ID lookup: %s\n%s", scan, raw)
+		}
+	}
 }
 
 func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {
@@ -730,7 +871,7 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	if next := acquire(t, l, child, "new-driver"); next <= old {
 		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
 	}
-	if err := l.Renew(ctx, child, old); !errors.Is(err, ErrFenced) {
+	if err := renewOne(ctx, l, child, old); !errors.Is(err, ErrFenced) {
 		t.Fatalf("the old driver's lease renewal: %v, want ErrFenced", err)
 	}
 

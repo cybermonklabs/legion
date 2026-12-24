@@ -53,9 +53,10 @@ const (
 	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
-	// DefaultOutputTokens bounds each reply: agentloop makes no call without a bound, and every
-	// provider the harness calls takes this many.
+	// DefaultOutputTokens is the answer allowance for a route whose catalog does not set it.
 	DefaultOutputTokens = 16384
+	// DefaultMaxModelSteps leaves headroom for the single-turn, 1,000-step workload.
+	DefaultMaxModelSteps = 5_000
 	// DefaultDepth is the recursion limit of a root session created with none.
 	DefaultDepth = 3
 	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the serving model's
@@ -119,6 +120,9 @@ type Config struct {
 	// DefaultOutputTokens when 0.
 	ModelTime    time.Duration
 	OutputTokens int
+	// MaxModelSteps bounds a turn. A zero-valued Go Config uses DefaultMaxModelSteps;
+	// a deployment that sets the limit must give a positive integer.
+	MaxModelSteps int
 	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
 	// before the model call. CompactAtWindow is 85% of the serving model's context window, and no
 	// automatic compaction where the deployment does not give it, as Oh My Pi's shouldCompact; 0
@@ -201,7 +205,14 @@ type Driver struct {
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
-	wg       sync.WaitGroup
+	// left is each session this driver let go before the notices of all the commits its loop fed
+	// came, with the seq it fed. Postgres sends each commit's notice once, in commit order, so a
+	// notice at or below that seq names nothing new; the first at or past it, after which no
+	// earlier one can come, or a redial, forgets the session. A loop that heard such a notice
+	// before it left adds nothing, so left holds only notices still on their way.
+	left    map[uuid.UUID]int64
+	wg      sync.WaitGroup
+	renewer renewer
 }
 
 // entry's wake fields are protected by Driver.mu. The loop compares them with the events it
@@ -211,7 +222,9 @@ type entry struct {
 	leaving          bool
 	again            bool
 	notified, leftAt int64
-	force            bool
+	// heard is the newest seq a notice named for the session while this entry served it.
+	heard int64
+	force bool
 }
 
 // New checks cfg and fills its defaults.
@@ -235,11 +248,21 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Stop <= cfg.Renew {
 		return nil, fmt.Errorf("driver: Stop (%s) must be longer than Renew (%s)", cfg.Stop, cfg.Renew)
 	}
+	// A driver that stops after its lease ran out would act under a lease another driver can take.
+	if lease := cfg.Log.Lease(); cfg.Stop >= lease {
+		return nil, fmt.Errorf("driver: Stop (%s) must be shorter than the log's lease (%s)", cfg.Stop, lease)
+	}
 	if cfg.ModelTime <= 0 {
 		cfg.ModelTime = DefaultModelTime
 	}
 	if cfg.OutputTokens <= 0 {
 		cfg.OutputTokens = DefaultOutputTokens
+	}
+	if cfg.MaxModelSteps < 0 {
+		return nil, errors.New("driver: MaxModelSteps must be positive")
+	}
+	if cfg.MaxModelSteps == 0 {
+		cfg.MaxModelSteps = DefaultMaxModelSteps
 	}
 	if cfg.Depth <= 0 {
 		cfg.Depth = DefaultDepth
@@ -247,7 +270,7 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}}
+	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{}}
 	for _, opt := range opts {
 		opt(d)
 	}
@@ -293,6 +316,11 @@ func (d *Driver) Kick(ctx context.Context, sid uuid.UUID) {
 	d.notice(ctx, sessionlog.Notice{Session: sid})
 }
 
+// notice serves the session a commit names. A session this driver does not serve, whose lease was
+// live under another owner at the commit, is that owner's to serve: it hears the same notice, and
+// Wake's sweep yields the session once its lease runs out, so this driver starts no loop for it.
+// Nor does a notice of a commit this driver fed before it let the session go: its loop can read
+// its own writes back and leave before their notices arrive.
 func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	if n.Session == uuid.Nil {
 		d.kickAll()
@@ -301,6 +329,7 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if e := d.sessions[n.Session]; e != nil {
+		e.heard = max(e.heard, n.Seq)
 		if e.leaving {
 			if n.Seq == 0 || n.Seq > e.leftAt {
 				e.again = true
@@ -308,6 +337,17 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 			return
 		}
 		e.notify(n.Seq)
+		return
+	}
+	if fed, ok := d.left[n.Session]; ok && n.Seq != 0 {
+		if n.Seq >= fed {
+			delete(d.left, n.Session)
+		}
+		if n.Seq <= fed {
+			return
+		}
+	}
+	if n.Owner != "" && n.Owner != d.cfg.Owner {
 		return
 	}
 	e := &entry{kick: make(chan struct{}, 1)}
@@ -322,6 +362,8 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 func (d *Driver) kickAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// A redial lost the notices sent while Wake was down, those of the sessions in left included.
+	clear(d.left)
 	for _, e := range d.sessions {
 		if e.leaving {
 			e.again = true
@@ -376,6 +418,9 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 			continue
 		}
 		delete(d.sessions, sid)
+		if e.leaving && e.heard < e.leftAt {
+			d.left[sid] = e.leftAt
+		}
 		if d.cfg.Activity != nil {
 			d.cfg.Activity(-1)
 		}

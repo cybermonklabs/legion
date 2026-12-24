@@ -5,21 +5,29 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// Directory keeps an HTTP client per executor ID until the transport fails or the executor refuses its token.
+// DirectoryIdle is how long a Directory keeps the client of an executor no command used: twice a
+// tool's default deadline of 300 s, so a session's executor stays kept across its calls, while a
+// client of a retired executor is dropped. A dropped client costs its next user one registry read.
+const DirectoryIdle = 10 * time.Minute
+
+// Directory keeps an HTTP client per executor ID until the transport fails, the executor refuses
+// its token, or no command used it for idle.
 type Directory struct {
 	lookup func(context.Context, string) (sessionlog.Executor, error)
 	http   *http.Client
+	idle   time.Duration
 
 	mu      sync.Mutex
 	clients map[string]*keptClient
 }
 
 func NewDirectory(lookup func(context.Context, string) (sessionlog.Executor, error), hc *http.Client) *Directory {
-	return &Directory{lookup: lookup, http: hc, clients: make(map[string]*keptClient)}
+	return &Directory{lookup: lookup, http: hc, idle: DirectoryIdle, clients: make(map[string]*keptClient)}
 }
 
 // Cached resolves id only if it has no kept client.
@@ -36,6 +44,9 @@ func (d *Directory) resolve(ctx context.Context, id string, current bool) (Comma
 	for {
 		d.mu.Lock()
 		before := d.clients[id]
+		if before != nil {
+			before.used = time.Now()
+		}
 		d.mu.Unlock()
 		if before != nil && !current {
 			return before, nil
@@ -59,6 +70,13 @@ func (d *Directory) resolve(ctx context.Context, id string, current bool) (Comma
 			before = &keptClient{d: d, id: id, url: row.URL, token: row.Token, client: NewClient(row.URL, row.Token, d.http)}
 			d.clients[id] = before
 		}
+		before.used = time.Now()
+		// A lookup is rare beside a kept client's use, so it is where idle clients are dropped.
+		for other, c := range d.clients {
+			if time.Since(c.used) > d.idle {
+				delete(d.clients, other)
+			}
+		}
 		d.mu.Unlock()
 		return before, nil
 	}
@@ -68,6 +86,8 @@ type keptClient struct {
 	d              *Directory
 	id, url, token string
 	client         *Client
+	// used is when a command last resolved the client, under Directory.mu.
+	used time.Time
 }
 
 func (c *keptClient) Run(ctx context.Context, r Run) error {

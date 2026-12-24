@@ -237,7 +237,7 @@ func (r *rig) startReplacementExecutor(id string) string {
 	r.t.Helper()
 	work, records, output := r.mkdir(id+"-work"), r.mkdir(id+"-records"), r.mkdir(id+"-output")
 	addr := net.JoinHostPort(testport.LoopbackIP().String(), "0")
-	p := r.spawnCommand(id, work, r.executorArgs(id, addr, records, output, work))
+	p := r.spawnCommand(id, work, r.executorArgs(id, addr, records, output))
 	row := testwait.Until(r.t, "the replacement executor to register", func() (sessionlog.Executor, bool) {
 		select {
 		case <-p.exited:

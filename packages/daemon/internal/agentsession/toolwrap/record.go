@@ -40,28 +40,39 @@ const (
 	EndedNotStarted Ending = "not_started"
 )
 
+// ProcessRef identifies a process left in the tool's group after a failed stop.
+type ProcessRef struct {
+	PID   int    `json:"pid"`
+	Start uint64 `json:"start"`
+}
+
 // Record is `<executor dir>/<session>/<call>.json`, the executor's account of one call, which
 // outlives every process that wrote it. Supervisor is toolwrap's pid and PID the tool's, which is
 // also its process group; each start is the process's start time in clock ticks since boot
 // (/proc/<pid>/stat field 22), so a pid the kernel gave to another process is never taken for
 // the call's. The executor deletes a record once the log holds its call's result.
 type Record struct {
-	State           State     `json:"state"`
-	Session         uuid.UUID `json:"session"`
-	Call            string    `json:"call"`
-	Epoch           int64     `json:"epoch"`
-	Supervisor      int       `json:"supervisor_pid,omitempty"`
-	SupervisorStart uint64    `json:"supervisor_start,omitempty"`
-	PID             int       `json:"pid,omitempty"`
-	PGID            int       `json:"pgid,omitempty"`
-	Start           uint64    `json:"start,omitempty"`
-	Output          string    `json:"output_path"`
-	DeadlineAt      time.Time `json:"deadline_at,omitzero"`
-	ExitCode        *int      `json:"exit_code,omitempty"`
-	Signal          string    `json:"signal,omitempty"`
-	Ended           Ending    `json:"ended,omitempty"`
-	RunNS           int64     `json:"run_ns,omitempty"`
+	State           State        `json:"state"`
+	Session         uuid.UUID    `json:"session"`
+	Call            string       `json:"call"`
+	Epoch           int64        `json:"epoch"`
+	Supervisor      int          `json:"supervisor_pid,omitempty"`
+	SupervisorStart uint64       `json:"supervisor_start,omitempty"`
+	PID             int          `json:"pid,omitempty"`
+	PGID            int          `json:"pgid,omitempty"`
+	Start           uint64       `json:"start,omitempty"`
+	Output          string       `json:"output_path"`
+	DeadlineAt      time.Time    `json:"deadline_at,omitzero"`
+	ExitCode        *int         `json:"exit_code,omitempty"`
+	Signal          string       `json:"signal,omitempty"`
+	Ended           Ending       `json:"ended,omitempty"`
+	RunNS           int64        `json:"run_ns,omitempty"`
+	GroupStopped    bool         `json:"group_stopped,omitempty"`
+	GroupRemaining  []ProcessRef `json:"group_remaining,omitempty"`
 }
+
+// ErrMalformedRecord means the record exists but cannot name a process or result reliably.
+var ErrMalformedRecord = errors.New("toolwrap: malformed record")
 
 // ReadRecord reads the record at path; a missing record is (nil, nil).
 func ReadRecord(path string) (*Record, error) {
@@ -74,7 +85,7 @@ func ReadRecord(path string) (*Record, error) {
 	}
 	var rec Record
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return nil, fmt.Errorf("toolwrap: record %s: %w", path, err)
+		return nil, fmt.Errorf("%w %s: %w", ErrMalformedRecord, path, err)
 	}
 	return &rec, nil
 }
@@ -115,29 +126,34 @@ func RemoveFile(path string) error {
 // StartTime is pid's start time in clock ticks since boot, and whether pid names a live process:
 // false for no process and for a zombie, whose exit only awaits its parent's wait.
 func StartTime(pid int) (uint64, bool) {
-	if pid <= 0 {
+	fields := liveProcessFields(pid)
+	if fields == nil {
 		return 0, false
+	}
+	start, err := strconv.ParseUint(string(fields[19]), 10, 64)
+	return start, err == nil
+}
+
+func liveProcessFields(pid int) [][]byte {
+	if pid <= 0 {
+		return nil
 	}
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0, false
+		return nil
 	}
 	// The command name, field 2, is in parentheses and may hold spaces and parentheses itself, so
 	// the fields after it are counted from the last closing parenthesis.
 	end := bytes.LastIndexByte(data, ')')
 	if end < 0 {
-		return 0, false
+		return nil
 	}
 	fields := bytes.Fields(data[end+1:])
 	// fields[0] is field 3, the state; field 22, the start time, is fields[19].
 	if len(fields) < 20 || fields[0][0] == 'Z' || fields[0][0] == 'X' {
-		return 0, false
+		return nil
 	}
-	start, err := strconv.ParseUint(string(fields[19]), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return start, true
+	return fields
 }
 
 // Alive reports whether pid is the live process that started at start.
@@ -148,24 +164,43 @@ func Alive(pid int, start uint64) bool {
 
 // GroupGone reports whether no process of the group pgid is left, a zombie included.
 func GroupGone(pgid int) bool {
+	if pgid <= 1 {
+		return true
+	}
 	f := fault.ProcKillError(syscall.Kill(-pgid, 0))
 	return f != nil && f.Class == fault.Gone
 }
 
-// StopGroup ends the process group pgid: SIGTERM, then grace for it to leave, then SIGKILL to
-// whatever is left. It returns once the group is gone or bound has passed since the SIGKILL.
-func StopGroup(pgid int, grace, bound time.Duration) {
-	if pgid <= 0 {
-		return
+// StopGroup signals the process group pgid with SIGTERM, then SIGKILL if it has not gone
+// by grace. It reports signaling failures. A group may still hold exited, unreaped children
+// after bound; their presence is not a signaling failure.
+func StopGroup(pgid int, grace, bound time.Duration) error {
+	if pgid <= 1 {
+		return fmt.Errorf("toolwrap: invalid process group %d", pgid)
 	}
-	if f := fault.ProcKillError(syscall.Kill(-pgid, syscall.SIGTERM)); f != nil && f.Class == fault.Gone {
-		return
+	if err := syscall.Kill(-pgid, syscall.SIGTERM); errors.Is(err, syscall.ESRCH) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("signal tool group %d with SIGTERM: %w", pgid, err)
 	}
 	if WaitFor(grace, func() bool { return GroupGone(pgid) }) {
-		return
+		return nil
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	WaitFor(bound, func() bool { return GroupGone(pgid) })
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("signal tool group %d with SIGKILL: %w", pgid, err)
+	}
+	if !WaitFor(bound, func() bool { return GroupGone(pgid) }) {
+		members, err := groupMembers(pgid, 0)
+		if err != nil {
+			return err
+		}
+		if len(members) != 0 {
+			return fmt.Errorf("process group %d did not stop after SIGKILL", pgid)
+		}
+	}
+	return nil
 }
 
 // pollEvery is how often a wait on another process's state asks again. Records and /proc offer

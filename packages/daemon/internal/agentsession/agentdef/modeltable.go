@@ -63,6 +63,8 @@ type TableModel struct {
 	RemoteCompaction bool `yaml:"remote_compaction"`
 	ContextWindow    int  `yaml:"context_window"`
 	ToolChanges      bool `yaml:"tool_changes"`
+	OutputTokens     int  `yaml:"output_tokens"`
+	ThinkingTokens   int  `yaml:"thinking_tokens"`
 }
 
 // ReadModelTable reads the model table at path, refusing a key it does not know, an api
@@ -91,6 +93,13 @@ func (t ModelTable) Validate() error {
 		if t.Providers[name].API == "" {
 			return fmt.Errorf("provider %s names no api, one of %q", name, callableAPIs)
 		}
+		for _, id := range slices.Sorted(maps.Keys(t.Providers[name].Models)) {
+			m := t.Providers[name].Models[id]
+			if m.OutputTokens < 0 || m.ThinkingTokens < 0 ||
+				m.OutputTokens > 1_000_000 || m.ThinkingTokens > 1_000_000 {
+				return fmt.Errorf("provider %s model %s: token allowances must be between 0 and 1000000", name, id)
+			}
+		}
 	}
 	return nil
 }
@@ -109,7 +118,8 @@ func (t ModelTable) Deployment() (Deployment, error) {
 			provider.Models[id] = ModelEntry{
 				Price:  agentloop.Price{Input: m.Price.Input, Output: m.Price.Output, CacheWrite: m.Price.CacheWrite, CacheRead: m.Price.CacheRead},
 				Vision: m.Vision, ImageLimit: m.ImageLimit, RemoteCompaction: m.RemoteCompaction, ContextWindow: m.ContextWindow,
-				ToolChanges: m.ToolChanges,
+				ToolChanges:  m.ToolChanges,
+				OutputTokens: m.OutputTokens, ThinkingTokens: m.ThinkingTokens,
 			}
 		}
 		d.Providers[name] = provider

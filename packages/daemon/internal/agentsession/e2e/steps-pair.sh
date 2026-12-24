@@ -89,12 +89,16 @@ run_side() (
 	fi
 	snapshot >"$out/before.log"
 	local name="TestStepOverhead/$mode" filter="^TestStepOverhead$/^$mode\$"
+	local -a test_args=()
 	if "$bin/e2e.test" -test.list '^TestStepOverheadLongRun$' | grep -Fxq TestStepOverheadLongRun; then
 		local suffix=${mode^}
 		name="TestStepOverheadLong$suffix"
 		filter="^$name\$"
+		if [[ -z $other ]]; then
+			test_args+=(-steps-uninterrupted)
+		fi
 	fi
-	TMPDIR=$bin/tmp "$bin/e2e.test" -test.run "$filter" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
+	TMPDIR=$bin/tmp "$bin/e2e.test" -test.run "$filter" -test.v -test.timeout 3h "${test_args[@]}" >"$out/test.log" 2>&1 || status=$?
 	if ((status == 0)) && ! grep -Eq "^ *--- PASS: $name " "$out/test.log"; then
 		printf 'No completed %s reading\n' "$name" >>"$out/test.log"
 		status=1

@@ -92,6 +92,57 @@ func TestRegisterExecutorMakesANewIncarnation(t *testing.T) {
 	}
 }
 
+func TestExpiredExecutorIsNotRoutableAndIsReaped(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	reg := Executor{ID: "expired", URL: "http://127.0.0.1:1", Token: "test"}
+	old, err := l.RegisterExecutor(ctx, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := l.RegisterExecutor(ctx, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, old); !errors.Is(err, ErrNoExecutor) {
+		t.Fatalf("superseded process renewed: %v", err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, current); err != nil {
+		t.Fatalf("active executor could not renew: %v", err)
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update executors set expires_at = '-infinity' where id = $1`, reg.ID))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ResolveExecutor(ctx, reg.ID); !errors.Is(err, ErrNoExecutor) {
+		t.Errorf("expired endpoint was routable: %v", err)
+	}
+	if got, err := l.ExecutorIncarnations(ctx, []string{reg.ID}); err != nil || len(got) != 0 {
+		t.Errorf("expiry not visible to the driver: %v, %v", got, err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, current); !errors.Is(err, ErrNoExecutor) {
+		t.Errorf("expired executor revived its lease: %v", err)
+	}
+	if err := l.reapExecutors(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var remains bool
+		if err := tx.QueryRow(ctx, pg.Read(`select exists(select from executors where id = $1)`, reg.ID)).Scan(&remains); err != nil {
+			return err
+		}
+		if remains {
+			t.Error("expired executor registration still exists")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newSession(t *testing.T, l *PG) uuid.UUID {
 	t.Helper()
 	sid, err := l.Create(testwait.Context(t), testOwner, SessionSpec{Agent: "implementer", AgentDigest: "sha256:test", Tools: []string{"bash"}})
@@ -142,7 +193,8 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
-	sid := newSession(t, l)
+	sid, start := registeredToolWorkspace(t, l, "step-executor")
+	start.CallID = "c"
 	epoch := acquire(t, l, sid, "driver")
 	trace := new(appendTrace)
 	cfg := l.pool.Config()
@@ -157,7 +209,7 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	events := []event.Event{
 		mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"}),
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor}),
-		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c"}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start),
 		mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c", Status: event.StatusOK}),
 	}
 	for i, ev := range events {
@@ -179,6 +231,120 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	}
 	if got := actorHead(t, l, sid); got.HeadSeq != 4 || len(got.OpenCalls) != 0 {
 		t.Fatalf("head after the tool step: seq %d, open calls %v", got.HeadSeq, got.OpenCalls)
+	}
+}
+
+func TestReplyAndPlanAreOneStatementAndRollBackTogether(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	reply := func(seq int64, step int) event.Event {
+		return mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: step, RequestSeq: seq, Model: "m"})
+	}
+	plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor})
+
+	trace := new(appendTrace)
+	cfg := l.pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &PG{pool: pg.Wrap(raw)}
+	t.Cleanup(writer.Close)
+	seqs, err := writer.Write(ctx, sid, epoch, reply(1, 1), plan)
+	if err != nil || !slices.Equal(seqs, []int64{2, 3}) {
+		t.Fatalf("reply and plan got %v, %v; want [2 3], nil", seqs, err)
+	}
+	if q := trace.queries; len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
+		strings.Count(q[1], "public.agentsession_append_event(") != 2 || q[2] != "commit" {
+		t.Errorf("reply and plan sent %d round trips, want the opening batch, one statement containing both appends, and COMMIT: %q", len(q), q)
+	}
+	if seqs, err := writer.Write(ctx, sid, epoch, reply(3, 2), plan); !errors.Is(err, ErrWriter) || len(seqs) != 0 {
+		t.Fatalf("duplicate plan with a new reply got %v, %v; want no sequences and ErrWriter", seqs, err)
+	}
+	late, err := l.Range(ctx, sid, 4, 4)
+	if err != nil || len(late) != 0 {
+		t.Fatalf("reply after its plan failed: %v, %v; want no event", late, err)
+	}
+	if head := actorHead(t, l, sid); head.HeadSeq != 3 || !slices.Equal(head.OpenCalls, []string{"c"}) {
+		t.Fatalf("head after failed batch: seq %d, open calls %v; want 3, [c]", head.HeadSeq, head.OpenCalls)
+	}
+}
+
+func TestReplyAndPlanWaitingOnTheSessionLockChecksTheFenceAfterIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, 2*time.Second)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "writer")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, RequestSeq: 1, Model: "m"})
+	plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor})
+
+	held, release := make(chan int32, 1), make(chan struct{})
+	holderDone, done := make(chan error, 1), make(chan error, 1)
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	go func() {
+		holderDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			var pid int32
+			if err := tx.QueryRow(ctx, pg.Write(`select pg_backend_pid() from sessions where id = $1 for share`, sid)).Scan(&pid); err != nil {
+				return err
+			}
+			held <- pid
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	var holder int32
+	select {
+	case holder = <-held:
+	case err := <-holderDone:
+		t.Fatalf("could not hold the session row: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() {
+		_, err := l.Write(ctx, sid, epoch, reply, plan)
+		done <- err
+	}()
+	testwait.Eventually(t, "the reply-plan write to wait on the held row with a live lease", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("reply and plan answered before getting the row: %v", err)
+		default:
+		}
+		var waiting, live bool
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Observe(`select exists (select 1 from pg_stat_activity
+				where datname = current_database() and $1 = any(pg_blocking_pids(pid))),
+				lease_expires_at > clock_timestamp()
+				from sessions where id = $2`, holder, sid)).Scan(&waiting, &live)
+		})
+		if err != nil || waiting && !live {
+			t.Fatalf("waiting on row: %v, lease live: %v, query: %v; want waiting with live lease", waiting, live, err)
+		}
+		return waiting
+	})
+	waitPastExpiry(t, l, sid)
+	unblock()
+	if err := testwait.Receive(t, "the holder to finish", holderDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the expired reply and plan to be refused", done); !errors.Is(err, ErrFenced) {
+		t.Fatalf("reply and plan after lease expiry: %v; want ErrFenced", err)
+	}
+	got, err := l.Range(ctx, sid, 2, 3)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("reply or plan committed after expiry: %v, %v; want no events", got, err)
 	}
 }
 
@@ -461,7 +627,8 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Second)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, liveStart := registeredToolWorkspace(t, l, "x")
+	liveStart.CallID, liveStart.PID, liveStart.PGID = "c2", 1, 1
 
 	first := acquire(t, l, sid, "driver-a")
 	if _, err := l.Acquire(ctx, sid, "driver-b"); !errors.Is(err, ErrHeld) {
@@ -475,7 +642,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
 		t.Fatalf("write past expiry: %v, want ErrFenced", err)
 	}
-	if err := l.Renew(ctx, sid, first); !errors.Is(err, ErrFenced) {
+	if err := renewOne(ctx, l, sid, first); !errors.Is(err, ErrFenced) {
 		t.Fatalf("renew past expiry: %v, want ErrFenced", err)
 	}
 	if err := l.Release(ctx, sid, first); !errors.Is(err, ErrFenced) {
@@ -492,7 +659,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if err != nil || !slices.Equal(seqs, []int64{2}) {
 		t.Fatalf("write at the live epoch: %v, %v; want [2]", seqs, err)
 	}
-	if err := l.Renew(ctx, sid, second); err != nil {
+	if err := renewOne(ctx, l, sid, second); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.Release(ctx, sid, second); err != nil {
@@ -524,7 +691,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, third, started("c9")); !errors.Is(err, ErrNotPlanned) {
 		t.Fatalf("tool_started of an unplanned call: %v, want ErrNotPlanned", err)
 	}
-	if _, err := l.Write(ctx, sid, third, started("c2")); err != nil {
+	if _, err := l.Write(ctx, sid, third, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, liveStart)); err != nil {
 		t.Fatalf("tool_started of a live turn's call: %v", err)
 	}
 	if _, err := l.Write(ctx, sid, third, started("c2")); !errors.Is(err, ErrStarted) {
@@ -1083,11 +1250,11 @@ func TestWakeCarriesTheCommitsSeq(t *testing.T) {
 	seqs := mustWrite(t, l, s, epoch,
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "one"}),
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "two"}))
-	next(Notice{Session: s, Seq: seqs[1]})
+	next(Notice{Session: s, Seq: seqs[1], Owner: "driver"})
 
 	acquire(t, l, pending, "driver")
 	seq, _ = mustAppend(t, l, pending, input(t, "pending", true, "hi"), AppendOpts{})
-	next(Notice{Session: pending, Seq: seq})
+	next(Notice{Session: pending, Seq: seq, Owner: "driver"})
 	next(Notice{Session: pending})
 }
 

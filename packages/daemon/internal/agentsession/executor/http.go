@@ -48,6 +48,7 @@ const (
 	codeCancelled     = "cancelled"
 	codeUnauthorized  = "unauthorized"
 	codeRecordDirLost = "record_dir_lost"
+	codeNotStarted    = "not_started"
 )
 
 type failure struct {
@@ -111,6 +112,8 @@ func serve[T any](do func(context.Context, T) (any, error)) http.HandlerFunc {
 			f.Code = codeCancelled
 		case errors.Is(err, ErrRecordDirLost):
 			f.Code = codeRecordDirLost
+		case errors.Is(err, ErrNotStarted):
+			f.Code = codeNotStarted
 		}
 		f.Error = err.Error()
 		status := http.StatusInternalServerError
@@ -207,6 +210,8 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 		return fmt.Errorf("%w: %s", sessionlog.ErrCancelled, f.Error)
 	case codeRecordDirLost:
 		return fmt.Errorf("%w: %s", ErrRecordDirLost, f.Error)
+	case codeNotStarted:
+		return fmt.Errorf("%w: %s", ErrNotStarted, f.Error)
 	case codeUnauthorized:
 		return fmt.Errorf("%w (%s)", ErrUnauthorized, path)
 	}

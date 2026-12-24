@@ -34,30 +34,23 @@ SIM_PART_TESTS = [
     for part in range(count)
 ]
 
-# All Quint parts replay the same pinned 200-trace sample. Generate it once, before
-# starting any part's test deadline, with the same model and bounds as native Go.
+# Every part reads the same pre-generated sample and the named recovery witnesses.
+# Build them before starting the test deadline.
 # keep
 genrule(
     name = "quint_replay_traces",
-    srcs = QUINT_INPUTS,
+    srcs = QUINT_INPUTS + ["quint-replay-sample.sh"],
     outs = ["quint_replay_traces.tar"],
     cmd = """
         set -euo pipefail
         export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
         export QUINT_HOME="$$PWD/$$(dirname "$(location //bazel/tools:quint_home)")"
-        out="$$PWD/$@"
-        traces=$$(mktemp -d)
-        trap 'rm -rf "$$traces"' EXIT
-        model="$(location %s)"
-        args=(--main=agentsession --n-traces=200 --max-samples=200 --max-steps=60 --seed=0x1234)
-        "$(location //bazel/tools:quint)" run "$$model" "$${args[@]}" --mbt \\
-            --out-itf="$$traces/trace_{seq}.itf.json" --n-threads=1 --backend=rust --verbosity=1
-        echo "$$model $${args[*]}" > "$$traces/options.txt"
-        cd "$$traces"
-        tar --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$$out" options.txt trace_*.itf.json
+        bash "$(location quint-replay-sample.sh)" "$(location //bazel/tools:quint)" \\
+            "$(location //bazel/tools:jq)" "$(location %s)" "$$PWD/$@"
     """ % QUINT_MAIN,
     tags = ["block-network"],
     tools = [
+        "//bazel/tools:jq",
         "//bazel/tools:quint",
         "//bazel/tools:quint_evaluator",
         "//bazel/tools:quint_home",

@@ -272,7 +272,7 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 	}
 }
 
-func TestAnUncheckablePromptStillCommits(t *testing.T) {
+func TestAnUncheckablePromptDoesNotCommit(t *testing.T) {
 	t.Parallel()
 	r := newRigWith(t, Options{
 		Agent: "default", StdioActor: event.Person(testOwner),
@@ -286,18 +286,14 @@ func TestAnUncheckablePromptStillCommits(t *testing.T) {
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
-	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+	_, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
 		SessionID: sid.String(), DeliveryID: "missing-skill", Prompt: []acp.ContentBlock{acp.TextBlock("An ordinary prompt.")},
 	})
-	if err != nil {
-		t.Fatalf("size lookup prevented admission: %v", err)
+	if code, data := errorData(t, err); code != -32603 || !strings.Contains(data.Detail, "missing-at-gateway") {
+		t.Fatalf("uncheckable prompt got %v; want the skill lookup error", err)
 	}
-	var res legionacp.SubmitResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Seq != r.waitInput(sid, "missing-skill") {
-		t.Fatalf("submit did not return the committed sequence: %+v", res)
+	if evs, err := r.log.Range(c.ctx, sid, 1, 10); err != nil || len(evs) != 0 {
+		t.Fatalf("uncheckable prompt committed events: %v, %v", evs, err)
 	}
 	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
 		SessionID: sid.String(), DeliveryID: "oversized-with-missing-skill",
@@ -682,6 +678,17 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
+	head, err := r.log.Load(r.ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := head.Head.Spec.Workspace
+	incarnation, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{
+		ID: ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	p := c.prompt(sid, "list files", "d-1")
 	seq := r.waitInput(sid, "d-1")
@@ -692,7 +699,9 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	r.g.Delta(sid, 1, 1, false, "look.")
 	r.reply(sid, 1, 1, "Let me look.")
 	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
-	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "call-1", ExecutorID: "local", PID: 7, PGID: 7}))
+	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
+		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7,
+	}))
 	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("a.txt\n", false)}))
 	r.endTurn(sid, 1, event.CodeDone, seq)
 	p.wait(t)

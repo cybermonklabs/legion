@@ -111,7 +111,7 @@ func (p *projection) foldReply(w Window, end int, requestSeq int64, target Targe
 	var held []int
 	for i := p.through; i <= end; i++ {
 		ev := w.Events[i]
-		if ev.Kind == event.KindInput && requestSeq > 0 && ev.Seq > requestSeq {
+		if (ev.Kind == event.KindInput || ev.Kind == event.KindWorkspaceSet) && requestSeq > 0 && ev.Seq > requestSeq {
 			held = append(held, i)
 			continue
 		}

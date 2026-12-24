@@ -1,18 +1,32 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -88,6 +88,15 @@
+@@ -14,7 +14,6 @@
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
+-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+ 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+ )
+ 
+@@ -219,13 +218,14 @@
  			if err != nil {
  				return err
  			}
-+			for _, b := range a.Result.Step.Blocks {
-+				if b.Kind == agentloop.ToolCallBlock {
-+					plan, perr := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
-+						Turn: turn, CallID: b.ToolCallID, Name: b.Name, Args: b.Input, Placement: event.PlacementExecutor})
-+					if perr == nil {
-+						_, _ = s.commit(plan)
-+					}
-+				}
+-			if _, err = s.commit(reply, ev); !errors.Is(err, sessionlog.ErrHeadMoved) {
+-				if err == nil {
+-					s.planned[id] = plan
+-				}
+-				return err
+-			}
+-			break
++			if _, err = s.commit(ev); err != nil {
++				return err
 +			}
- 			seq, err := s.commit(ev)
- 			if err != nil {
- 				return err
++			_, err = s.commit(reply)
++			if err == nil {
++				s.planned[id] = plan
++			}
++			return err
+ 		}
+ 	}
+ 	_, err = s.commit(reply)

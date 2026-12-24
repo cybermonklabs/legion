@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
@@ -32,10 +33,11 @@ func (m *modelRun) stop() {
 }
 
 // modelResult is the end of a run beside the session's loop: a model call's, with the seq of each
-// attempt it recorded, in order, or a compaction's.
+// attempt it recorded, in order, and any reply left for the loop, or a compaction's.
 type modelResult struct {
 	run        *modelRun
 	seqs       []int64
+	pending    event.Event
 	out        modelcall.Outcome
 	err        error
 	compaction *compaction
@@ -47,8 +49,11 @@ func (s *session) callModel(e core.CallModel) error {
 	if !s.stillCalling(e) {
 		return nil
 	}
+	if e.Step > int64(s.d.cfg.MaxModelSteps) {
+		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", s.d.cfg.MaxModelSteps))
+	}
 	if s.setupErr != nil {
-		return s.failReply(e, s.setupErr)
+		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
 	if err := s.compactIfFull(); err != nil {
 		return err
@@ -71,17 +76,28 @@ func (s *session) callModel(e core.CallModel) error {
 		// cancel_applied is not written yet. No model call is made after the core read either.
 		return nil
 	}
+	if s.setupErr != nil {
+		return s.failReply(e, event.CodeProviderError, s.setupErr)
+	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.
 	requestSeq := s.fed
 	var current event.WindowHead
-	if s.window.Checkpoint == nil || s.window.Checkpoint.WindowHead == nil {
-		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+	if s.policyHead != nil {
+		current = *s.policyHead
+	} else {
+		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.base))
+		current.WorkspaceAtOpen = s.workspace != nil
+		current.WorkspaceTools = s.workspaceTools(s.base)
 	}
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
-	configure := func(req modelcall.Request) modelcall.Request {
+	workspaceChanges := s.window.WorkspaceChanges
+	configure := func(req modelcall.Request, route modelcall.Route) modelcall.Request {
 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
+		if route.Model.ToolChanges {
+			req.ToolChanges = workspaceChanges(current, req)
+		}
 		req.OnText = func(text string) error {
 			live.Delta(sid, turn, step, false, text)
 			return nil
@@ -94,11 +110,11 @@ func (s *session) callModel(e core.CallModel) error {
 	firstRoute := s.routes[0]
 	firstReq, err := s.window.Build(current, reqctx.Target{API: firstRoute.Model.Endpoint.Kind, Model: firstRoute.Model.ID})
 	if err != nil {
-		return s.failReply(e, fmt.Errorf("build the request: %w", err))
+		return s.failReply(e, event.CodeProviderError, fmt.Errorf("build the request: %w", err))
 	}
 	// The active call owns projection builds until modelFinished.
 	window := s.window
-	firstReq = configure(firstReq)
+	firstReq = configure(firstReq, firstRoute)
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 	s.model = run
@@ -111,10 +127,11 @@ func (s *session) callModel(e core.CallModel) error {
 				return firstReq, nil
 			}
 			req, err := window.Build(current, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
-			return configure(req), err
+			return configure(req, route), err
 		}
 		defer cancel()
 		var written []int64
+		var pending event.Event
 		out, err := client.Call(ctx, routes, size, request, func(a modelcall.Attempt) error {
 			if ctx.Err() != nil {
 				return nil
@@ -123,6 +140,13 @@ func (s *session) callModel(e core.CallModel) error {
 			ev, err := modelcall.ReplyEvent(turn, step, requestSeq, a)
 			if err != nil {
 				return err
+			}
+			// The session loop owns the state needed to plan a tool. Failed attempts still
+			// commit here before the client can try another route.
+			if len(written) == 0 && a.Answered() && a.Code != event.CodeOutputLimit &&
+				slices.ContainsFunc(a.Result.Step.Blocks, func(b agentloop.Block) bool { return b.Kind == agentloop.ToolCallBlock }) {
+				pending = ev
+				return nil
 			}
 			seq, err := s.commit(ev)
 			if err != nil {
@@ -134,7 +158,7 @@ func (s *session) callModel(e core.CallModel) error {
 			}
 			return nil
 		})
-		done <- modelResult{run: run, seqs: written, out: out, err: err}
+		done <- modelResult{run: run, seqs: written, pending: pending, out: out, err: err}
 	}()
 	return nil
 }
@@ -162,12 +186,17 @@ func (s *session) modelFinished(r modelResult) error {
 		return r.err
 	}
 	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
-	failed := r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil
-	if failed && len(r.seqs) == 0 {
-		return s.failReply(e, errors.New("the model call recorded no attempt"))
+	if r.pending.Kind != "" {
+		if err := s.commitReplyPlan(e, r.pending); err != nil {
+			return err
+		}
 	}
-	retry := failed && tooLarge(r.out) && s.retried != e
-	if failed && !retry {
+	failed := r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil
+	if failed && len(r.seqs) == 0 && r.out.Code != event.CodeCostLimit {
+		return s.failReply(e, event.CodeProviderError, errors.New("the model call recorded no attempt"))
+	}
+	retry := failed && r.out.Code == event.CodeContextOverflow && s.retried != e
+	if failed && !retry && r.out.Code != event.CodeCostLimit {
 		s.terminal[r.seqs[len(r.seqs)-1]] = faultOf(r.out.Code)
 	}
 	if err := s.catchUp(); err != nil {
@@ -189,21 +218,42 @@ func (s *session) modelFinished(r modelResult) error {
 	return s.callModel(e)
 }
 
-// tooLarge says whether a route of a call was too small for the request: the context window cut
-// it, or the route was skipped for its known window.
-func tooLarge(out modelcall.Outcome) bool {
-	for _, a := range out.Attempts {
-		if a.Code == event.CodeContextOverflow {
-			return true
+// commitReplyPlan attempts the two consecutive writes the loop would normally make. If the
+// database head has moved, the reply commits alone and the loop reads the intervening events
+// before it decides what to plan. The executor's fenced start is still a separate commit.
+func (s *session) commitReplyPlan(e core.CallModel, reply event.Event) error {
+	r, err := event.Decode[event.ModelReply](reply.Body)
+	if err != nil {
+		return err
+	}
+	atLimit := s.d.cfg.CostLimit > 0 && s.facts.turn.Usage.CostUSD+r.Usage.CostUSD >= s.d.cfg.CostLimit
+	if s.stillCalling(e) && r.RequestSeq == s.fed && !atLimit {
+		for item := range unansweredCalls(r.Items) {
+			id := core.CallID(item.CallID)
+			if slices.ContainsFunc(s.state.Calls, func(c core.Call) bool { return c.ID == id }) {
+				continue
+			}
+			plan := s.planItem(item, r.Turn)
+			ev, err := event.New(event.KindToolPlanned, event.AuthorDriver, plan)
+			if err != nil {
+				return err
+			}
+			if _, err = s.commit(reply, ev); !errors.Is(err, sessionlog.ErrHeadMoved) {
+				if err == nil {
+					s.planned[id] = plan
+				}
+				return err
+			}
+			break
 		}
 	}
-	return false
+	_, err = s.commit(reply)
+	return err
 }
 
-// failReply records a model call that could not be made, as a failed attempt that ends its turn
-// with provider_error.
-func (s *session) failReply(e core.CallModel, cause error) error {
-	a := modelcall.Attempt{Err: cause, Code: event.CodeProviderError}
+// failReply records a model call that could not be made and the reason it ends the turn.
+func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) error {
+	a := modelcall.Attempt{Err: cause, Code: code}
 	if len(s.routes) > 0 {
 		a.Route = s.routes[0]
 	}
@@ -215,13 +265,19 @@ func (s *session) failReply(e core.CallModel, cause error) error {
 	if err != nil {
 		return err
 	}
-	s.terminal[seq] = core.FaultProviderError
+	s.terminal[seq] = faultOf(code)
 	return s.catchUp()
 }
 
 func (s *session) client() modelcall.Client {
-	return modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer,
+	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer,
 		Session: modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
+	// A pending cancellation runs ahead of queued work. After that stop is recorded, a
+	// compaction can still answer the session's request, outside the stopped turn's budget.
+	if s.state.Phase == core.Running && s.state.Cancel == core.CancelNone {
+		c.CostLimit, c.Spent = s.d.cfg.CostLimit, s.facts.turn.Usage.CostUSD
+	}
+	return c
 }
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction
@@ -485,6 +541,7 @@ func (s *session) compactFinished(r modelResult) error {
 			return err
 		}
 		cp.Attempts, cp.Usage, cp.Totals = attempts, c.best.usage, f.totals
+		cp.ChildEnd = f.childEnd
 		if cp.Totals.ChangedFiles == nil {
 			cp.Totals.ChangedFiles = []string{}
 		}
@@ -549,6 +606,7 @@ func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcal
 			opts := reqctx.SoftOptions{MaxInputTokens: max(0, largest-output), KeepRecentTokens: keep, Tokens: tokens}
 			items, err := reqctx.Soft(ctx, window, coversTo, opts, func(ctx context.Context, req modelcall.Request) (string, error) {
 				req.OutputTokens = output
+				req.MaxOutputTokens = output
 				summary, usage, err := summarize(ctx, req)
 				spent = addUsage(spent, usage)
 				return summary, err
@@ -591,6 +649,9 @@ func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Conte
 				return "", spent, fmt.Errorf("no model wrote the summary: %s: %w", out.Code, reqctx.ErrContextOverflow)
 			}
 			return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
+		}
+		if out.Answer.Code == event.CodeOutputLimit {
+			return "", spent, errors.New("the model cut the compaction summary at its output limit")
 		}
 		var b strings.Builder
 		for _, block := range out.Answer.Result.Step.Blocks {

@@ -25,6 +25,25 @@ func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Wr
 	if unprivileged {
 		rest = rest[1:]
 	}
+	if mode != ModeExec && mode != ModeFile {
+		return 0, false
+	}
+	if len(rest) < 2 {
+		return 125, true
+	}
+	dir := rest[0]
+	rest = rest[1:]
+	ready := os.NewFile(4, "directory-ready")
+	if err := enterToolDirectory(dir); err != nil {
+		fmt.Fprintf(ready, "%q: %v\n", dir, err)
+		_ = ready.Close()
+		return 125, true
+	}
+	_, err := ready.WriteString("\n")
+	_ = ready.Close()
+	if err != nil {
+		return 125, true
+	}
 	switch {
 	case mode == ModeExec:
 		return ExecHeld(unprivileged, rest), true

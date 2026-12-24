@@ -17,7 +17,8 @@ import (
 // pageSize is how many events one Range read asks for.
 const pageSize = 256
 
-// liveBuffer is how many live sink events a stream holds for a client that has not read them yet.
+// liveBuffer is the most live sink events a stream holds for a client that has not read them yet.
+// The stream holds only those offered and not yet sent, so an idle stream holds none.
 const liveBuffer = 1024
 
 // live is one event of the live sink: a token delta, a failed attempt's notice, or a wait.
@@ -36,19 +37,24 @@ type stream struct {
 	c   *conn
 	sid uuid.UUID
 
-	kick  chan struct{}
-	lives chan live
+	kick chan struct{}
+	// lived signals the pump that queued holds live events.
+	lived chan struct{}
 	// held holds live events of steps after the reply the pump is sending (drainLive); only the
 	// pump touches it.
 	held []live
 
 	mu sync.Mutex
+	// queued holds the live events offered and not yet taken, at most liveBuffer.
+	queued []live
 	// next is the seq the pump reads next.
 	next    int64
 	waiters map[int64][]*waiter
 	// streamed holds the replies whose deltas reached the client; dropped, those it lost some of.
 	streamed map[step]bool
 	dropped  map[step]bool
+	// ended is set once the pump sent the session's end; the pump then retires the stream.
+	ended bool
 }
 
 type step struct{ turn, step int }
@@ -58,7 +64,7 @@ func newStream(c *conn, sid uuid.UUID, next int64) *stream {
 		c:        c,
 		sid:      sid,
 		kick:     make(chan struct{}, 1),
-		lives:    make(chan live, liveBuffer),
+		lived:    make(chan struct{}, 1),
 		next:     next,
 		waiters:  map[int64][]*waiter{},
 		streamed: map[step]bool{},
@@ -76,31 +82,69 @@ func (s *stream) kickNow() {
 }
 
 func (s *stream) offerLive(l live) {
-	select {
-	case s.lives <- l:
-	default:
-		s.mu.Lock()
+	s.mu.Lock()
+	if len(s.queued) == liveBuffer {
 		s.dropped[step{l.turn, l.step}] = true
 		s.mu.Unlock()
+		return
+	}
+	s.queued = append(s.queued, l)
+	s.mu.Unlock()
+	select {
+	case s.lived <- struct{}{}:
+	default:
 	}
 }
 
+// takeLive answers the queued live events, in the order they were offered, and empties the queue.
+func (s *stream) takeLive() []live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	queued := s.queued
+	s.queued = nil
+	return queued
+}
+
 // pump reads the log from next on each kick and sends the client what each event shows, until
-// the connection ends.
+// the connection ends or the pump sent the session's end.
 func (s *stream) pump() {
 	ctx := s.c.ctx
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case l := <-s.lives:
-			s.sendLive(ctx, l)
+		case <-s.lived:
+			for _, l := range s.takeLive() {
+				s.sendLive(ctx, l)
+			}
 		case <-s.kick:
 			if err := s.drain(ctx); err != nil && ctx.Err() == nil {
 				s.c.g.opts.Logger.Error("gateway: stream a session", "session", s.sid, "error", err)
 			}
+			s.mu.Lock()
+			ended := s.ended
+			s.mu.Unlock()
+			if ended {
+				s.retire()
+				return
+			}
 		}
 	}
+}
+
+// retire lets the stream of an ended session go, so a long connection holds no stream and no
+// pump of the sessions it streamed that ended, only their ids (conn.ended): the connection and
+// the gateway forget the stream. A prompt that waits on it later still meets the end, which
+// waitTurn reads from the log below next; one that waits on the session through the connection
+// reads the log for it (conn.waitTurn).
+func (s *stream) retire() {
+	s.c.mu.Lock()
+	if s.c.streams[s.sid] == s {
+		delete(s.c.streams, s.sid)
+		s.c.ended[s.sid] = true
+	}
+	s.c.mu.Unlock()
+	s.c.g.detach(s)
 }
 
 // drain sends every committed event from next to the log's head.
@@ -144,16 +188,11 @@ func (s *stream) drainLive(ctx context.Context, reply step) {
 		}
 	}
 	s.held = keep
-	for {
-		select {
-		case l := <-s.lives:
-			if later(l) {
-				s.held = append(s.held, l)
-			} else {
-				s.sendLive(ctx, l)
-			}
-		default:
-			return
+	for _, l := range s.takeLive() {
+		if later(l) {
+			s.held = append(s.held, l)
+		} else {
+			s.sendLive(ctx, l)
 		}
 	}
 }
@@ -298,6 +337,7 @@ func (s *stream) endSession(seq int64) {
 		delete(s.waiters, in)
 	}
 	s.next = seq + 1
+	s.ended = true
 	s.mu.Unlock()
 	for _, w := range done {
 		w.resolve(turnEnd{seq: seq, ended: true})

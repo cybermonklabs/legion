@@ -1,15 +1,15 @@
 diff --git a/packages/daemon/internal/agentsession/driver/driver.go b/packages/daemon/internal/agentsession/driver/driver.go
 --- a/packages/daemon/internal/agentsession/driver/driver.go
 +++ b/packages/daemon/internal/agentsession/driver/driver.go
-@@ -194,6 +194,7 @@ type entry struct {
+@@ -203,6 +203,7 @@
  	leaving          bool
  	again            bool
  	notified, leftAt int64
 +	lastWrite        int64
- 	force            bool
- }
- 
-@@ -290,6 +291,9 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
+ 	// heard is the newest seq a notice named for the session while this entry served it.
+ 	heard int64
+ 	force bool
+@@ -311,6 +312,9 @@
  			}
  			return
  		}
@@ -22,10 +22,10 @@ diff --git a/packages/daemon/internal/agentsession/driver/driver.go b/packages/d
 diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -91,6 +91,9 @@ func (s *session) commit(ev event.Event) (int64, error) {
- 	if err != nil {
+@@ -91,6 +91,9 @@
  		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
  	}
+ 	s.wrote.Store(true)
 +	s.d.mu.Lock()
 +	s.entry.lastWrite = max(s.entry.lastWrite, seqs[0])
 +	s.d.mu.Unlock()

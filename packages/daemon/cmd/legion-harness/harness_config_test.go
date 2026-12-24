@@ -109,6 +109,47 @@ func TestHarnessExecutorCallTimeoutConfig(t *testing.T) {
 	}
 }
 
+func TestHarnessMaxModelStepsConfig(t *testing.T) {
+	t.Parallel()
+	valid := writeFile(t, "steps.yaml", "harness:\n  max_model_steps: 2000\n")
+	zero := writeFile(t, "zero.yaml", "harness:\n  max_model_steps: 0\n")
+	fraction := writeFile(t, "fraction.yaml", "harness:\n  max_model_steps: 1.5\n")
+	null := writeFile(t, "null.yaml", "harness:\n  max_model_steps: null\n")
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		for _, tc := range []struct {
+			args []string
+			want int // zero asks the command to reject an invalid setting
+		}{
+			{nil, 5000},
+			{[]string{"--config", valid}, 2000},
+			{[]string{"--config", valid, "--max-model-steps", "1200"}, 1200},
+			{[]string{"--config", zero}, 0},
+			{[]string{"--max-model-steps", "0"}, 0},
+			{[]string{"--max-model-steps", "-1"}, 0},
+			{[]string{"--config", fraction}, 0},
+			{[]string{"--config", null}, 0},
+		} {
+			cmd := newCommand(io.Discard, io.Discard)
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			err := cmd.PreRunE(cmd, nil)
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "--max-model-steps must be positive") {
+					t.Fatalf("%s %v: got %v; want rejection of a non-positive step limit", cmd.Name(), tc.args, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := cmd.Flags().GetInt("max-model-steps"); err != nil || got != tc.want {
+				t.Fatalf("%s %v: step limit %d, %v; want %d", cmd.Name(), tc.args, got, err, tc.want)
+			}
+		}
+	}
+}
+
 func TestHarnessToolUserRefusesRoot(t *testing.T) {
 	// Not parallel: the test temporarily replaces lookupHarnessToolUser for the process.
 	const alias = "legion-test-root-alias"

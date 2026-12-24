@@ -1,8 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/facts.go
 +++ b/packages/daemon/internal/agentsession/driver/facts.go
-@@ -87,7 +87,7 @@
- 	return f
- }
+@@ -156,5 +156,5 @@
  
 -const refusalLimit = 3
 +const refusalLimit = 4

@@ -207,29 +207,13 @@ func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.Steerin
 	return legionacp.SteeringResult{Outcome: legionacp.OutcomeStartedNewTurn}, nil
 }
 
-// turnAt is the turn that was running when seq committed, 0 for none. Turns do not overlap, so
-// the newest turn event before seq tells it: a start names the running turn, an end or none says
-// no turn ran.
+// turnAt is the turn that was running when seq committed, 0 for none, by one indexed read.
 func (c *conn) turnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error) {
-	for to := seq - 1; to >= 1; to -= pageSize {
-		evs, err := c.g.log.Range(ctx, sid, max(1, to-pageSize+1), to)
-		if err != nil {
-			return 0, logError(sid, err)
-		}
-		for i := len(evs) - 1; i >= 0; i-- {
-			switch evs[i].Kind {
-			case event.KindTurnEnded:
-				return 0, nil
-			case event.KindTurnStarted:
-				started, err := event.Decode[event.TurnStarted](evs[i].Body)
-				if err != nil {
-					return 0, err
-				}
-				return started.Turn, nil
-			}
-		}
+	turn, err := c.g.log.TurnAt(ctx, sid, seq)
+	if err != nil {
+		return 0, logError(sid, err)
 	}
-	return 0, nil
+	return turn, nil
 }
 
 func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.SessionParams) (legionacp.StateResult, error) {
@@ -240,11 +224,10 @@ func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.Session
 	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
 		return legionacp.StateResult{}, logError(sid, err)
 	}
-	snap, err := c.g.log.Load(ctx, sid)
+	h, err := c.g.log.Head(ctx, sid)
 	if err != nil {
 		return legionacp.StateResult{}, logError(sid, err)
 	}
-	h := snap.Head
 	r := legionacp.StateResult{
 		SessionID:     sid.String(),
 		Owner:         h.Owner.String(),

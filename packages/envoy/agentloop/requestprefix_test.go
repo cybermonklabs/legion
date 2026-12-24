@@ -3,62 +3,112 @@ package agentloop
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
 
+// The request a cached prefix sends is the SDK's own request byte for byte, call after call: on
+// each protocol the cache serves, with a structured reply asked for, with inline images in user
+// messages and tool results, and with a tool change in the history; and the cache reuses encoded
+// messages each time. Control: a prefix that counts a Chat Completions tool message of two
+// results as one message sends other bytes on openai-chat.
 func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		kind      Kind
-		recording string
-	}{
-		{AnthropicMessages, claudeToolCalls},
-		{AzureAnthropic, claudeToolCalls},
-		{OpenAIResponses, gptToolCall},
-	} {
-		t.Run(string(tc.kind), func(t *testing.T) {
-			const steps = 8
-			s := newStandInAnsweringEvery(t, reply{body: recording(t, tc.recording)})
-			req := callRequest(t, s, tc.kind)
-			var cache RequestPrefix
-			msgs := []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: strings.Repeat("<long opening> & ", 1100)}}}}
-			for i := range steps {
-				req.History, req.Input = msgs[:max(0, len(msgs)-2)], msgs[max(0, len(msgs)-2):]
-				for _, prefix := range []*RequestPrefix{nil, &cache} {
-					req.Prefix = prefix
-					r, err := Call(context.Background(), req)
-					if err != nil || r.Fault != "" {
-						t.Fatalf("step %d: fault %s: %s, error %v", i, r.Fault, r.Detail, err)
+	const final = `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIResponses, OpenAIChat} {
+		for _, variant := range []string{"plain", "final", "images", "tool changes"} {
+			t.Run(string(kind)+" "+variant, func(t *testing.T) {
+				t.Parallel()
+				const steps = 8
+				answer := answerCall(kind, "read")
+				switch kind {
+				case AnthropicMessages, AzureAnthropic:
+					answer = reply{body: recording(t, claudeToolCalls)}
+				case OpenAIResponses:
+					answer = reply{body: recording(t, gptToolCall)}
+				}
+				s := newStandInAnsweringEvery(t, answer)
+				req := callRequest(t, s, kind)
+				switch variant {
+				case "final":
+					req.Final = json.RawMessage(final)
+				case "tool changes":
+					req.Model.ToolChanges, req.Tools = true, slices.Clone(changeTools)
+				}
+				image := Block{Kind: ImageBlock, MediaType: "image/png", Data: screenshotData}
+				opening := []Block{{Kind: TextBlock, Text: strings.Repeat("<long opening> & ", 1100)}}
+				if variant == "images" {
+					opening = append(opening, image)
+				}
+				var cache RequestPrefix
+				msgs := []Message{{Role: User, Blocks: opening}}
+				late := -1
+				for i := range steps {
+					req.History, req.Input = msgs[:max(0, len(msgs)-2)], msgs[max(0, len(msgs)-2):]
+					if variant == "tool changes" && late >= 0 {
+						req.ToolChanges = []ToolChange{{After: late, Allowed: []string{"read"}}}
+					}
+					for _, prefix := range []*RequestPrefix{nil, &cache} {
+						req.Prefix = prefix
+						r, err := Call(context.Background(), req)
+						if err != nil || r.Fault != "" {
+							t.Fatalf("step %d: fault %s: %s, error %v", i, r.Fault, r.Detail, err)
+						}
+					}
+					id := string(rune('a' + i))
+					said := []Block{{Kind: TextBlock, Text: "reading & looking <here>"}}
+					switch kind {
+					case OpenAIResponses:
+						said = slices.Insert(said, 0, Block{Kind: ReasoningBlock, ItemID: "rs_" + id, Encrypted: "encrypted-" + id, Text: "thinking"})
+					case AnthropicMessages, AzureAnthropic:
+						said = slices.Insert(said, 0, Block{Kind: ThinkingBlock, Signature: "signature-" + id, Text: "thinking"})
+					}
+					args := []byte(`{ "z": 1.0, "a": "<>&", "obj": {"b":2,"a":3}}`)
+					calls := []Block{{Kind: ToolCallBlock, ToolCallID: "call_" + id, Name: "read", Input: args}}
+					results := []Block{{Kind: ToolResultBlock, ToolCallID: "call_" + id, Name: "read", Text: "file <content> &"}}
+					if i%4 == 1 {
+						// Two calls in one reply: Chat Completions sends one tool message per result.
+						calls = append(calls, Block{Kind: ToolCallBlock, ToolCallID: "call_" + id + "2", Name: "read", Input: args})
+						results = append(results, Block{Kind: ToolResultBlock, ToolCallID: "call_" + id + "2", Name: "read", Text: "second file"})
+					}
+					if variant == "images" && i%2 == 1 {
+						results[0].Content = []Block{{Kind: TextBlock, Text: "the screen"}, image}
+					}
+					msgs = append(msgs,
+						Message{Role: Assistant, Blocks: append(said, calls...)},
+						Message{Role: ToolRole, Blocks: results},
+					)
+					if i%3 == 2 {
+						// Anthropic groups adjacent tool and user messages into one wire message.
+						input := Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "late input"}}}
+						if variant == "images" {
+							input.Blocks = append(input.Blocks, image)
+						}
+						msgs = append(msgs, input)
+						if late < 0 {
+							late = len(msgs) - 1
+						}
 					}
 				}
-				id := string(rune('a' + i))
-				reasoning := Block{Kind: ThinkingBlock, Signature: "signature-" + id, Text: "thinking"}
-				if tc.kind == OpenAIResponses {
-					reasoning = Block{Kind: ReasoningBlock, ItemID: "rs_" + id, Encrypted: "encrypted-" + id, Text: "thinking"}
+				got := s.requests()
+				if len(got) != 2*steps {
+					t.Fatalf("recorded %d requests, want %d", len(got), 2*steps)
 				}
-				msgs = append(msgs,
-					Message{Role: Assistant, Blocks: []Block{reasoning, {Kind: TextBlock, Text: "reading & looking <here>"}, {Kind: ToolCallBlock, ToolCallID: "call_" + id, Name: "read", Input: []byte(`{ "z": 1.0, "a": "<>&", "obj": {"b":2,"a":3}}`)}}},
-					Message{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_" + id, Text: "file <content> &"}}},
-				)
-				if i%3 == 2 {
-					// Anthropic groups adjacent tool and user messages into one wire message.
-					msgs = append(msgs, Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "late input"}}})
+				for i := range steps {
+					if want, got := got[2*i].body, got[2*i+1].body; !bytes.Equal(got, want) {
+						t.Fatalf("step %d: cached SDK request differs from full request\ngot: %s\nwant: %s", i, got, want)
+					}
 				}
-			}
-			got := s.requests()
-			if len(got) != 2*steps {
-				t.Fatalf("recorded %d requests, want %d", len(got), 2*steps)
-			}
-			for i := range steps {
-				if want, got := got[2*i].body, got[2*i+1].body; !bytes.Equal(got, want) {
-					t.Fatalf("step %d: cached SDK request differs from full request\ngot: %s\nwant: %s", i, got, want)
+				if cache.reused == 0 {
+					t.Fatal("no encoded messages were reused")
 				}
-			}
-			if cache.reused == 0 || len(cache.groups) < steps {
-				t.Fatal("no encoded tool exchanges were reused")
-			}
-		})
+				if variant == "plain" && len(cache.groups) < steps {
+					t.Fatalf("the cache holds %d encoded groups after %d calls, want at least one a call", len(cache.groups), steps)
+				}
+			})
+		}
 	}
 }
 

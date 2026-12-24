@@ -43,7 +43,7 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 				if !ok {
 					// No EndTurn came first: an earlier holder's record, by the code's rule.
 					record = append(slices.Clone(s.Started), s.Taken...)
-					if e.Code != agentsession.CodeCostLimit && s.Session != agentsession.SessionClosing {
+					if e.Code != agentsession.CodeCostLimit && e.Code != agentsession.CodeStepLimit && s.Session != agentsession.SessionClosing {
 						record = append(record, s.Joined...)
 					}
 				}
@@ -132,7 +132,7 @@ func stepRecomputesAtRecord(s agentsession.State, e agentsession.Event) (agentse
 	if !ok || s.Lost || te.Seq <= s.Seq || s.Phase != agentsession.Ending || te.Turn != s.Turn {
 		return next, effects
 	}
-	if te.Code == agentsession.CodeCostLimit || s.Session == agentsession.SessionClosing {
+	if te.Code == agentsession.CodeCostLimit || te.Code == agentsession.CodeStepLimit || s.Session == agentsession.SessionClosing {
 		// The inputs the end listed are returned to the waiting list.
 		next.Waiting = append(slices.Clone(s.Taken), next.Waiting...)
 	}
@@ -179,4 +179,74 @@ func TestNoInputLost(t *testing.T) {
 			len(planted[control]), planted[control][0])
 	}
 	t.Logf("followed %d wake inputs, %d listed by a turn_ended record", real.admitted, real.listed)
+}
+
+func TestAReplyConsumesWaitingInputsItsRequestIncluded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stop    bool
+		waiting []int64
+	}{
+		{name: "no redundant model call"},
+		{name: "cost stop does not create a new turn", stop: true},
+		{name: "inputs after the request remain waiting", stop: true, waiting: []int64{8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := agentsession.State{
+				Seq: 6, Turn: 1, Step: 2, Phase: agentsession.Running, Calling: true,
+				Started: []int64{1},
+			}
+			s, _ = agentsession.Step(s, agentsession.Input{Seq: 7, Wake: true})
+			for _, seq := range tc.waiting {
+				s, _ = agentsession.Step(s, agentsession.Input{Seq: seq, Wake: true})
+			}
+			r := agentsession.Reply{Seq: 9, Turn: 1, Step: 2, RequestSeq: 7, Final: !tc.stop}
+			s, effects := agentsession.Step(s, r)
+			code := agentsession.CodeDone
+			if tc.stop {
+				code = agentsession.CodeCostLimit
+				s, _ = agentsession.Step(s, agentsession.LimitReached{Turn: 1})
+				s, effects = agentsession.Step(s, agentsession.CancelApplied{Seq: 10, Turn: 1, Code: code})
+			}
+			if len(effects) != 1 {
+				t.Fatalf("effects %v; want exactly one turn end", effects)
+			}
+			end, ok := effects[0].(agentsession.EndTurn)
+			if !ok || end.Code != code || !slices.Equal(end.Inputs, []int64{1, 7}) {
+				t.Fatalf("effects %v; want %s with inputs 1 and 7", effects, code)
+			}
+			s, effects = agentsession.Step(s, agentsession.TurnEnded{Seq: 11, Turn: 1, Code: code})
+			if len(tc.waiting) == 0 {
+				if s.Phase != agentsession.Idle || len(effects) != 0 {
+					t.Fatalf("turn restarted on a consumed input: %v", effects)
+				}
+				return
+			}
+			start, ok := effects[0].(agentsession.StartTurn)
+			if !ok || !slices.Equal(start.Inputs, tc.waiting) {
+				t.Fatalf("next turn effects %v; want only the input that arrived after the request", effects)
+			}
+		})
+	}
+}
+
+func TestStepLimitRequeuesInputsNotSentToTheModel(t *testing.T) {
+	s := agentsession.State{Seq: 7, Phase: agentsession.Running, Calling: true, Turn: 1,
+		Step: 3, Started: []int64{1}, Joined: []int64{7}}
+	s, effects := agentsession.Step(s, agentsession.Reply{Seq: 8, Turn: 1, Step: 3, Fault: agentsession.FaultStepLimit})
+	if len(effects) != 1 {
+		t.Fatalf("step-limit effects %v; want a turn end", effects)
+	}
+	end, ok := effects[0].(agentsession.EndTurn)
+	if !ok || end.Code != agentsession.CodeStepLimit || !slices.Equal(end.Inputs, []int64{1}) {
+		t.Fatalf("step-limit effects %v; want only input 1 in the end record", effects)
+	}
+	_, effects = agentsession.Step(s, agentsession.TurnEnded{Seq: 9, Turn: 1, Code: agentsession.CodeStepLimit})
+	if len(effects) != 1 {
+		t.Fatalf("after step-limit end: effects %v; want a new turn", effects)
+	}
+	start, ok := effects[0].(agentsession.StartTurn)
+	if !ok || start.Turn != 2 || !slices.Equal(start.Inputs, []int64{7}) {
+		t.Fatalf("after step-limit end: effects %v; want turn 2 with input 7", effects)
+	}
 }

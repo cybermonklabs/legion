@@ -120,8 +120,8 @@ private theorem reply_benign (s : State) (q t k r : Int64) (calls : List ToolCal
         · exact endTurn_benign _ _ x hx
   · simp at hx
 
-private theorem toolResult_benign (s : State) (id : String) (q : Int64) :
-    ∀ x ∈ (toolResult s id q).2, x.benign = true := by
+private theorem toolResult_benign (s : State) (id : String) (q : Int64) (r : ResultStatus) :
+    ∀ x ∈ (toolResult s id q r).2, x.benign = true := by
   intro x hx
   unfold toolResult at hx
   split at hx
@@ -323,7 +323,7 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
         exact Or.inr (Or.inl ⟨id, h1, h2, h3, fun _ => rfl⟩)
       · simp at hx
     | toolStarted q id => simp at hx
-    | toolResult q id st => exact Or.inl (toolResult_benign _ _ _ x hx)
+    | toolResult q id st => exact Or.inl (toolResult_benign _ _ _ st x hx)
     | cancelRequested q =>
       simp only [seqOfFresh] at hx
       split at hx
@@ -436,7 +436,7 @@ private theorem reply_planned (s : State) (q t k r : Int64) (cs : List ToolCall)
       · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)] at h ⊢
         exact addCalls_planned _ _ _ _ _ _ h
       · rw [ite_eq_right_of_eq_false _ _ (eq_false h3)] at h
-        by_cases h4 : (!f || s.waiting != []) = true
+        by_cases h4 : (!f || (replied s r u).waiting != []) = true
         · rw [ite_eq_left_of_eq_true _ _ (eq_true h4)] at h
           simp [callModel] at h
         · rw [ite_eq_right_of_eq_false _ _ (eq_false h4)] at h
@@ -708,12 +708,12 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
       split
       · split
         · split
-          · exact keeps_of_eq (by simp [replied])
+          · exact keeps_of_eq (by simp [replied, markShown])
           · split
             · obtain ⟨d, hd⟩ := addCalls_append (s.turn) q s.calls calls
               simp only [hd]
               exact keeps_append _ _
-            · split <;> exact keeps_of_eq (by simp [replied, seen])
+            · split <;> exact keeps_of_eq (by simp [replied, markShown])
         · exact keeps_refl _
       · exact keeps_refl _
     | toolPlanned q id ends =>
@@ -802,8 +802,8 @@ private theorem toolStarted_settles (s : State) (id : String) (q : Int64) :
     · cases hs : c.status <;> simp_all [CallStatus.settled]
   · exact tombstone_settles _ _ _ _
 
-private theorem toolResult_settles (s : State) (id : String) (q : Int64) :
-    startedOrDone (toolResult s id q).1.calls id = true := by
+private theorem toolResult_settles (s : State) (id : String) (q : Int64) (r : ResultStatus) :
+    startedOrDone (toolResult s id q r).1.calls id = true := by
   unfold toolResult
   split
   · exact tombstone_settles _ _ _ _
@@ -835,7 +835,7 @@ private theorem step_reports (s : State) (e : Event) (id : String) (h : e.report
     | toolResult q c st =>
       simp only [Event.reports, beq_iff_eq] at h
       subst h
-      exact toolResult_settles _ _ _
+      exact toolResult_settles _ _ _ st
     | _ => simp [Event.reports] at h
 
 private theorem mayRun_unsettled (cs : List Call) (id : String) (h : mayRun cs id = true) :
@@ -979,10 +979,10 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
         split
         · split
           · split
-            · exact Or.inl (by simpa [replied, seen] using hc)
+            · exact Or.inl (by simpa [replied, markShown] using hc)
             · split
               · exact Or.inl hc
-              · split <;> exact Or.inl (by simpa [replied, seen] using hc)
+              · split <;> exact Or.inl (by simpa [replied, markShown] using hc)
           · exact Or.inl hc
         · exact Or.inl hc
       | toolPlanned q id ends =>
@@ -1127,7 +1127,8 @@ theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
     exact (known_iff _ _).mpr ⟨c, hc', hid⟩
   obtain ⟨X, hX⟩ : ∃ X : State, X = { advance s q with
       calls := (advance s q).calls.map fun c =>
-        if c.id == id && c.status != .done then { c with status := .done, closed := q } else c } :=
+        if c.id == id && c.status != .done then
+          { c with status := .done, closed := q, endsTurn := c.endsTurn && r == .ok } else c } :=
     ⟨_, rfl⟩
   have hs : step s (.toolResult q id r) = afterClose X := by
     have n1 : ¬ (!known (advance s q).calls id) = true := by simp [h1, hk]
@@ -1217,10 +1218,14 @@ theorem limitKillsRunning : LimitKillsRunning step := by
   unfold pending endTurn settleInputs
   split <;> simp [List.append_assoc]
 
-@[simp] private theorem pending_replied (s : State) : pending (replied s) = pending s := by
-  simp [pending, replied, List.append_assoc]
+@[simp] private theorem pending_replied (s : State) (r : Int64) (u : Fault) :
+    pending (replied s r u) = pending s := by
+  cases u <;> simp [pending, replied, Fault.answered, List.append_assoc]
+  case stepLimit =>
+    cases s.waiting <;> simp [List.takeWhile, List.dropWhile]
 
-@[simp] private theorem pending_seen (s : State) (r : Int64) : pending (seen s r) = pending s := rfl
+@[simp] private theorem pending_markShown (s : State) (r : Int64) (u : Fault) :
+    pending (markShown s r u) = pending s := rfl
 
 @[simp] private theorem pending_afterClose (s : State) : pending (afterClose s).1 = pending s := by
   unfold afterClose
@@ -1258,8 +1263,8 @@ private theorem pending_toolStarted (s : State) (id : String) (q : Int64) :
   unfold toolStarted
   split <;> rfl
 
-private theorem pending_toolResult (s : State) (id : String) (q : Int64) :
-    pending (toolResult s id q).1 = pending s := by
+private theorem pending_toolResult (s : State) (id : String) (q : Int64) (r : ResultStatus) :
+    pending (toolResult s id q r).1 = pending s := by
   unfold toolResult
   split
   · simp [pending]
@@ -1280,10 +1285,11 @@ private theorem pending_reply (s : State) (q t k r : Int64) (cs : List ToolCall)
   unfold reply
   split
   · split
-    · simp only [pending_endTurn, pending_replied]
+    · simp only [pending_endTurn, pending_markShown, pending_replied]
     · split
-      · simp [pending, replied, seen, List.append_assoc]
-      · split <;> simp only [pending_endTurn, pending_callModel, pending_seen, pending_replied]
+      · change pending (markShown (replied s r u) r u) = pending s
+        simp only [pending_markShown, pending_replied]
+      · split <;> simp only [pending_endTurn, pending_callModel, pending_markShown, pending_replied]
   · rfl
 
 private theorem pending_toolPlanned (s : State) (id : String) (ends : Bool) :
@@ -1486,7 +1492,7 @@ theorem noLostInput : NoLostInput step := by
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ fun s' => pending_toolPlanned s' id ends).symm
     | toolStarted q id => simpa [admits, listsAt] using (pending_toolStarted (advance s q) id q).symm
-    | toolResult q id st => simpa [admits, listsAt] using (pending_toolResult (advance s q) id q).symm
+    | toolResult q id st => simpa [admits, listsAt] using (pending_toolResult (advance s q) id q st).symm
     | cancelRequested q =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ (fun s' => by

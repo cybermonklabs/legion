@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 
 	"github.com/google/uuid"
@@ -46,8 +48,8 @@ func (a historyArgs) Missing() string {
 
 // Session is what the driver-side tools need of the driver that runs them for one session.
 type Session interface {
-	// StartChild creates the child session and answers its id at once.
-	StartChild(ctx context.Context, c Child) (uuid.UUID, error)
+	// StartChild validates the child, calls start, then creates the session and returns its id.
+	StartChild(ctx context.Context, c Child, start func() error) (uuid.UUID, error)
 	// SaveNotes writes a revision of the session's notes document, fenced by the driver's lease.
 	SaveNotes(ctx context.Context, text string) error
 	// Range reads the session's events from <= seq <= to, in order.
@@ -69,10 +71,12 @@ type Child struct {
 	Detached bool
 }
 
-// Env is the session a driver-side call runs for: the tools it holds and its recursion limit.
+// Env is the session a driver-side call runs for: the tools it holds, its recursion limit, and the
+// logger that takes what a compiled-in call reports beside its result (nil is slog.Default()).
 type Env struct {
-	Tools []string
-	Depth int
+	Tools  []string
+	Depth  int
+	Logger *slog.Logger
 }
 
 // History's bounds: the most events one call reads, the most text it answers, the most of one
@@ -84,22 +88,26 @@ const (
 	historyChunks    = 1
 )
 
-// DriverResult distinguishes a harness refusal from a tool's execution error.
+// DriverResult distinguishes a harness refusal from a tool's execution error. Status is set only
+// for a call that did not end by itself, StatusTimeout; else IsError decides between ok and error.
 type DriverResult struct {
 	event.CallToolResult
 	Refused bool
+	Status  event.ResultStatus
 }
 
-// RunDriver runs a log tool or calls a compiled-in tool's Run. Only a refusal
-// by the harness sets Refused; a tool that ran can still return IsError.
+// RunDriver runs a log tool, or a compiled-in tool's Run under its deadline (runCompiled). Only a
+// refusal by the harness sets Refused; a tool that ran can still return IsError.
 // A Go error is a session failure, such as a lost lease.
-func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, name string, args json.RawMessage) (DriverResult, error) {
+func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func() error, callID, name string, args json.RawMessage) (DriverResult, error) {
 	refuse := func(err error) (DriverResult, error) {
 		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", name, err), true), Refused: true}, nil
 	}
 	if t, ok := r.Lookup(name); ok && t.Run != nil {
-		result, err := t.Run(ctx, args)
-		return DriverResult{CallToolResult: result}, err
+		if err := start(); err != nil {
+			return DriverResult{}, err
+		}
+		return runCompiled(ctx, env, t, args)
 	}
 	switch name {
 	case Task:
@@ -114,7 +122,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached}, start)
 		if err != nil {
 			return DriverResult{}, err
 		}
@@ -124,6 +132,9 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if err != nil {
 			return refuse(err)
 		}
+		if err := start(); err != nil {
+			return DriverResult{}, err
+		}
 		if err := s.SaveNotes(ctx, *a.Text); err != nil {
 			return DriverResult{}, err
 		}
@@ -132,6 +143,9 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		a, err := toolargs.Decode[historyArgs](args)
 		if err != nil {
 			return refuse(err)
+		}
+		if err := start(); err != nil {
+			return DriverResult{}, err
 		}
 		if a.CallID != "" {
 			to := min(a.ToChunk, a.FromChunk+historyChunks)
@@ -153,6 +167,54 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		return DriverResult{CallToolResult: event.TextResult(renderHistory(events, a.ToSeq), false)}, nil
 	}
 	return refuse(fmt.Errorf("no driver tool %q", name))
+}
+
+// runCompiled runs a compiled-in tool's Run on a goroutine of its own, so neither a panic nor a
+// Run that outlives its deadline reaches the session's loop. A panic is the call's error result.
+// At the tool's deadline the call's context is cancelled and the call answers StatusTimeout at
+// once; a Run that ignores its context is left to return by itself, and what it returns then is
+// logged and dropped. A Go error is the session's failure, as from any driver-side tool, unless the
+// tool returned it after its own deadline passed.
+func runCompiled(ctx context.Context, env Env, t Tool, args json.RawMessage) (DriverResult, error) {
+	logger := env.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, t.Deadline)
+	defer cancel()
+	type outcome struct {
+		result   event.CallToolResult
+		err      error
+		panicked bool
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				logger.Error("tools: a compiled-in tool panicked", "tool", t.Name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+				done <- outcome{result: event.TextResult(fmt.Sprintf("%s failed: the tool panicked: %v", t.Name, p), true), panicked: true}
+			}
+		}()
+		result, err := t.Run(callCtx, args)
+		done <- outcome{result: result, err: err}
+	}()
+	select {
+	case o := <-done:
+		if o.err == nil || ctx.Err() != nil || callCtx.Err() == nil {
+			return DriverResult{CallToolResult: o.result}, o.err
+		}
+	case <-callCtx.Done():
+		if ctx.Err() != nil {
+			return DriverResult{}, ctx.Err()
+		}
+		go func() {
+			if o := <-done; !o.panicked {
+				logger.Warn("tools: a compiled-in tool returned after its deadline; its result was dropped", "tool", t.Name, "deadline", t.Deadline, "error", o.err)
+			}
+		}()
+	}
+	return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s did not finish within its deadline of %s, so the harness stopped it.", t.Name, t.Deadline), true),
+		Status: event.StatusTimeout}, nil
 }
 
 // renderHistory is events as text the model reads, cut where it would pass historyBytes, with a
