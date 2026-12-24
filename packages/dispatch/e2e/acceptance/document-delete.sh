@@ -974,6 +974,12 @@ walk_reaching() {
   route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/rewrites"
   for version in v1 v2; do
+    route "POST /api/$version/asks/{id}/instructed-rewrites of its block ask" person POST \
+      "/api/$version/asks/$ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
+    route "POST /api/$version/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
+      "/api/$version/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
+  done
+  for version in v1 v2; do
     route "POST /api/$version/definitions of its words" person POST "/api/$version/definitions" \
       "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
     route "POST /api/$version/definitions of its block ask" person POST "/api/$version/definitions" \

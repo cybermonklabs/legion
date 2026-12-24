@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// RoleRenewal is what one registration's renewal of its role claims weighed and what it wrote
-// (RenewRoleClaims), which the registration route logs at DEBUG and the tests read to tell where
-// a renewal took a role from.
 type RoleRenewal struct {
 	Set        []string
 	Renewed    []string
@@ -24,8 +21,6 @@ type RoleRenewal struct {
 	Dropped    []DroppedRenewal
 }
 
-// DroppedRenewal is one renewal of a role's claim that a claim landed under between the renewal's
-// read and its write (renewRoleClaim): Role, and ReadRevision, the revision of the claim it read.
 type DroppedRenewal struct {
 	Role         string
 	ReadRevision uint64
@@ -224,9 +219,6 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 	return RefusedRoleRelease{Released: released, ScanCause: viewErr}, errors.Join(failures...)
 }
 
-// RefusedRoleRelease is what ReleaseRefusedRoleClaims did. Released is the roles it freed,
-// sorted. ScanCause is the role claim copy's refusal that sent the release to a scan of the role
-// bucket (releaseRefusedRoleClaimsByScan), nil where it made none.
 type RefusedRoleRelease struct {
 	Released  []string
 	ScanCause error
@@ -433,25 +425,10 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	return false, nil, nil
 }
 
-// ClaimRenewedWithin reports whether claim's holder answered for it less than liveWindow ago
-// (RoleClaim.LastAnsweredAt), as of this registry's clock. It is the one test of a claim's
-// renewal, and every decision that turns on one reads it through this method - this registry's
-// own role claim reaper (ReapRoleClaims) and POST /v1/roles/set weighing a claim held under the
-// claimant's own session id - so the sweep and the route can never disagree over which claims a
-// holder still renews, nor over the instant they weigh them at: there is one clock, this
-// registry's, which a test moves (WithClock) and both readings then move with.
-//
-// A liveWindow of zero is a caller that configured no live window, and keeps nothing; so is a
-// claim that carries neither a renewal nor a claim time, whose renewal is older than any window.
-// A claim an earlier build wrote carries no renewal and is weighed at the moment it was claimed,
-// which LastAnsweredAt says: it is renewed while that moment is inside the window, and stale
-// once it is older.
 func (r *Registry) ClaimRenewedWithin(claim RoleClaim, liveWindow time.Duration) bool {
 	return liveWindow > 0 && r.now().Sub(time.UnixMilli(claim.LastAnsweredAt())) < liveWindow
 }
 
-// RenewalFailure is one renewal of a role's claim for one holder session that failed, as this
-// registry recorded it (RenewalFailedWithin).
 type RenewalFailure struct {
 	At  time.Time
 	Err error
@@ -497,17 +474,6 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 	})
 }
 
-// RecordRenewalFailures records cause as a renewal failure of every role sessionID may hold, for a
-// registration that failed before its renewal could run: at its store work (the interest record's
-// read or write, or the session entry's write), or at a consumer call that went unanswered because
-// NATS is reconnecting or the request was lost with its connection (cmd/listener's
-// deliveryRefusal.unanswered). Such a registration renews nothing, so every claim it would have
-// renewed goes unrenewed as surely as one whose own read failed. The
-// roles are the ones the renewal would have weighed but for the record it never got
-// (weighedRoles): the role claim copy's for sessionID while it can be served, and the role topics
-// of the session's cached interest row (Cached), so a role the copy lost still gets its record
-// when the registration's own read of the interest record is what failed. It reads nothing from
-// either bucket, since the bus it would read is the one that just failed the registration.
 func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 	var topics []string
 	if row, ok := r.Cached(sessionID); ok {

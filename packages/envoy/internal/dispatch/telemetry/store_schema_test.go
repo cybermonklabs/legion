@@ -620,6 +620,7 @@ const (
 	tooManyRows         = 396
 	tooManyBytes        = 307
 	constraintViolation = 452
+	memoryLimitExceeded = 241
 )
 
 // TestTheReferencePageListsEveryColumn holds REFERENCE.md to the store the migrations make: each

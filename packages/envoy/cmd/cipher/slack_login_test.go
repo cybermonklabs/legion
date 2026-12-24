@@ -74,7 +74,7 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 			return slack.Client().Transport.RoundTrip(clone)
 		})},
 	}
-	rig, local := awsRig(t, ciphertest.WithMinters(map[string]requests.Minter{policy.TypeSlackLogin: minter.Mint}))
+	rig, local := awsRig(t, ciphertest.WithMinters(map[string]requests.TypeMinter{policy.TypeSlackLogin: {Mint: minter.Mint, Metadata: minter.Metadata}}))
 	minter.Chains = rig.Store.SecretStoreDatabase()
 	rig.Operator = requester
 	secret := awstest.Secret(name, requester, policy.TierHuman, strings.ReplaceAll(seed, "xoxe-1-test", "xoxe-1-old"))

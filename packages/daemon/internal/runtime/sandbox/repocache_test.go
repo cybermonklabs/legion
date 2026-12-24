@@ -33,7 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -440,6 +440,33 @@ func TestEnsureRepositoryCacheReplacesADriftedPodKeepingTheSandbox(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestIssueCacheWaitRejectsAReadyCacheThatProvisioningWouldRestart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, cacheRepo)
+	name := CacheSandboxName(testProject, cacheRepo)
+	const oldImage = "ghcr.io/cybermonklabs/legion-worker@sha256:0ld"
+	g.update(g.pod(name), func(p *corev1.Pod) {
+		p.Spec.Containers[0].Image = oldImage
+		readyCacheSince(*g.now.Load())(p)
+	})
+	g.eventually("the running old cache pod to report Ready", func() bool {
+		pod := g.r.storedPod(name)
+		status, found := g.r.RepositoryCache(cacheRepo)
+		return pod != nil && pod.Spec.Containers[0].Image == oldImage && found && status.Ready
+	})
+	if err := g.r.IssueRepositoryCacheWait(testTree, cacheRepo); err == nil {
+		t.Fatal("the replacement accepted a Ready cache pod that provisioning would restart for image drift")
+	}
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.Containers[0].Image = g.r.image })
+	g.eventually("the replacement can use the ready cache on the current image", func() bool {
+		return g.r.IssueRepositoryCacheWait(testTree, cacheRepo) == nil
+	})
 }
 
 func TestEnsureRepositoryCacheWaitsForSuspensionBeforeRetemplatingAfterEviction(t *testing.T) {
@@ -1134,6 +1161,47 @@ func TestSweepRepositoryCachesKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *t
 	}
 	if !strings.Contains(logs.String(), recorded.String()) {
 		t.Errorf("the retirement was not logged with its repository:\n%s", logs)
+	}
+}
+
+func TestIssueCacheRequestSurvivesARefreshOfTheCacheSet(t *testing.T) {
+	t.Parallel()
+	destination := ghrepo.MustParse("stranger/tools")
+	var listed atomic.Bool
+	listed.Store(true)
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.CacheRepositories = func() []ghrepo.Repository {
+			if listed.Load() {
+				return []ghrepo.Repository{cacheRepo, destination}
+			}
+			return []ghrepo.Repository{cacheRepo}
+		}
+	}))
+	name := CacheSandboxName(testProject, destination)
+	if err := g.r.IssueRepositoryCacheWait(testTree, destination); err == nil {
+		t.Fatal("the replacement did not wait for its missing cache")
+	}
+	if g.sandbox(name) != nil {
+		t.Fatal("the readiness check made a cache while it could hold the issue pod's turn")
+	}
+
+	listed.Store(false)
+	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g.sandbox(name) == nil {
+		t.Fatal("the cache sweep lost the replacement's repository when the cache set was refreshed")
+	}
+	if g.sandbox(CacheSandboxName(testProject, cacheRepo)) == nil {
+		t.Fatal("the cache sweep did not make the cache of the repository still in the set")
+	}
+
+	cacheStored(g, destination)
+	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := g.sandbox(name); s == nil || s.Annotations[annotationCacheUnusedAt] == "" {
+		t.Fatalf("without another replacement check, the cache should return to ordinary retention, got %v", s)
 	}
 }
 
@@ -2303,7 +2371,7 @@ func TestAnIssuePodGetsNoCacheAddressFromAServiceThatIsNotTheCaches(t *testing.T
 			logs := &logBuffer{}
 			g := newRig(t, []k8sruntime.Object{cacheObject(t, spec.Repository, "uid-cache", modeRunning, ""), service}, withLog(logs), withTestBootTimeout())
 
-			err := spawnPastTheBootTimeout(t, g, spec)
+			err := spawnPastTheCacheServiceTimeout(t, g, spec, logs)
 			if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache) || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, tc.says)
 			}
@@ -2334,7 +2402,7 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	g.r.serviceFeed.record(errors.New(`services is forbidden: User "legion-daemon" cannot watch resource "services"`), time.Now())
 	says := "cannot be checked: the Service store may be stale"
 
-	err := spawnPastTheBootTimeout(t, g, spec)
+	err := spawnPastTheCacheServiceTimeout(t, g, spec, logs)
 	if err == nil || !strings.Contains(err.Error(), "the repository cache's Service "+cache+" "+says) {
 		t.Fatalf("Spawn = %v, want the launch refused naming the Service %s and %q", err, cache, says)
 	}
@@ -2355,12 +2423,15 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 	}
 }
 
-func spawnPastTheBootTimeout(t *testing.T, g *rig, spec runtime.SpawnSpec) error {
+func spawnPastTheCacheServiceTimeout(t *testing.T, g *rig, spec runtime.SpawnSpec, logs *logBuffer) error {
 	t.Helper()
 	fc := clocktest.New(rigNow)
 	g.r.clock = fc
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
-	g.stepTo(fc, rigNow.Add(g.r.bootTimeout+time.Second), func() bool { return len(result) > 0 })
+	testwait.Eventually(t, "the launch to reach the cache Service wait", func() bool {
+		return len(result) > 0 || strings.Contains(logs.String(), "the repository cache's Service is not the cache's")
+	})
+	fc.Advance(g.r.bootTimeout)
 	return testwait.Receive(t, "the launch", result)
 }

@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Dispatch serves `GET /api/v1/agents/pods` and `GET /api/v2/agents/pods`. It finds each named
+  session's pod by the session ID recorded on its Kubernetes Sandbox, not by its reported host.
+  The row shows the pod's state, CPU, memory and disk against its limits from Cloud Monitoring,
+  its newest model call and spend from BigQuery, and a link to its Cloud Logging logs.
+  `DISPATCH_POD_VIEW_PROJECT` turns it on, and
+  `DISPATCH_POD_VIEW_LOCATIONS` names the cluster/namespace pairs it reads. A pod without a trusted
+  binding has no row. A caller with project access receives `503 POD_VIEW_UNAVAILABLE` when a
+  requested visible session cannot be checked because telemetry is unavailable.
+  `DISPATCH_POD_VIEW_EVICTIONS`, `DISPATCH_POD_VIEW_OOM_KILLS`, `DISPATCH_POD_VIEW_DISK_VOLUME`,
+  `DISPATCH_POD_VIEW_SPEND_TABLE` and `DISPATCH_POD_VIEW_CALLS_TABLE` name the eviction and
+  out-of-memory counters, the volume whose claim is the disk, and the two tables. The Dispatch
+  replicas share a saved BigQuery result and a refresh interval: one hour for spend and five minutes
+  for the last model call. The Agents page shows a pod under its session and reports unavailable
+  telemetry once on the page. The Agents list, states and pods reads keep private project sessions
+  visible only with project access; an owner can see their own bound pod session before it acts in
+  a project. In a claim, an omitted agent's running state is unknown, not stopped.
+time: 2026-12-22T17:59:16Z
+custom:
+  Issue: INFRA-9191

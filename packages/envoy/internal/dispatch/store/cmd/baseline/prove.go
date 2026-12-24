@@ -103,7 +103,7 @@ type proof struct {
 	head    headSet
 	scratch string
 	sources *sourceBuilds
-	drivers string // directory of Bazel-built drivers; native proofs build their own
+	drivers string
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -133,8 +133,6 @@ type sourceBuild struct {
 	applied map[int]string
 }
 
-// sourceBuilds shares a source commit's driver and applied texts between proofs. The lock
-// serializes the first read of the texts and, for native runs, the build of the driver.
 type sourceBuilds struct {
 	dir   string
 	mu    sync.Mutex

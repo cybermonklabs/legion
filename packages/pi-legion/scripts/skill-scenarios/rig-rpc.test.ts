@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { hostTool, hostToolsBin } from "@legion/test-fixtures/host-tools";
+import { fileLimit, ROW_MARGIN_MS } from "@legion/test-fixtures/row-clock";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { natsWithToken, useRigShell } from "./rig-test-fixtures";
@@ -130,6 +131,8 @@ interface FakeOmpPlan {
 
 let fakeOmpRelease: FakeRelease | undefined;
 
+const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
+
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -166,7 +169,7 @@ function rpcRun(
     path.join(R, "pane.env"),
     [
       `HOME=${R}`,
-      `PATH=${panePath}`,
+      `PATH=${paneTools}:${panePath}`,
       `SKILL_SCENARIO_RUN=${R}`,
       `FAKE_OMP_PLAN=${path.join(R, "plan.json")}`,
       `FAKE_OMP_EVIDENCE=${evidence}`,
@@ -186,7 +189,7 @@ function rpcRun(
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
-    `rpc_poll=${poll} rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    `rpc_poll=${poll} omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
     ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
     ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
@@ -198,6 +201,7 @@ function rpcRun(
     script,
     [root, R, String(bound), ...files("start", starts), "--", ...files("then", thens)],
     {
+      LEGION_PROOF_DEADLINE_MS: String(Date.now() + RIG_STEP.boundMs - ROW_MARGIN_MS),
       SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
       SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
       ...(pane.bin === undefined ? {} : { PATH: panePath }),

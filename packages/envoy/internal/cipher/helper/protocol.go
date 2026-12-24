@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ type Request struct {
 	Reason          string   `json:"reason,omitempty"`           // sign-request: why they're needed
 	LifetimeSeconds *int     `json:"lifetime_seconds,omitempty"` // sign-request: how many seconds the grant lasts; nil for until the session ends
 	Locations       []string `json:"locations,omitempty"`        // sign-request: the target that narrows its one secret, as the one detail's locations; nil for none
-	WaitSeconds     int      `json:"wait_seconds,omitempty"`     // register: wait up to this long for the enrollment, unless the helper holds no launcher credential
+	WaitSeconds     int      `json:"wait_seconds,omitempty"`     // register: wait up to this many seconds, 0 to MaxWaitSeconds, for the enrollment, unless the helper holds no launcher credential
 	RuntimeID       string   `json:"runtime_id,omitempty"`       // enroll-session-key: the session's runtime id on this machine
 	Thumbprint      string   `json:"thumbprint,omitempty"`       // enroll-session-key: the session key's thumbprint
 	SessionID       *string  `json:"session_id,omitempty"`       // enroll-session-key: optional registry session id; register: the omp session id this session is to be known by
@@ -49,6 +50,12 @@ type Request struct {
 	// SessionLabel is sign-request only, and does not participate in the helper's identity check.
 	SessionLabel *record.SessionLabel `json:"session_label,omitempty"`
 }
+
+// MaxWaitSeconds is the longest wait_seconds a register takes, about 292 years: the largest whole
+// number of seconds whose span leaves an hour of a time.Duration (maxExchangeBound) for what is
+// added to it, the helper's exchange bound and the client's 10 s for the answer. The client refuses
+// a wait outside 0 to MaxWaitSeconds as a usage error and the helper answers it BAD_REQUEST.
+const MaxWaitSeconds = (math.MaxInt64 - int64(maxExchangeBound)) / int64(time.Second)
 
 // Response is the helper's one line. Code and Error are set only when OK is false, except that
 // a register reply carries the last broker error in Error while State is still "enrolling" (and
@@ -157,8 +164,8 @@ const (
 	// session's own process tree, not a boundary against code running as that user.
 	CodeInSession = "IN_SESSION"
 	// CodeBadRequest answers a request that is not one JSON object per line, names an unknown op,
-	// leaves out a field its op needs, or asks sign-launcher for anything but one of the five
-	// operator routes under this helper's broker.
+	// leaves out a field its op needs or sets one to a value its op does not take, or asks
+	// sign-launcher for anything but one of the five operator routes under this helper's broker.
 	CodeBadRequest = "BAD_REQUEST"
 	// CodeUnidentified answers a caller the kernel could not identify, or one whose process exited
 	// or changed while the helper was identifying it.
@@ -284,6 +291,7 @@ const DefaultBrokerCallBound = BrokerCallWait - 10*time.Second
 
 const DefaultExchangeBound = 5 * time.Second
 
+const maxExchangeBound = time.Hour
 const DefaultBrokerCallSlack = time.Second
 
 const InstallRestartTimeout = DefaultBrokerCallBound + 10*time.Second

@@ -561,16 +561,6 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			name: "a reminder of a worker a merge forward holds",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Claims[0].MergeForwardHeld = true
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
-		},
-		{
 			name: "a reminder of a worker behind its entry",
 			view: func() pods.IdleView {
 				v := idleChild()

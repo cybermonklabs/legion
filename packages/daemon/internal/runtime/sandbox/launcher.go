@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -517,6 +518,9 @@ func (d *launchers) serveLeakCheck(ctx context.Context, token claim.Token, podUI
 	}
 	served, err := d.leakCheck.Get(ctx, tag)
 	if err != nil {
+		if marked := appauth.LaunchFailure(err); errors.As(marked, new(*runtime.CredentialRefused)) || errors.As(marked, new(*runtime.CredentialWaits)) {
+			return nil, fmt.Errorf("read it at %s: %w", tag, marked)
+		}
 		return nil, refuse(err.Error(), nil)
 	}
 	if served.ManifestSHA256 == "" {

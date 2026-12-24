@@ -191,6 +191,11 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 	return p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: true}})
 }
 
+// integrate, since it waits for an edit the room has not received (storeParkedEntry) - as one
+// update with no class, no credit and no pending authors, and without marking the document owing a
+// as any append does. It stores nothing, and answers version 0, when that cursor's instance holds
+// an update the store never will (roomCursor.refusalDropped), which the gate reads under the
+// document's lock (gateAppend, appendRoomTx).
 func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
 }
@@ -214,7 +219,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	// kept for one release: roll-window-attributes
@@ -750,7 +755,10 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+		batch := &pgx.Batch{}
+		batch.Queue(store.LiftDefaultStatementTimeout)
+		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {

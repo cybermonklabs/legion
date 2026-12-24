@@ -20,15 +20,20 @@ go_library(
 
 go_test(
     name = "check_test",
+    size = "small",  # keep
     srcs = [
         "check_test.go",
         "head_test.go",
         "replacements_test.go",
     ],
-    deadline = 900,  # keep
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = ["//tools/moves/internal/splittest:programs"],  # keep
+    deadline = 60,  # keep
+    env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "jj",
     ],  # keep
     deps = [
         ":check",

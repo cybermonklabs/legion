@@ -21,13 +21,16 @@ import (
 const FileName = "legions.json"
 
 type Entry struct {
-	Team       string    `json:"team"`
-	ConfigPath string    `json:"configPath"`
-	PID        int       `json:"pid"`
-	Port       int       `json:"port"`
-	Bind       string    `json:"bind"`
-	StateDir   string    `json:"stateDir"`
-	StartedAt  time.Time `json:"startedAt"`
+	Team         string    `json:"team"`
+	ConfigPath   string    `json:"configPath"`
+	PID          int       `json:"pid"`
+	Port         int       `json:"port"`
+	Bind         string    `json:"bind"`
+	StateDir     string    `json:"stateDir"`
+	StartedAt    time.Time `json:"startedAt"`
+	ProcessStart string    `json:"-"`
+	Control      string    `json:"-"`
+	Revision     string    `json:"-"`
 }
 
 func Path(env func(string) string, home string) string {
@@ -41,6 +44,15 @@ func Path(env func(string) string, home string) string {
 		return env(name)
 	})
 	return filepath.Join(stateHome, "legion", FileName)
+}
+
+// UserPath is the current user's registry path.
+func UserPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find the home directory the legions registry lives under: %w", err)
+	}
+	return Path(nil, home), nil
 }
 
 func Read(path string) ([]Entry, error) {
@@ -60,6 +72,9 @@ func Read(path string) ([]Entry, error) {
 	var entries []Entry
 	if err := decoder.Decode(&entries); err != nil {
 		return nil, fmt.Errorf("read the legions registry at %s: %w", path, err)
+	}
+	for i := range entries {
+		readIdentity(&entries[i])
 	}
 	return entries, nil
 }
@@ -86,7 +101,7 @@ func Claim(path string, entry Entry) (Entry, bool, error) {
 			return err
 		}
 		for _, e := range entries {
-			if e.PID == entry.PID || !Alive(e.PID) {
+			if e.PID == entry.PID || !Alive(e) {
 				continue
 			}
 			if e.Team == entry.Team {
@@ -96,6 +111,11 @@ func Claim(path string, entry Entry) (Entry, bool, error) {
 			if e.StateDir == entry.StateDir {
 				return fmt.Errorf("%s cannot start on state directory %s: legion %s is running on it (pid %d)",
 					entry.Team, entry.StateDir, e.Team, e.PID)
+			}
+		}
+		if entry.ProcessStart != "" {
+			if err := writeIdentity(entry); err != nil {
+				return err
 			}
 		}
 		entries = slices.DeleteFunc(entries, func(e Entry) bool { return e.Team == entry.Team })
@@ -108,13 +128,16 @@ func Claim(path string, entry Entry) (Entry, bool, error) {
 	return held, mine, nil
 }
 
-func RemoveIf(path, team string, pid int) error {
+// RemoveIf removes only the process incarnation in want, preserving any replacement.
+func RemoveIf(path string, want Entry) error {
 	return withLock(path, func() error {
 		entries, err := Read(path)
 		if err != nil {
 			return err
 		}
-		kept := slices.DeleteFunc(entries, func(e Entry) bool { return e.Team == team && e.PID == pid })
+		kept := slices.DeleteFunc(entries, func(e Entry) bool {
+			return e.Team == want.Team && e.PID == want.PID && e.ProcessStart == want.ProcessStart
+		})
 		if len(kept) == len(entries) {
 			return nil
 		}
@@ -122,19 +145,44 @@ func RemoveIf(path, team string, pid int) error {
 	})
 }
 
-func Alive(pid int) bool {
+// ProcessStart identifies a process by its kernel-recorded start.
+func ProcessStart(pid int) (string, error) {
+	start, _, err := readProcessStart(pid)
+	return start, err
+}
+
+func processMatches(pid int, want string) bool {
+	start, live, err := readProcessStart(pid)
+	return err == nil && live && start == want
+}
+
+func readProcessStart(pid int) (string, bool, error) {
+	if pid <= 0 {
+		return "", false, fmt.Errorf("invalid pid %d", pid)
+	}
+	return readKernelProcessStart(pid)
+}
+
+// Alive reports whether the process still matches the identity in the entry.
+func Alive(entry Entry) bool {
+	pid := entry.PID
 	if pid <= 0 {
 		return false
 	}
 	if !fault.ProcProbeExists(syscall.Kill(pid, 0)) {
 		return false
 	}
+	if entry.ProcessStart != "" {
+		return processMatches(pid, entry.ProcessStart)
+	}
+	// kept for one release: registry-legacy-process-identity
 	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err != nil {
 		return true
 	}
 	argv0, _, _ := bytes.Cut(cmdline, []byte{0})
-	return filepath.Base(string(argv0)) == "legion"
+	name := filepath.Base(string(argv0))
+	return name == "legion" || name == "legiond"
 }
 
 func write(path string, entries []Entry) error {

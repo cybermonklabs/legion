@@ -90,6 +90,9 @@ func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue
 			if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, history.Evidence.Merge); err != nil {
 				return RequestRunsToday, err
 			}
+			if err := e.deliveryOfRun(ctx, tx, issue, history.Evidence.Merge, nil); err != nil {
+				return RequestRunsToday, err
+			}
 		}
 		if err := e.endPendingRead(ctx, tx, issue, req, pending); err != nil {
 			return RequestRunsToday, err
@@ -385,6 +388,9 @@ func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead
 		return intake.Result{}, err
 	}
 	if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, fact.Merge); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.deliveryOfRun(ctx, tx, issue, fact.Merge, nil); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: the merge read found the merge of a closed issue", "issue", issue.Key, "number", fact.Merge.Number,

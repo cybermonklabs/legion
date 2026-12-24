@@ -32,16 +32,19 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
 }
 
 export function mergeIssue(queryClient: QueryClient, next: Issue): void {
-  queryClient.setQueryData<IssueDetails>(["issue", next.key], (current) => {
-    if (current === undefined) {
-      return undefined;
-    }
-    const reach =
-      current.route === next.route
-        ? {}
-        : { route_status: null, route_holder: null, route_status_reason: null };
-    return { ...current, ...next, ...reach };
-  });
+  for (const key of [
+    ["issue", next.key],
+    ["issue", next.key, "full"],
+  ]) {
+    queryClient.setQueryData<IssueDetails>(key, (current) => {
+      if (current === undefined) return undefined;
+      const reach =
+        current.route === next.route
+          ? {}
+          : { route_status: null, route_holder: null, route_status_reason: null };
+      return { ...current, ...next, ...reach };
+    });
+  }
 }
 
 export function landIssueWrite(queryClient: QueryClient, key: string, next: Issue | null): void {

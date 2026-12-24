@@ -13,11 +13,21 @@ import (
 )
 
 func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	return specifiedRefusals(p, d, false, roleFiles)
+}
+
+func specifiedRefusals(p Plan, d Deployment, recorded bool, roleFiles []Refusal) []Refusal {
 	var files reasons
 	for _, file := range roleFiles {
 		files.add(roleFile, file.Task, func() string { return file.Reason })
 	}
-	return slices.Concat(Supported(p, d), Validate(p, d), files.refusals())
+	return slices.Concat(supported(p, d, recorded), Validate(p, d), files.refusals())
+}
+
+// RefusalsBeforePlanComparison checks the requirements that do not depend on the plan in force.
+// The workflow judges preparation under the fact lock, where it knows which tasks still run.
+func RefusalsBeforePlanComparison(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	return specifiedRefusals(p, d, true, roleFiles)
 }
 
 const MostReasons = 20
@@ -85,7 +95,6 @@ const (
 	joinKey
 	needsItself
 	roleFile
-	unattested
 	causes
 )
 
@@ -123,7 +132,6 @@ var causeWords = [causes]string{
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	roleFile:               "role files of the issue's repository that define no role",
-	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
 type reasons struct {
@@ -270,16 +278,6 @@ func Validate(p Plan, d Deployment) []Refusal {
 		found.add(needsItself, cycle[0], func() string {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
-	}
-	return found.refusals()
-}
-
-func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
-
-func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
-	var found reasons
-	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
-		task.add(p, &found)
 	}
 	return found.refusals()
 }
@@ -672,25 +670,30 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 }
 
 func Supported(p Plan, d Deployment) []Refusal {
+	return supported(p, d, false)
+}
+
+func supported(p Plan, d Deployment, recorded bool) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
 		})
 	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
+	merging := Merging(p.Tasks)
+	if len(merging) > 1 {
 		found.yet(manyMerges, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
+		taskReasons(task, roles, len(merging) == 1 && merging[0] == task.ID, recorded, &found)
 	}
 	return found.refusals()
 }
 
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+func taskReasons(t Task, roles map[string]RoleDef, merges, recorded bool, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
@@ -701,6 +704,6 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
-		stepReasons(t, roles, found)
+		stepReasons(t, roles, merges, recorded, found)
 	}
 }

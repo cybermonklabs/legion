@@ -94,7 +94,7 @@ pmdoc_differential_head = rule(
     implementation = _pmdoc_differential_head_impl,
     attrs = {
         "base": attr.label(mandatory = True, doc = "The change_base :base the next base is read from, whose paths each package of srcs must lie below."),
-        "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "A go_module_proxy that holds the modules of srcs' go.mod and go.sum."),
+        "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The verified proxy for the head's go.mod and go.sum."),
         "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "The envoy module's go.mod and go.sum and the go_srcs of pmdoc's test."),
         "_build": _BUILD_SCRIPT,
     },

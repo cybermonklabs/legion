@@ -380,6 +380,12 @@ test("a recorded result of a session or a person with no role says it was record
   expect(activityDescription(recorded("", { id: "alice", kind: "user" }))).toEqual([
     `recorded pass for check k1 at ${commit} as a person with no role of CORE-9`,
   ]);
+  const hidden = recorded("", session);
+  if (hidden.type !== "result.recorded") throw new Error("expected a recorded result");
+  const { issue: _issue, ...visible } = hidden.payload;
+  expect(activityDescription({ ...hidden, payload: visible })).toEqual([
+    `recorded pass for check k1 at ${commit} as a session with no role`,
+  ]);
 });
 
 test("a thread follower change says who followed or left the thread", () => {

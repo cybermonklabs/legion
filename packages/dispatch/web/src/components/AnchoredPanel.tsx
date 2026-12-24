@@ -139,6 +139,7 @@ export function AnchoredPanel({
   id,
   label,
   onDismiss,
+  onScrollEnd,
   overflowAnchor,
   returnFocusRef,
   role,
@@ -151,6 +152,7 @@ export function AnchoredPanel({
   id?: string;
   label?: string;
   onDismiss: (how: PanelDismissal) => void;
+  onScrollEnd?: (() => void) | undefined;
   overflowAnchor?: CSSProperties["overflowAnchor"];
   returnFocusRef?: RefObject<HTMLElement | null>;
   role?: "dialog" | "menu";
@@ -354,6 +356,14 @@ export function AnchoredPanel({
       <div
         className={className}
         id={id}
+        onScroll={
+          onScrollEnd === undefined
+            ? undefined
+            : ({ currentTarget }) => {
+                const { clientHeight, scrollHeight, scrollTop } = currentTarget;
+                if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd();
+              }
+        }
         ref={panelRef}
         style={{ overflowAnchor, position: "fixed", zIndex: PANEL_LAYER, ...position }}
         tabIndex={-1}

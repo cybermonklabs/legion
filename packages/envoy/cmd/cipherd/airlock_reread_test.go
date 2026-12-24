@@ -85,18 +85,19 @@ func startAirlockReread(t *testing.T, hosts []string, profiles ...string) *airlo
 	return startAirlockRereadWith(t, airlockRereadExtras{}, hosts, profiles...)
 }
 
-func rereadKinds(t *testing.T, hosts []string) string {
+func rereadKinds(t *testing.T, hosts []string, allow string) string {
 	t.Helper()
 	bound, err := json.Marshal(hosts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return `[{"name": "` + rereadKind + `", "hosts": ` + string(bound) + `, "headers": ["authorization"], "ways": ["swap", "mint"], "allow": []}]`
+	return `[{"name": "` + rereadKind + `", "hosts": ` + string(bound) + `, "headers": ["authorization"], "ways": ["swap", "mint"], "allow": ` + allow + `}]`
 }
 
 type airlockRereadExtras struct {
-	secrets []string
-	env     []string
+	secrets  []string
+	env      []string
+	upstream *proxyrulestest.Service
 }
 
 func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []string, profiles ...string) *airlockRereadRig {
@@ -106,9 +107,20 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 	podKey := issuer.PublishKey(t, "signing-key")
 	r := &airlockRereadRig{t: t, databaseURL: databaseURL, memorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json")}
 	r.writeSecrets(extras.secrets...)
+	address, allow, env := rereadBoundAddress, "[]", extras.env
+	if extras.upstream != nil {
+		address, allow = extras.upstream.Addr(), `[{"method": "GET", "pathPrefix": "/v1/"}]`
+		caFile := filepath.Join(t.TempDir(), "upstream-ca.pem")
+		writeWhole(t, caFile, string(extras.upstream.Authority().CertificatePEM()))
+		dial := make([]string, len(hosts))
+		for i, host := range hosts {
+			dial[i] = host + ":443"
+		}
+		env = append([]string{"BROKER_AIRLOCK_TEST_DIAL_ALLOW=" + strings.Join(dial, " "), "BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE=" + caFile}, env...)
+	}
 	resolve := make([]string, len(hosts))
 	for i, host := range hosts {
-		resolve[i] = host + "=" + rereadBoundAddress
+		resolve[i] = host + "=" + address
 	}
 	certFile, keyFile := airlockCAFiles(t)
 	broker := startBroker(t, brokerOptions{Env: append([]string{
@@ -126,8 +138,8 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 		"BROKER_AIRLOCK_CA_KEY_FILE=" + keyFile,
 		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + strings.Join(resolve, " "),
-		"BROKER_PROFILES_FILE=" + profilesFile(t, policytest.KindsFileOf(rereadKinds(t, hosts), profiles...)),
-	}, extras.env...)})
+		"BROKER_PROFILES_FILE=" + profilesFile(t, policytest.KindsFileOf(rereadKinds(t, hosts, allow), profiles...)),
+	}, env...)})
 	requireHealthy(t, broker.Addr)
 	r.broker, r.certFile, r.proxyAddr = broker, certFile, airlockProxyAddr(t, broker)
 	r.api = podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: podKey, audience: rereadPodAudience}

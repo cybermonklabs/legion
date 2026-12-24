@@ -62,6 +62,7 @@ go_test(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
     # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
@@ -79,8 +80,6 @@ go_test(
     ],
 )
 
-# The proof runs both historical drivers built from the declared Git fixture.
-# It runs in every merge group, not on each pull request that reaches the store.
 # keep
 go_test_part(
     name = "baseline_prove_test",
@@ -94,6 +93,7 @@ go_test_part(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
     data = ["@baseline_history_inputs//:fixture"],
     deadline = 240,
     env = {

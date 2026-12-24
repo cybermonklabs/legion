@@ -69,10 +69,8 @@ func checkoutRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// Both proofs share the source driver's applied texts. TestMain owns the scratch directory.
 var embeddedSources = &sourceBuilds{}
 
-// The Bazel proof uses a declared Git repository and drivers; native tests use the checkout.
 var (
 	embeddedHistoryRepo    string
 	embeddedHistoryDrivers string

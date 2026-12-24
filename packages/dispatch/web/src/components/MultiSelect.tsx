@@ -86,6 +86,7 @@ const ON_PAGE = {
 } as const;
 
 interface SharedProps {
+  readonly afterOptions?: ReactNode;
   readonly children?: ReactNode;
   readonly chevron?: boolean;
   readonly createLabel?: (value: string) => string;
@@ -100,6 +101,7 @@ interface SharedProps {
   readonly marks?: ListMarks;
   readonly onOpenChange: (open: boolean, closedBy?: ListClosing) => void;
   readonly onQueryChange?: (query: string) => void;
+  readonly onScrollEnd?: (() => void) | undefined;
   readonly onTriggerFocus?: (from: Element | null) => void;
   readonly open: boolean;
   readonly options: readonly string[];
@@ -532,6 +534,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           focusOnOpen={focusOnOpen}
           id={panelId}
           onDismiss={(how) => onOpenChange(false, how)}
+          onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
         >
           <div
@@ -636,6 +639,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               </button>
             )}
           </div>
+          {props.afterOptions}
           {error === null ? null : (
             <p
               className={`border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`}

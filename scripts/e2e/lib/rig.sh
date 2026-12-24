@@ -26,6 +26,27 @@ legion_path() {
   printf '%s\n' "$1/bin:${2-$PATH}"
 }
 
+pinned_bun() {
+  local pin found err said lines version path
+  [ -f "$root/.bun-version" ] || fail "$root holds no .bun-version, which names the Bun release to run on"
+  pin=$(tr -d '[:space:]' <"$root/.bun-version")
+  found=$(command -v bun) || fail "no bun on PATH: put the Bun $root/.bun-version pins, $pin, first on PATH"
+  err=$(mktemp "$work/bun-stderr.XXXXXX") || fail "cannot make a scratch file under $work to keep bun's stderr in"
+  said=$(bun -e 'console.log(Bun.version + "\n" + process.execPath)' 2>"$err") || {
+    said=$(<"$err")
+    rm -f -- "$err"
+    fail "the bun first on PATH ($found) could not run to name its release and the binary it runs: $said"
+  }
+  rm -f -- "$err"
+  mapfile -t lines <<<"$said"
+  version=${lines[0]:-} path=${lines[1]:-}
+  [ "$version" = "$pin" ] ||
+    fail "refusing to run under Bun ${version:-<no release>}: $root/.bun-version pins $pin, and $1. Put the pinned Bun first on PATH ($found is the one found)"
+  [[ $path == /* && -x $path ]] ||
+    fail "the bun first on PATH ($found) named ${path:-no path} as the binary it runs, which is no absolute executable"
+  printf '%s\n' "$path"
+}
+
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
   shift 2

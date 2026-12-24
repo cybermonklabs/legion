@@ -176,7 +176,7 @@ func (block *namedBlock) nodeID() *string {
 }
 
 func queueReplyParentMessageLock(b *store.WriteBatch, id string) {
-	b.Queue("", `select 1 from messages where id = $1 for no key update`, id)
+	b.QueueLockWait("", `select 1 from messages where id = $1 for no key update`, id)
 }
 
 func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -195,8 +195,12 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 		}
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
+	var seesStatusProject func(string) bool
+	if viewerHidesRows(ctx) {
+		seesStatusProject = projectSeen(ctx)
+	}
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned)
+		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
 		if err != nil {
 			return err
 		}
@@ -217,7 +221,7 @@ func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 			ids = append(ids, message.ID)
 		}
 	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids)
+	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
 	if err != nil {
 		return err
 	}

@@ -239,8 +239,6 @@ func headRecoveryFixture(t *testing.T, head string, at time.Time) (*pgxpool.Pool
 	}
 }
 
-// A same-second synchronize that does not follow the recorded head waits for the read,
-// even when the branch really moved and the daemon missed the intervening synchronize.
 func TestSameSecondSynchronizeAfterAMissedMoveTakesTheReadHead(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
@@ -268,8 +266,6 @@ func TestSameSecondSynchronizeAfterAMissedMoveTakesTheReadHead(t *testing.T) {
 	}
 }
 
-// A reset can return to a head the daemon held before, even if it missed the reset's
-// synchronize. The read can take that head whether or not the reset's push arrived.
 func TestSameSecondSynchronizeAfterAMissedResetTakesTheReadHead(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
