@@ -83,7 +83,7 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
-	}{{keySetWalkReader, v2ReaderCutsFromSeen}, {keySetCutReader, v2ReaderCutsFromHidden}} {
+	}{{keySetWalkReader, v2ReaderCuts}, {keySetCutReader, v2ReaderCuts}} {
 		viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: reader.login, Credential: personCredential, Proven: true})
 		if err != nil {
 			t.Fatalf("resolve %s: %v", reader.login, err)

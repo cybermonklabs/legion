@@ -231,11 +231,7 @@ const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::bool
 
 var (
 	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
-	v2ReaderHidesTheLesser   = `(select coalesce(sum(p.next_number) filter (where not ` + access.ProjectClause("p.key", "$19") + `), 0)
-			<= coalesce(sum(p.next_number) filter (where ` + access.ProjectClause("p.key", "$19") + `), 0) from projects p)`
-	v2ReaderCuts           = `not (` + v2ReaderSeesEveryProject + `)`
-	v2ReaderCutsFromHidden = v2ReaderCuts + ` and ` + v2ReaderHidesTheLesser
-	v2ReaderCutsFromSeen   = v2ReaderCuts + ` and not ` + v2ReaderHidesTheLesser
+	v2ReaderCuts             = `not (` + v2ReaderSeesEveryProject + `)`
 )
 
 func v2ProjectsOfReader(seen bool) string {

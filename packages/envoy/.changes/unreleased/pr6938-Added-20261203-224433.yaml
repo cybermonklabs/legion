@@ -55,7 +55,9 @@ body: |-
   reads each issue's priority from `issue_resolved` for every reader, and its `advances` entries
   from `priority_members` for a reader who sees every project and from it less what an issue it
   may not read cuts for any other reader, found by a walk down from the issues it may read whose
-  parent it may not read, in place of a walk of every issue's chain. Its plain reads plan every
+  parent it may not read, which it finds through the new partial index `issues_cross_parents` of
+  the issues whose parent is in another project, in place of a walk of every issue's chain. Its
+  plain reads plan every
   statement for its own values whatever
   the connection's `plan_cache_mode`, since a generic plan cannot leave out the filters a request
   does not name, and run at a `work_mem` of 32 MB set for the read's own transaction, so each set

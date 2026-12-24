@@ -765,14 +765,10 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool,
 // person-1, which names no project and so reads no private one, though person-1 is on PB's access
 // list; person-2, a full member whom PB's access list does not name; and person-11
 // (issuelistseed.LargestProjectReader), a restricted member on PA's access list alone. With the
-// fills done, the first page of advances= reads the cut roots (v2_cut_roots), and
-// every statement that reads them binds a reader who takes the arm that reads them from the
-// children of PB's issues, which number fewer than PA's (v2ReaderCutsFromHidden); AccessTree is
-// read with the fills done once more after PB's next_number is raised past every project's
-// together, where each such statement binds a reader who takes the arm that reads them from the
-// parents of the issues it may read (v2ReaderCutsFromSeen), as Tenfold's walk reader does. The run
-// with the fills not done holds no arm, as only the stored texts, which a server sends once the
-// fills read done, read the cut roots. Each statement a page sent is run again under the plan made
+// fills done, the first page of advances= reads the cut roots (v2_cut_roots), and every statement
+// that reads them binds a reader who may not read every project (v2ReaderCuts). The run with the
+// fills not done reads no cut roots, as only the stored texts, which a server sends once the fills
+// read done, read them. Each statement a page sent is run again under the plan made
 // for its arguments and under the generic plan, on AccessTree's corpus with sequential scans off,
 // as its relations are small enough that the planner reads them whole however a statement is
 // written: no statement reads a row of a relation of an item's summary (v2PageRelations), its
@@ -799,14 +795,11 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool,
 func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 	t.Parallel()
 	for _, tree := range []struct {
-		name     string
-		filled   bool
-		numbered bool
-		cutRoots string
+		name   string
+		filled bool
 	}{
-		{"access-tree with the fills done false", false, false, ""},
-		{"access-tree with the fills done true", true, false, v2ReaderCutsFromHidden},
-		{"access-tree with the fills done true and PB numbered past every project", true, true, v2ReaderCutsFromSeen},
+		{"access-tree with the fills done false", false},
+		{"access-tree with the fills done true", true},
 	} {
 		t.Run(tree.name, func(t *testing.T) {
 			t.Parallel()
@@ -816,13 +809,8 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 				if err := issuelistseed.WriteLargestProjectReader(ctx, database.Pool, corpus); err != nil {
 					t.Fatalf("write %s on %s: %v", issuelistseed.LargestProjectReader, corpus.LargestProject, err)
 				}
-				if tree.numbered {
-					if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
-						t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
-					}
-				}
 			})
-			run.cutRoots = tree.cutRoots
+			run.cuts = tree.filled
 			c := run.corpus
 			for _, reader := range []struct {
 				login string
@@ -881,7 +869,7 @@ type v2PageStatementRun struct {
 	issues      map[string]storedIssueMeta
 	newestEvent int64
 	settings    []string
-	cutRoots    string
+	cuts        bool
 }
 
 func newV2PageStatementRun(t *testing.T, profile issuelistseed.Profile, disableSeqScan bool, write func(*store.Store, issuelistseed.Corpus)) v2PageStatementRun {
@@ -951,7 +939,7 @@ func (run v2PageStatementRun) hold(t *testing.T, forms []v2PageForm, request v2P
 					scope.hold(t, target, form, plan)
 				}
 			}
-			if run.cutRoots != "" && form.values.Has("advances") && !cut {
+			if run.cuts && form.values.Has("advances") && !cut {
 				t.Errorf("%s sent no statement that reads its reader's cut roots (v2_cut_roots)", target)
 			}
 			past := route.target(form, v2PageLimit, 0, run.newestEvent)
@@ -979,18 +967,18 @@ func (run v2PageStatementRun) holdCutRoots(t *testing.T, target string, statemen
 	if !strings.Contains(statement.sql, "v2_cut_roots as (") {
 		return false
 	}
-	if run.cutRoots == "" {
+	if !run.cuts {
 		return true
 	}
 	if len(statement.arguments) < 19 {
 		t.Fatalf("%s: a statement that reads v2_cut_roots binds %d arguments, want the reader's visibility at $19", target, len(statement.arguments))
 	}
-	var takes bool
-	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(run.cutRoots, "$19", "$1"), statement.arguments[18]).Scan(&takes); err != nil {
-		t.Fatalf("%s: read the arm of v2_cut_roots its statement takes: %v", target, err)
+	var cuts bool
+	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(v2ReaderCuts, "$19", "$1"), statement.arguments[18]).Scan(&cuts); err != nil {
+		t.Fatalf("%s: read whether the reader of a statement that reads v2_cut_roots may read every project: %v", target, err)
 	}
-	if !takes {
-		t.Errorf("%s: a statement that reads v2_cut_roots binds a reader (%s) who does not take the run's arm of it", target, statement.arguments[18])
+	if !cuts {
+		t.Errorf("%s: a statement that reads v2_cut_roots binds a reader (%s) who may read every project", target, statement.arguments[18])
 	}
 	return true
 }

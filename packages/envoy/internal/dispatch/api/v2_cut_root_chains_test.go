@@ -197,8 +197,8 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 	}
 	readers := []cutChainReader{
 		{"the reader who sees every project", cutChainWholeReader, v2ReaderSeesEveryProject, func(storedIssueMeta) bool { return true }},
-		{"the reader of SEEN and SIDE", cutChainSeenReader, v2ReaderCutsFromSeen, func(m storedIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
-		{"the reader of every project but HIDE", cutChainHiddenReader, v2ReaderCutsFromHidden, func(m storedIssueMeta) bool { return m.Project != "HIDE" }},
+		{"the reader of SEEN and SIDE", cutChainSeenReader, v2ReaderCuts, func(m storedIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
+		{"the reader of every project but HIDE", cutChainHiddenReader, v2ReaderCuts, func(m storedIssueMeta) bool { return m.Project != "HIDE" }},
 	}
 	restrictedSees := map[string][]string{cutChainSeenReader: {"SEEN", "SIDE"}, cutChainHiddenReader: everyProjectButHide}
 	for _, reader := range readers {
