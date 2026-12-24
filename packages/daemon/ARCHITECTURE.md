@@ -210,6 +210,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A controller request holds the scheduler's turn at most for its one bound, so no slow runtime call, API server, relaunch, request or sweep step delays an ask or a decision past its bound.
   Each replacement of an issue's pod, and each finish of the records of replacements a call or a daemon left standing, runs on a goroutine of its own, registered for its issue under the walk's turn.
   While one runs for an issue, no walk decides the issue and no controller request opens a round over its pod.
+  A claim started in the round's pod while that runs joins the round from the ask path, and the join checks the round's ended mark under the same lock the round's end takes to set it, while the end also ends each claim that joined, so no join reopens a round an operation has ended.
+  A replacement checks the repository cache on its own goroutine before it decides, so a cold cache makes no decision line and no runtime call; only a round whose workspace read can keep the pod reads before the cache is ready, and decides when the cache turns ready during that read.
   A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
   A project release holds the scheduler apart from the sweep, so that no sweep step holds a round: each pass reads the release's mark under the walk's turn and does nothing while it holds, and a release that has set its mark takes that turn and waits for each registered operation to end before it records, reads or deletes anything, so no replacement record is written over a pod the release deleted.
 

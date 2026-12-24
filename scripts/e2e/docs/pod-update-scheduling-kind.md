@@ -41,7 +41,8 @@ In the base and partial controls it would also refuse the head's worker image, w
 The probe is not on the pod-update path, and the roles run the Bun stub agent, so no Oh My Pi runs in any pod.
 Boot still builds the actual Sandbox runtime and binds its launch-round, replacement-record, memory and volume hooks.
 The probe stand-in refuses the boot unless it is handed that concrete runtime, and the wrapper is applied to that runtime after the stand-in.
-The wrapper delegates the optional pod, workspace and act-reading interfaces.
+The wrapper delegates the optional pod, workspace and act-reading interfaces, and the repository-cache gate and sweep, so every case runs the cache checks of round opening and replacement and the sweep's cache reconciliation against the fixture's real repository cache.
+The cache delegation is in `pod_update_cache_gate_test.go`, outside the fixture files laid over the base and standing trees, whose daemons have no cache gate.
 Only the no-process-hold variant deliberately omits `IssuePodReplacer`.
 
 The driver binds the daemon on `0.0.0.0`, because the shared start helper `startDaemonLoggingFor` reads `/healthz` on loopback.
@@ -245,7 +246,8 @@ They include no asynchronous replacement time.
 The outcome `error` covers a runtime call that failed and a store that refused to finish the replacement's record.
 `released` is a call that the project release's hold refused: the record is forgotten, nothing was replaced, and the round stays open.
 `kept` is a replacement whose read of the workspace kept the pod, and `unrecorded` one whose record the store refused; neither names an operation, so `operation` is empty.
-`cache-wait` is a replacement that found the replacement pod's repository cache not ready or its repository unread before it wrote a record: it names no operation, and a later walk decides the round again.
+`cache-wait` is a decided replacement that found the replacement pod's repository cache not ready, or its repository unread, after its workspace read: it names no operation, and a later walk decides the round again once the cache is ready.
+A cache hold found before the decision writes neither the decision line nor this line, and a read that keeps the pod while the cache is cold writes neither.
 A cache found not ready by the runtime's last check inside the call is `refused`, with the operation of the record it forgets.
 A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.
 Emit once per actual operation, including a deliberately held call that expires, and once per keep or refused record, separately from sweep timing.

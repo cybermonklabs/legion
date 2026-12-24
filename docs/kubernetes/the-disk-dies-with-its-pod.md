@@ -260,7 +260,10 @@ The existing pause, split-pod, unreadable-pod and no-usable-process holds still 
 A confirmed gone pod ends its round without a replacement call.
 After the last fixed hold clears past the bound, the decision is due within two minutes without a new grace period; a pause instead retains its moving effective bound.
 A replacement that uses a repository cache also waits, even past the bound, if that cache is not ready.
-That wait is in the replacement operation, after the decision: the operation replaces nothing, and a later walk decides the round again.
+That wait is a hold like the others: while it applies, the scheduler writes no decision line, makes no runtime call and asks no role again, and the late notice goes out once.
+Where the read of the workspace can keep the pod, the read still runs while the cache is cold, so work it finds keeps the pod without waiting for the cache; while that read runs, the scheduler checks the cache every half sweep interval and decides as soon as the cache is ready.
+A cache that the runtime's last check refuses under the pod's launch turn holds every later decision of the round until that same check answers ready, or the round ends.
+A role started or resumed in the pod while its issue's replacement or finish of standing records runs joins the open round and is asked within two minutes of becoming ready; a round that has ended takes no new member.
 Answers, ended turns and ended background work can make the replacement due before the bound, but none of them makes a cache ready.
 Pods with virtual workspaces use a different cache and do not wait for the repository cache.
 Until the round ends, its claims carry it as `updateRound`, so a pod uid on the claims that has not changed is a round still open, not a keep; it is a keep only once no claim of the issue carries the round.

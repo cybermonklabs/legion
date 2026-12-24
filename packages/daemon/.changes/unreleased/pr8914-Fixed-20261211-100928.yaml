@@ -38,7 +38,13 @@ body: |-
   project, the scheduler asks, opens, decides and replaces nothing, and the release waits for a
   pass in flight and for each replacement and finish it started before it records anything; a
   controller request that meets the release's mark while it waits answers 409 PROJECT_RELEASED,
-  as the route does.
+  as the route does. A replacement whose repository cache is not ready is held before its
+  decision: no decision line, runtime call or new ask, and one late notice. A round whose
+  workspace read can keep the pod still reads, and decides within a half sweep interval of the
+  cache turning ready; a refusal of the runtime's last cache check holds each later decision of
+  the round until that check answers ready. A role started or resumed in the pod while its
+  issue's replacement or finish of records runs joins the open round and is asked within two
+  minutes of becoming ready, and a round that has ended takes no new member.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep logs its duration too.

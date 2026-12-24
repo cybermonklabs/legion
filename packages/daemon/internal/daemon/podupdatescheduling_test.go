@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1187,4 +1188,279 @@ func TestPodUpdateALaunchReplacedRoundEndsBesideAStandingLaunchRecord(t *testing
 			}
 		})
 	}
+}
+
+type schedulerCacheGate struct {
+	*fake.Runtime
+	mu          sync.Mutex
+	ready       bool
+	liveRefusal error
+}
+
+func (r *schedulerCacheGate) set(ready bool, liveRefusal error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ready, r.liveRefusal = ready, liveRefusal
+}
+
+func (r *schedulerCacheGate) IssueRepositoryCacheWait(string, ghrepo.Repository) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.ready {
+		return errors.New("the replacement repository cache is cloning")
+	}
+	return nil
+}
+
+func (r *schedulerCacheGate) CheckIssueRepositoryCache(_ context.Context, issue string, repo ghrepo.Repository) error {
+	r.mu.Lock()
+	refusal := r.liveRefusal
+	r.mu.Unlock()
+	if refusal != nil {
+		return refusal
+	}
+	return r.IssueRepositoryCacheWait(issue, repo)
+}
+
+func cacheHeldRig(t *testing.T, drift string) (*podUpdateRig, *schedulerCacheGate) {
+	t.Helper()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	gate := &schedulerCacheGate{Runtime: rig.rt, ready: true}
+	rig.s.runtime = gate
+	rig.drifts(drift)
+	rig.tick()
+	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.settleAll()
+	return rig, gate
+}
+
+func (r *podUpdateRig) schedulerPasses() {
+	r.t.Helper()
+	r.s.walkAndStart(r.ctx, r.snapshot(), make(chan struct{}, 1), func(op func()) { op() }, true)
+	r.settleAll()
+	r.s.settlePodUpdateAsks(r.ctx, r.snapshot())
+	r.settleAll()
+}
+
+func (r *podUpdateRig) decisions() []map[string]any {
+	r.t.Helper()
+	return loggedLines(r.t, r.logs.String(), "supervise: pod update replacement decided")
+}
+
+func (r *podUpdateRig) runtimeCalls() int {
+	return len(r.rt.CallsOf("ReplacePod")) + len(r.rt.CallsOf("ReplacePodNotDue")) + len(r.rt.CallsOf("ReplacePodNoPod"))
+}
+
+func (r *podUpdateRig) wantDecidedWithinTwoMinutesOf(line map[string]any, cleared time.Time) {
+	r.t.Helper()
+	if line["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
+		r.t.Fatalf("decision %+v, want the round's effective bound %s", line, podUpdateBound.Format(time.RFC3339Nano))
+	}
+	decided, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["decidedAt"]))
+	if err != nil || decided.Before(cleared) || decided.After(cleared.Add(2*time.Minute)) {
+		r.t.Fatalf("decision at %v (%v), want within two minutes after the cache cleared at %s", line["decidedAt"], err, cleared)
+	}
+}
+
+func (r *podUpdateRig) askQueuedFor(role claim.Role, round string) bool {
+	r.t.Helper()
+	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
+		var ask record.UpdateAsk
+		if err := json.Unmarshal(row.Payload, &ask); err != nil {
+			r.t.Fatalf("decode update ask %d: %v", row.ID, err)
+		}
+		if ask.Role == role && ask.Round == round {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPodUpdateACacheHoldDecidesNothingUntilItClears(t *testing.T) {
+	t.Parallel()
+	rig, gate := cacheHeldRig(t, roundBreakingDrift)
+	asks := len(rig.rows(record.OutboxKindUpdateAsk))
+	gate.set(false, nil)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	for range 3 {
+		rig.schedulerPasses()
+		rig.clock.advance(time.Minute)
+	}
+	if lines := rig.decisions(); len(lines) != 0 {
+		t.Fatalf("walks past the bound under a cold cache logged decisions %+v, want none", lines)
+	}
+	if n := rig.runtimeCalls(); n != 0 {
+		t.Fatalf("walks past the bound under a cold cache made %d runtime calls, want none", n)
+	}
+	if n := len(rig.rows(record.OutboxKindUpdateAsk)); n != asks {
+		t.Fatalf("walks under a cold cache left %d asks, want the %d written before the hold", n, asks)
+	}
+	if notices := rig.notices(); len(notices) != 1 {
+		t.Fatalf("late notices under a cold cache = %+v, want one", notices)
+	}
+	gate.set(true, nil)
+	cleared := rig.clock.Now()
+	rig.schedulerPasses()
+	lines := rig.decisions()
+	if len(lines) != 1 {
+		t.Fatalf("decisions after the cache cleared = %+v, want one", lines)
+	}
+	rig.wantDecidedWithinTwoMinutesOf(lines[0], cleared)
+	if n := len(rig.replacements()); n != 1 {
+		t.Fatalf("replacements after the cache cleared = %d, want one", n)
+	}
+}
+
+func TestPodUpdateALiveCacheRefusalHoldsLaterDecisions(t *testing.T) {
+	t.Parallel()
+	rig, gate := cacheHeldRig(t, roundBreakingDrift)
+	gate.set(true, errors.New("the cache Sandbox is being deleted"))
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	rig.schedulerPasses()
+	if lines, refused := rig.decisions(), len(rig.notDue()); len(lines) != 1 || refused != 1 {
+		t.Fatalf("the first walk past the bound logged %d decisions and %d refused calls, want one of each", len(lines), refused)
+	}
+	for range 3 {
+		rig.clock.advance(time.Minute)
+		rig.schedulerPasses()
+	}
+	if lines, calls := rig.decisions(), rig.runtimeCalls(); len(lines) != 1 || calls != 1 {
+		t.Fatalf("walks while the live check refused logged %d decisions and made %d runtime calls, want only the first walk's one of each", len(lines), calls)
+	}
+	if notices := rig.notices(); len(notices) != 1 {
+		t.Fatalf("late notices while the live check refused = %+v, want one", notices)
+	}
+	gate.set(true, nil)
+	cleared := rig.clock.Now()
+	rig.schedulerPasses()
+	lines := rig.decisions()
+	if len(lines) != 2 {
+		t.Fatalf("decisions after the live check cleared = %+v, want one more", lines)
+	}
+	rig.wantDecidedWithinTwoMinutesOf(lines[1], cleared)
+	if n := len(rig.replacements()); n != 1 {
+		t.Fatalf("replacements after the live check cleared = %d, want one", n)
+	}
+}
+
+func TestPodUpdateACacheThatClearsDuringAHeldReadIsDecidedWithinTwoMinutes(t *testing.T) {
+	t.Parallel()
+	worker := readyWorker(claim.RoleImplementer)
+	worker.round, worker.reasons = podUpdateRound, requestedPodUpdateReasons
+	rig := newPodUpdateRig(t, worker)
+	gate := &schedulerCacheGate{Runtime: rig.rt}
+	rig.s.runtime = gate
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var enter, letGo sync.Once
+	free := func() { letGo.Do(func() { close(release) }) }
+	rig.rt.OnWorkspaceWork(func() {
+		enter.Do(func() { close(entered) })
+		<-release
+	})
+	claims := rig.snapshot()
+	go func() {
+		defer close(finished)
+		rig.s.walkAndStart(rig.ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
+	}()
+	t.Cleanup(func() { free(); <-finished })
+	testwait.Receive(t, "the workspace read of the round's pod", entered)
+	if lines := rig.decisions(); len(lines) != 0 {
+		t.Fatalf("a keep-capable replacement logged decisions %+v before its read under a cold cache, want none", lines)
+	}
+	armed := func() bool { return rig.clock.liveOfKind(podUpdateCacheTimer) == 1 }
+	testwait.Eventually(t, "the cache watch during the read", armed)
+	rig.clock.fireKind(podUpdateCacheTimer)
+	testwait.Eventually(t, "the cache watch armed again while the cache is cold", armed)
+	if lines := rig.decisions(); len(lines) != 0 {
+		t.Fatalf("a watch of a cold cache logged decisions %+v, want none", lines)
+	}
+	gate.set(true, nil)
+	cleared := rig.clock.Now()
+	rig.clock.advance(time.Minute)
+	rig.clock.fireKind(podUpdateCacheTimer)
+	testwait.Eventually(t, "the decision while the read is held", func() bool { return len(rig.decisions()) == 1 })
+	rig.wantDecidedWithinTwoMinutesOf(rig.decisions()[0], cleared)
+	free()
+	<-finished
+	rig.settleAll()
+	if lines, n := rig.decisions(), len(rig.replacements()); len(lines) != 1 || n != 1 {
+		t.Fatalf("after the read, decisions = %d and replacements = %d, want one of each", len(lines), n)
+	}
+}
+
+func TestPodUpdateARoleStartedWhileItsIssuesOperationRunsIsAskedWithinTwoMinutes(t *testing.T) {
+	t.Parallel()
+	implementer, tester := claim.RoleImplementer, claim.RoleTester
+	rig := newPodUpdateRig(t, readyWorker(implementer), podUpdateRole{role: tester, state: supervise.StateQueued})
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(implementer, podUpdateRound)
+	rig.signal(implementer, "a1b2c3d")
+	rig.settleAll()
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var enter, letGo sync.Once
+	free := func() { letGo.Do(func() { close(release) }) }
+	rig.rt.HoldReplacePod(func() {
+		enter.Do(func() { close(entered) })
+		<-release
+	})
+	claims := rig.snapshot()
+	go func() {
+		defer close(finished)
+		rig.s.walkAndStart(rig.ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
+	}()
+	t.Cleanup(func() { free(); <-finished })
+	testwait.Receive(t, "the replacement call before its runtime turn", entered)
+	rig.startInPod(tester, podUpdatePod)
+	ready := rig.claimOf(tester).LastReady
+	for range 4 {
+		rig.clock.advance(30 * time.Second)
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		rig.settleAll()
+		if rig.askQueuedFor(tester, podUpdateRound) {
+			break
+		}
+	}
+	if c := rig.claimOf(tester); c.UpdateRound != podUpdateRound || !rig.askQueuedFor(tester, podUpdateRound) {
+		t.Fatalf("the tester started while the replacement ran is in round %q, asked %t; want it asked in %s", c.UpdateRound, rig.askQueuedFor(tester, podUpdateRound), podUpdateRound)
+	}
+	if waited := rig.clock.Now().Sub(ready); waited > 2*time.Minute {
+		t.Fatalf("the tester was asked %s after it became ready, want within two minutes", waited)
+	}
+}
+
+func TestPodUpdateAJoinNeverReopensAnEndedRound(t *testing.T) {
+	t.Parallel()
+	implementer, tester := claim.RoleImplementer, claim.RoleTester
+	started := func(t *testing.T) *podUpdateRig {
+		rig := newPodUpdateRig(t, readyWorker(implementer), podUpdateRole{role: tester, state: supervise.StateQueued})
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitAsked(implementer, podUpdateRound)
+		rig.settleAll()
+		rig.startInPod(tester, podUpdatePod)
+		return rig
+	}
+	t.Run("an end between the ask pass's read and its join", func(t *testing.T) {
+		t.Parallel()
+		rig := started(t)
+		read := rig.s.noticeGroup(rig.snapshot())
+		rig.s.endPodUpdates(podUpdateIssue, read, podUpdateRound)
+		rig.s.joinPodRound(podUpdateIssue, read, podUpdateRound)
+		rig.awaitClaim(implementer, "the end to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		rig.settleAll()
+		if c := rig.claimOf(tester); c.UpdateRound != "" {
+			t.Fatalf("a join after the round's end put the tester in round %q", c.UpdateRound)
+		}
+	})
+	t.Run("an end after the join, from claims read before it", func(t *testing.T) {
+		t.Parallel()
+		rig := started(t)
+		stale := rig.snapshot()
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		rig.awaitRound(tester, podUpdateRound)
+		rig.s.endPodUpdates(podUpdateIssue, stale, podUpdateRound)
+		rig.awaitClaim(tester, "the end to reach the claim that joined", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	})
 }

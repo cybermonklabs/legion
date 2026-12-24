@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const podUpdateCacheTimer supervise.TimerKind = "pod_update_cache"
+
 // schedulePodUpdates runs the pod-update passes on a goroutine of their own, so neither the
 // orphan sweep's steps nor any replacement holds them. It ticks every half sweep interval and
 // alternates two passes: the tick between two walks only asks existing, live, round-bearing
@@ -241,6 +243,7 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 		return
 	}
 	if !clock.pastBound(group, round) {
+		s.joinPodRound(issue, group, round)
 		s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
 	}
 }
