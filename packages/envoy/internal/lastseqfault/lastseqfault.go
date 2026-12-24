@@ -332,9 +332,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	return out
 }
 
-// writeWait bounds each contender's write but the second under the every-copy fault, which
-// everyCopyWriteWait bounds: a write the leader takes and cannot store draws no answer, and
-// nats.go's own wait for an acknowledgement is 5 s.
 const (
 	writeWait          = 15 * time.Second
 	everyCopyWriteWait = bus.RequestTimeout + time.Second
@@ -434,8 +431,6 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 	return observedOrder(events[0].N, events[0].Subject, acked)
 }
 
-// requireLeader fails t unless member 0 still leads stream, as MoveAgreedStreamLeader left it: the
-// fault that lands on the leader lands on member 0. It answers the last sequence member 0 stores.
 func (r *Rig) requireLeader(t *testing.T, stream string) uint64 {
 	t.Helper()
 	info, err := r.Cluster.MemberJetStream(t, firstMember).StreamInfo(stream)
@@ -475,10 +470,6 @@ func (r *Rig) outage(contenders ...*entrant) []string {
 	return seen
 }
 
-// clear ends a lasting fault: it makes each broken block readable again, starts again each member
-// that turned JetStream off, and waits for every member to be ready, for the members to agree on a
-// leader of c's stream with three current copies, and for every member's own store to hold that
-// leader's last write.
 func (r *Rig) clear(t *testing.T, c Case) {
 	t.Helper()
 	r.mu.Lock()
