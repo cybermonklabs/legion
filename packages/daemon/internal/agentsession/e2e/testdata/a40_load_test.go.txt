@@ -41,6 +41,19 @@ func TestActiveLoadMemory(t *testing.T) {
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, memorySpan: 12 * time.Minute,
 		wrapModel: func(string) string { return server.URL }})
 	toolDir, probeDir := r.mkdir("work/a40"), r.mkdir("home/a40-probe")
+	forced := os.Getenv("A40_FORCE_GC") == "1"
+	if forced {
+		r.file("home/a40-probe/force-gc", "")
+	}
+	gate := func(phase string) {
+		if forced {
+			a40Profile(t, r, probeDir, phase)
+		} else {
+			// Leave time for the 50ms sampler without asking the process to collect
+			// or run a profiler on the natural peak repeats.
+			a40Wait(r.ctx, t, 100*time.Millisecond)
+		}
+	}
 	r.file("work/a40/chunk", a40Text(65536, 0))
 	r.file("work/a40/write.sh", `set -eu
 slot=$1
@@ -82,35 +95,40 @@ done
 	}
 	// Vary the excerpts by position. Each session starts with 12 persisted non-waking inputs
 	// containing test logs, code and prose, not one sparse string or base64 padding.
+	seed := make([]event.Event, 12)
+	for j := range seed {
+		end := (j + 1) * 4 * tokens / len(seed)
+		start := j * 4 * tokens / len(seed)
+		body := event.Input{DeliveryID: fmt.Sprintf("excerpt-%d", j), Source: event.SourceACP,
+			Items: []event.Item{event.Text(event.RoleUser, a40Text(end-start, j))}}
+		seed[j], err = event.New(event.KindInput, event.AuthorGateway, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i := range sids {
 		sid, err := c.open(r.workDir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		sids[i] = sid
-		for j := range 12 {
-			end := (j + 1) * 4 * tokens / 12
-			start := j * 4 * tokens / 12
-			body := event.Input{DeliveryID: fmt.Sprintf("excerpt-%d", j), Source: event.SourceACP,
-				Items: []event.Item{event.Text(event.RoleUser, a40Text(end-start, j))}}
-			ev, err := event.New(event.KindInput, event.AuthorGateway, body)
-			if err != nil {
-				t.Fatal(err)
-			}
+		for _, ev := range seed {
 			if _, dup, err := r.log.AppendInput(r.ctx, sid, actor, ev, sessionlog.AppendOpts{}); err != nil || dup {
 				t.Fatalf("seed %v: duplicate %v, %v", sid, dup, err)
 			}
 		}
 	}
-	// Let the production idle sampler settle; never request a GC or heap release.
+	// Let the production idle sampler settle before either an untouched RSS
+	// comparison or the separate post-collection baseline.
 	a40Wait(r.ctx, t, 11*time.Second)
+	gate("idle")
 	phase("first-stream")
 	pending := make([]*pending, n)
 	for i, sid := range sids {
 		pending[i] = c.prompt(sid, fmt.Sprintf("A40-turn-%d: Inspect the build log and report the failure.", i), "run-load")
 	}
 	a40Await(t, r.ctx, &model.stages[0], n, 4*tokens, true)
-	a40Profile(t, r, probeDir, "first-stream")
+	gate("first-stream")
 	phase("tool-output")
 	close(model.stages[0].release)
 	a40Poll(t, r.ctx, "all tool calls writing output", func() bool {
@@ -121,10 +139,10 @@ done
 	// chunk has been written in every call, and the rest starts at the same gate.
 	r.file("work/a40/release", "")
 	a40Wait(r.ctx, t, 400*time.Millisecond)
-	a40Profile(t, r, probeDir, "tool-output")
+	gate("tool-output")
 	a40Await(t, r.ctx, &model.stages[1], n, 4*tokens, true)
 	phase("second-stream")
-	a40Profile(t, r, probeDir, "second-stream")
+	gate("second-stream")
 	for _, sid := range sids {
 		actorCall[legionacp.Committed](t, c, legionacp.MethodCompact, legionacp.CompactParams{
 			SessionID: sid.String(), Method: string(event.MethodSoft), DeliveryID: "load-compact"})
@@ -132,7 +150,7 @@ done
 	phase("soft-compaction")
 	close(model.stages[1].release)
 	a40Await(t, r.ctx, &model.stages[2], n, 0, false)
-	a40Profile(t, r, probeDir, "soft-compaction")
+	gate("soft-compaction")
 	close(model.stages[2].release)
 	for i, p := range pending {
 		end, err := p.end(time.Until(a40Deadline(r.ctx)))
@@ -348,6 +366,16 @@ func a40Profile(t *testing.T, r *rig, dir, phase string) {
 		if err := os.WriteFile(dst, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		live, err := os.ReadFile(path + ".live")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var liveBytes, before, after uint64
+		if _, err := fmt.Sscan(string(live), &liveBytes, &before, &after); err != nil || liveBytes == 0 || before == 0 || after == 0 {
+			t.Fatalf("%s %s: invalid post-collection heap %q: %v", role, phase, live, err)
+		}
+		t.Logf("A40 forced_live role=%s phase=%s bytes=%d objectsBefore=%d objectsAfter=%d",
+			role, phase, liveBytes, before, after)
 	}
 }
 
@@ -358,11 +386,27 @@ type a40Memory struct {
 }
 
 type a40Heap struct {
-	objects, lastLive, free, stacks, other, gcCycles uint64
+	objects, lastLive, free, stacks, other, gcCycles, allocated uint64
 }
 
 func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 	t.Helper()
+	policy, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%d.policy", r.proc(role).pid())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var percent, limit uint64
+	wantPercent, wantLimit := uint64(100), uint64(1<<63-1)
+	switch os.Getenv("A40_POLICY") {
+	case "gogc50":
+		wantPercent = 50
+	case "limit384":
+		wantLimit = 384 * a40MiB
+	}
+	if _, err := fmt.Sscan(string(policy), &percent, &limit); err != nil || percent != wantPercent || limit != wantLimit {
+		t.Fatalf("%s: Go collector policy %q, want %d %d", role, policy, wantPercent, wantLimit)
+	}
+	t.Logf("A40 policy role=%s gogc=%d gomemlimitBytes=%d", role, percent, limit)
 	path := filepath.Join(dir, fmt.Sprintf("%d.tsv", r.proc(role).pid()))
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -373,6 +417,7 @@ func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 	}
 	stages := map[string]a40Memory{}
 	baseline := uint64(0)
+	var allocBefore, allocAfter uint64
 	// Ignore an incomplete last line if the reader met a concurrent append.
 	lines := strings.Split(string(data), "\n")
 	for _, line := range lines[:len(lines)-1] {
@@ -381,11 +426,15 @@ func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 		var anon, rss, inUse, released uint64
 		var heap a40Heap
 		if _, err := fmt.Sscan(line, &phase, &stamp, &anon, &rss, &inUse, &released, &heap.objects,
-			&heap.lastLive, &heap.free, &heap.stacks, &heap.other, &heap.gcCycles); err != nil || rss == 0 || inUse == 0 {
+			&heap.lastLive, &heap.free, &heap.stacks, &heap.other, &heap.gcCycles, &heap.allocated); err != nil || rss == 0 || inUse == 0 {
 			t.Fatalf("%s: invalid sampler line %q: %v", role, line, err)
 		}
 		if phase == "idle" {
 			baseline = anon
+			allocBefore = heap.allocated
+		}
+		if phase == "settled" && allocAfter == 0 {
+			allocAfter = heap.allocated
 		}
 		p := stages[phase]
 		p.count++
@@ -399,6 +448,10 @@ func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 	if baseline == 0 {
 		t.Fatalf("%s: no idle baseline", role)
 	}
+	if allocBefore == 0 || allocAfter <= allocBefore {
+		t.Fatalf("%s: no measured interval for Go heap allocations: %d -> %d", role, allocBefore, allocAfter)
+	}
+	t.Logf("A40 allocated role=%s bytes=%d bytesPerTurn=%.0f", role, allocAfter-allocBefore, float64(allocAfter-allocBefore)/float64(n))
 	for _, phase := range []string{"idle", "first-stream", "tool-output", "second-stream", "soft-compaction", "settled"} {
 		p := stages[phase]
 		if p.count == 0 {

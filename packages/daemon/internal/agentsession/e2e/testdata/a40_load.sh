@@ -31,30 +31,63 @@ time go build -o "$LEGION_HARNESS_E2E_TOOLWRAP" ./packages/daemon/cmd/legion-too
 time go build -o "$LEGION_HARNESS_E2E_MOCKMODEL" "./$e2e/mockmodel"
 time go test -c -overlay "$out/overlay.json" -o "$out/load.test" "./$e2e"
 export A40_TOOL_BYTES=${A40_TOOL_BYTES:-10485760}
+export A40_REPEATS=${A40_REPEATS:-5}
+export A40_MODES=${A40_MODES:-"run split"}
+export A40_COUNTS=${A40_COUNTS:-"8 32 112"}
+export A40_WINDOWS=${A40_WINDOWS:-"30000 100000 200000"}
+export A40_POLICIES=${A40_POLICIES:-default}
+export A40_COMPANION=${A40_COMPANION:-1}
+[[ $A40_REPEATS =~ ^[1-9][0-9]*$ ]]
 result=0
-for A40_MODE in ${A40_MODES:-run split}; do
-  for A40_TURNS in ${A40_COUNTS:-8 32 112}; do
-    for A40_TOKENS in ${A40_WINDOWS:-30000 100000 200000}; do
-      export A40_MODE A40_TURNS A40_TOKENS
-      export A40_PROFILES="$out/$A40_MODE-$A40_TURNS-$A40_TOKENS"
-      mkdir -p "$A40_PROFILES"
-      printf '=== A40 workload: %s turns=%s tokens=%s toolBytes=%s\n' "$A40_MODE" "$A40_TURNS" "$A40_TOKENS" "$A40_TOOL_BYTES"
-      if (cd "$e2e" && time "$out/load.test" -test.v -test.run '^TestActiveLoadMemory$' -test.timeout 13m) 2>&1 | tee "$A40_PROFILES/test.log"; then
-        # A zero exit without a selected test is not evidence.
-        if ! grep -Fqx -- 'PASS' "$A40_PROFILES/test.log" || ! grep -Fq 'phase=soft-compaction' "$A40_PROFILES/test.log"; then
-          echo 'UNKNOWN: missing active-load witness or samples'
-          result=1
-          continue
-        fi
-        for profile in "$A40_PROFILES"/*.pb.gz; do
-          printf '=== A40 profile: %s\n' "${profile#"$out/"}"
-          go tool pprof -top -nodecount=10 -sample_index=inuse_space "$LEGION_HARNESS_E2E_HARNESS" "$profile" || result=1
-          go tool pprof -top -nodecount=10 -sample_index=alloc_space "$LEGION_HARNESS_E2E_HARNESS" "$profile" || result=1
-        done
-      else
-        result=1
-      fi
+
+run_case() {
+  local label=$1 forced=$2
+  export A40_FORCE_GC=$forced
+  export A40_PROFILES="$out/$A40_POLICY/$A40_MODE-$A40_TURNS-$A40_TOKENS/$label"
+  mkdir -p "$A40_PROFILES"
+  printf '=== A40 workload: policy=%s mode=%s turns=%s tokens=%s repeat=%s toolBytes=%s\n' \
+    "$A40_POLICY" "$A40_MODE" "$A40_TURNS" "$A40_TOKENS" "$label" "$A40_TOOL_BYTES"
+  if ! (cd "$e2e" && time "$out/load.test" -test.v -test.run '^TestActiveLoadMemory$' -test.timeout 13m) 2>&1 | tee "$A40_PROFILES/test.log"; then
+    result=1
+  fi
+}
+
+for A40_POLICY in $A40_POLICIES; do
+  export A40_POLICY
+  export LEGION_HARNESS_E2E_HARNESS="$out/legion-harness"
+  case "$A40_POLICY" in
+    default) ;;
+    gogc50|limit384)
+      knob=GOGC=50
+      [[ $A40_POLICY == gogc50 ]] || knob=GOMEMLIMIT=384MiB
+      wrapper="$out/legion-harness-$A40_POLICY"
+      printf '#!/bin/bash\nexec env %q %q "$@"\n' "$knob" "$LEGION_HARNESS_E2E_HARNESS" >"$wrapper"
+      chmod 0755 "$wrapper"
+      export LEGION_HARNESS_E2E_HARNESS="$wrapper"
+      ;;
+    *) printf 'Unknown GC policy: %s\n' "$A40_POLICY" >&2; exit 2 ;;
+  esac
+  for A40_MODE in $A40_MODES; do
+    export A40_MODE
+    for A40_TURNS in $A40_COUNTS; do
+      for A40_TOKENS in $A40_WINDOWS; do
+        export A40_TURNS A40_TOKENS
+        for ((i=1; i<=A40_REPEATS; i++)); do run_case "$i" 0; done
+        if [[ $A40_COMPANION == 1 ]]; then run_case forced 1; fi
+      done
     done
+    if [[ ${A40_STEPS:-0} == 1 ]]; then
+      printf '=== A40 step check: policy=%s mode=%s\n' "$A40_POLICY" "$A40_MODE"
+      case "$A40_MODE" in run) step=Run ;; split) step=Split ;; esac
+      for ((i=1; i<=A40_REPEATS; i++)); do
+        if ! (cd "$e2e" && time "$out/load.test" -test.v -test.run "^TestStepOverheadReads${step}$" -test.timeout 240s) 2>&1 |
+          tee "$out/$A40_POLICY/steps-$A40_MODE-$i.log"; then
+          result=1
+        fi
+      done
+    fi
   done
 done
+
+python3 "$fixtures/a40_summarize.py" "$out" || result=1
 exit "$result"

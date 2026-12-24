@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/metrics"
 	"runtime/pprof"
 	"strconv"
@@ -13,13 +14,20 @@ import (
 	"time"
 )
 
-// Linked only into the worker's A40 process by the Go overlay. No port, GC, or runtime tuning.
+// Linked only into the worker's A40 process by the Go overlay.
 func init() {
 	dir := filepath.Join(os.Getenv("HOME"), "a40-probe")
 	if _, err := os.Stat(dir); err != nil {
 		return
 	}
+	_, forced := os.Stat(filepath.Join(dir, "force-gc"))
 	pid := strconv.Itoa(os.Getpid())
+	policy := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/gomemlimit:bytes"}}
+	metrics.Read(policy)
+	if err := os.WriteFile(filepath.Join(dir, pid+".policy"), fmt.Appendf(nil, "%d %d", policy[0].Value.Uint64(),
+		policy[1].Value.Uint64()), 0o600); err != nil {
+		panic(err)
+	}
 	f, err := os.Create(filepath.Join(dir, pid+".tsv"))
 	if err != nil {
 		panic(err)
@@ -33,6 +41,17 @@ func init() {
 				panic(err)
 			}
 			path := filepath.Join(dir, pid+"-"+string(phase)+".pb.gz")
+			if forced == nil {
+				samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/heap/live:bytes"}}
+				metrics.Read(samples)
+				before := samples[0].Value.Uint64()
+				runtime.GC()
+				metrics.Read(samples)
+				value := fmt.Sprintf("%d %d %d", samples[1].Value.Uint64(), before, samples[0].Value.Uint64())
+				if err := os.WriteFile(path+".live", []byte(value), 0o600); err != nil {
+					panic(err)
+				}
+			}
 			p, err := os.Create(path + ".tmp")
 			if err != nil {
 				panic(err)
@@ -59,6 +78,7 @@ func init() {
 			{Name: "/memory/classes/os-stacks:bytes"},
 			{Name: "/memory/classes/total:bytes"},
 			{Name: "/gc/cycles/total:gc-cycles"},
+			{Name: "/gc/heap/allocs:bytes"},
 		}
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
@@ -78,8 +98,9 @@ func init() {
 			free, stacks := samples[4].Value.Uint64(), samples[5].Value.Uint64()+samples[6].Value.Uint64()
 			total := samples[7].Value.Uint64()
 			other := total - inUse - released - free - stacks
-			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
-				inUse, released, objects, samples[3].Value.Uint64(), free, stacks, other, samples[8].Value.Uint64()); err != nil {
+			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
+				inUse, released, objects, samples[3].Value.Uint64(), free, stacks, other, samples[8].Value.Uint64(),
+				samples[9].Value.Uint64()); err != nil {
 				panic(err)
 			}
 		}
