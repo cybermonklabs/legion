@@ -107,7 +107,7 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 	if c.stopped() {
 		return
 	}
-	if err := c.ResendRefusedCore(); err != nil {
+	if err := c.confirmCoreAfterConnect(nc); err != nil {
 		c.log().Warn("envoy nats core subscription not sent again after the reconnect", slog.String("name", c.name), slog.String("error", err.Error()))
 	}
 	hookErr := c.rewatch()

@@ -1402,14 +1402,50 @@ func (c *Client) CoreSubOK() bool {
 
 // CoreSubRefused reports whether the client's core subscription stands unconfirmed: from its first
 // send until the server confirms it, and from the server's refusal of it until the server confirms
-// a send of it again, which the client makes on each reconnect while it stands refused. The server
-// confirms a send when it answers a flush sent after it on the same connection with no error between
-// the send and that answer. A connection lost with no refusal changes it in neither direction. It
-// reads the client's own record alone and takes no lock of nats.go's.
+// a send of it again. The server confirms a send when it answers a flush sent after it on the same
+// connection with no error between the send and that answer. On each connect or reconnect while it
+// stands unconfirmed, the send confirmed is nats.go's own resend if the connection holds no error
+// yet, and otherwise one the client makes. A connection lost with no refusal changes it in neither
+// direction. It reads the client's own record alone and takes no lock of nats.go's.
 func (c *Client) CoreSubRefused() bool {
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
 	return c.subscriptions[coreSubscription].refused
+}
+
+func (c *Client) confirmCoreAfterConnect(nc *nats.Conn) error {
+	reconnects := reconnectsOf(nc)
+	c.mu.Lock()
+	current := c.Conn == nc
+	c.subscriptionsMu.Lock()
+	core := &c.subscriptions[coreSubscription]
+	sub := core.active
+	unconfirmed := current && core.refused && core.binding == nil && sub != nil && sub.IsValid() &&
+		core.sentOn == nc && core.sentReconnects == reconnects
+	c.subscriptionsMu.Unlock()
+	c.mu.Unlock()
+	if !unconfirmed {
+		return nil
+	}
+	if hook := c.beforeCoreSendFlush; hook != nil {
+		hook()
+	}
+	if nc.LastError() != nil || nc.FlushTimeout(coreSendAnswerWait) != nil || nc.LastError() != nil {
+		return c.ResendRefusedCore()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current = c.Conn == nc && nc.Status() == nats.CONNECTED && reconnectsOf(nc) == reconnects
+	c.subscriptionsMu.Lock()
+	confirmed := current && core.active == sub && core.refused && core.sentOn == nc && core.sentReconnects == reconnects
+	if confirmed {
+		core.refused = false
+	}
+	c.subscriptionsMu.Unlock()
+	if confirmed {
+		c.connectionChangedLocked()
+	}
+	return nil
 }
 
 func (c *Client) ResendRefusedCore() error {

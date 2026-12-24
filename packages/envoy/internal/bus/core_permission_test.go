@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -461,14 +462,16 @@ func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(
 // A core subscription reads refused (CoreSubRefused true, CoreSubOK false) from its first send until
 // the server confirms it, and from the server's refusal until the server confirms a send of it
 // again; a reconnect alone confirms nothing. Each reading is taken where the server cannot have
-// answered yet: the first send's while the proxy holds the server's replies, and the reconnect's
-// while the bus's send of the refused subscription waits before its flush. A connection cut under a
-// subscription the server granted never reads refused.
+// answered yet: the first send's while the proxy holds the server's replies, and each reconnect's
+// while the client's confirmation waits before its flush. A reconnect whose resend the server
+// refuses before the client confirms it leaves the subscription refused. A reconnect under a grant
+// that holds it again confirms nats.go's own resend: the server receives the subscription once. A
+// connection cut under a subscription the server granted never reads refused.
 func TestTheCoreSubscriptionReadsRefusedUntilTheServerConfirmsIt(t *testing.T) {
 	t.Parallel()
 	const refusedSubject, grantedSubject = "notifications.team.confirm-refused", "notifications.team.confirm-granted"
 	seed, public := testnats.User(t)
-	server, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, grantedSubject, "_INBOX.>"), []string{"-js"}, false)
+	server, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, grantedSubject, "_INBOX.>"), []string{"-DV", "-js"}, false)
 	proxy := testnats.StartProxy(t, uri)
 	connect := func(beforeFlush *atomic.Pointer[func()]) *bus.Client {
 		t.Helper()
@@ -510,6 +513,52 @@ func TestTheCoreSubscriptionReadsRefusedUntilTheServerConfirmsIt(t *testing.T) {
 	if !refused.CoreSubRefused() || refused.CoreSubOK() {
 		t.Fatalf("after the server refused the first send CoreSubRefused = %t and CoreSubOK = %t, want true and false", refused.CoreSubRefused(), refused.CoreSubOK())
 	}
+	refusedHooks := make(chan struct{}, 1)
+	refused.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
+		select {
+		case refusedHooks <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+
+	entered, proceed := make(chan struct{}, 1), make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(goOn)
+	stillRefused := func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-proceed
+	}
+	refusedFlush.Store(&stillRefused)
+	proxy.Cut()
+	waitFor(t, "the refused client to see the cut", func() bool { return !refused.Connected() })
+	proxy.Restore()
+	confirming := false
+	testwait.Until(t, "the refused client's reconnect to reach its confirmation or its reconnect hooks", func() (struct{}, bool) {
+		select {
+		case <-entered:
+			confirming = true
+			return struct{}{}, true
+		case <-refusedHooks:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
+	if confirming {
+		testwait.Until(t, "the server's refusal of nats.go's resend to reach the reconnected connection", func() (string, bool) {
+			err := refused.Connection().LastError()
+			return fmt.Sprint(err), errors.Is(err, natsgo.ErrPermissionViolation)
+		})
+		goOn()
+		testwait.Receive(t, "the refused client's reconnect hooks", refusedHooks)
+	}
+	if !refused.CoreSubRefused() || refused.CoreSubOK() {
+		t.Fatalf("after a reconnect whose resend the server refused before the client confirmed it CoreSubRefused = %t and CoreSubOK = %t, want true and false", refused.CoreSubRefused(), refused.CoreSubOK())
+	}
 
 	if err := server.Reload(t, testnats.SubscribeGrantConfig(public, grantedSubject, refusedSubject, "_INBOX.>")); err != nil {
 		t.Fatalf("regrant %s: %v", refusedSubject, err)
@@ -543,14 +592,7 @@ func TestTheCoreSubscriptionReadsRefusedUntilTheServerConfirmsIt(t *testing.T) {
 		<-released
 	}
 	refusedFlush.Store(&resend)
-	hooksRan := make(chan struct{}, 1)
-	refused.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
-		select {
-		case hooksRan <- struct{}{}:
-		default:
-		}
-		return nil
-	})
+	from := len(server.Log())
 	proxy.Cut()
 	waitFor(t, "both clients to see the cut", func() bool { return !refused.Connected() && !granted.Connected() })
 	proxy.Restore()
@@ -560,7 +602,7 @@ func TestTheCoreSubscriptionReadsRefusedUntilTheServerConfirmsIt(t *testing.T) {
 		case between = <-reached:
 			between = between && refused.CoreSubRefused() && !refused.CoreSubOK()
 			return struct{}{}, true
-		case <-hooksRan:
+		case <-refusedHooks:
 			between = refused.CoreSubRefused()
 			return struct{}{}, true
 		default:
@@ -572,6 +614,9 @@ func TestTheCoreSubscriptionReadsRefusedUntilTheServerConfirmsIt(t *testing.T) {
 	}
 	release()
 	waitFor(t, "the server's confirmation of the regranted subscription", func() bool { return !refused.CoreSubRefused() && refused.CoreSubOK() })
+	if sent := strings.Count(server.Log()[from:], "<<- [SUB "+refusedSubject+" "); sent != 1 {
+		t.Fatalf("the server received the regranted subscription %d times after the cut, want nats.go's resend alone", sent)
+	}
 
 	waitFor(t, "the granted client's disconnect and reconnect hooks", func() bool {
 		readingsMu.Lock()
