@@ -17,6 +17,40 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestE7AdmissionMigrationKeepsIssueReadsOpen(t *testing.T) {
+	t.Parallel()
+	const version = 20261223222301
+	ctx := t.Context()
+	db := openMigratedTestStore(t, version-1)
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table issues in access share mode`); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := migrationFiles.ReadFile("migrations/20261223222301_engine_admission.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(ctx)
+	if _, err := writer.Exec(ctx, `set local lock_timeout='1s'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, string(migration)); err != nil {
+		t.Fatalf("apply admission migration while an issue read holds its lock: %v", err)
+	}
+	var created bool
+	if err := writer.QueryRow(ctx, `select to_regclass('issue_eligibility') is not null`).Scan(&created); err != nil || !created {
+		t.Fatalf("migration did not create the eligibility projection: exists=%t, error=%v", created, err)
+	}
+}
+
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration identities from testdata/older_migrations.txt and body digests from
 // testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
