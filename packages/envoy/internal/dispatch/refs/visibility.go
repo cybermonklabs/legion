@@ -769,6 +769,15 @@ func documentBlockVisible(documentKey, seen string) string {
 	return unhiddenKind(graphstore.KindArtifact, documentKey, seen)
 }
 
+func itemBlockVisible(kind ItemKind, item, seen string) string {
+	return unhiddenKind(string(kind), item+`.id::text`, seen)
+}
+
+func itemBlockVisibleByID(kind ItemKind, blockIDExpr, seen string) string {
+	return `(` + unhiddenKind(kind.BlockKind(), blockIDExpr, seen) + ` and ` +
+		unhiddenKind(string(kind), `split_part(split_part(`+blockIDExpr+`, '#', 1), '/', 2)`, seen) + `)`
+}
+
 // noDocumentReservedFrom is documentBlockVisible of every document at once: true unless the store
 // holds a document reserved for an author who is not the reader at seen. It names no row of the
 // read, so Postgres runs it once for the statement, over graph_nodes_hidden, and a rule that puts

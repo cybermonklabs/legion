@@ -120,6 +120,9 @@ func nameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, 
 			address = artifactStoreAddress(idExpr)
 		}
 		rule := unhiddenKind(kind, address, seen)
+		if at := slices.IndexFunc(itemKinds, func(item ItemKind) bool { return item.BlockKind() == kind }); at >= 0 {
+			rule = itemBlockVisibleByID(itemKinds[at], idExpr, seen)
+		}
 		switch {
 		case kind == BlockNodeKind:
 			rule += ` and ` + blockSourceReadable(idExpr, seen, byRefKey, viewer)

@@ -130,7 +130,7 @@ func linksOut(viewer func() string) string {
 			from `+own+` o
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id,
-				       `+itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+` as counts
+				       `+itemBlockCurrent+` and `+itemBlockVisibleByID(item, `r.from_node`, closureSeen)+` as counts
 				from `+tables.refs+` r left join `+tables.blocks+` b on b.`+tables.item+` = r.`+tables.item+` and b.block_id = r.block_id
 				where r.`+tables.item+` = o.id
 				offset 0
@@ -247,10 +247,10 @@ func linksIn(viewer func() string) string {
 				where b.`+tables.item+` = o.id and `+itemBlockCurrent+`
 				offset 0
 			) b
-			where `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
+			where `+itemBlockVisibleByID(item, `b.node_id`, closureSeen))
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
-					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)
+					` + itemBlockCurrent + ` and ` + itemBlockVisibleByID(item, `r.from_node`, closureSeen)
 		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
 		blockLinks = append(blockLinks, byKeys(columns, from, blockNames), byRange(columns, from, blockNames))
 	}

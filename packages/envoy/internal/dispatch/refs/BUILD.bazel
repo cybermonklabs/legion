@@ -139,6 +139,7 @@ go_test(
         "heads_test.go",
         "held_document_plan_test.go",
         "issues_test.go",
+        "item_block_access_test.go",
         "item_block_nodes_test.go",
         "item_blocks_test.go",
         "item_windows_marker_test.go",
