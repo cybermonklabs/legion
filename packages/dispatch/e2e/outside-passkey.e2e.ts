@@ -47,7 +47,6 @@ async function expectRestrictedSession(page: Page, combined: boolean): Promise<v
     login: outsider,
     member_kind: "restricted",
   });
-  // Without filtered project reads, the server refuses the list instead of returning project data.
   if (!combined) {
     const projects = await page.request.get("/api/v1/projects", { maxRedirects: 0 });
     expect(projects.status(), "an unfiltered project list is refused").toBe(403);
@@ -65,8 +64,6 @@ function passkeySignIn(page: Page) {
   return page.getByRole("button", { name: "Sign in with a passkey", exact: true });
 }
 
-// Unset checks the shipped mint refusal. The two proof modes use test builds with minting enabled:
-// "1" expects project reads to remain unavailable, and "combined" requires the filtered list.
 const proof = process.env.DISPATCH_E2E_OUTSIDE_PASSKEY;
 
 // SLOW(>=2s): a dedicated real Dispatch server migrates an empty database for the Chromium row.
@@ -210,11 +207,9 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       await test.step("repeating the mint does not reveal or replace the link", async () => {
         const key = await mint.headerValue("idempotency-key");
         if (!key) throw new Error("the browser mint did not send an idempotency key");
-        // A second mint can replace the first row without changing the row count.
         const linkHashes = "select encode(token_sha256, 'hex') from passkey_links";
         const stored = await sqlAt(database, [linkHashes]);
         expect(stored, "exactly one stored link hash before the repeat").toMatch(/^[0-9a-f]{64}$/);
-        // Replay from the page so Chromium sends the same cookie and Origin as the first POST.
         const { status, body } = await adminPage.evaluate(
           async ({ path, key, data, contentType }) => {
             const headers = new Headers({ "Idempotency-Key": key });
@@ -300,7 +295,6 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
           { headers: { Origin: baseURL }, maxRedirects: 0 }
         );
         expect(answer.status(), "delete the invited member's passkeys").toBe(204);
-        // Retain the cookie. Clearing it would hide a failure to revoke the session.
         expect((await outsiderPage.request.get("/auth/whoami")).status()).toBe(401);
         await outsiderPage.reload();
         const [refusal] = await Promise.all([

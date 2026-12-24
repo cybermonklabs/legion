@@ -19,8 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,23 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room that only ever receives valid writes is never refused and never loses one while readers,
-// versions and peers come and go around it.
-//
-// Reads: the socket's admission check, `/text`, a version's capture (`POST /versions`) and a read
-// outside any transaction (docTree) read the resident room inside one live-document read
-// (crdt.Doc.View), never its live tree halfway through a write, which they would read as a tree
-// outside the schema - the socket closed with documentSchemaCloseCode, the read or the version
-// answered 409 with the repair. Under -race the direct walk of the live tree is also a data race
-// with the writer.
-//
-// Writes: a peer joins and leaves over and over, so the room's last peer leaves while the writer
-// is inside its Server.Apply. The room must not be evicted under that write (roomIdleTimeout):
-// eagerly evicted, the write lands on the evicted room, the next access loads the store without
-// it, and the next write is made from a document missing the first. The two writes then merge into
-// a document neither wrote, which reads back with no block at all once each kept a block the other
-// replaced. Every load of the room is checked against the writes its earlier instances took
-// (watchRoomLoads), and the document the store holds at the end is the last one written.
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -222,11 +205,6 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Logf("%d rounds of reads, unjoined reads, versions and sockets and %d writes on a room whose peers came and went, over %d loads of it", rounds.Load(), result.writes, loads.count())
 }
 
-// A write inside a Server.Apply when the room's last peer leaves stays in the room the next write
-// is made against. Evicted eagerly under it, the room takes the write after its successor has
-// loaded the store without it; the next write is then a diff of the document the first replaced,
-// and the store holds both writes' text. The write here waits inside its Apply while the peer
-// leaves and a read loads the room again (roomIdleTimeout).
 func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -303,11 +281,6 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	}
 }
 
-// A document only the API touches - a read outside any transaction - has no browser to leave its
-// room. ygo stamps such a room idle when the Server.Apply that touched it returns, so its idle
-// sweep evicts the room within the idle timeout and a sweep of the API's last touch, as it evicts
-// a room its last browser left (roomIdleTimeout), and the document reads back what the API wrote.
-// An agent's edit of a document no room holds loads none at all (publishLiveWrite).
 func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -407,15 +380,6 @@ func (w *roomLoads) count() int {
 	return w.loads
 }
 
-// The room's commit note classifies each commit under the document's write lock (roomRendering),
-// never walking the live tree unlocked from an update observer. ygo fires the observer once the
-// transaction has released the document's lock, so another writer can be integrating into the live
-// tree while an unlocked render walks it: the torn walk reads a healthy document as one outside the
-// schema, logs a false "updated document outside Proof schema" WARN, and counts the update as a
-// content change it may not have been. Two writers stand in for two browser peers (ygo applies a
-// peer's update in that peer's goroutine and fires the observer there), and a third is the service
-// projecting comment records.
-// Under -race the walk of the live tree is a data race with the other writers.
 func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -519,11 +483,6 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	t.Logf("%d peer writes and %d projections", writes.Load(), projections.Load())
 }
 
-// A room's rendering state (roomRendering) goes with the room, in the collection that takes the
-// room's document: nothing in the strong instance listing refers to it, its log, its fragment or
-// an element, so after a Blocks read, an edit and eviction, weak pointers to the old document and
-// its rendering state are nil after collection and a replacement room never reads them.
-//
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestAnEvictedRoomsRenderingGoesWithIt(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -595,15 +554,6 @@ func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Po
 	return key, rendering
 }
 
-// A room's load leaves behind what it read of the durable history (roomLoads), and that record
-// goes in the collection that takes the document the load read, through the cleanup keepInstance
-// attaches to it. Nothing else clears it for a room whose load succeeded: beginRoomLoad only
-// replaces the record of a room that loads again, so a room evicted and never loaded again keeps
-// its own, and every other delete is a failed load's (onLoadDocument's deferred delete, and
-// failRoomLoad, reached from onLoadDocument and from the socket's load path), which an eviction
-// does not take. A running Dispatch process keeps one service for its whole life, so a record
-// the cleanup fails to take is one more for every room the process ever loads.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
@@ -637,11 +587,6 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
-// A tree a read of a resident room returns is its reader's to change, and a later change to the
-// room's own values changes no tree a read returned. Each read takes an owned snapshot inside
-// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. This test uses
-// encodable []any lists. TestReadsInAViewEqualTheLockingReads in pmdoc checks native []string
-// ownership without encoding.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -747,15 +692,6 @@ func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *
 	return service, database
 }
 
-// A committed write's publish (publishLiveUpdate) applies the write to its room inside a
-// Server.Apply. ygo closes no room a caller is inside (ErrRoomInUse), so a close of the room asked
-// for while the publish is inside - an issue's close (setRoomIssueOpen), Evict's, Shutdown's for a
-// room with a connected editor, a failed room's eviction - waits for the publish to leave and
-// closes the room then: the publish returns, its suppression slot does not outlive it, and the
-// room is closed once it has. Before ygo refused such a close, it retired the room's persistence
-// worker under the publish and handed the commit to stranded persistence on the publishing
-// goroutine. The test pauses the publish's commit in an observer, asks for the close there, and
-// lets the commit go on.
 func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -939,12 +875,6 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 	}
 }
 
-// No hooks: a write holds its issue's row, a close of the same issue waits on that row, commits once
-// the write has, and then the issue's notification closes its rooms (issueOpenChanged), as it does
-// on every process once an issue route's close commits, while the write's Ledger.Commit publishes.
-// The close's CloseRoom waits for the publish's Apply to leave the room before it closes it; the
-// commit returns either way. The longer the document, the longer its room's update observer
-// renders, and the wider that window.
 func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 	t.Parallel()
 	markdown := func(paragraphs int, tag string) string {

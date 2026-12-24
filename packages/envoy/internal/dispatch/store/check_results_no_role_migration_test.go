@@ -7,12 +7,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// checkResultsNoRoleVersion is the migration that lets check_results.role hold the empty string,
-// the role of a result whose session holds no role of its recording issue (INFRA-3994).
 const checkResultsNoRoleVersion = 20261128161114
 
-// insertCheckResultRole writes one result of ACME-1's check c1 holding role, straight into
-// check_results, as a write of any release would.
 func insertCheckResultRole(ctx context.Context, store *Store, role string) error {
 	_, err := store.Pool.Exec(ctx, `
 		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
@@ -23,10 +19,6 @@ func insertCheckResultRole(ctx context.Context, store *Store, role string) error
 	return err
 }
 
-// TestACheckResultTakesNoRoleOnlyAfter20261128161114: before the migration the role check refuses
-// a result with the empty role; after it the empty role is taken beside
-// every role the check took, and a role outside a-z and - is still refused, by the check's own
-// name. The row stored before the migration is unchanged.
 func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

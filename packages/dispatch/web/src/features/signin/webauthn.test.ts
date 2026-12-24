@@ -24,8 +24,6 @@ function bytes(base64url: string): ArrayBuffer {
   return Uint8Array.from(Buffer.from(base64url, "base64url")).buffer;
 }
 
-/** Rebuild the browser's buffers and methods from its captured JSON. There is no toJSON method
- *  here: the adapter must also work in browsers that expose WebAuthn but not that newer method. */
 function credential(
   answer: typeof createFixture.answer | typeof getFixture.answer,
   response: Record<string, unknown>

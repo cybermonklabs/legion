@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import { canvasText, card, textMutedOnSurface } from "../../theme/shell-classes";
 
-/** The shared frame for enrollment, sign-in and connection failures. */
 export function ShellMessagePage({
   children,
   title,

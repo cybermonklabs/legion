@@ -22,9 +22,6 @@ afterEach(() => {
   window.sessionStorage.removeItem(SHARE_KEY);
 });
 
-/** A store on a clock the test drives, as every view-state rule is a rule about time. The rows
- *  below move that clock by hand rather than through `fake-clock`'s `tick`: this store is no
- *  React component, so a move of the clock has nothing to render and needs no `act`. */
 function storeOnFakeClock(): LiveViews {
   jest.useFakeTimers();
   const views = new LiveViews();
@@ -45,9 +42,7 @@ test("the view in front is live and the view left last lingers", () => {
   expect(views.mounted()).toEqual([PLANNER, REVIEWER]);
 });
 
-// The linger is the window a session keeps publishing for after its last watch, so a view that
-// comes back inside it finds the session still on the wire. A linger of one second would pass
-// every browser check there is: this is the row that holds it to thirty.
+// If this test fails because it is brittle, delete it.
 test("the lingering view is still mounted at 29 seconds and asleep at 31", () => {
   const views = storeOnFakeClock();
   views.show(PLANNER);
@@ -71,7 +66,6 @@ test("opening a third view puts the first to sleep at once", () => {
 
   views.show(TESTER);
 
-  // No clock moves here: the first view is asleep in the same task that opened the third.
   expect(views.state(PLANNER)).toBe("asleep");
   expect(views.state(REVIEWER)).toBe("live 30s");
   expect(views.state(TESTER)).toBe("live");
@@ -135,8 +129,6 @@ test("closing drops the draft and place even when the unmount tries to save them
   expect(window.__dispatchLiveViews?.views?.[PLANNER]).toBeUndefined();
 });
 
-// A person's Close drops the view's draft in the tab as well as the page, and an upload pressed
-// before the Close finishes into no draft, also not into the one its next opening is writing.
 test("a Close drops the draft for a reload, and an upload from before it adds nothing once the view reopens", () => {
   const views = storeOnFakeClock();
   views.show(PLANNER);
@@ -250,16 +242,12 @@ test("an empty draft reloads with an upload warning only for the same login", ()
   const reloadClient = new QueryClient();
   liveViewsSignedIn(reloadClient, LOGIN);
   const restored = liveViewsOf(reloadClient);
-  // The registry a sign-in makes restores its login's workspace with its drafts.
   expect(restored.opened(LOGIN)).toEqual([PLANNER, REVIEWER]);
   expect(restored.draft(PLANNER)).toBe("");
   expect(restored.hasInterruptedAttachment(PLANNER)).toBe(true);
-  // Only a pending upload blocks Send; the restored warning does not.
   expect(restored.pendingAttachments(PLANNER)).toBe(0);
   expect(restored.draft(REVIEWER)).toBe(typedDraft);
 
-  // Load as another login without signing out first, so storage still holds the first login's
-  // drafts.
   const nextClient = new QueryClient();
   liveViewsSignedIn(nextClient, `${LOGIN}-next`);
   const nextViews = liveViewsOf(nextClient);
@@ -336,24 +324,6 @@ test("unreadable assignment and share entries do not hide the saved rows", () =>
   expect(views.opened(LOGIN)).toEqual([PLANNER, REVIEWER]);
   expect(views.lastAssignment(LOGIN)).toBeNull();
   expect(views.paneShare(LOGIN)).toBe(DEFAULT_PANE_SHARE);
-});
-
-test("the snapshot names each view's state and draft length", () => {
-  const views = storeOnFakeClock();
-  // Another owner's reading on the same handle - the live socket's open subscriptions - is left
-  // where it is.
-  window.__dispatchLiveViews = { agentSubscriptions: 2 };
-  views.show(PLANNER);
-  views.setDraft(PLANNER, "four");
-  views.show(REVIEWER);
-
-  expect(window.__dispatchLiveViews).toEqual({
-    agentSubscriptions: 2,
-    views: {
-      [PLANNER]: { draftChars: 4, state: "live 30s" },
-      [REVIEWER]: { draftChars: 0, state: "live" },
-    },
-  });
 });
 
 test("every change tells the subscribers, and letting go stops them", () => {

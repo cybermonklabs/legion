@@ -11,17 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn: a send whose forward the stream stored past
-// its fence withdraws it and goes on past it in a window of its own (answeredLateForward), which
-// its own reads use too (send.ctx): the hand-off of a message no session holds the role for
-// (noHolder), the holder its answer names (shownHolder) and the missed confirmation
-// (missConfirmed). Here the forward stays held until the send's first window has ended in real
-// time, the role's previous holder hands it back meanwhile, and the route's clock moves 56 minutes.
-// The role is a Legion implementer whose stopped agent's project answers, so past the withdrawal
-// the send hands the message off to that agent's daemon, as any send to the role does with no
-// holder: 200 naming the stopped agent as its recipient. It passed before send.ctx took the fresh
-// window too: the hand-off's reads here are answered from the registries' views, which read no
-// context, so this row pins the hand-off past a withdrawal and not that change.
 func TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)

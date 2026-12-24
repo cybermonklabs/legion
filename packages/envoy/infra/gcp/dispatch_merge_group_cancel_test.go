@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
 )
 
-// The merge-group cancel's fixture: a cancel App whose ids, Secret and key all differ from the
-// App's (setApp, setConstructApp), so a variable rendered from the wrong App fails, and two
-// workflows, the second with a repository in capitals and a .yml file, which render as given.
 const (
 	dispatchCancelAppClientID  = "example-cancel-app-client-id"
 	dispatchCancelAppID        = "654321"
@@ -26,8 +23,6 @@ const (
 
 var dispatchMergeGroupCancels = []string{"acme/widgets/ci.yaml", "Acme/Gadgets/merge-queue.yml"}
 
-// dispatchCancelAppGroup is the cancel App's four inputs, each set to the fixture's value, in the
-// order the resolver names them.
 var dispatchCancelAppGroup = []dispatchInput{
 	{"cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = dispatchCancelAppClientID }},
 	{"cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = dispatchCancelAppID }},
@@ -35,7 +30,6 @@ var dispatchCancelAppGroup = []dispatchInput{
 	{"cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = dispatchCancelAppKeyKey }},
 }
 
-// setMergeGroupCancel sets mergeGroupCancels and the cancel App's four inputs.
 func setMergeGroupCancel(a *gcp.DispatchArgs) {
 	a.MergeGroupCancels = slices.Clone(dispatchMergeGroupCancels)
 	for _, in := range dispatchCancelAppGroup {
@@ -43,8 +37,6 @@ func setMergeGroupCancel(a *gcp.DispatchArgs) {
 	}
 }
 
-// setConstructMergeGroupCancel is setMergeGroupCancel as Construct inputs, under their schema
-// names.
 func setConstructMergeGroupCancel(inputs map[string]property.Value) {
 	inputs["mergeGroupCancels"] = stringArray(dispatchMergeGroupCancels...)
 	inputs["cancelAppClientId"] = property.New(dispatchCancelAppClientID)
@@ -53,9 +45,6 @@ func setConstructMergeGroupCancel(inputs map[string]property.Value) {
 	inputs["cancelAppPrivateKeySecretKey"] = property.New(dispatchCancelAppKeyKey)
 }
 
-// dispatchCancelEnv is what the fixture's merge-group cancel renders, as containerEnv indexes it:
-// the list joined with commas, in order and as given, the cancel App's two ids, and its key as a
-// reference to the Secret's key, never a value.
 var dispatchCancelEnv = map[string]any{
 	"DISPATCH_MERGE_GROUP_CANCELS":  "acme/widgets/ci.yaml,Acme/Gadgets/merge-queue.yml",
 	"DISPATCH_CANCEL_APP_CLIENT_ID": dispatchCancelAppClientID,
@@ -63,19 +52,18 @@ var dispatchCancelEnv = map[string]any{
 	"DISPATCH_CANCEL_APP_PEM_B64":   map[string]any{"name": dispatchCancelAppKeySecret, "key": dispatchCancelAppKeyKey},
 }
 
-// dispatchAppEnv is what the App's own inputs render as setConstructApp sets them.
 var dispatchAppEnv = map[string]any{
 	"DISPATCH_APP_CLIENT_ID": "example-app-client-id",
 	"DISPATCH_APP_ID":        "123456",
 	"DISPATCH_APP_PEM_B64":   map[string]any{"name": "example-app-key", "key": "private-key.b64"},
 }
 
-// isCancelEnv reports whether name is one of the merge-group cancel's variables.
 func isCancelEnv(name string) bool {
 	_, ok := dispatchCancelEnv[name]
 	return ok
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	t.Parallel()
 	render := func(t *testing.T, edits ...func(map[string]property.Value)) *pulumitest.Mocks {
@@ -119,7 +107,6 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 		maps.DeleteFunc(env, func(name string, _ any) bool { return isCancelEnv(name) })
 		require.Equal(t, appEnv(t, without), env, "no other variable changes")
 
-		// No other container of any workload carries one of the four.
 		for _, r := range registrationsOf(with, deploymentType) {
 			for name, container := range podProbes(t, with, r.Name) {
 				if r.Name == "example-dispatch" && name == "envoy-dispatch" {
@@ -133,8 +120,6 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 			}
 		}
 
-		// The key is the consumer's Secret's alone: the component registers nothing more and its own
-		// Secret keeps its four keys.
 		registered := func(m *pulumitest.Mocks) []string {
 			var out []string
 			for _, r := range m.Registrations() {
@@ -213,7 +198,6 @@ func TestDispatchRefusesInvalidMergeGroupCancels(t *testing.T) {
 			})
 		}
 	}
-	// withCancel is the whole cancel, then edit; entries is the whole cancel with list as its list.
 	withCancel := func(edit func(*gcp.DispatchArgs)) func(*gcp.DispatchArgs) {
 		return func(a *gcp.DispatchArgs) {
 			setMergeGroupCancel(a)
@@ -226,7 +210,6 @@ func TestDispatchRefusesInvalidMergeGroupCancels(t *testing.T) {
 	const notEntry = "must be <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml"
 	const notRepository = "must be a GitHub owner/name (owner up to 39 characters, name up to 100)"
 	const notWorkflow = `must be a file name ending in .yaml or .yml, of letters, digits, "_", "." and "-", starting with neither "." nor "-", with at most 251 characters before that ending`
-	// blank is whitespace alone, which Dispatch reads as an unset value.
 	const blank = " \t"
 	tooLong := strings.Repeat("a", 252) + ".yaml"
 	rows = append(rows, []row{
@@ -289,8 +272,6 @@ func TestDispatchRefusesInvalidMergeGroupCancels(t *testing.T) {
 	}
 }
 
-// Dispatch's boot takes each of these (cmd/dispatch's mergeGroupCancels and cancelApp), so the
-// component takes it too.
 func TestDispatchTakesMergeGroupCancelsTheBootTakes(t *testing.T) {
 	t.Parallel()
 	longest := "acme/widgets/" + strings.Repeat("a", 251)
@@ -331,8 +312,6 @@ func TestDispatchTakesMergeGroupCancelsTheBootTakes(t *testing.T) {
 	}
 }
 
-// An entry's repository is held to the rule mergeWindowRepos is held to, on the lowercased name,
-// over the same table as TestMergeWindowRepositoryRule.
 func TestDispatchMergeGroupCancelRepositoryRule(t *testing.T) {
 	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {

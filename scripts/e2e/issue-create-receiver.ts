@@ -18,7 +18,7 @@ import type { BrokerTokenClient } from "../../packages/cipher-client/src/token-c
 
 const input = z
   .object({
-    root: z.string(),
+    cli: z.string(),
     private: z.string(),
     dispatch: z.string(),
     proxy: z.string(),
@@ -35,7 +35,6 @@ const input = z
     scopeCase: z.string().optional(),
   })
   .parse(await Bun.stdin.json());
-const cli = join(input.root, "packages/envoy-client/bin/dispatch.ts");
 const secretFile = join(input.private, "secrets.json");
 const OTHER_PROJECT = "RCVO";
 const issueSchema = z.object({
@@ -172,7 +171,7 @@ function podEnvironment(pod: Pod): Env {
   };
 }
 async function runCLI(args: string[], env: Env, approve?: (code: string) => Promise<void>) {
-  const child = Bun.spawn([process.execPath, cli, ...args], {
+  const child = Bun.spawn([process.execPath, input.cli, ...args], {
     cwd: input.private,
     env,
     stdout: "pipe",

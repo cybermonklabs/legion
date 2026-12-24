@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 const issueTask = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
@@ -50,8 +50,6 @@ func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 	}
 }
 
-// Each row observes a different scalar path. In particular, losing the encoder arm must not
-// erase the other attributes of a block, and an issue is not a same-issue block pointer.
 func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse(issueTask)
@@ -59,13 +57,13 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := doc.Children[0]
-	want := []model.BlockAttributeValue{
+	want := []blockwire.BlockAttributeValue{
 		{Name: "steps", Kind: "string", Value: "implementer"},
 		{Name: "issue", Kind: "issue", Value: "dispatch://ACME-2"},
 	}
-	for name, read := range map[string]func(*testing.T) []model.BlockAttributeValue{
-		"tree attributes": func(t *testing.T) []model.BlockAttributeValue { return TypedBlockAttributes(node) },
-		"typed encoder": func(t *testing.T) []model.BlockAttributeValue {
+	for name, read := range map[string]func(*testing.T) []blockwire.BlockAttributeValue{
+		"tree attributes": func(t *testing.T) []blockwire.BlockAttributeValue { return TypedBlockAttributes(node) },
+		"typed encoder": func(t *testing.T) []blockwire.BlockAttributeValue {
 			typ, _ := typedBlock("plan_task")
 			values, err := typedAttributeValues(node, typ)
 			if err != nil {
@@ -73,14 +71,14 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 			}
 			return values
 		},
-		"stored version source": func(t *testing.T) []model.BlockAttributeValue {
+		"stored version source": func(t *testing.T) []blockwire.BlockAttributeValue {
 			blocks, err := VersionSource(issueTask)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return blocks[0].Typed.Attributes
 		},
-		"markdown roundtrip": func(t *testing.T) []model.BlockAttributeValue {
+		"markdown roundtrip": func(t *testing.T) []blockwire.BlockAttributeValue {
 			markdown, err := Render(doc)
 			if err != nil {
 				t.Fatal(err)
@@ -110,9 +108,6 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	}
 }
 
-// plan_task's issue is read from version 17, N, and created from version 19, the version that
-// writes it. Builds of 17 and 18 read it and refuse to create it, and a build of 19 creates it
-// (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19 holds this build to that).
 func TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 	const creates = 19
 	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, 17, creates,

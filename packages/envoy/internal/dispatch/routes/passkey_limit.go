@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// Each address has separate begin and finish budgets, so finishing a normal ceremony
-// does not consume room for another begin.
 const (
 	passkeyRequestsPerAddress = rate.Limit(1)
 	passkeyAddressBurst       = 10
@@ -57,8 +55,6 @@ func (l *passkeyLimiter) allow(address string, now time.Time) bool {
 	return bucket.limiter.AllowN(now, 1)
 }
 
-// passkeyAddressKey shares a bucket across one IPv6 /64, since a host commonly holds that whole
-// range. IPv4-mapped IPv6 addresses share the IPv4 address's bucket.
 func passkeyAddressKey(address string) string {
 	addr, err := netip.ParseAddr(address)
 	if err != nil {
@@ -80,7 +76,6 @@ func (l *passkeyLimiter) forgetIdle(now time.Time) {
 	}
 }
 
-// limitPasskeyRequests uses the same resolved caller address as the access log and token checks.
 func (r *router) limitPasskeyRequests(limiter *passkeyLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if !limiter.allow(auth.ForwardedAddress(req), r.now()) {

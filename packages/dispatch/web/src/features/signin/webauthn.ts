@@ -6,14 +6,12 @@ import type {
   PasskeyRequestOptions,
 } from "@legion/contracts";
 
-/** Decode the server's unpadded base64url buffers for the browser's WebAuthn methods. */
 function bytes(text: string): ArrayBuffer {
   const base64 = text.replaceAll("-", "+").replaceAll("_", "/");
   const binary = atob(base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "="));
   return Uint8Array.from(binary, (byte) => byte.charCodeAt(0)).buffer;
 }
 
-/** Encode a browser buffer as WebAuthn's unpadded base64url JSON. */
 function base64url(buffer: ArrayBuffer): string {
   let binary = "";
   for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
@@ -32,7 +30,6 @@ function descriptors(
   }));
 }
 
-/** Common credential fields, including extensions, without depending on the newer toJSON API. */
 function credentialJSON(credential: PublicKeyCredential) {
   return {
     ...(credential.authenticatorAttachment == null
@@ -45,7 +42,6 @@ function credentialJSON(credential: PublicKeyCredential) {
   };
 }
 
-/** Create a passkey from the begin's options, retaining every standard registration response field. */
 export async function makePasskey({
   publicKey,
 }: PasskeyCreationOptions): Promise<PasskeyRegistration> {
@@ -84,7 +80,6 @@ export async function makePasskey({
   };
 }
 
-/** Ask for a discoverable passkey and encode its assertion for the finish. */
 export async function signWithPasskey({
   publicKey,
 }: PasskeyRequestOptions): Promise<PasskeyAssertion> {
@@ -111,7 +106,6 @@ export async function signWithPasskey({
   };
 }
 
-/** Whether the browser exposes the WebAuthn ceremony methods. */
 export function passkeysSupported(): boolean {
   return (
     typeof window.PublicKeyCredential === "function" &&

@@ -1,4 +1,3 @@
-// Package natschart supplies the bundled NATS chart to the Kubernetes provider.
 package natschart
 
 import (
@@ -11,10 +10,6 @@ import (
 
 const archiveName = "nats-2.15.1.tgz"
 
-// clusteredHubChartValues follows the values.yaml and templates in this version.
-// When replacing the archive, check those inputs and update its source in
-// scripts/go-third-party-notices.sh.
-//
 //go:embed nats-2.15.1.tgz
 var archive []byte
 
@@ -23,8 +18,6 @@ var (
 	path string
 )
 
-// Path writes the archive once and returns its absolute path. The Kubernetes provider opens it
-// in a separate process, after the component may have returned from registering the chart.
 func Path() (string, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -48,7 +41,6 @@ func Path() (string, error) {
 	return path, nil
 }
 
-// Close removes the archive after the provider stops serving chart registrations.
 func Close() error {
 	mu.Lock()
 	defer mu.Unlock()

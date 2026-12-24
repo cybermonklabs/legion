@@ -32,21 +32,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The root of TestHashGateSeedTakesDispatchVerdict, gated on its spec, and the document the
-// hash-gate fixtures name.
 const (
-	seedRoot = "LEGION-750"
-	seedDoc  = "00000000-0000-4000-8000-000000000001"
-	// fixtureDigest is artifact.json's content_sha256 and current_sha256: the approved version's
-	// digest, and the latest version's, which matches it.
+	seedRoot      = "LEGION-750"
+	seedDoc       = "00000000-0000-4000-8000-000000000001"
 	fixtureDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
-// seedReviewer is who gave the review a read shows: the fixtures name nobody (approval.by).
 var seedReviewer = dispatch.Actor{Kind: "user", ID: "person@example.com"}
 
-// hashGateFixture is the hash-gate fixture name as packages/contracts/fixtures/hash-gate holds
-// it, the wire contract of Dispatch's hash gate (R1 of dispatch://INFRA-6065).
 func hashGateFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -56,8 +49,6 @@ func hashGateFixture(t *testing.T, name string) []byte {
 	return raw
 }
 
-// hashGateBody is the GET body of the hash-gate fixture name (hashGateFixture), on the issue key,
-// with its approval changed by change: the fixtures hold id, name and approval alone.
 func hashGateBody(t *testing.T, name, key string, change func(approval map[string]any)) []byte {
 	t.Helper()
 	raw := hashGateFixture(t, name)
@@ -96,10 +87,6 @@ func versions(approved, latest int) func(map[string]any) {
 	}
 }
 
-// seedDispatch is the daemon's own Dispatch client over a stand-in that answers each GET of
-// /api/v1/artifacts/<path> with the answer a case gave that path (answer, answerWith), a
-// document's read or a version's read with its blocks, and fails the test on any other request;
-// IssueRow answers the issues a case gives.
 type seedDispatch struct {
 	*dispatch.HTTPClient
 	mu      sync.Mutex
@@ -107,9 +94,6 @@ type seedDispatch struct {
 	issues  map[string]dispatch.Issue
 }
 
-// seedAnswer is the stand-in's answer to the GET of one path: its status, 200 where a case gives
-// none, its JSON body, and attachment where Dispatch serves the path as a stored file's bytes
-// (Content-Disposition: attachment).
 type seedAnswer struct {
 	status     int
 	body       []byte
@@ -284,11 +268,8 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 	t.Parallel()
 	reviewedAt := time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name string
-		// at is the seed's clock, before or after Dispatch's time of the review.
-		at time.Time
-		// since is the last_seq the read of the issue answers, and seq the review's sequence the read
-		// of the approval shows, which Dispatch leaves out at 0.
+		name       string
+		at         time.Time
 		since, seq int64
 		verdict    record.EventMark
 	}{
@@ -319,8 +300,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 			r.seed(seedRoot, 2)
 
 			review := record.EventMark{Seq: tc.seq, At: reviewedAt}
-			// The read's review as Dispatch records it: the fixture holds no `kind` key and a null
-			// carries_version, which says it is no carry.
 			want := intake.DispatchArtifact{Key: seedRoot, ArtifactID: seedDoc, Kind: intake.DispatchArtifactApproved, Version: 1, Latest: 2,
 				Mark: review, Actor: seedReviewer, DigestOwed: new(false), Verdict: new(true), VerdictMark: tc.verdict,
 				CurrentSHA256: fixtureDigest, CarryKnown: true}
@@ -381,9 +360,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		}
 	})
 
-	// The fact the seed applies is Dispatch's record of the review its read shows, so a read of
-	// Dispatch's carry of a person's approval applies a fact that is a carry, of the kind and the
-	// carried version the read names, and it opens the gate as the approval it carries would.
 	t.Run("a seed that reads a person's carry applies a fact that is a carry", func(t *testing.T) {
 		t.Parallel()
 		r := newSeedRig(t)
@@ -452,7 +428,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		mark := record.EventMark{Seq: 20, At: reviewedAt}
 		r.put(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 6, ApprovedVersion: new(6),
 			ApprovedMark: mark, Verdict: &record.GateVerdict{Version: 6, Current: true, Mark: mark}, ToldOpen: new(true)})
-		// A Dispatch rolled back past the hash gate: version 7 approved, no digest field.
 		r.client.answer(seedDoc, hashGateBody(t, "artifact.json", seedRoot, reviewed(30, reviewedAt.Add(time.Minute), func(approval map[string]any) {
 			delete(approval, "digest_owed")
 			delete(approval, "current_sha256")
@@ -472,9 +447,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		if !record.GateOpen(r.gate(seedRoot)) {
 			t.Fatal("the version-mode row approved at its latest version 2 reads closed before the seed")
 		}
-		// Dispatch reports the approval of version 1 stale at its latest version 2, the version the
-		// seed was queued at, with no digest owed: a verdict, false, which seedGateDocument applies,
-		// since its early return at the version queued is for a read with no digest_owed alone.
 		r.client.answer(seedDoc, hashGateBody(t, "artifact.json", seedRoot, reviewed(12, reviewedAt, func(approval map[string]any) {
 			approval["state"] = "stale"
 			approval["current_sha256"] = strings.Repeat("c", 64)
@@ -507,7 +479,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		want := []string{
 			approvedRead + ":digest-owed:false:current:" + fixtureDigest,
 			approvedRead + ":digest-owed:true",
-			// A read of a Dispatch that sends no digest field keeps today's id.
 			fmt.Sprintf("gate-above:%s:1:spec:%s:9:version:8:%d", seedRoot, seedDoc, record.EventMark{}.ID()),
 		}
 		slices.Sort(want)
@@ -525,8 +496,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		registered := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 		pending := record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: seedDoc, BasisArtifactID: basisDoc, BasisVersion: 1, Ask: "ask-1",
 			Generation: 1, RegisteredAt: registered}
-		// The root's step waits on that request at that registration: the executor reads nothing for
-		// a seed no step waits on (workflow.PendingBasisSeedWaits).
 		r.put(record.PendOnBasis(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 2},
 			record.GateBasis{Issue: ancestor, ArtifactID: basisDoc, Version: 1, RegisteredAt: registered}, "ask-1"))
 		for _, fixture := range []string{"artifact-owed.json", "artifact.json"} {
@@ -541,16 +510,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		}
 	})
 
-	// The re-parent read takes the parent's requirements from Dispatch's block read of its latest
-	// version, through the daemon's own client. Version 2 is Dispatch's own answer of a build whose
-	// requirements hold any block (TestAVersionReadListsRequirementsAndChecksThatHoldAList in
-	// packages/envoy/internal/dispatch/api): it marks p2 and p:4, each holding a bullet list. The
-	// same answer with both requirements left out of its blocks, and its markdown as it was, marks
-	// none. Each answer that gives the version without its blocks fails the read, never a version
-	// and never 0: no blocks key, a stored file's bytes, and a build's 409 DOC_SCHEMA or 409
-	// DOC_NEWER_CONTENT. The fault is a reader of the version's Markdown with a block reader older
-	// than the Dispatch that wrote it: it drops both requirements, so it answers 0 where the path is
-	// open; a reader of the Markdown also counts the requirements the blocks leave out.
 	type blocklessAnswer struct {
 		name   string
 		answer seedAnswer
@@ -602,9 +561,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		}
 	})
 
-	// A re-parent seed whose parent's latest version Dispatch gives without its blocks fails its
-	// outbox row: the row stays queued for its retry, with one attempt counted, and no ReparentRead
-	// is applied, so neither the root nor the parent's tree is told a path the read did not find.
 	t.Run("a re-parent seed whose parent's version Dispatch gives without its blocks fails its row", func(t *testing.T) {
 		t.Parallel()
 		const parent, parentDoc = "LEGION-761", "artifact-761"
@@ -661,8 +617,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		} {
 			r := newSeedRig(t)
 			r.issue(carriedCopy, "in_progress")
-			// The copy's own last_seq, which the seed reads, is no place in the old root's log: the
-			// read's verdict takes the review's sequence, 12, and not 40.
 			r.since(carriedCopy, 40)
 			gate := tc.gate
 			gate.Issue, gate.Step, gate.ArtifactID, gate.Carried = carriedCopy, record.DesignStepSpec, seedDoc, true

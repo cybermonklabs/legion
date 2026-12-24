@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seedEntryRun records entry, raised at raisedAt (now where it is zero), as the entry role of
-// issue stands on, on the run whose start raised it (recordtest.SeedEntry), in a transaction of
-// its own, and answers that run. A phase worker's entry is its run's: its phases row holds none
-// (record.Store.PutPhase).
 func seedEntryRun(t *testing.T, pool store.TxPool, issue string, role claim.Role, entry record.RunEntry, raisedAt time.Time) record.Run {
 	t.Helper()
 	var run record.Run
@@ -31,10 +27,6 @@ func seedEntryRun(t *testing.T, pool store.TxPool, issue string, role claim.Role
 	return run
 }
 
-// roleEntryRun is the run whose start raised the entry role of issue stands on now
-// (record.RoleEntryRun, over record.Store.EntryRuns), whatever its mark, and the zero Run where
-// role's runs raised none: where a phase worker's entry, its task, the task it was given, the move
-// that raised it and the moment it was raised are read (record.RunEntry, record.Run.StartedAt).
 func roleEntryRun(t *testing.T, pool store.TxPool, issue string, role claim.Role) record.Run {
 	t.Helper()
 	var run record.Run
@@ -48,8 +40,6 @@ func roleEntryRun(t *testing.T, pool store.TxPool, issue string, role claim.Role
 	return run
 }
 
-// restartRun ends run and starts its place under token, preserving its record under the new run's
-// identity, with entry raised at at (now after the end where at is zero).
 func restartRun(ctx context.Context, tx pgx.Tx, records record.Store, run record.Run, token claim.Token, entry record.RunEntry, at time.Time) (record.Run, error) {
 	if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 		return record.Run{}, err
@@ -66,7 +56,6 @@ func restartRun(ctx context.Context, tx pgx.Tx, records record.Store, run record
 		}})
 }
 
-// roleRowNowTx reads issue's role row now and the entry runs that select it, in tx.
 func roleRowNowTx(ctx context.Context, tx pgx.Tx, records record.Store, issue string, role claim.Role) (record.PhaseRow, []record.Run, error) {
 	rows, err := records.Phases(ctx, tx, issue)
 	if err != nil {
@@ -79,11 +68,6 @@ func roleRowNowTx(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 	return recordtest.RowNow(rows, runs, issue, role), runs, nil
 }
 
-// seedRunningPlan replaces the generation's fixture plan and its runs, then starts each running
-// or held task on the claim workers names for it, else on the claim its start chooses
-// (record.StepRunClaim), raising the task's entry in entries. A phases row alone does not identify
-// a step's worker or raise its entry: the production entry writes those facts on the run it
-// starts, and every reader after the start takes the worker from the claim the run stores.
 func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, version record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, entries map[string]record.RunEntry, workers map[string]claim.Token,
 ) error {

@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stampedLine is the INFO line a pass writes for each head it stamps from what its read of GitHub
-// answered (takeUpHead, stampAnswered), as an operator reads it.
 const stampedLine = "ci reconcile stamped a head from its read"
 
-// wantStampLines fails the test unless the passes logged exactly one stamp line (stampedLine) for
-// each pull request of the harness's repository that want names, with the answer want gives it,
-// and none for any other pull request. Each line is at INFO and names the head's repository, its
-// commit as its row holds it, and the deadline its row now holds, in RFC 3339 or `infinity`.
 func wantStampLines(t *testing.T, h *harness, want map[int64]string) {
 	t.Helper()
 	lines := h.lines(stampedLine)
@@ -49,22 +43,6 @@ func wantStampLines(t *testing.T, h *harness, want map[int64]string) {
 	}
 }
 
-// Beside a listener that marks records, a head GitHub answers nothing for -- no check run, no check
-// suite and no commit status -- is stamped from that read: no CI of it exists yet, and a later
-// check run of a head in the pull request's own repository reaches the listener as a webhook of
-// that repository. With no record in the bucket, its deadline is the database's now() plus the
-// bucket's MaxAge, so no pass reads it inside that time, and the issue that holds its pull request
-// is marked as main marks a head whose read brings no record. Once the deadline passes, the pass
-// reads it again once, marks the issue again and stamps it with a new deadline. A head whose answer
-// holds a commit status and nothing else (#8) is not stamped, since no webhook carries a status, nor
-// one whose status listing GitHub refused while its token holds Commit statuses (#9, whose answer is
-// otherwise empty, and #10, whose run names its pull request), nor one whose answer holds a pending
-// status (#12). Each of those is read again after its wait: once GitHub answers #9's and #10's
-// statuses and #12's status has ended, their reads stamp them, and #12's record holds the status
-// that ended; #8 waits again. The controls are main's rule, which leaves #7 unread with no
-// deadline; a stamp with no deadline, or a deadline on the process's clock, which the next pass
-// takes as due; an empty answer that leaves out the statuses; and a stamp rule that leaves out the
-// failed status listing or the pending status.
 func TestAHeadGitHubAnswersNothingForIsStampedUntilItsRecordWouldHaveExpired(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -144,19 +122,6 @@ func TestAHeadGitHubAnswersNothingForIsStampedUntilItsRecordWouldHaveExpired(t *
 	}
 }
 
-// Beside a listener that marks records, of five heads whose records no webhook marked, each with
-// one completed check run, the pass stamps from its read only those whose answer shows the
-// listener's webhook route of the repository it read naming their pull request: a run that lists
-// the head's own pull request (#7), or a suite whose head branch is refs/pull/<number>/head with
-// its run in it (#10).
-// A fork's head, whose run and suite list no pull request (#8), a head whose run lists another
-// pull request of the repository (#9), and a head whose only suite, with its run in it, lists no
-// pull request and is on refs/pull/41/head, another pull request's ref (#11), are left unread,
-// read again after the wait, and a rerun of the fork's head reaches its record at that read. The
-// controls are a rule that stamps every head whose record waits on no end, under which the fork's
-// rerun never reaches its record; one that counts any listed pull request, which stamps #9; one
-// with no head branch rule, which leaves #10 unread; and one that counts a suite on any
-// refs/pull/ branch, which stamps #11.
 func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -172,8 +137,6 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, fork.sha, forkSuite)
 	h.github.setCheckRuns(gitHubRepository, other.sha,
 		listsPulls(runAt(other, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), gitHubRepository, 41))
-	// onRef is the head of pull's one suite, id, on ref and listing no pull request, and its one
-	// run in it, which GitHub's listing names by the suite's id alone.
 	onRef := func(pull fakePull, id int64, ref string) {
 		suite := atHead(gitHubRepository, pull.sha, checkSuite(id, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 		suite["pull_requests"] = []any{}
@@ -228,13 +191,6 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	}
 }
 
-// A head whose read names only a pull request of another repository is read again: GitHub lists a
-// parent repository's pull request on a fork's suites, as it answered for the stored row
-// cybermonklabs/oh-my-pi#22415, and no delivery of that parent reaches the listener. A head whose
-// run lists its own repository's pull request is stamped beside it, and the base repository counts
-// however GitHub spells its letters. The controls are a rule that compares the number alone, which
-// stamps the parent's head, and one that compares the base repository with its letter case, which
-// leaves the head whose base GitHub spells in other letters unread.
 func TestAHeadNamedOnlyByAnotherRepositorysPullRequestIsReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a pull request of another repository does not count", func(t *testing.T) {
@@ -299,12 +255,6 @@ func TestAHeadNamedOnlyByAnotherRepositorysPullRequestIsReadAgain(t *testing.T) 
 	})
 }
 
-// A head whose run GitHub still runs is read again though its read names its pull request: no
-// webhook marked its record, so no listener asks a read of the run's end. Once a read finds the run
-// ended, the head is stamped. A head beside it whose run has ended is stamped at the first read.
-// The controls are a stamp rule that leaves out whether the record waits on an end, and one that
-// asks that of the record as it was before the read, which held nothing; under both the running
-// head is stamped at the first read.
 func TestAHeadWhoseRunStillRunsIsReadAgainThoughItsReadNamesItsPullRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -345,12 +295,6 @@ func TestAHeadWhoseRunStillRunsIsReadAgainThoughItsReadNamesItsPullRequest(t *te
 	}
 }
 
-// A head stamped from its read is not read again after a restart, since the stamp is in its row: a
-// new process, with nothing of the old one's waits in memory, reads no check run of it. The control
-// in the same pass is a fork's head, whose read names no pull request: the restart forgot its wait,
-// and the new process reads it again, which shows the test sees a read after the restart. The
-// other control is a stamp kept as a wait in the process's memory, which the restart forgets, and
-// under which the new process reads the head again.
 func TestAHeadStampedFromItsReadIsNotReadAgainAfterARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -382,9 +326,6 @@ func TestAHeadStampedFromItsReadIsNotReadAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// markAnotherHead has the listener's webhook route write a marked record of a head no row holds
-// (head 990), so a pass runs beside a listener that marks records (readMarks, besideMarks) while
-// the test's own head keeps a record no webhook marked. No pass takes the marking head up.
 func (h *harness) markAnotherHead() {
 	h.t.Helper()
 	marking := head(990)
@@ -392,14 +333,6 @@ func (h *harness) markAnotherHead() {
 	h.post("check_run", webhookFor("check_run", run, marking.number), "marking-another-head")
 }
 
-// A head whose look before its read finds a verify stop is not stamped from its read, though the
-// take-up clears the stop, the record no webhook marked waits on no end afterwards, and GitHub's
-// answer names the pull request in the repository read: a stop is the stop machinery's to end, and
-// its head keeps the pass's wait, as at main. The controls in the same pass are the one clear the
-// take-up made, which shows it read the stop before the read, and the pass line's
-// listener_marks=true, which shows it ran where a stamp from the answer could happen. The control
-// for the rule is a stamp rule that leaves out the stop read before the read, under which the head
-// is stamped from its answer once its stop is cleared.
 func TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt(t *testing.T) {
 	t.Parallel()
 	h, _, _, _, stopped := stoppedProofHarness(t, false)
@@ -407,13 +340,11 @@ func TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"), gitHubRepository, 7))
-	// The stop on a record no webhook marked, so a cleared stop leaves records that carry nothing.
 	unmarked := stopped
 	unmarked.Webhook = false
 	h.putProofRecord(unmarked)
 	h.markAnotherHead()
 	writer := h.interposeProofWriter()
-	// The passes run as later passes of the process, after its start read (readStart).
 	h.reconciler.startRead = true
 	var clears []bool
 	writer.afterClear = func(cleared bool) { clears = append(clears, cleared) }
@@ -438,15 +369,6 @@ func TestAHeadWithAVerifyStopBeforeItsReadIsNotStampedFromIt(t *testing.T) {
 	}
 }
 
-// A head whose record a verify stop reaches while the pass reads it -- the verify loop stops the
-// record between the look before the read, which found none, and the look after the writes -- is
-// not stamped from its read, though its answer names its pull request in the repository read and
-// its record waits on no end: it is left to the pass's wait, where the take-up after it reads the
-// stop before its read. The controls in the same pass are that the take-up cleared nothing, which
-// shows its look before the read found no stop, that the pass wrote the head's runs, after which
-// the stop landed, and the pass line's listener_marks=true. The control for the rule is a stamp
-// rule that reads the stop only before the read, under which the head is stamped and no take-up
-// reads its stop until the stamp's deadline.
 func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	t.Parallel()
 	h, _, _, _, stopped := stoppedProofHarness(t, false)
@@ -454,8 +376,6 @@ func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z"), gitHubRepository, 7))
-	// The record before the read: the same runs with no stop and no webhook mark, so the pass reads
-	// the head; and the stop the verify loop writes during the read, on that unmarked record.
 	unstopped, stoppedUnmarked := stopped, stopped
 	unstopped.VerifyStopped, unstopped.VerifyStops, unstopped.VerifyRetryAt = "", 0, 0
 	unstopped.Webhook, stoppedUnmarked.Webhook = false, false
@@ -493,13 +413,6 @@ func TestAHeadAVerifyStopReachesDuringItsReadIsNotStampedFromIt(t *testing.T) {
 	}
 }
 
-// A head whose record a verify stop reaches after the look that follows the read's writes, and
-// before the read of the record that the stamp's rule reads, is not stamped from its read: that
-// read found the stop, so the head keeps the pass's wait, though its answer names its pull request
-// in the repository read and its record waits on no end. The controls in the same pass are that
-// the hook ran after that look, that the take-up asked no clear, which shows its look before the
-// read found no stop, and the pass line's listener_marks=true. The control for the rule is a stamp
-// rule that leaves out the stop the read of the record found, under which the head is stamped.
 func TestAHeadAVerifyStopReachesAfterItsLastLookIsNotStampedFromIt(t *testing.T) {
 	t.Parallel()
 	h, _, _, _, stopped := stoppedProofHarness(t, false)
@@ -539,14 +452,6 @@ func TestAHeadAVerifyStopReachesAfterItsLastLookIsNotStampedFromIt(t *testing.T)
 	}
 }
 
-// A copy of the bucket can answer a direct get up to one write behind its leader, and production
-// keeps three copies. A head whose run still runs, which no record held before the pass read it,
-// is not stamped from its read where such a copy answers the record as it was before the pass's
-// writes: the record that decides the stamp is read from the leader, as the look before it is,
-// and it holds the running run. The controls in the same pass are the read before the writes,
-// which found no record, the bucket's record, which holds the run in progress, and the pass line's
-// listener_marks=true. The control for the rule is a stamp rule that reads that record from a
-// copy, under which the head is stamped while its run still runs.
 func TestAStampFromItsReadReadsTheRecordFromTheBucketsLeader(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -581,16 +486,6 @@ func TestAStampFromItsReadReadsTheRecordFromTheBucketsLeader(t *testing.T) {
 	}
 }
 
-// A pull request GitHub lists on a run or a suite counts only with the base repository's API URL
-// naming the repository the pass read: one listed with no base (#8), a base with no repository
-// (#9), a repository with an empty URL (#10) or a URL that does not parse though its text ends
-// with the repository's path (#11) names no head, each listed on both a run and a suite on an
-// ordinary branch, so those heads are read again after their wait. A head whose run lists its pull
-// request properly (#7) is stamped, and so is one whose run and suite, the suite on an ordinary
-// branch, each list it (#12). The controls are a rule that counts a pull request with no base URL
-// by its number, which stamps #8, #9 and #10; one that compares a URL that does not parse as text,
-// which stamps #11; and one that reads no suite's list, under which #12's suite names nothing and
-// #12 stays unread.
 func TestOnlyAPullRequestListedWithItsBaseRepositoryNamesAHead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -659,11 +554,6 @@ func TestOnlyAPullRequestListedWithItsBaseRepositoryNamesAHead(t *testing.T) {
 	}
 }
 
-// A pass whose read of the bucket's MaxAge fails stamps no head from its read, with a record (#7,
-// whose run names its pull request) or with none (#8, which GitHub answers nothing for): neither
-// deadline can be told, and both heads are left to their wait. The pass after the wait reads
-// MaxAge again and stamps both. The control is a MaxAge read whose failure counts as a bucket that
-// keeps records for ever, under which both heads are stamped until infinity at the first pass.
 func TestAHeadIsNotStampedFromItsReadWhileTheBucketsMaxAgeIsUnread(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -703,13 +593,6 @@ func TestAHeadIsNotStampedFromItsReadWhileTheBucketsMaxAgeIsUnread(t *testing.T)
 	wantStampLines(t, h, map[int64]string{7: "names_pull_request", 8: "empty"})
 }
 
-// Beside a bucket that keeps records for ever (a MaxAge of zero), a head stamped from its read
-// with a record (#7) holds the deadline infinity, the record's own expiry, and its stamp line names
-// `expires=infinity`; a head with no record (#8), whose deadline is when the pass reads it again,
-// holds one seven days on, so a run that starts on it later with no push is read then. No pass
-// reads either inside that time, the process restarted or not. The controls are a stamp of a head
-// with no record that writes the database's now() plus that MaxAge of zero, under which the head
-// is due at once, and one that writes infinity, under which it is never read again at that commit.
 func TestABucketThatKeepsRecordsForEverStampsARecordUntilInfinityAndAHeadWithNoneForSevenDays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -744,12 +627,6 @@ func TestABucketThatKeepsRecordsForEverStampsARecordUntilInfinityAndAHeadWithNon
 	}
 }
 
-// A stamp from a read takes, for a head the bucket holds a record of (#7), that record's expiry:
-// the put time the bucket answered plus its MaxAge, not the time of the stamp plus MaxAge. The
-// database clock must be at least 50 ms past that put time before the pass can write. The
-// stamp does not move a later deadline back: the head GitHub answers nothing for (#8) keeps
-// its three-hour deadline. The controls use now() plus MaxAge for the record's expiry or
-// overwrite a later deadline.
 func TestAStampFromItsReadTakesTheRecordsExpiryAndKeepsALaterDeadline(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -789,19 +666,8 @@ func TestAStampFromItsReadTakesTheRecordsExpiryAndKeepsALaterDeadline(t *testing
 	}
 }
 
-// A stamp from a read that cannot be made leaves the head to the pass's wait, unstamped and
-// counted waiting, with no stamp line: where the bucket's answer whether it holds the head's
-// record fails, where the mark of the issues that hold the pull request fails, where the stamp's
-// write fails, and where the read of the record after the read's writes fails, the pass after the
-// wait reads the head again and stamps it; where a push moves the head before the stamp's write,
-// the new head stays unread and the old one is stamped nowhere. The controls are a stamp that
-// takes a failed bucket answer for no record, one made though the mark failed, one counted though
-// its write failed, one counted though the row no longer held the head, and one that judges the
-// record after the writes though its read failed.
 func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T) {
 	t.Parallel()
-	// start is a harness beside a marking listener whose #7 GitHub answers with a run that names
-	// its pull request, or answers nothing where empty is true, past the process's start read.
 	start := func(t *testing.T, empty bool) (*harness, func(time.Duration), *answerWriter) {
 		t.Helper()
 		h := newHarness(t, verdictAppID)
@@ -815,7 +681,6 @@ func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T
 		h.reconciler.startRead = true
 		return h, advance, h.bindAnswerWriter()
 	}
-	// unstamped fails the test unless the last pass left #7 unstamped, waiting, with no stamp line.
 	unstamped := func(t *testing.T, h *harness) {
 		t.Helper()
 		if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
@@ -828,7 +693,6 @@ func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T
 			t.Errorf("the pass line is %v, want no head answered and the head waiting", line)
 		}
 	}
-	// stampedAfterTheWait fails the test unless the pass after the wait stamps #7 from its read.
 	stampedAfterTheWait := func(t *testing.T, h *harness, advance func(time.Duration), answer string) {
 		t.Helper()
 		advance(UnrecordedRetry)

@@ -1,7 +1,6 @@
 import { type Mock, mock } from "bun:test";
 import type { PasskeyEnrollmentOptions, PasskeyRequestOptions } from "@legion/contracts";
 
-/** Install the WebAuthn methods happy-dom lacks and restore their original descriptors. */
 export function installFakePasskeys(): {
   readonly create: Mock<(options: CredentialCreationOptions) => Promise<Credential | null>>;
   readonly get: Mock<(options: CredentialRequestOptions) => Promise<Credential | null>>;
@@ -79,7 +78,6 @@ export const passkeySignatureJSON = {
   type: "public-key",
 } as const;
 
-/** The server names the invited email and requires a discoverable, user-verified credential. */
 export function enrollmentOptions(email: string): PasskeyEnrollmentOptions {
   return {
     email,

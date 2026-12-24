@@ -45,8 +45,6 @@ type passkeyLinkAnswer struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// createPasskeyLink checks deployment authority before reading invitations or making a token.
-// Identity state lives on the system pool: an admin's viewer need not see an inviting project.
 func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return

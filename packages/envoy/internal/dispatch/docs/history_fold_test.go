@@ -21,19 +21,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A stored history folds into a state that reads exactly as the whole history merged does, at its
-// head, at every version before it, and after compactions that fold part or all of it: the same
-// markdown, the same tree with every block id and mark, the same margin records. Each document is
-// a pmdoc fixture's browser encoding followed by what deletes under it - every block replaced by
-// another fixture's and back, a margin record projected over itself, and a second client's insert
-// written against the first state, which the replacement already deleted around.
 func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 	t.Parallel()
+	checkFoldedHistory(t, 0)
+}
+
+func TestAFoldedHistoryReadsAsTheMergedHistoryPart2(t *testing.T) {
+	t.Parallel()
+	checkFoldedHistory(t, 1)
+}
+
+func checkFoldedHistory(t *testing.T, part int) {
+	t.Helper()
 	fixtures := readHistoryFixtures(t)
 	database := storetest.Open(t)
 	versioned := NewPgVersioned(database)
 	ctx := context.Background()
-	for index, fixture := range fixtures {
+	for index := part; index < len(fixtures); index += 2 {
+		fixture := fixtures[index]
 		t.Run(fixture.Name, func(t *testing.T) {
 			history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 			artifactID := createDocument(t, database, "history")
@@ -42,15 +47,22 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 					t.Fatalf("append update: %v", err)
 				}
 			}
-			want := readMerged(t, history)
+			var beforeHead, head documentReading
 			for version := 1; version <= len(history); version++ {
 				state, err := versioned.MaterializeAt(ctx, artifactID, persistence.Version(version))
 				if err != nil {
 					t.Fatalf("materialize version %d: %v", version, err)
 				}
-				requireReadsAs(t, fmt.Sprintf("version %d", version), state, readMerged(t, history[:version]))
+				want := readMerged(t, history[:version])
+				requireReadsAs(t, fmt.Sprintf("version %d", version), state, want)
+				switch version {
+				case len(history) - 1:
+					beforeHead = want
+				case len(history):
+					head = want
+				}
 			}
-			requireLoadReadsAs(t, versioned, artifactID, "the head", want)
+			requireLoadReadsAs(t, versioned, artifactID, "the head", head)
 
 			if _, err := versioned.Compact(ctx, artifactID, 2); err != nil {
 				t.Fatalf("compact to two updates: %v", err)
@@ -60,20 +72,21 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 				if err != nil {
 					t.Fatalf("materialize version %d after compaction: %v", version, err)
 				}
-				requireReadsAs(t, fmt.Sprintf("version %d after compaction to two", version), state, readMerged(t, history[:version]))
+				want := head
+				if version == len(history)-1 {
+					want = beforeHead
+				}
+				requireReadsAs(t, fmt.Sprintf("version %d after compaction to two", version), state, want)
 			}
 			compactAged(t, versioned, database, artifactID)
 			if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
 				t.Fatalf("compaction left %d stored updates, want 1", rows)
 			}
-			requireLoadReadsAs(t, versioned, artifactID, "the compacted head", want)
+			requireLoadReadsAs(t, versioned, artifactID, "the compacted head", head)
 		})
 	}
 }
 
-// Compaction leaves the state and none of the content a later update deleted: a margin record
-// projected forty times over itself is stored as the one record it is, and so is the load of the
-// history before compaction.
 func TestCompactionLeavesTheStateNotTheContentItDeleted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -116,10 +129,6 @@ func TestCompactionLeavesTheStateNotTheContentItDeleted(t *testing.T) {
 	requireLoadReadsAs(t, versioned, artifactID, "the compacted load", want)
 }
 
-// A room parks an update whose dependency has not arrived, and a delete of an item it does not
-// hold, until a peer sends what they wait on. A stored log can hold both - an update its writer
-// persisted before one it depends on that never was - so a load and a compaction keep them, and
-// once the missing updates arrive the parked insert shows and the parked delete holds.
 func TestALoadAndACompactionKeepWhatTheDocumentParked(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -193,10 +202,6 @@ func requireParkedArrive(t *testing.T, what string, state, lost, gone []byte) {
 	}
 }
 
-// A stored update can hold a skipped clock range: a merge of one client's updates around a missing
-// one writes the gap as a skip. The fold keeps the client's later items at their own clocks, so a
-// load and a compacted load read as the rows applied in order. Row 0 is what a compaction stored
-// for a log that lacked one of client 101's updates: 101:27+29 is a skip.
 func TestALogWithASkippedClockRangeFoldsIntoItsState(t *testing.T) {
 	t.Parallel()
 	rows := base64Rows(t,
@@ -277,9 +282,6 @@ func rawReading(t *testing.T, doc *crdt.Doc) string {
 	return reading.String() + " " + string(marks)
 }
 
-// A compaction that runs while one of a client's updates is missing, its later updates stored,
-// loses nothing the missing update brings once it is stored. Client 101's clocks 10-11 are stored
-// before its clocks 7-9, with a compaction between them.
 func TestACompactionBeforeAMissingUpdateLosesNothingOnceItArrives(t *testing.T) {
 	t.Parallel()
 	rows := base64Rows(t,
@@ -329,8 +331,6 @@ func TestACompactionBeforeAMissingUpdateLosesNothingOnceItArrives(t *testing.T) 
 	}
 }
 
-// A compacted document preserves the right origins that later text updates depend on. Compaction
-// runs after nine rows; after the tenth, Yjs and the stored rows merged both read "hc  chb".
 func TestACompactedDocumentKeepsItsOrderThroughLaterUpdates(t *testing.T) {
 	t.Parallel()
 	rows := base64Rows(t,
@@ -385,8 +385,6 @@ func TestACompactedDocumentKeepsItsOrderThroughLaterUpdates(t *testing.T) {
 	}
 }
 
-// A log whose updates park more items than the fold's pending queue holds is not folded: the load
-// serves the stored updates merged whole, and compaction leaves every row stored.
 func TestALogTheFoldCannotApplyIsLoadedMergedAndKept(t *testing.T) {
 	t.Parallel()
 	rows, _ := unfoldableHistory()
@@ -454,10 +452,6 @@ func shrinkPendingItems(t *testing.T, service *Service, versioned *PgVersioned) 
 	}
 }
 
-// The read-back check passes a state whose clocks are the ones the document that made it held,
-// handing back the document it decoded, and names a client whose clock differs: one the state
-// holds short of the document's clock or not at all, and one the state holds that the document did
-// not.
 func TestAStateReadsBackOtherwiseWhenItsClocksDiffer(t *testing.T) {
 	t.Parallel()
 	writer := crdt.New(crdt.WithClientID(7))

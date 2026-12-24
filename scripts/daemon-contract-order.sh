@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Prints the daemon API contract entries a commit holds, in main's merge order: the order a
-# stamped build of that commit numbers them in, the first L + 1 and the k-th L + k, L being
-# api.LastNumberedContract (packages/daemon/internal/api/contracts.go). An entry is a file
-# packages/daemon/internal/api/contract_<id>_<slug>.go, <id> 14 digits and <slug>
-# [a-z0-9]+(-[a-z0-9]+)*; an entry's `_test.go` rows are no entry.
-#
 # usage: scripts/daemon-contract-order.sh [--stamp] [--main <ref>] <rev>
 #   --stamp       print the list as one line in the stamp form a build links in as
 #                 github.com/sjawhar/legion/daemon/internal/api.contractOrder: `v1:`, then
@@ -12,29 +6,6 @@
 #   --main <ref>  the ref whose first-parent line is main (default refs/remotes/origin/main)
 #   <rev>         the commit whose entries it prints, one id a line
 #   exit: 0 printed, 1 the clone cannot answer (it names why), 2 a usage error
-#
-# The order (dispatch://INFRA-1569/spec, "How a build reads the merge order"):
-#   1. B is the newest commit of main's first-parent line that <rev> holds. The entries main's
-#      first-parent history adds up to B come first, in the order that history adds them, and
-#      the entries of one commit in id order.
-#   2. Then the entries <rev> holds and B does not. Where <rev>'s first-parent line past B holds
-#      no merge commit, as a merge group's line does, they come in the order that line adds
-#      them: main takes a merge group's squash commits as the group built them. Otherwise, as on
-#      a branch that forward-merges main, they come in id order.
-# Production runs builds of main alone, and of two builds of main the older is an ancestor of
-# the newer, so the older build's entries are the first ones of the newer's list and keep their
-# numbers in it. An unstamped build numbers its entries by id instead, and no production build is
-# unstamped.
-#
-# It reads commits and trees alone, never a blob, so a blobless clone (--filter=blob:none) is
-# enough. It reads the history of <rev> and of main: main's alone misses a merge group's queued
-# entries and a pull request's own commits. Where a shallow clone cuts the history of <rev>, it
-# fails naming the commit it lacks, so a shallow clone never gives a short list.
-#
-# Run from anywhere in the clone: bash scripts/daemon-contract-order.sh --stamp HEAD
-# CI runs it in release.yaml's legion_build, worker-image.yaml's build and, through
-# bazel/go/contract-order-status.sh, the stamped test runs of ci.yaml's test legs;
-# scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 export LC_ALL=C
 

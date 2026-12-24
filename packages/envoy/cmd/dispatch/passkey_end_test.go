@@ -18,19 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// passkeyMaintenanceSweepInterval is the maintenance loop's period
-// (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) in the processes of the sweep rows below, in place of
-// the minute a deployment runs it at: what those rows are about is what a pass writes, not how long
-// the loop sleeps between passes.
 const passkeyMaintenanceSweepInterval = 2 * time.Second
 
-// passkeyRecheckOnlySweepInterval puts the maintenance loop's first pass an hour past the start of
-// the recheck rows' processes, so the request's recheck, and no sweep, is what confirms or ends the
-// passkey sign-in they read.
 const passkeyRecheckOnlySweepInterval = time.Hour
 
-// maintenancePassRow is the duty_passes row that records the maintenance loop's passes at
-// passkeyMaintenanceSweepInterval: its lease, suggestion-outcomes, and that period in nanoseconds.
 var maintenancePassRow = "suggestion-outcomes/" + strconv.FormatInt(passkeyMaintenanceSweepInterval.Nanoseconds(), 10)
 
 func sweepEvery(interval time.Duration) map[string]string {
@@ -62,7 +53,6 @@ func TestAPasskeySignInOfAnUnlistedEmailIsRefused(t *testing.T) {
 			const email = "withdrawn@outside.example"
 			invitation.invite(t, h, email)
 			device, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
-			// An unused link, which the end of the passkey sign-in deletes with the passkeys.
 			h.makeLink(t, email, passkeyOrigin)
 			invitation.withdraw(t, h, email)
 			generation := h.generation(t, email)
@@ -112,7 +102,6 @@ func TestDelistingAPasskeyMemberRemovesProjectReadsFromTheirPersonalToken(t *tes
 	if strings.Contains(string(refused.body), title) {
 		t.Fatal("the delisted token's answer exposed the fixture issue")
 	}
-	// The token still identifies the person. The missing issue is not a login failure.
 	who := passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/api/v2/me", "", nil, token.Token, "")
 	requirePasskeyStatus(t, who, http.StatusOK, "")
 }
@@ -148,8 +137,6 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		h.requireEnded(t, email, generation)
 	})
 
-	// No request is sent after the enrollment, so no recheck runs: the sweep alone reads the
-	// account.
 	t.Run("with_no_session_the_sweep_deletes_the_passkeys", func(t *testing.T) {
 		h := newPasskeyHarnessWith(t, sweepEvery(passkeyMaintenanceSweepInterval))
 		const email = "swept@outside.example"
@@ -205,8 +192,6 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		h.ageConfirmation(t, email, 2*time.Hour)
 		h.awaitPasskeysDeleted(t, email)
 		h.requireEnded(t, email, generation)
-		// The end is visible before the pass that wrote it is recorded, so the first advance
-		// can be that pass's own record: three advances hold at least two whole passes after it.
 		ended := h.endedAccount(t, email)
 		h.awaitMaintenancePasses(t, 3)
 		if after := h.endedAccount(t, email); after != ended {
@@ -262,10 +247,6 @@ func TestNoPasskeySignInForAWorkspaceEmail(t *testing.T) {
 		h.requireEnded(t, joinedEmail, generation)
 	})
 
-	// The sweep ends the passkey sign-in of the address once. The person then signs in with
-	// Google, whose first sign-in of a row that recorded no Google account ends that row's sessions
-	// once, so the generation is read after it. Later passes find no passkey to end and leave the
-	// Google session and its generation as they are.
 	t.Run("a_google_session_of_the_address_survives_later_sweeps", func(t *testing.T) {
 		h := newPasskeyHarness(t)
 		invited(t, h)
@@ -450,8 +431,6 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		}
 	})
 
-	// A deletion advances the generation only where it deleted a passkey or cleared a
-	// confirmation: of an email that holds neither it ends no session.
 	t.Run("a_deletion_that_finds_nothing_ends_no_session", func(t *testing.T) {
 		h := newPasskeyHarness(t)
 		const google, again = "google-only@example.com", "deleted-twice@outside.example"
@@ -475,14 +454,10 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 	})
 }
 
-// passkeysPath is the admin's route that deletes email's passkeys.
 func passkeysPath(email string) string {
 	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-set"
 }
 
-// requireEnded requires email's passkey sign-in to have ended once: no passkey, no confirmation,
-// no unused link, and the session generation one past generation, so every session it signed in
-// ended.
 func (h *passkeyHarness) requireEnded(t *testing.T, email string, generation int64) {
 	t.Helper()
 	passkeys, confirmed, links, got := h.count(t, "passkeys", email), h.confirmedAt(t, email), h.unusedLinks(t, email), h.generation(t, email)
@@ -492,7 +467,6 @@ func (h *passkeyHarness) requireEnded(t *testing.T, email string, generation int
 	}
 }
 
-// requireRenewed requires email's passkey confirmation to have been written within the minute.
 func (h *passkeyHarness) requireRenewed(t *testing.T, email string) {
 	t.Helper()
 	var renewed bool
@@ -502,7 +476,6 @@ func (h *passkeyHarness) requireRenewed(t *testing.T, email string) {
 	}
 }
 
-// awaitPasskeysDeleted waits, sending no request to the process, until email holds no passkey.
 func (h *passkeyHarness) awaitPasskeysDeleted(t *testing.T, email string) {
 	t.Helper()
 	testwait.Until(t, "the maintenance sweep to delete "+email+"'s passkeys", func() (int64, bool) {
@@ -511,8 +484,6 @@ func (h *passkeyHarness) awaitPasskeysDeleted(t *testing.T, email string) {
 	})
 }
 
-// endedAccount is what the rows a passkey sign-in's end leaves of email hold: the session
-// generation, the passkey account and the email's links, each as the database writes it.
 type endedAccount struct {
 	Generation int64
 	Account    string
@@ -531,8 +502,6 @@ func (h *passkeyHarness) endedAccount(t *testing.T, email string) endedAccount {
 	return ended
 }
 
-// maintenanceBoundary is the start of the period the maintenance loop's last recorded pass at
-// passkeyMaintenanceSweepInterval served (duty_passes), the zero time before its first pass.
 func (h *passkeyHarness) maintenanceBoundary(t *testing.T) time.Time {
 	t.Helper()
 	var boundary time.Time
@@ -547,10 +516,6 @@ func (h *passkeyHarness) maintenanceBoundary(t *testing.T) time.Time {
 	return boundary
 }
 
-// awaitMaintenancePasses waits until the maintenance loop's recorded boundary has advanced advances
-// times from the one it reads first. Each completed pass records the period it served, one pass a
-// period, and a boundary stands a period before the next pass replaces it, far longer than the
-// wait's pace between reads, so each advance is read.
 func (h *passkeyHarness) awaitMaintenancePasses(t *testing.T, advances int) {
 	t.Helper()
 	last, seen := h.maintenanceBoundary(t), 0

@@ -17,8 +17,6 @@ import (
 )
 
 const (
-	// The __Host- cookie is Secure, host-only and Path=/. Plain HTTP local deployments use
-	// the unprefixed name, as the ordinary session cookie does.
 	passkeyCeremonyCookie         = "__Host-dispatch_passkey_ceremony"
 	passkeyCeremonyCookieInsecure = "dispatch_passkey_ceremony"
 	passkeyCeremonyMaxAge         = int(identity.PasskeyCeremonyTimeout / time.Second)
@@ -49,16 +47,12 @@ var passkeyCeremonies = [...]struct {
 	}},
 }
 
-// mountPasskeys mounts the ceremonies in every deployment. Their own gate serves only a
-// CookieIdentity deployment, before the former-address check, origin check and the per-address begin and finish bounds.
-func (r *router) mountPasskeys(mux api.RouteMux) {
+func (r *router) mountPasskeys(mux api.RouteMux, shares *accesslog.Shares) {
 	for _, ceremony := range passkeyCeremonies {
-		ceremony.path.HandleFunc(mux, accesslog.HandlerFunc(ceremony.path.Pattern(), r.passkeyHere(ceremony.handler(r))))
+		ceremony.path.HandleFunc(mux, accesslog.HandlerFunc(ceremony.path.Pattern(), r.passkeyHere(ceremony.handler(r)), shares))
 	}
 }
 
-// isPasskeyCeremony is the set of writes with their own ordered deployment and origin gates.
-// The global cookie-origin guard leaves them to that gate even if they carry a credential.
 func isPasskeyCeremony(req *http.Request) bool {
 	if req.Method != http.MethodPost {
 		return false
@@ -89,8 +83,6 @@ func (r *router) passkeyHere(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// passkeyRegisterBegin reads the link's fragment and answers creation options and its email.
-// It spends no link and writes no row: the next request's state is in the signed cookie.
 func (r *router) passkeyRegisterBegin(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		Token string `json:"token"`
@@ -110,7 +102,6 @@ func (r *router) passkeyRegisterBegin(w http.ResponseWriter, req *http.Request) 
 	api.WriteJSON(w, http.StatusOK, options)
 }
 
-// passkeyRegisterFinish verifies and enrolls the browser's credential and spends its link.
 func (r *router) passkeyRegisterFinish(w http.ResponseWriter, req *http.Request) {
 	ceremony, ok := r.takePasskeyCeremony(w, req)
 	if !ok {
@@ -124,7 +115,6 @@ func (r *router) passkeyRegisterFinish(w http.ResponseWriter, req *http.Request)
 	r.passkeySignedIn(w, req, email, generation)
 }
 
-// passkeyLoginBegin answers discoverable request options naming no email or credential.
 func (r *router) passkeyLoginBegin(w http.ResponseWriter, req *http.Request) {
 	assertion, ceremony, err := r.ctx.Passkeys.BeginSignIn(r.ctx.hosts.publicOrigin(req))
 	if err != nil {
@@ -178,8 +168,6 @@ func (r *router) setPasskeyCeremony(w http.ResponseWriter, ceremony identity.Pas
 	return true
 }
 
-// takePasskeyCeremony clears the cookie before reading it. The database's used-challenge row
-// also makes a copied cookie single-use across browsers and processes.
 func (r *router) takePasskeyCeremony(w http.ResponseWriter, req *http.Request) (identity.PasskeyCeremony, bool) {
 	http.SetCookie(w, passkeyCeremonyCookieFor("", -1, !r.ctx.InsecureCookie))
 	cookie, err := req.Cookie(passkeyCeremonyCookieName(!r.ctx.InsecureCookie))
@@ -209,7 +197,6 @@ func passkeyCeremonyCookieFor(value string, maxAge int, secure bool) *http.Cooki
 	}
 }
 
-// signPasskeyCeremony retains the versioned JSON cookie format under a purpose-specific key.
 func signPasskeyCeremony(keys auth.SigningKeys, ceremony identity.PasskeyCeremony) (string, error) {
 	return signValue(keys, passkeyCeremonyFormat, passkeyCeremonyPurpose, ceremony)
 }
@@ -222,8 +209,6 @@ func verifyPasskeyCeremony(keys auth.SigningKeys, value string, now time.Time) (
 	return ceremony, true
 }
 
-// passkeyRefusals keeps each link, credential and verification refusal's code and status.
-// ErrNotInvited has a different code at enrollment and sign-in, handled below.
 var passkeyRefusals = []struct {
 	match  error
 	code   string

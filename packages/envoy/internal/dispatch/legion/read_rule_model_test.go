@@ -22,98 +22,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// read_rule_model_test.go is a seeded random test of the read rule of the Legion state intake
-// (dispatch://INFRA-3931, the spec's R3; the cases of the rule are the issue's document
-// read-rule-cases.md). Each seed draws one sequence of steps over the kinds of input the cases
-// name, runs it on the package's intake rig with real NATS and real Postgres, keeps a model of
-// each fake daemon's true state beside the rig, and checks four invariants of R3 as it goes and
-// once the inputs stop.
-
-// readRuleRow is one sequence the test runs: the seed its steps are drawn from, how many steps it
-// draws, and whether it draws the compound steps of a held starting read too (heldStarts,
-// heldStartStep), from a second stream of the seed, so a row that leaves heldStarts off draws the
-// steps it drew before those compound steps were added.
 type readRuleRow struct {
 	seed       uint64
 	steps      int
 	heldStarts bool
 }
 
-// readRuleRows is what the test runs with no variable set. Six rows are seeds that failed at
-// 7b1ad653, each cut to the fewest steps that still failed there and that pass with the rule as it
-// stands (the skipped sequences, cursor.skips and skippedAbove, and a held read made by its holder
-// of a dropped store, cursor.heldBy), and each fails invariant 2 there:
-//   - seeds 7 (5 steps), 18 (7), 36 (24) and 29 (25): a read in flight that the cursor owed for gap
-//     clears gap although events past the cap above its snapshot were skipped. At 7b1ad653 each
-//     failed at its last step, a burst whose read a take-over brings back. With skippedAbove taken
-//     out today, the first message past the cap of such a burst holds the read it owes (row 8.1),
-//     so each fails at the end instead: "it owes no read, and no message or read of INFRA is
-//     pending: nothing brings it up".
-//   - seeds 12 (27 steps) and 5 (40): a held read orphaned when its holder is a message of a store
-//     the cursor drops - seed 12's holder a boot of a marked store replayed after a take-over, seed
-//     5's a message past the cap of the store a write left - so at the end "it names the message at
-//     stream sequence N as the owed read's holder, and no message of INFRA is pending: that holder
-//     never makes the read". Neither reaches that holder with the rule as it stands: no message of
-//     a dropped store is judged while the cursor names it as the holder in either sequence, and
-//     both pass with cursor.heldBy's guard taken out of finishesUnapplied, as they did at
-//     a869784c. Whole reads of a project start ReadRetryAfter apart whatever their reasons
-//     (read-rule-cases v11, after 7b1ad653), so in seed 5 the write before each burst whose first
-//     message past the cap is of the store the write left (steps 21 and 32) finds its starting
-//     read not due, and its wake defers it: no read is in flight as the burst's messages arrive,
-//     none of them is past the cap, and none takes the hold. The defect is guarded by
-//     TestEventsPastTheCapBehindAHeldMessageOfADroppedStoreAreAppliedWhenTheReadFindsAnotherStore,
-//     whose holder of the store the setting named before makes no read once the guard is out.
-//
-// Seed 1030 (120 steps), the tester's round 19, failed invariant 2 at bc057cc2 and 60cd52d6: the
-// setting's daemon is redeployed into the recorded old store and boots there (row 3.5), its next
-// reads all fail until the boot that holds the read is released, and every later message of that
-// daemon is of a store the cursor forgets, which then made no read while the cursor held a store,
-// so the owed read was never made: "it owes a read that no message holds, and its last read failed
-// or a holder was released, but 3 next messages of the daemon did not bring the cursor up". It
-// passes with row 4.3 of read-rule-cases v9: such a message makes an owed, due and unheld read
-// whatever store the cursor holds (callRead).
-//
-// Seeds 8 and 37 meet the rest: the read that stops answering until its holder is let go, six
-// take-overs, a redeploy to the old store, a stall and four redeploys. Each end moves the intake's
-// clock on to the end of the delay its steps left the owed read's holder handed back with, up to
-// ReadRetryAfter more (runUntil), which the steps alone do not decide.
-//
-// Seed 1 (30 steps, heldStarts on) draws the held starting read's steps (heldStartStep): with the
-// rule that a write of the same URL keeps the hold reverted (resetCursor kept the cursor only where
-// it followed the write's URL, as at 0a0ea48a), it fails invariant 3 at its last step, a take-over
-// after two held starting reads that end with a third write of the same URL (steps 23 and 28): "the
-// message at stream sequence 9 went back to the stream as hand-back 1 after hand-back 1, and nothing
-// ended its hold between", the failure the model found on 8 seeds at 0dc86e28. It passes with the
-// rule (read-rule-cases row 6.1b).
-//
-// Every other row leaves heldStarts off, so each draws exactly the steps it drew before those steps
-// were added: the six above and seed 1030 keep the steps of a recorded failure, and seeds 8 and 37
-// draw 40, as many as readRuleDefaultSteps. Each seed that LEGION_READ_RULE_SEED or
-// LEGION_READ_RULE_SEEDS names turns them on.
 var readRuleRows = []readRuleRow{
 	{seed: 7, steps: 5}, {seed: 18, steps: 7}, {seed: 36, steps: 24}, {seed: 29, steps: 25},
 	{seed: 12, steps: 27}, {seed: 5, steps: 40}, {seed: 8, steps: 40}, {seed: 37, steps: 40},
 	{seed: 1030, steps: 120}, {seed: 1, steps: 30, heldStarts: true},
 }
 
-// readRuleDefaultSteps is how many steps a seed named by LEGION_READ_RULE_SEED or
-// LEGION_READ_RULE_SEEDS draws, unless LEGION_READ_RULE_STEPS says otherwise.
 const readRuleDefaultSteps = 40
 
-// readRuleWindow is the rig's client window (windowed): a guard for a read that must not hang, and
-// the end of a read a burst holds at its daemon while a take-over stops the intake; a burst lets its
-// held answer go well within it. A stalled read ends at the stall (fakeDaemon.stalls).
-// readRuleCatchUp is how long a sequence's end waits for the cursor to reach the setting's daemon
-// once the intake's clock has moved past ReadRetryAfter, in real time and in the moves of the
-// intake's clock runUntil makes: a message that holds the owed read goes back for ReadRetryAfter at
-// the most, and comes back once the clock reaches the end of that delay (intakeRig.park).
-// readRuleFloor is how long it then waits, in real time and in runUntil's moves of the clock, for the
-// durable's ack floor to reach the last message, after a take-over where the floor is not reached
-// within readRuleSettle of either: a message handed back with a delay before the inputs stopped comes
-// back only once the clock reaches the end of that delay, up to ReadRetryAfter on, and a take-over
-// brings it back at once, to be judged on the cursor that caught up. It may hold a read of its own (a
-// store read of its store, say) until that read is due, ReadRetryAfter after the read before it
-// began; it then makes the read, which the daemon answers, and is acknowledged.
 const (
 	readRuleWindow  = 3 * time.Second
 	readRuleCatchUp = 75 * time.Second
@@ -121,7 +43,6 @@ const (
 	readRuleFloor   = 2*ReadRetryAfter + 15*time.Second
 )
 
-// readRuleInvariants is each invariant the test checks, by the number a failure names it with.
 var readRuleInvariants = map[int]string{
 	1: "no event of a store other than the cursor's is applied",
 	2: "once the inputs stop and the setting's daemon answers, the cursor reaches the daemon's sequence and store within about a minute",
@@ -129,85 +50,6 @@ var readRuleInvariants = map[int]string{
 	4: "a project starts at most one whole read a minute",
 }
 
-// TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute: R3's
-// read rule, over random sequences of the inputs its cases name. Each seed is a subtest on a rig of
-// its own (its own database and stream). Its steps, drawn from the seed (math/rand/v2, PCG):
-//   - the daemon behind the setting's URL commits one to three events, each moving INFRA-1's phase
-//     to a value that names the store and the sequence, and publishes them as one message; or drops
-//     the message, a gap the stream never holds; or publishes a message whose seq its events do not
-//     reach; or boots under a new run at the next sequence, sometimes moving its schema; or
-//     publishes a transaction split in two parts;
-//   - a daemon the setting named before (the recorded old store, mostly) commits and publishes, or
-//     boots; a foreign store that no URL ever serves commits and publishes, or boots;
-//   - a burst: the answers of the daemon the setting names are held while a read is made (for a gap;
-//     by the message holding the owed gap read, which a take-over brings back; or at a write of the
-//     same URL or of another daemon), stateMaxWaiting messages fill the project's runner and one to
-//     four more arrive past the cap near the end of the read's minute, the first sometimes of a
-//     dropped store; then the answer is let go;
-//   - an outcome for the next reads of the setting's daemon: good, refused (refusesFor, or refuses
-//     until it next commits), stalled (each RequestTimeout on the intake's clock), slow, or refused
-//     a minute late, several reads in a row; or the daemon stops answering for 8 to 14 reads, each
-//     refused a minute late, while a message past a gap holds the read and its redeliveries make
-//     them: a hold goes back stateMaxHolds times at the most, and fewer where the refusals end
-//     first (stopsAnsweringStep);
-//   - a write of the setting: the same URL, another daemon in a store of its own, another daemon that
-//     serves the same store (the daemon moved), or back to an earlier URL;
-//   - a redeploy: the daemon behind the setting's URL comes to serve the old store, an earlier
-//     daemon's store or a store of its own, with no write, and boots there;
-//   - a take-over of the durable; the intake's clock moving on 5 to 70 seconds;
-//   - where the row turns heldStarts on, which every seed a variable names does, two compound steps
-//     drawn from a second stream of the seed (heldStartStep), each one step in 16: two writes of
-//     the same URL, the second once the intake is idle after the first's wake, and a message of the
-//     setting's daemon, which then holds the starting read where the cursor follows no daemon and
-//     that read is not due (read-rule-cases state S0h); then a third write of the same URL (row
-//     6.1b), or the intake's clock moving past the minute and a take-over (row 7.5).
-//
-// The model keeps each store's sequence, run, schema and INFRA-1's latest phase, and each fake
-// daemon serves the store it is behind (daemonStateIn): a daemon commits before it publishes, so no
-// message carries an event the daemon's served state does not hold. After each step it checks
-// invariants 1, 3 and 4, and invariant 2's cheap form; once the steps end, the setting's daemon
-// answers its reads (and publishes its next message where its last events were never published,
-// since no message shows them), the intake's clock moves past ReadRetryAfter, and it checks all
-// four:
-//  1. No observed value of INFRA-1's phase names a store that no URL ever served behind the setting,
-//     or a value no daemon committed; at the end the current value is the setting's daemon's latest.
-//  2. The cursor reaches the daemon's sequence and store within readRuleCatchUp. The one exception R3
-//     allows is a failed read that no message holds (the cursor owes a read, names no holder, and
-//     the last read failed or a holder went back stateMaxHolds times), which waits for the project's
-//     next message: there the daemon publishes its next message and the wait starts again. A cursor
-//     that is behind with nothing pending and owes no read, or names a holder no delivery brings
-//     back, fails the sequence. Its cheap form, after each step: where the intake is idle, a cursor
-//     that follows the setting's URL and owes no read holds a store, and is not behind a delivered
-//     message of it (checkIdleCursor).
-//  3. No hold goes back to the stream more than stateMaxHolds times: each count the cursor counts a
-//     hold to, and each handBack heldLine logs, is stateMaxHolds at the most, a message's count
-//     starts again only once its hold ended, and no message goes back on a count that did not move
-//     (checkHandBacks); and the durable's ack floor reaches the last message (finishedThrough):
-//     within readRuleSettle, or within readRuleFloor of a take-over that brings back at once each
-//     message handed back with a delay. The take-over comes after invariant 2 is checked, so it
-//     reads nothing that check needs.
-//  4. Consecutive whole reads of the project start at least ReadRetryAfter apart on the intake's
-//     clock, whatever their reasons, with no exemption: a starting read, the read right after a
-//     good starting read and the starting reads of two writes of the setting within a minute
-//     included (read-rule-cases v11, cursor.readFor). legion_reads.read_at is the read's time once
-//     the daemon answered (fetchWhole), not its start, so the start is last_read_started_at as
-//     the read's row finds it on the cursor when it is inserted (readStartsTrigger).
-//
-// With no variable set it runs readRuleRows, each with the heldStarts its row sets.
-// LEGION_READ_RULE_SEED=<n> runs that seed alone, LEGION_READ_RULE_SEEDS=<from>-<to> each seed of
-// the range, both with heldStarts on, and LEGION_READ_RULE_STEPS=<n> sets the steps of every
-// sequence. A failure names the seed, the step, the invariant, every step drawn so far and how to
-// run the sequence alone.
-// Each seed is a parallel subtest: it holds a rig of its own — its own database (storetest.Open),
-// its own NATS account (testnats.URL), its own fake daemons and its own intake, whose clock,
-// logger and client window are the rig's (Intake.clock, Intake.log, Intake.stateOptions) — so the
-// seeds share nothing but the test process. The intake's clock is the module's fake
-// (intakeClock), which moves only where a step or a wait moves it, and the hand-backs come back on
-// it (intakeRig.park): each wait of a sequence ends at its event, the rig quiet among them
-// (intakeRig.quiet), or moves the clock on to the next deadline armed on it within the budget the
-// step or the end names (intakeRig.runUntil), a budget that bounds the wait's wall-clock time too.
-// The parent is parallel too, and the seeds run beside the package's other parallel tests,
-// storetest.DefaultParallel at once (TestMain).
 func TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute(t *testing.T) {
 	t.Parallel()
 	for _, row := range readRuleRowsOf(t) {
@@ -218,9 +60,6 @@ func TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndRea
 	}
 }
 
-// readRuleRowsOf is the sequences the variables name (LEGION_READ_RULE_SEED,
-// LEGION_READ_RULE_SEEDS, LEGION_READ_RULE_STEPS), each with heldStarts on, or readRuleRows with
-// none set. A value that does not parse fails the test, naming it.
 func readRuleRowsOf(t *testing.T) []readRuleRow {
 	t.Helper()
 	steps := 0
@@ -271,10 +110,6 @@ func readRuleRowsOf(t *testing.T) []readRuleRow {
 	return rows
 }
 
-// modelStore is one daemon store as the model knows it: its name in the phase values (s<n> for a
-// store a daemon serves, f<n> for a foreign store that no URL ever serves), its stateId, its run,
-// the sequence it has committed and INFRA-1's phase there, its schema version, and the highest
-// sequence a message of it has carried (published), which a whole read of its daemon also covers.
 type modelStore struct {
 	name, id  string
 	run       int
@@ -284,8 +119,6 @@ type modelStore struct {
 	schema    int64
 }
 
-// state is the state document the store's daemon serves: daemonStateIn at the store's sequence,
-// store and run, INFRA-1 in its latest phase, at the store's schema version.
 func (s *modelStore) state() string {
 	body := daemonStateIn("INFRA", s.seq, inPhase(s.phase), s.id, runID(s.run))
 	if s.schema != stateSchema {
@@ -294,12 +127,8 @@ func (s *modelStore) state() string {
 	return body
 }
 
-// runID is the run id of the model's run n.
 func runID(n int) string { return fmt.Sprintf("00000000-0000-4000-9000-%012x", n) }
 
-// modelDaemon is one fake daemon, the store it serves now, whether the setting ever named its URL,
-// and the generation of the outcome its reads have (reset), which a stall or a lag that re-arms
-// itself checks, so a later outcome is not undone by an earlier one.
 type modelDaemon struct {
 	name       string
 	fake       *fakeDaemon
@@ -308,15 +137,6 @@ type modelDaemon struct {
 	generation atomic.Uint64
 }
 
-// readRuleModel is one seed's rig and model: the steps drawn so far, each store and daemon, the
-// daemon behind the setting's URL, the daemon the setting named before the last write that named
-// another (old), every store a URL served while the setting named it (behind), and the store each
-// phase value names (values). random is the seed's stream every step kind is drawn from, and
-// heldRandom the second stream the held starting read's steps are drawn from (heldStartStep), nil
-// where the row leaves them off. valuesRead (the newest observation of INFRA-1's phase checked),
-// handBacks and lastRead (the newest whole read of INFRA checked, nil before the first) are what
-// checkValues, checkHandBacks and checkReadsApart carry from one step to the next, so each reads
-// only what the steps since added.
 type readRuleModel struct {
 	t          *testing.T
 	trace      *holdDecisionTrace
@@ -343,7 +163,6 @@ type readRuleModel struct {
 	lastRead   *readRuleRead
 }
 
-// handBackLog carries the committed cursor decisions checked by the previous step.
 type handBackLog struct {
 	read   int
 	change int64
@@ -353,14 +172,11 @@ type handBackLog struct {
 	ended  map[int64]bool
 }
 
-// newReadRuleModel opens row's rig with INFRA's setting naming daemon A, in store s0 at 10, starts
-// the intake and waits for its good starting read.
 func newReadRuleModel(t *testing.T, row readRuleRow) *readRuleModel {
 	t.Helper()
 	return newReadRuleModelOn(t, row, newIntakeRig(t))
 }
 
-// newReadRuleModelOn is newReadRuleModel on rig, which a test may set up before its intake starts.
 func newReadRuleModelOn(t *testing.T, row readRuleRow, rig *intakeRig) *readRuleModel {
 	t.Helper()
 	seed := row.seed
@@ -392,7 +208,6 @@ func newReadRuleModelOn(t *testing.T, row readRuleRow, rig *intakeRig) *readRule
 	return m
 }
 
-// startIntake gives each intake the traced test pool; the rig's control queries use its own pool.
 func (m *readRuleModel) startIntake() {
 	m.rig.startWith(func(in *Intake) { in.pool = m.tracePool })
 }
@@ -412,8 +227,6 @@ type holdTraceConnection struct {
 	ready   []holdTraceStatement
 }
 
-// holdDecisionTrace captures the bound hold count of each owe statement. It publishes statements
-// only after commit and drops rolled-back statements, so they pair with committed trigger rows.
 type holdDecisionTrace struct {
 	mu    sync.Mutex
 	conns map[uint32]*holdTraceConnection
@@ -517,15 +330,6 @@ func (m *readRuleModel) holdDecisionTrigger() {
 	}
 }
 
-// readStartsTrigger records in the rig's database the start of each whole read beside its
-// legion_reads row: as a row of kind read is inserted, the trigger copies the project's cursor's
-// last_read_started_at for it. That is the read's own start (wholeRead.started): readWhole wrote
-// it on the cursor before it called the daemon (read-rule-cases row 7.6), in a statement of its
-// own that committed before recordWhole's transaction inserts the row, and no other read of the
-// project begins in between. recordWhole's write of the cursor after the row changes nothing
-// there, since it keeps the later of the two starts, which are one. A read whose record is
-// dropped, since the setting moved meanwhile, inserts no row, so the trigger never gives its start
-// to another read. The trigger never fails a write of the intake.
 func (m *readRuleModel) readStartsTrigger() {
 	for _, statement := range []string{
 		`create table read_rule_read_starts (id bigserial primary key, read_id bigint, started timestamptz)`,
@@ -546,7 +350,6 @@ func (m *readRuleModel) readStartsTrigger() {
 	}
 }
 
-// newStore is a store the model counts from seq, with a phase value of its own there.
 func (m *readRuleModel) newStore(foreign bool, seq int) *modelStore {
 	prefix, count := "s", len(m.stores)-len(m.foreign)
 	if foreign {
@@ -565,7 +368,6 @@ func (m *readRuleModel) newStore(foreign bool, seq int) *modelStore {
 	return s
 }
 
-// newDaemon is a fake daemon serving store, named by the next letter (D<n> past Z).
 func (m *readRuleModel) newDaemon(store *modelStore) *modelDaemon {
 	name := fmt.Sprintf("D%d", len(m.daemons))
 	if len(m.daemons) < 26 {
@@ -576,7 +378,6 @@ func (m *readRuleModel) newDaemon(store *modelStore) *modelDaemon {
 	return d
 }
 
-// value is INFRA-1's phase at store s's sequence, naming the store, the sequence and the commit.
 func (m *readRuleModel) value(s *modelStore) string {
 	m.commits++
 	value := fmt.Sprintf("%s.%d#%d", s.name, s.seq, m.commits)
@@ -584,7 +385,6 @@ func (m *readRuleModel) value(s *modelStore) string {
 	return value
 }
 
-// refresh has every daemon behind store s serve its state as it stands.
 func (m *readRuleModel) refresh(s *modelStore) {
 	for _, d := range m.daemons {
 		if d.store == s {
@@ -593,7 +393,6 @@ func (m *readRuleModel) refresh(s *modelStore) {
 	}
 }
 
-// commit commits n events to store s, each moving INFRA-1's phase, and answers them.
 func (m *readRuleModel) commit(s *modelStore, n int) []map[string]any {
 	var events []map[string]any
 	for range n {
@@ -605,8 +404,6 @@ func (m *readRuleModel) commit(s *modelStore, n int) []map[string]any {
 	return events
 }
 
-// boot commits a boot of store s under a new run at its next sequence, moving its schema where
-// schemaMoved is set, and answers the event.
 func (m *readRuleModel) boot(s *modelStore, schemaMoved bool) map[string]any {
 	m.runs++
 	s.run = m.runs
@@ -618,8 +415,6 @@ func (m *readRuleModel) boot(s *modelStore, schemaMoved bool) map[string]any {
 	return booted(s.seq, s.schema, 2)
 }
 
-// publish publishes events of store s as one message, more of its transaction to come where more
-// is set.
 func (m *readRuleModel) publish(s *modelStore, more bool, events ...map[string]any) {
 	m.rig.publishIn("INFRA", runID(s.run), s.id, time.Now().UTC().Truncate(time.Microsecond), more, events...)
 	if !more {
@@ -627,8 +422,6 @@ func (m *readRuleModel) publish(s *modelStore, more bool, events ...map[string]a
 	}
 }
 
-// publishMalformed publishes a message of store s whose seq is the last of events, carrying every
-// event but the last: a message whose seq its events do not reach, which does not decode.
 func (m *readRuleModel) publishMalformed(s *modelStore, events []map[string]any) {
 	m.rig.publishMessage("INFRA", map[string]any{
 		"project": "INFRA", "run": runID(s.run), "stateId": s.id, "firstSeq": events[0]["seq"], "seq": events[len(events)-1]["seq"],
@@ -636,9 +429,6 @@ func (m *readRuleModel) publishMalformed(s *modelStore, events []map[string]any)
 	})
 }
 
-// write writes INFRA's setting naming d's URL and signals the write's wake (intakeRig.wakeUp),
-// unless a wake is signalled already, which reads the settings as they stand once it is heard. The
-// rig counts the wake, so the rig is quiet only once the intake has handled it.
 func (m *readRuleModel) write(d *modelDaemon) {
 	if _, err := PutSettings(m.t.Context(), m.rig.database.Pool, "INFRA", d.fake.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		m.t.Fatalf("write INFRA's setting naming %s: %v", d.name, err)
@@ -650,7 +440,6 @@ func (m *readRuleModel) write(d *modelDaemon) {
 	d.named, m.setting, m.behind[d.store] = true, d, true
 }
 
-// earlier is a daemon the setting named before that is not behind its URL now, nil for none.
 func (m *readRuleModel) earlier() *modelDaemon {
 	var candidates []*modelDaemon
 	for _, d := range m.daemons {
@@ -664,8 +453,6 @@ func (m *readRuleModel) earlier() *modelDaemon {
 	return candidates[m.random.IntN(len(candidates))]
 }
 
-// foreignStore is one of up to three foreign stores, counting near the setting's store's sequence,
-// so a message of it can follow the cursor.
 func (m *readRuleModel) foreignStore() *modelStore {
 	if len(m.foreign) == 0 || (len(m.foreign) < 3 && m.random.IntN(3) == 0) {
 		return m.newStore(true, max(1, m.setting.store.seq-1+m.random.IntN(3)))
@@ -673,9 +460,6 @@ func (m *readRuleModel) foreignStore() *modelStore {
 	return m.foreign[m.random.IntN(len(m.foreign))]
 }
 
-// droppedStore is the store of a burst's message past the cap that the cursor may drop: the old
-// store where it is not the setting's, and a foreign store otherwise. Whether the cursor drops it
-// is cursor.forgets' rule: a foreign store, for one, is dropped only once the cursor marks it.
 func (m *readRuleModel) droppedStore() *modelStore {
 	if m.old != nil && m.old.store != m.setting.store {
 		return m.old.store
@@ -683,8 +467,6 @@ func (m *readRuleModel) droppedStore() *modelStore {
 	return m.foreignStore()
 }
 
-// reset gives d's reads no outcome of their own: every read answers d's state. It answers the new
-// outcome generation.
 func (d *modelDaemon) reset() uint64 {
 	generation := d.generation.Add(1)
 	d.fake.stalls(nil)
@@ -694,12 +476,10 @@ func (d *modelDaemon) reset() uint64 {
 	return generation
 }
 
-// record appends one step's line to the steps drawn so far.
 func (m *readRuleModel) record(format string, args ...any) {
 	m.steps = append(m.steps, fmt.Sprintf(format, args...))
 }
 
-// span names events of store s: s<n> 12, or s<n> 12-14.
 func span(s *modelStore, events []map[string]any) string {
 	first, last := events[0]["seq"].(int), events[len(events)-1]["seq"].(int)
 	if first == last {
@@ -708,7 +488,6 @@ func span(s *modelStore, events []map[string]any) string {
 	return fmt.Sprintf("%s %d-%d", s.name, first, last)
 }
 
-// readRuleSteps is each kind of step and its weight: a sequence of 30 to 60 steps meets most kinds.
 var readRuleSteps = []struct {
 	weight int
 	step   func(*readRuleModel)
@@ -725,11 +504,6 @@ var readRuleSteps = []struct {
 	{20, (*readRuleModel).clockStep},
 }
 
-// run draws and runs the sequence's steps, each followed by the cheap invariants once its messages
-// reach the intake and the rig is quiet (settle), and then ends the inputs and checks all four
-// (finish). Where the row turns heldStarts on, each step first draws from the second stream whether
-// it is one of the held starting read's (heldStartStep), and draws nothing from the seed's stream
-// where it is.
 func (m *readRuleModel) run() {
 	total := 0
 	for _, kind := range readRuleSteps {
@@ -758,18 +532,11 @@ func (m *readRuleModel) run() {
 	m.finish()
 }
 
-// settle waits up to 10 s for every message published so far to have been delivered to the intake,
-// and then for the rig to be quiet (intakeRig.quiet): each message judged, acknowledged or parked
-// to come back on the rig's clock, no read in flight, every wake handled and no work queued on a
-// runner. The rig's clock does not move meanwhile, and nothing moves it until the next step does,
-// so the checks after settle read the state the step left.
 func (m *readRuleModel) settle() {
 	testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return m.rig.consumerInfo().NumPending == 0 })
 	testwait.Until(m.t, "the rig to be quiet once the step's messages reached the intake", m.rig.quiet)
 }
 
-// commitStep: the daemon behind the setting's URL commits and publishes, drops a message, publishes
-// one that does not decode, boots, or publishes a split transaction.
 func (m *readRuleModel) commitStep() {
 	d, s := m.setting, m.setting.store
 	switch kind := m.random.IntN(10); {
@@ -798,8 +565,6 @@ func (m *readRuleModel) commitStep() {
 	}
 }
 
-// oldStoreStep: a daemon the setting named before, mostly the one the last write that named
-// another replaced, commits and publishes, or boots.
 func (m *readRuleModel) oldStoreStep() {
 	d := m.old
 	if d == nil || m.random.IntN(10) < 3 {
@@ -823,7 +588,6 @@ func (m *readRuleModel) oldStoreStep() {
 	m.publish(s, false, events...)
 }
 
-// foreignStep: a foreign store, which no URL ever serves, commits and publishes, or boots.
 func (m *readRuleModel) foreignStep() {
 	f := m.foreignStore()
 	if m.random.IntN(5) == 0 {
@@ -837,16 +601,6 @@ func (m *readRuleModel) foreignStep() {
 	m.publish(f, false, events...)
 }
 
-// burstStep: the answers of the daemon a read reads are held while the read is made - for a gap
-// with the read due; by the message that holds the owed gap read, which a take-over brings back
-// once the read is due; or at a write of the same URL or of another daemon - stateMaxWaiting
-// messages of the setting's store fill the project's runner, the intake's clock moves to a few
-// seconds before the read's minute ends, one to four messages arrive past the cap (the first
-// sometimes of a store the cursor drops: after a write naming another daemon, the store that write
-// replaces), and the answer is let go once every message past the cap is judged
-// (intakeRig.judgedOrWaiting). Whether the read began is the first of its outcomes (decided),
-// within 3 s of wall-clock time: the read reached the daemon, the wake or the take-over deferred
-// it to the end of its minute, or a message holds it, parked to come back on the rig's clock.
 func (m *readRuleModel) burstStep() {
 	trigger := m.random.IntN(4)
 	past := 1 + m.random.IntN(4)
@@ -901,19 +655,6 @@ func (m *readRuleModel) burstStep() {
 		m.commit(s, 1)
 		m.publish(s, false, m.commit(s, 1)...)
 	case 1:
-		// The message past the gap holds the read where it is not due, and makes it, held, where it
-		// is; the take-over cuts such a read short and brings the message back either way. Its
-		// hand-back is withheld (withholdOf) until the stop has dropped it, so the clock's move past
-		// the minute does not bring it back: the take-over does. The take-over waits, up to 3 s of
-		// wall-clock time, for the message to be judged: parked, as the read's holder; its read at
-		// the daemon; or acknowledged with the intake idle (intakeIdle), as a message that holds no
-		// read and calls for none is. The durable's ack floor stays below a message the rig holds
-		// parked, the holder of the read the cursor owes, so the message is acknowledged once it is
-		// delivered and every message the durable has not acknowledged is one the rig holds parked,
-		// which the message is not. A message of a store the cursor drops is acknowledged before the
-		// read it calls for (callRead), queued on INFRA's runner behind it, reaches the daemon: the
-		// intake is not idle while that call waits or runs, so the wait ends at its read at the
-		// daemon, or once the call has ended with no read.
 		s := m.setting.store
 		m.commit(s, 1)
 		holder := m.rig.lastStreamSeq() + 1
@@ -941,9 +682,6 @@ func (m *readRuleModel) burstStep() {
 	for range fill {
 		m.publish(s, false, m.commit(s, 1)...)
 	}
-	// The fill waits on the runner behind the read, unless no read began or it has ended already (a
-	// stalled read ends at the stall), so that nothing holds the runner. Either way every message
-	// of the fill is delivered before the clock moves (intakeRig.storedSeq).
 	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
 		info := m.rig.consumerInfo()
 		return info.NumPending == 0 && info.Delivered.Stream >= m.rig.storedSeq() &&
@@ -964,7 +702,6 @@ func (m *readRuleModel) burstStep() {
 	release()
 }
 
-// outcomeStep: what the next reads of the daemon behind the setting's URL come to.
 func (m *readRuleModel) outcomeStep() {
 	d := m.setting
 	switch kind := m.random.IntN(6); kind {
@@ -1008,8 +745,6 @@ func (m *readRuleModel) outcomeStep() {
 	}
 }
 
-// refusesLate has d refuse its next reads with 503, each answered RequestTimeout late on the
-// intake's clock, so a message that holds the read comes back holdAtLeast after each one.
 func (m *readRuleModel) refusesLate(d *modelDaemon, reads int) {
 	generation := d.reset()
 	d.fake.refusesFor(reads, 503)
@@ -1028,16 +763,6 @@ func (m *readRuleModel) refusesLate(d *modelDaemon, reads int) {
 	d.fake.lagsNext(lag)
 }
 
-// stopsAnsweringStep: the daemon behind the setting's URL stops answering for a while, 8 to 14
-// reads, each refused RequestTimeout late on the intake's clock. The clock moves past the minute and
-// the daemon publishes past a gap, so a message calls for the read, and the step waits while the
-// redeliveries of the message that holds it make those reads: stateMaxHolds hand-backs at the
-// most, after which the message is let go and the read waits for the project's next message. Each
-// refusal moves the clock a minute itself, so each hand-back between two refused reads is
-// holdAtLeast, which runUntil moves the clock on to once the rig is quiet: the step waits (reads+2)
-// times 1.5 s at the most, of such moves and of wall-clock time alike. The step goes on to the
-// checks whether or not the daemon was read that many times: the hold may have let its message go
-// first.
 func (m *readRuleModel) stopsAnsweringStep() {
 	d, s := m.setting, m.setting.store
 	reads := 8 + m.random.IntN(7)
@@ -1052,8 +777,6 @@ func (m *readRuleModel) stopsAnsweringStep() {
 	m.rig.runUntil(func() bool { return d.fake.served()-before >= reads }, budget, budget)
 }
 
-// writeStep: a write of INFRA's setting naming the same URL, another daemon in a store of its own,
-// another daemon serving the setting's store (the daemon moved), or an earlier URL.
 func (m *readRuleModel) writeStep() {
 	var target *modelDaemon
 	switch kind := m.random.IntN(4); kind {
@@ -1076,8 +799,6 @@ func (m *readRuleModel) writeStep() {
 	m.write(target)
 }
 
-// redeployStep: the daemon behind the setting's URL comes to serve another store with no write of
-// the setting - the old store, an earlier daemon's store, or a store of its own - and boots there.
 func (m *readRuleModel) redeployStep() {
 	d := m.setting
 	var target *modelStore
@@ -1111,27 +832,18 @@ func (m *readRuleModel) redeployStep() {
 	m.publish(target, false, event)
 }
 
-// takeOverStep: the intake stops, and another takes the durable over.
 func (m *readRuleModel) takeOverStep() {
 	m.record("take-over")
 	m.rig.stop()
 	m.startIntake()
 }
 
-// clockStep: the intake's clock moves on 5 to 70 seconds.
 func (m *readRuleModel) clockStep() {
 	by := time.Duration(5+m.random.IntN(66)) * time.Second
 	m.record("the intake's clock moves on %s", by)
 	m.rig.clock.advance(by)
 }
 
-// heldStartStep: where the row turns heldStarts on, two steps in 16, drawn from the second stream
-// (heldRandom), one in 16 each, are a compound step that makes a held starting read on purpose
-// (heldStart): one ends with a third write of the same URL (read-rule-cases row 6.1b), the other
-// with the intake's clock moving past the minute and a take-over (row 7.5). It reports whether it
-// ran one; a row that leaves heldStarts off runs none and draws nothing. In the second, the
-// hand-back of the message that holds the starting read is withheld until the stop has dropped
-// it, so the clock's move past the minute does not bring it back: the take-over does.
 func (m *readRuleModel) heldStartStep() bool {
 	if m.heldRandom == nil {
 		return false
@@ -1152,17 +864,6 @@ func (m *readRuleModel) heldStartStep() bool {
 	return true
 }
 
-// heldStart records a held starting read's step, whose end is then, and makes a cursor that
-// follows no daemon and whose starting read a message holds, where the state it starts from allows
-// it. A write of the same URL resets a cursor whose read no message holds, and its wake reads the
-// daemon where that read is due. Once the intake is idle, a second write of the same URL resets the
-// cursor again, within the minute of that read unless the read stalled or came late, so the
-// starting read is not due. The setting's daemon then commits and publishes one event, whose
-// message holds the starting read and goes back to the stream for the rest of the minute, and the
-// step ends once the rig is quiet (settle). Where a message held a read already, each write leaves
-// the cursor as it was, and the step ends during that hold. Where withhold is set, it answers the
-// rig's request that withholds the next hand-back of that message (withholdOf), for the caller to
-// release; nil otherwise.
 func (m *readRuleModel) heldStart(then string, withhold bool) *withheldHandBack {
 	d, s := m.setting, m.setting.store
 	m.record("held starting read: a write of the same URL, %s's, and a second once the intake is idle; %s commits %s and publishes it, which holds the starting read where the cursor follows no daemon and the read is not due; then %s",
@@ -1180,21 +881,10 @@ func (m *readRuleModel) heldStart(then string, withhold bool) *withheldHandBack 
 	return withheld
 }
 
-// idleAfterWake waits for the rig to be quiet after the wake a write signalled (settle): quiet
-// holds only once every wake wakeUp sent has been handled (rigState.idle), so the read of the
-// wake, where it made one, has ended, and a call it deferred to the end of the read's minute is
-// armed on the rig's clock.
 func (m *readRuleModel) idleAfterWake() {
 	m.settle()
 }
 
-// finish ends the inputs: the setting's daemon answers its reads, publishes its next message where
-// no message carried its last events, and the intake's clock moves past ReadRetryAfter. Then the
-// cursor must catch up (invariant 2, and the current value of invariant 1), the durable's ack floor
-// reach the last message (invariant 3), and invariants 1, 3 and 4 hold over the whole sequence.
-// Each wait for the ack floor moves the intake's clock on to each deadline armed on it once the rig
-// is quiet (runUntil), within readRuleSettle, and then readRuleFloor after the take-over, of such
-// moves and of real time: a message parked past those moves is not brought back by them.
 func (m *readRuleModel) finish() {
 	d, s := m.setting, m.setting.store
 	index := m.total
@@ -1232,12 +922,6 @@ func (m *readRuleModel) finish() {
 	m.checkReadsApart(index)
 }
 
-// awaitCaughtUp waits for INFRA's cursor to reach the setting's daemon's sequence and store, moving
-// the intake's clock on to each deadline armed on it once the rig is quiet (runUntil), and fails
-// invariant 2 unless the cursor gets there within readRuleCatchUp, of real time and of those moves,
-// or fails it at once where the rig is quiet with nothing armed on its clock, so nothing is pending,
-// parked or deferred, and the cursor is behind for good. A failed read that no message holds waits
-// for the project's next message: there the daemon publishes it, and the wait starts again.
 func (m *readRuleModel) awaitCaughtUp(index int) {
 	d, s := m.setting, m.setting.store
 	nexts := 0
@@ -1283,9 +967,6 @@ func (m *readRuleModel) awaitCaughtUp(index int) {
 	}
 }
 
-// intakeIdle reports whether the running intake has no whole read of INFRA in flight, no call that
-// callRead queued for INFRA's owed read (waitingCounts.calling) and no message of INFRA waiting on
-// its runner.
 func (m *readRuleModel) intakeIdle() bool {
 	in := m.rig.intake
 	if in.readsNow("INFRA") {
@@ -1296,21 +977,6 @@ func (m *readRuleModel) intakeIdle() bool {
 	return !in.waiting.calling["INFRA"] && in.waiting.projects["INFRA"] == 0
 }
 
-// checkIdleCursor is invariant 2's cheap form, checked after each step once the rig is quiet
-// (settle): where the intake is idle - no message of INFRA pending, in hand or parked, no whole
-// read in flight and no call that callRead queued for one (intakeIdle) - a cursor that owes no read
-// must hold a store and be at the newest message of it that the stream delivered (published). A
-// cursor that follows the setting's URL and holds no store takes no message (outcomeNoStore) and
-// calls for no read, and one behind a delivered message of its store calls for none either, so the
-// project, quiet from here, would stay behind with nothing to bring it up. A cursor that follows no
-// URL (a write's reset) is read at the next message, settings change or take-over. The quiet rig
-// tells the three states apart: work in flight, a burst's held read landing and the messages it
-// held back judged after it among it, is what settle waited out; a message parked to come back on
-// the rig's clock, which keeps the intake from being idle until the clock moves past its delay, is
-// held for redelivery, and the check is not made then; and otherwise the intake is idle, and the
-// check is made. Nothing moves the rig's clock or delivers a message from settle's quiet on, so an
-// intake that is not idle then, or whose durable's ack floor moves while the cursor is read, fails
-// the test, not the invariant: the rig let something run that settle did not wait out.
 func (m *readRuleModel) checkIdleCursor(index int) {
 	var floor uint64
 	idle := func() bool {
@@ -1325,9 +991,6 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 		m.t.Fatalf("the rig was quiet with no message parked, and the intake is not idle since, though nothing moved its clock: %+v", m.rig.state())
 	}
 	seen := floor
-	// unmoved fails the test as the check above does where the intake is not idle any more, or the
-	// durable's ack floor moved, once the cursor has been read: the cursor read is then not the
-	// state of an idle intake.
 	unmoved := func() {
 		if !idle() || floor != seen {
 			m.t.Fatalf("the rig was quiet with no message parked, and the intake is not idle, or the durable's ack floor moved from %d to %d, while INFRA's cursor was read, though nothing moved its clock: %+v",
@@ -1344,8 +1007,6 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 			`select state_url from legion_event_cursors where project = 'INFRA'`).Scan(&stateURL); err != nil {
 			m.t.Fatalf("read the URL INFRA's cursor follows: %v", err)
 		}
-		// A cursor that follows no URL, a write's reset, is read at the next message, settings
-		// change or take-over.
 		if stateURL != m.setting.fake.URL {
 			return
 		}
@@ -1366,9 +1027,6 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 	}
 }
 
-// failedReadUnheld reports whether R3's exception can hold of a cursor that owes a read no message
-// holds, for the read owed now only: INFRA's last whole read failed, or a holder went back
-// stateMaxHolds times (releasedLine) after the last whole read was logged (wholeReadLine).
 func (m *readRuleModel) failedReadUnheld() bool {
 	released := false
 	for line := range strings.Lines(m.rig.logs.String()) {
@@ -1387,12 +1045,6 @@ func (m *readRuleModel) failedReadUnheld() bool {
 	return (len(reads) > 0 && !reads[len(reads)-1].ok) || released
 }
 
-// checkValues fails invariant 1 when INFRA-1's phase took a value no daemon committed, or one of a
-// store that no URL ever served behind INFRA's setting. It reads only the observations made since
-// the step before (valuesRead, the newest observation's id it checked; INFRA's observations are
-// written one transaction at a time, on its runner), so it checks each value once, at the first
-// step that finds it: the values the model knows and the stores behind the setting only grow, so a
-// later step would find of that value what the first found.
 func (m *readRuleModel) checkValues(index int) {
 	rows, err := m.rig.database.Pool.Query(context.Background(), `
 		select id, value::text from legion_observations
@@ -1427,9 +1079,6 @@ func (m *readRuleModel) checkValues(index int) {
 	}
 }
 
-// checkHandBacks checks cursor transitions in commit order and pairs each owed update with the
-// pgx trace of its bound count. The trigger includes unchanged updates, so a repeated count is
-// detected even when an earlier refused hand-back left an unlogged cursor transition.
 func (m *readRuleModel) checkHandBacks(index int) {
 	m.rig.drained("INFRA")
 	m.rig.drained(crowdedKey("INFRA"))
@@ -1528,8 +1177,6 @@ func (m *readRuleModel) holdDecisions() []holdDecision {
 	return decisions
 }
 
-// readRuleRead is one whole read of INFRA: its legion_reads row and its start on the intake's
-// clock (readStartsTrigger), nil where none was recorded beside the row.
 type readRuleRead struct {
 	id      int64
 	reason  string
@@ -1546,8 +1193,6 @@ func (r readRuleRead) String() string {
 	return fmt.Sprintf("{%d %s ok=%v started=%s at=%s}", r.id, r.reason, r.ok, started, r.at.Format("15:04:05.000"))
 }
 
-// reads is INFRA's whole reads recorded after the one whose legion_reads id is after (0 for every
-// read), oldest first, each with its start (readStartsTrigger).
 func (m *readRuleModel) reads(after int64) []readRuleRead {
 	rows, err := m.rig.database.Pool.Query(context.Background(), `
 		select r.id, r.reason, r.ok, r.read_at, s.started
@@ -1578,17 +1223,10 @@ func (m *readRuleModel) reads(after int64) []readRuleRead {
 	return reads
 }
 
-// readList is INFRA's whole reads as a failure names them.
 func (m *readRuleModel) readList() string {
 	return fmt.Sprint(m.reads(0))
 }
 
-// checkReadsApart fails invariant 4 when two consecutive whole reads of INFRA started less than
-// ReadRetryAfter apart, whatever their reasons: a starting read and the read right after a good
-// starting read included (read-rule-cases v11, rule 4). It reads only the reads recorded since the
-// step before, each against the one before it, the newest of an earlier step's carried in
-// lastRead: INFRA's reads are recorded one at a time, on its runner, each with its start in the
-// same transaction (readStartsTrigger), so a read's start does not change once it is read.
 func (m *readRuleModel) checkReadsApart(index int) {
 	var after int64
 	if m.lastRead != nil {
@@ -1609,8 +1247,6 @@ func (m *readRuleModel) checkReadsApart(index int) {
 	}
 }
 
-// fail fails the sequence at step index on invariant, naming the seed, the invariant, every step
-// drawn so far and how to run the sequence alone (alone), and printing the intake's log lines.
 func (m *readRuleModel) fail(index, invariant int, format string, args ...any) {
 	m.t.Helper()
 	m.failed = true
@@ -1618,10 +1254,6 @@ func (m *readRuleModel) fail(index, invariant int, format string, args ...any) {
 		m.seed, index, m.total, invariant, readRuleInvariants[invariant], fmt.Sprintf(format, args...), m.alone(), m.stepList(), m.logDigest())
 }
 
-// alone is how to run the sequence alone. A seed that a variable names draws the held starting
-// read's steps (heldStartStep), as a fixed row with heldStarts on does, and a fixed row with
-// heldStarts off does not, so such a row runs alone by its subtest's name, with its steps and no
-// seed variable set.
 func (m *readRuleModel) alone() string {
 	if m.heldRandom != nil {
 		return fmt.Sprintf("LEGION_READ_RULE_SEED=%d LEGION_READ_RULE_STEPS=%d", m.seed, m.total)
@@ -1630,7 +1262,6 @@ func (m *readRuleModel) alone() string {
 		m.t.Name(), m.total)
 }
 
-// stepList is the steps drawn so far, one line each.
 func (m *readRuleModel) stepList() string {
 	var list strings.Builder
 	list.WriteString("steps:")
@@ -1643,11 +1274,6 @@ func (m *readRuleModel) stepList() string {
 	return list.String()
 }
 
-// logDigest is every line the rig's intakes wrote to the rig's own logger (Intake.log), without
-// its time and level. The durable under an intake (delivery.HeldDurable) takes slog.Default() as
-// it is built, so its hold, take-over and stop lines are not here: they go where the process's
-// default logger points, as they do in a program, where they went to the rig's buffer while the
-// rig replaced that default.
 func (m *readRuleModel) logDigest() string {
 	var digest strings.Builder
 	for line := range strings.Lines(m.rig.logs.String()) {
@@ -1665,8 +1291,6 @@ func (m *readRuleModel) logDigest() string {
 	return digest.String()
 }
 
-// TestARefusedHandBackCannotPayForARepeatedCount holds the oracle to a refused decision,
-// followed by a new hold and a defective redelivery that repeats its count.
 func TestARefusedHandBackCannotPayForARepeatedCount(t *testing.T) {
 	const child = "LEGION_HOLD_TRACE_CHILD"
 	if os.Getenv(child) != "1" {
@@ -1683,7 +1307,6 @@ func TestARefusedHandBackCannotPayForARepeatedCount(t *testing.T) {
 	if err := owe(t.Context(), m.tracePool, "INFRA", back, 42); err != nil {
 		t.Fatal(err)
 	}
-	// A write of another URL releases the original hold in its own transaction.
 	tx, err := m.rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -1705,9 +1328,6 @@ func TestARefusedHandBackCannotPayForARepeatedCount(t *testing.T) {
 	t.Fatal("the oracle accepted the repeated hand-back")
 }
 
-// ambiguousCommitTrace simulates losing the COMMIT answer after PostgreSQL committed it. The real
-// connection still receives the answer; only the oracle's query-end callback sees the injected
-// error. The test confirms the cursor update committed and that the tracer refuses to pair it.
 type ambiguousCommitTrace struct {
 	trace    *holdDecisionTrace
 	armed    atomic.Bool

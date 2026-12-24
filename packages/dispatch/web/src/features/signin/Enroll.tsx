@@ -20,7 +20,6 @@ import { makePasskey, passkeysSupported } from "./webauthn";
 const LINK_READ = { enrollLinkRead: true } as const;
 type Check = { email: string } | { refusal: CeremonyRefusal };
 
-/** Public enrollment: scrub the fragment before paint or a request, and keep it only in this mount. */
 export function Enroll(): ReactNode {
   useDocumentTitle("Enroll a passkey · Dispatch");
   const location = useLocation();
@@ -35,7 +34,6 @@ export function Enroll(): ReactNode {
   const supported = passkeysSupported();
   useLayoutEffect(() => {
     if (location.hash === "") return;
-    // Scrub before paint, including before the router has subscribed to its history.
     window.history.replaceState(
       { ...window.history.state, usr: LINK_READ },
       "",
@@ -76,7 +74,6 @@ export function Enroll(): ReactNode {
     setCreating(true);
     setRefusal(undefined);
     try {
-      // Reading the page may take longer than a ceremony's five minutes. Every press begins anew.
       await api.passkeyEnroll(await makePasskey(await api.passkeyEnrollmentOptions(token)));
       await passkeySignedIn(client);
       navigate("/", { replace: true });

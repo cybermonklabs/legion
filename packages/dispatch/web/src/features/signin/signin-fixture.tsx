@@ -27,7 +27,6 @@ function Address() {
   );
 }
 
-/** Exercise the real public route and AuthGate with independently restored browser and API seams. */
 export function renderSignInApp(
   address: string | { pathname: string; state: unknown } = "/",
   supported = true,

@@ -6,7 +6,6 @@ import { QueryError } from "../../components/QueryError";
 import { linkText } from "../../theme/shell-classes";
 import type { CeremonyRefusal } from "./refusals";
 
-/** Groups the refusal, retry and sign-in link, in that order; each wraps within the message. */
 export function CeremonyAlert({
   refusal,
   onRetry,

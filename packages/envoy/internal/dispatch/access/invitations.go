@@ -54,8 +54,6 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, e
 		return true, store.AnnounceAccessChange(ctx, tx)
 	}
 	if !hasAccount && kind == model.MemberFull {
-		// An enrollment could have finished while this transaction was waiting. Accounts
-		// persist even when all of their credentials are deleted.
 		if err := tx.QueryRow(ctx, passkeyAccountExistsSQL, login).Scan(&hasAccount); err != nil {
 			return false, fmt.Errorf("recheck whether the passkey account exists: %w", err)
 		}

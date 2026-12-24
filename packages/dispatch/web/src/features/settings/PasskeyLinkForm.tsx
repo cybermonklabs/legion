@@ -9,7 +9,6 @@ import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsFieldLabel, settingsMonoInput } from "./classes";
 
-/** Groups the email input with Create, and the result with its expiry, Copy, and Close. */
 export function PasskeyLinkForm(): ReactNode {
   const queryClient = useQueryClient();
   const id = useId();
@@ -30,7 +29,6 @@ export function PasskeyLinkForm(): ReactNode {
   const close = useCallback(() => {
     reset();
     forgetUnanswered();
-    // An answer that arrives after this form unmounts must not leave a link in the mutation cache.
     const cache = queryClient.getMutationCache();
     for (const mutation of cache.findAll({ exact: true, mutationKey })) cache.remove(mutation);
   }, [forgetUnanswered, mutationKey, queryClient, reset]);

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// passkeyLimitOrigin is the canonical origin of the router the begin and finish bounds' rows send to.
 const passkeyLimitOrigin = "http://dispatch.test"
 
 // TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds checks both sets of routes.
@@ -34,8 +33,6 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 	})
 	held := time.Now()
 	ctx.now = func() time.Time { return held }
-	// send posts to path from address as a page of the canonical origin does. A register begin
-	// carries a token of 32 bytes that names no link: the bound answers before any link is read.
 	send := func(path, address string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		body := "{}"
 		if path == "/auth/passkey/register/begin" {

@@ -29,8 +29,6 @@ const (
 	passkeyCeremonyName = "dispatch_passkey_ceremony"
 )
 
-// passkeyHarness uses HTTP for every sign-in and administration step. SQL only arranges stored
-// boundary states and reads what this process's own database committed.
 type passkeyHarness struct {
 	database *store.Store
 	process  *dispatchProcess
@@ -75,8 +73,6 @@ func newPasskeyHarness(t *testing.T) *passkeyHarness {
 	return newPasskeyHarnessWith(t, nil)
 }
 
-// newPasskeyHarnessWith is newPasskeyHarness with overrides added to the process's environment, as
-// startPasskeyProcess adds them.
 func newPasskeyHarnessWith(t *testing.T, overrides map[string]string) *passkeyHarness {
 	t.Helper()
 	h := &passkeyHarness{database: storetest.Open(t), issuer: newPasskeyIssuer(t)}
@@ -92,8 +88,6 @@ func (h *passkeyHarness) restart(t *testing.T, domain string, overrides map[stri
 	h.process = startPasskeyProcess(t, h.database, h.issuer, domain, overrides)
 }
 
-// passkeyRequest sends the Host and Origin of a browser at origin over the process's real socket.
-// It never follows redirects, so a sign-in's Set-Cookie stays on the answer being checked.
 func passkeyRequest(t *testing.T, process *dispatchProcess, origin, method, path, body string, session *http.Cookie, bearer, key string) httpAnswer {
 	t.Helper()
 	header := http.Header{}
@@ -106,8 +100,6 @@ func passkeyRequest(t *testing.T, process *dispatchProcess, origin, method, path
 	return passkeyRequestWith(t, process, origin, method, path, body, session, header)
 }
 
-// passkeyRequestWith is passkeyRequest with the credential and key headers header names, such as a
-// broker token's DPoP presentation and its proof.
 func passkeyRequestWith(t *testing.T, process *dispatchProcess, origin, method, path, body string, session *http.Cookie, header http.Header) httpAnswer {
 	t.Helper()
 	public, err := url.Parse(origin)
@@ -168,8 +160,6 @@ func requireNoPasskeySession(t *testing.T, answer httpAnswer) {
 	}
 }
 
-// signInWithGoogle walks the real code flow with the claims Google's domain rule reads. The
-// log and whoami assertion precede every passkey operation in a member-settlement row.
 func signInWithGoogle(t *testing.T, process *dispatchProcess, issuer *oidctest.Issuer, email, hd string) *http.Cookie {
 	t.Helper()
 	issuer.SignInAs(map[string]any{
@@ -199,8 +189,6 @@ type passkeyWhoami struct {
 func readPasskeyWhoami(t *testing.T, process *dispatchProcess, origin string, session *http.Cookie) passkeyWhoami {
 	t.Helper()
 	var answer httpAnswer
-	// The page retries this one refusal while the event horizon is being proved; no other
-	// status is retried, so authentication and membership failures remain immediate failures.
 	testwait.Until(t, "the authenticated page's event head", func() (httpAnswer, bool) {
 		answer = passkeyRequest(t, process, origin, http.MethodGet, "/auth/whoami", "", session, "", "")
 		return answer, answer.code() != "EVENT_HEAD_UNAVAILABLE"
@@ -213,7 +201,6 @@ func readPasskeyWhoami(t *testing.T, process *dispatchProcess, origin string, se
 	return person
 }
 
-// passkeyHost is the host of origin: the relying party a ceremony at that origin names.
 func passkeyHost(origin string) string {
 	parsed, err := url.Parse(origin)
 	if err != nil {
@@ -294,8 +281,6 @@ func (h *passkeyHarness) makeLink(t *testing.T, email, origin string) passkeyLin
 	return link
 }
 
-// beginPasskey and finishPasskey keep the ceremony cookie separate from a browser session. A
-// caller can retain it to test a replay or send it to another process over the same database.
 func beginPasskey(t *testing.T, process *dispatchProcess, origin, kind, body string) (httpAnswer, *http.Cookie) {
 	t.Helper()
 	answer := passkeyRequest(t, process, origin, http.MethodPost, "/auth/passkey/"+kind+"/begin", body, nil, "", "")
@@ -386,8 +371,6 @@ func (h *passkeyHarness) generation(t *testing.T, email string) int64 {
 	return generation
 }
 
-// linkToken is the token link carries in its fragment, as the /enroll page sends it, and the 32
-// bytes it decodes to, whose SHA-256 is all Dispatch may store of it.
 func linkToken(t *testing.T, link passkeyLink) (string, []byte) {
 	t.Helper()
 	parsed, err := url.Parse(link.Link)
@@ -401,15 +384,12 @@ func linkToken(t *testing.T, link passkeyLink) (string, []byte) {
 	return parsed.Fragment, raw
 }
 
-// enrollmentBody is the body of the register begin the /enroll page sends for link.
 func enrollmentBody(t *testing.T, link passkeyLink) string {
 	t.Helper()
 	token, _ := linkToken(t, link)
 	return encodedBody(t, map[string]string{"token": token})
 }
 
-// requirePasskeyRefusal requires answer to be the refusal status and code with no session cookie
-// and no live ceremony cookie: a refused ceremony signs nobody in and starts no ceremony.
 func requirePasskeyRefusal(t *testing.T, answer httpAnswer, status int, code string) {
 	t.Helper()
 	requirePasskeyStatus(t, answer, status, code)
@@ -421,7 +401,6 @@ func requirePasskeyRefusal(t *testing.T, answer httpAnswer, status int, code str
 	}
 }
 
-// linkUsed reports whether the row of link records it used.
 func (h *passkeyHarness) linkUsed(t *testing.T, link passkeyLink) bool {
 	t.Helper()
 	_, raw := linkToken(t, link)
@@ -434,8 +413,6 @@ func (h *passkeyHarness) linkUsed(t *testing.T, link passkeyLink) bool {
 	return used
 }
 
-// requireNothingEnrolled requires a person who never enrolled to hold no passkey and no passkey
-// account after refused ceremonies, and link to stand unused.
 func (h *passkeyHarness) requireNothingEnrolled(t *testing.T, email string, link passkeyLink) {
 	t.Helper()
 	if passkeys, accounts := h.count(t, "passkeys", email), h.count(t, "passkey_accounts", email); passkeys != 0 || accounts != 0 {
@@ -446,7 +423,6 @@ func (h *passkeyHarness) requireNothingEnrolled(t *testing.T, email string, link
 	}
 }
 
-// unusedLinks is how many links of email no enrollment used.
 func (h *passkeyHarness) unusedLinks(t *testing.T, email string) int64 {
 	t.Helper()
 	var count int64
@@ -457,8 +433,6 @@ func (h *passkeyHarness) unusedLinks(t *testing.T, email string) int64 {
 	return count
 }
 
-// confirmedAt is the confirmation of email's passkey account as the database writes it, "" while
-// it is cleared or the email holds no account.
 func (h *passkeyHarness) confirmedAt(t *testing.T, email string) string {
 	t.Helper()
 	var confirmed string
@@ -469,7 +443,6 @@ func (h *passkeyHarness) confirmedAt(t *testing.T, email string) string {
 	return confirmed
 }
 
-// signCount is the counter stored for device's passkey.
 func (h *passkeyHarness) signCount(t *testing.T, device *virtualAuthenticator) int64 {
 	t.Helper()
 	var count int64
@@ -479,15 +452,12 @@ func (h *passkeyHarness) signCount(t *testing.T, device *virtualAuthenticator) i
 	return count
 }
 
-// requireSessionEnded requires session to be refused as nobody's, as a session whose generation
-// has passed is.
 func (h *passkeyHarness) requireSessionEnded(t *testing.T, session *http.Cookie) {
 	t.Helper()
 	answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/auth/whoami", "", session, "", "")
 	requirePasskeyStatus(t, answer, http.StatusUnauthorized, "NO_IDENTITY")
 }
 
-// uninvite takes email off the access list of project.
 func (h *passkeyHarness) uninvite(t *testing.T, project, email string) {
 	t.Helper()
 	h.write(t, http.MethodDelete, "/api/v2/projects/"+project+"/access/persons/"+url.PathEscape(email), nil, http.StatusOK)
@@ -512,8 +482,6 @@ func passkeyInvitations() []passkeyInvitation {
 	}
 }
 
-// passkeyRefusedCaller is a caller an admin route refuses, sending one request as that caller, and
-// the refusal it answers.
 type passkeyRefusedCaller struct {
 	name   string
 	send   func(t *testing.T, method, path string) httpAnswer
@@ -521,9 +489,6 @@ type passkeyRefusedCaller struct {
 	code   string
 }
 
-// refusedAdminCallers are callers that are no admin, made on the harness's process: no
-// credential; a Workspace member; a Workspace member who owns the project OWNED; and the admin's
-// own personal token, which holds person and not approve.
 func (h *passkeyHarness) refusedAdminCallers(t *testing.T) []passkeyRefusedCaller {
 	t.Helper()
 	member := signInWithGoogle(t, h.process, h.issuer, "member@example.com", "example.com")

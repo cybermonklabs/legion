@@ -73,7 +73,6 @@ func TestUnusablePasskeyOriginsRefuseBeforeAnyStoreAccess(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// Nil dependencies make any store access fail; an unusable RP must be refused first.
 			p, err := NewPasskeys(row.origins, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("routing-valid origins must not prevent startup: %v", err)

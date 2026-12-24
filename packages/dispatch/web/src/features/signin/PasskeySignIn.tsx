@@ -10,7 +10,6 @@ import { type CeremonyRefusal, ceremonyRefusal } from "./refusals";
 import { passkeySignedIn } from "./signed-in";
 import { passkeysSupported, signWithPasskey } from "./webauthn";
 
-/** The secondary sign-in action; AuthGate alone opens the shell after a fresh identity read. */
 export function PasskeySignIn(): ReactNode {
   const client = useQueryClient();
   const guard = useSubmitGuard();

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A session cannot park or close a merged child while its checks wait. A controller can park it
-// but cannot close it. A later counted pass still closes the issue.
 func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -40,7 +38,6 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 				ActorSession: tc.session}
 			writer := tc.session
 			if tc.controller {
-				// The controller's set_status, as its route applies it (intake.OwnStatusWrite).
 				written.DaemonActor, written.Requester, written.StatusMoveSeq = true, claim.RoleController, written.Seq
 				writer = "the controller"
 			}

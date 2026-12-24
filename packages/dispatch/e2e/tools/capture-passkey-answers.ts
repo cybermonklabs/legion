@@ -1,8 +1,3 @@
-/** `bun e2e/tools/capture-passkey-answers.ts --out <dir>`: captures Chromium's own JSON for a
- *  discoverable passkey's creation and sign-in, with fixed options and a CDP virtual
- *  authenticator. A blank page on localhost runs both ceremonies without Dispatch code.
- *  Each file holds the page's origin, the options and PublicKeyCredential.toJSON()'s answer,
- *  so the Go verifier and the browser adapter can read the same real browser responses. */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -57,7 +52,6 @@ try {
     const page = await browser.newPage();
     await addVirtualPasskey(page);
     await page.goto(`http://localhost:${server.port}`);
-    // Both WebAuthn ceremonies finish before returning final JSON, not transient UI state.
     const captured = await page.evaluate(
       async ({ creation, request }) => {
         const made = (await navigator.credentials.create({

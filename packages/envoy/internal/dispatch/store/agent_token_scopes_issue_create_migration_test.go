@@ -10,8 +10,6 @@ import (
 
 const agentTokenScopesIssueCreateVersion = 20261211035406
 
-// The reader release admits the new scope without granting it to any stored token, changing
-// the default, weakening approve's person requirement or widening the read-only table.
 func TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

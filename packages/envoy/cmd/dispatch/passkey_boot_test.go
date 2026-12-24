@@ -19,7 +19,6 @@ import (
 
 func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 	// Not parallel: the eleventh-begin rows send a wall-clock burst, and this check boots one
-	// real server at a time.
 	for _, mode := range []string{"google_under_a_domain", "google_under_a_cognito_group", "dev_sign_in", "header_identity", "iap", "no_sign_in"} {
 		t.Run(mode, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -44,8 +43,6 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 				}
 				serves = true
 			case "dev_sign_in":
-				// Dev sign-in's existing fence admits literal localhost only, no served origins
-				// and no production signing key. Do not loosen those fences to test passkeys.
 				origin = "http://localhost"
 				env["DISPATCH_SERVER_URL"] = origin
 				env["DISPATCH_DEV_SIGNIN"] = "1"
@@ -82,8 +79,6 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 			if _, err := database.Pool.Exec(testwait.Context(t), `insert into passkey_links
 				(token_sha256, email, made_by, made_at, expires_at) values ($1, $2, $3, now(), now() + interval '7 days')`,
 				digest[:], email, passkeyAdmin); err != nil {
-				// Still exercise every HTTP route on a red build: the absent table and the
-				// absent handlers are separate missing parts of the contract.
 				t.Errorf("seed passkey_links on this boot's database: %v", err)
 			}
 
@@ -151,8 +146,6 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 				}
 			}
 			if !serves {
-				// Both begin routes use this same source address. Even past ten attempts the
-				// deployment gate must win, and never claim a cookie or a database row.
 				for attempt := 1; attempt <= 11; attempt++ {
 					answer := passkeyRequest(t, process, origin, http.MethodPost, "/auth/passkey/login/begin", "{}", nil, "", "")
 					if answer.status != http.StatusServiceUnavailable || answer.code() != "SIGNIN_UNCONFIGURED" || len(answer.header.Values("Set-Cookie")) != 0 {

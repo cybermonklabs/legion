@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// Two claims made at once never take one event: one takes it and the other takes nothing. A claim
-// skips an event whose row another transaction holds locked rather than waiting for it, and takes
-// the next due one.
 func TestOneOfTwoConcurrentClaimersTakesTheEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -77,9 +74,6 @@ func TestOneOfTwoConcurrentClaimersTakesTheEvent(t *testing.T) {
 	}
 }
 
-// Another pass takes a held event over only once both its claim and its request deadline have
-// passed, whichever ends first, and draws a token of its own; every write of the pass it took the
-// event from is then refused, and changes nothing.
 func TestATakeoverWaitsUntilBothTheClaimAndTheRequestDeadlineHavePassed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -144,9 +138,6 @@ func TestATakeoverWaitsUntilBothTheClaimAndTheRequestDeadlineHavePassed(t *testi
 	}
 }
 
-// A renewal extends a live claim and its request deadline, never earlier than they were. It is
-// refused once the claim has expired, whether or not another pass has taken the event yet, and to
-// a pass whose event another has taken.
 func TestARenewalByAStaleOwnerIsRefused(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -174,16 +165,10 @@ func TestARenewalByAStaleOwnerIsRefused(t *testing.T) {
 	}
 }
 
-// A release leaves the event open and held by no pass, and notifies cancel.Channel once, naming the
-// event's repository, in the same statement, so a worker of another process claims it at once,
-// before the released claim's expiry and request deadline. A release by a token that does not hold
-// the event is refused, changes nothing and notifies nothing.
 func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	// A marker of another repository, never due in this test, whose notification follows each
-	// step, so a notification a step made in error, or a second one it made, comes before it.
 	marker := func(guid string) {
 		t.Helper()
 		m := delivery(guid)
@@ -227,15 +212,6 @@ func TestAReleaseNotifiesTheChannelWithTheEventsRepository(t *testing.T) {
 	marker("guid-marker-3")
 }
 
-// A pass that leaves its event waiting for a later due time (cancel.Wait) keeps it held for its
-// worker: the event's next due time and reads are persisted, and its claim and request deadline
-// last until the hold Wait names, never earlier than they were. No other worker claims the event
-// before that hold has passed, and each other worker reads the hold's end as its next due time;
-// its own worker reads the due time and takes the event back then, under the same token and as no
-// takeover. An event a pass of that worker holds with no wait, as one left to lapse, is taken back
-// by no worker before its claim and request deadline have passed. A worker that never takes its
-// event back, a stalled one, leaves it to another once the hold has passed, as a takeover. A wait
-// by a token that does not hold the event is refused.
 func TestALeftWaitingEventIsHeldForItsWorker(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -307,16 +283,10 @@ func TestALeftWaitingEventIsHeldForItsWorker(t *testing.T) {
 	}
 }
 
-// A stopping worker releases every event it left waiting (cancel.ReleaseWaiting): each is open and
-// held by no pass, due at its own next due time, and the same statement notifies cancel.Channel
-// with the events' repository. It leaves as they stand an event another worker left waiting and
-// one its own pass holds with no wait, a claim left to lapse. Release and Decide end a wait too.
 func TestAStoppingWorkerReleasesTheEventsItLeftWaiting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
-	// A marker of another repository, never due in this test, whose notification follows a step
-	// that should notify nothing, so a notification that step made in error comes before it.
 	marker := func(guid string) {
 		t.Helper()
 		m := delivery(guid)

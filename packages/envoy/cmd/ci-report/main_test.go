@@ -37,9 +37,6 @@ failing_example:
   - A read that waits for a lock that nobody holds.
 `
 
-// TestEachTestThatRanWritesOneResult runs ci-report as a process over a checkout of the probe's
-// spec files (probeSpec) and its report.jsonl, with the stub as its dispatch command, storing each
-// result.
 // If this test fails because it is brittle, delete it.
 func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	t.Parallel()
@@ -205,11 +202,6 @@ Failing example: A read that waits for a lock that nobody holds.
 	})
 }
 
-// TestEachAnswerOfTheDispatchCommand runs ci-report over the probe with the stub in each of its
-// modes but store, quote-token, hang and store-held (TestAWhyHoldsNoResultsToken runs
-// quote-token, and record_test.go's rows the last two): each row holds the lines, the exit
-// status, the summary and every call, so a reporter that calls a check twice, or skips one, fails
-// every row.
 // If this test fails because it is brittle, delete it.
 func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	t.Parallel()
@@ -303,10 +295,6 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	})
 }
 
-// TestAWhyHoldsNoResultsToken runs ci-report over the probe with the stub in mode quote-token,
-// which quotes the value of DISPATCH_RESULTS_TOKEN on standard error: each recorded check's why
-// holds "[redacted]" in its place, and no line holds the value. An empty DISPATCH_RESULTS_TOKEN
-// replaces nothing, and each why is the command's words as it printed them.
 func TestAWhyHoldsNoResultsToken(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
@@ -376,8 +364,6 @@ func (w *failingWriter) Write([]byte) (int, error) {
 	return 0, w.err
 }
 
-// TestAnInputItCannotReadWritesNoResult holds ci-report to exit 2 with no call, and no line, for
-// a checkout, a spec directory, a tree or a report it cannot read.
 func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")

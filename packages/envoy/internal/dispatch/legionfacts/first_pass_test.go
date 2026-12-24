@@ -5,21 +5,8 @@ import (
 	"time"
 )
 
-// TestTheFirstPassOverASeededLogReadsOnePage: a database holding no cursor row at all reads one
-// page, whatever the log behind it holds.
-//
-// That first pass computes every project whole, because no project has been computed, and a
-// whole project is computed from the history itself. The pages below the feeds' heads hold
-// nothing it has not already answered, so the cursors start at those heads. A pass that read
-// them instead would recompute every project once per page - about 813 pages of a log the size
-// of INFRA's - while the rows of the events behind them waited for it.
-//
-// The page is one event wide, so a pass that read the log at all would answer that its page was
-// full and go on to the next. passPage answers that flag, which is what pass loops on.
 func TestTheFirstPassOverASeededLogReadsOnePage(t *testing.T) {
 	run := newConsumer(t, 3)
-	// A merged pull request, whose insert the delivery trigger logs as a change, so the third
-	// feed has a head above 0 for the cursor to start at.
 	run.exec(t, "seed a merged pull request", `
 		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
 		values ('cybermonklabs/legion', 1, 'A pull request', 'https://example.test/pull/1', 'alice', $1, $2, $3)
@@ -37,9 +24,6 @@ func TestTheFirstPassOverASeededLogReadsOnePage(t *testing.T) {
 	}
 
 	narrow := schedule{page: 1, now: func() time.Time { return run.at }, started: run.at}
-	// The change log's head as the page reads it: the page's own write then appends an
-	// issue_facts change for every row it writes, so the cursor is held to this head rather than
-	// to the head after the write.
 	read := run.feedHeads(t)
 	changed, next, err := passPage(t.Context(), run.deps, narrow, safe, run.at, true)
 	if err != nil {

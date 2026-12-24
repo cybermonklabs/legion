@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// track watches the process a launch opened: the issue it works, the repository its launch
-// built the gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default, and the
-// default owner that bundle was written with, and the role the process was launched as.
-// A launch record this runtime already made of the same incarnation stands.
 func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
@@ -23,25 +19,21 @@ func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Reposit
 
 func (r *Runtime) untrack(loc runtime.Locator) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	delete(r.tracked, loc.Incarnation)
+	r.trackedMu.Unlock()
+	r.endPaneSession(loc.Claim, loc.Incarnation)
 }
 
-// adoptExactly makes what the runtime watches because a sweep told it of — an adopted process —
-// exactly the located known claims: each is watched, and one adopted before that the sweep no
-// longer names is let go. A sweep reads the daemon's claims before it reconciles, so one that read
-// them just before a claim's Release adopts the pane that Release let go; the next sweep, which no
-// longer names the retired claim, lets it go again and reaps it. The panes this runtime opened stay
-// watched until they are stopped or found gone.
 func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	named := map[string]bool{}
 	for _, loc := range located {
 		named[loc.Incarnation] = true
 	}
+	var dropped []runtime.Locator
 	for incarnation, entry := range r.tracked {
 		if entry.issue == "" && !named[incarnation] {
+			dropped = append(dropped, entry.locator)
 			delete(r.tracked, incarnation)
 		}
 	}
@@ -53,12 +45,14 @@ func (r *Runtime) adoptExactly(located []runtime.Locator) {
 		entry.locator = loc
 		r.tracked[loc.Incarnation] = &entry
 	}
+	r.trackedMu.Unlock()
+	for _, loc := range dropped {
+		r.endPaneSession(loc.Claim, loc.Incarnation)
+	}
 }
 
-// untrackClaim stops watching every process of the claim, its displaced one included.
 func (r *Runtime) untrackClaim(token claim.Token) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	for incarnation, entry := range r.tracked {
 		if entry.locator.Claim == token {
 			delete(r.tracked, incarnation)
@@ -70,10 +64,10 @@ func (r *Runtime) untrackClaim(token claim.Token) {
 			delete(r.paneReplaced, incarnation)
 		}
 	}
+	r.trackedMu.Unlock()
+	r.endPaneSession(token, "")
 }
 
-// displaceExactly makes the displaced set exactly the foreign locators of the known claims a
-// sweep read (ReconcileOrphans): one the store no longer records is not reported again.
 func (r *Runtime) displaceExactly(foreigners []runtime.Locator) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
@@ -83,8 +77,6 @@ func (r *Runtime) displaceExactly(foreigners []runtime.Locator) {
 	}
 }
 
-// forgetDisplaced lets go of a foreign locator, reported or stopped: the claim's displaced entry
-// when it is still that locator, never a newer one a later ReconcileOrphans read.
 func (r *Runtime) forgetDisplaced(loc runtime.Locator) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
@@ -93,7 +85,6 @@ func (r *Runtime) forgetDisplaced(loc runtime.Locator) {
 	}
 }
 
-// displacedLocators is the displaced set, ordered by claim.
 func (r *Runtime) displacedLocators() []runtime.Locator {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
@@ -105,8 +96,6 @@ func (r *Runtime) displacedLocators() []runtime.Locator {
 	return out
 }
 
-// trackedProcesses is every watched process, ordered by claim then incarnation, so a sweep and a
-// window choice visit them the same way every time.
 func (r *Runtime) trackedProcesses() []trackedProcess {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()

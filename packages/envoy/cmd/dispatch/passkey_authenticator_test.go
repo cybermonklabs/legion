@@ -14,18 +14,12 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// The authenticator data flags a virtual authenticator sets (WebAuthn Level 3 §6.1): the user was
-// present, the user was verified, and, at an enrollment, the data carries the new credential.
 const (
 	flagUserPresent    = 0x01
 	flagUserVerified   = 0x04
 	flagAttestedCredID = 0x40
 )
 
-// virtualAuthenticator stands in for a person's device: one ES256 passkey of the relying party
-// rpID, which answers the ceremonies at origin as a browser does. Tests can change verified,
-// origin, rpID and count independently to make a signed answer that fails that one check.
-// It makes no attestation (format "none"), as the relying party asks.
 type virtualAuthenticator struct {
 	key      *ecdsa.PrivateKey
 	id       []byte
@@ -49,7 +43,6 @@ func newVirtualAuthenticator(t *testing.T, rpID, origin string) *virtualAuthenti
 	return &virtualAuthenticator{key: key, id: id, rpID: rpID, origin: origin, verified: true}
 }
 
-// ceremonyOptions is what a begin answers, as much as an authenticator reads of it.
 type ceremonyOptions struct {
 	Email     string `json:"email"`
 	PublicKey struct {
@@ -83,8 +76,6 @@ func readCeremonyOptions(t *testing.T, body []byte) ceremonyOptions {
 	return options
 }
 
-// clientData is the collected client data of a ceremony of type kind ("webauthn.create" or
-// "webauthn.get") for challenge, at the authenticator's origin.
 func (a *virtualAuthenticator) clientData(t *testing.T, kind, challenge string) []byte {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{"type": kind, "challenge": challenge, "origin": a.origin, "crossOrigin": false})
@@ -94,7 +85,6 @@ func (a *virtualAuthenticator) clientData(t *testing.T, kind, challenge string) 
 	return data
 }
 
-// authData is the authenticator data of a ceremony with flags and the counter, then attested.
 func (a *virtualAuthenticator) authData(flags byte, attested []byte) []byte {
 	rpIDHash := sha256.Sum256([]byte(a.rpID))
 	data := append([]byte{}, rpIDHash[:]...)
@@ -106,7 +96,6 @@ func (a *virtualAuthenticator) authData(flags byte, attested []byte) []byte {
 	return append(data, attested...)
 }
 
-// publicKey is the passkey's public key as COSE writes an ES256 key on P-256.
 func (a *virtualAuthenticator) publicKey(t *testing.T) []byte {
 	t.Helper()
 	data, err := cbor.Marshal(map[int64]any{
@@ -120,8 +109,6 @@ func (a *virtualAuthenticator) publicKey(t *testing.T) []byte {
 	return data
 }
 
-// register answers an enrollment's options, beginBody: the PublicKeyCredential.toJSON()
-// navigator.credentials.create would answer. The passkey keeps the user handle the options name.
 func (a *virtualAuthenticator) register(t *testing.T, beginBody []byte) []byte {
 	t.Helper()
 	options := readCeremonyOptions(t, beginBody)
@@ -163,15 +150,12 @@ func (a *virtualAuthenticator) register(t *testing.T, beginBody []byte) []byte {
 	return body
 }
 
-// assert answers a sign-in's options, beginBody, with the passkey at its next signature counter:
-// the PublicKeyCredential.toJSON() navigator.credentials.get would answer.
 func (a *virtualAuthenticator) assert(t *testing.T, beginBody []byte) []byte {
 	t.Helper()
 	a.count++
 	return a.assertAt(t, beginBody)
 }
 
-// assertAt is assert at the counter the authenticator holds now, unmoved.
 func (a *virtualAuthenticator) assertAt(t *testing.T, beginBody []byte) []byte {
 	t.Helper()
 	options := readCeremonyOptions(t, beginBody)

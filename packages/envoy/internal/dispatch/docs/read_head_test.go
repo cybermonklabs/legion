@@ -150,11 +150,6 @@ func (pair readPair) typeIntoTheRoomBehindTheHead(t *testing.T, text string) (la
 	}
 }
 
-// A read on the reader right after a write through the writer, while the reader's catch-up of it is
-// held, shows the write: the room is behind the head, so the read takes the stored document, and
-// the room stays behind and sound, since no read waits for or forces the catch-up. Both read paths
-// do (readDocument through heldTree, and docTree), inside a joined transaction as well as outside
-// one. Once the catch-up lands, the same reads come from the room, with no decode of the store.
 // If this test fails because it is brittle, delete it.
 func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom(t *testing.T) {
 	t.Parallel()
@@ -233,12 +228,6 @@ func TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoo
 	}
 }
 
-// A read of a room behind the stored head that holds an update of its own the store has not taken
-// is older than neither of them: it reads the stored document, which holds what another process
-// committed, merged with that update, which only the room holds (storedWithUpdates). The room
-// alone would answer without the other process's committed write; the stored document alone would
-// answer without text this process has already sent the browser that typed it. Once the room's own
-// append has landed, the store holds both and the read is the stored document itself.
 func TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)
@@ -285,11 +274,6 @@ func TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate(
 	}
 }
 
-// A mark a browser on the writer's process placed and stored is verified on the reader at once,
-// inside a joined transaction as an anchored comment's is, while the reader's catch-up of it is
-// held: the look reads the store, so it neither waits out MarkWait nor answers ErrAnchorMissing.
-// A mark stored while VerifyMark waits wakes it through the reader's room once the catch-up
-// applies it.
 func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)
@@ -355,11 +339,6 @@ func TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored(t *testing.T) {
 	}
 }
 
-// VerifyMark on a room behind the head that holds an unstored update of its own finds a mark the
-// other process placed and stored: the look reads the stored document, which holds that mark,
-// merged with the room's own update. Reading the room alone would leave the mark unfound until
-// the catch-up landed, so the look would wait out its whole MarkWait and answer ErrAnchorMissing,
-// while the mark has been durable all along (the comment at VerifyMark).
 func TestVerifyMarkOnARoomBehindTheHeadHoldingItsOwnUpdateFindsTheStoredMark(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)
@@ -393,13 +372,6 @@ func TestVerifyMarkOnARoomBehindTheHeadHoldingItsOwnUpdateFindsTheStoredMark(t *
 	}
 }
 
-// The token a read answers with while its room is behind the head and holds an unstored update of
-// its own is the whole document's: the stored document, holding the other process's committed
-// write, merged with that update. It is the token the document still has once the catch-up and
-// the room's own append have landed, so the conditional edit the caller passes it back to is
-// accepted (currentToken, checkEditPrecondition). A token taken over the room alone would be the
-// token of a document that never stood - one without the committed write - and would refuse that
-// edit.
 func TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments(t *testing.T) {
 	t.Parallel()
 	pair := newReadPair(t)

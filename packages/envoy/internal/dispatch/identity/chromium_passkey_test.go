@@ -14,9 +14,6 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-// chromiumPasskeyFixture holds the browser's answer and the fixed options it was made under.
-// e2e/tools/capture-passkey-answers.ts in packages/dispatch captures both ceremonies on one
-// virtual authenticator, so the assertion verifies against the credential registration produces.
 type chromiumPasskeyFixture struct {
 	Origin  string          `json:"origin"`
 	Answer  json.RawMessage `json:"answer"`
@@ -158,11 +155,6 @@ func assertChromiumPasskeyBindings(t *testing.T, origin string, client protocol.
 	}
 }
 
-// Each refusal changes one expectation, not the captured answer, and the same answer verifies
-// under the unchanged expectations first, so the one change is what the relying party refuses.
-// In particular the RP-id row keeps the captured origin allowed, so an origin refusal cannot hide
-// a missing RP-hash check. A refusal is the library's verification error, judged by its type and
-// never by its wording.
 func checkChromiumPasskeyRefusals(t *testing.T, origin string, session webauthn.SessionData, verify func(*webauthn.WebAuthn, webauthn.SessionData) (*webauthn.Credential, error)) {
 	t.Helper()
 	for _, row := range []struct {

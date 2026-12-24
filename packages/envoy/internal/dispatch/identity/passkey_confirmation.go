@@ -42,8 +42,6 @@ func (p *Passkeys) Confirm(ctx context.Context, email string) error {
 	return nil
 }
 
-// admitted reads the invitation in the locked account's transaction. The Workspace check has no
-// external dependency; a Workspace address needs no invitation read to refuse its passkey.
 func (p *Passkeys) admitted(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
 	if p.WorkspaceAddress(email) {
 		return false, nil
@@ -59,8 +57,6 @@ func (p *Passkeys) readListing(ctx context.Context, q store.Queryer, email strin
 	return invited, nil
 }
 
-// recheckLockedTx ends the locked account's passkey sign-in when its email is no longer admitted,
-// and otherwise renews its confirmation, answering whether it renewed one.
 func (p *Passkeys) recheckLockedTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
 	admitted, err := p.admitted(ctx, tx, email)
 	if err != nil {

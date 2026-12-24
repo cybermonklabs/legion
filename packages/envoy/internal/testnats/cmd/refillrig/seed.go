@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
-// bucketConfig is the config `envoy-infra buckets` and bustest.Provision create each copied bucket
-// with (bus.CopiedBucketConfig), at one copy, so a bucket seeded before the listener starts is the
-// bucket a deployment's operator would have created.
 func bucketConfig(kind string) (*nats.KeyValueConfig, error) {
 	buckets := map[string]string{"sessions": bus.SessionBucket, "interests": bus.InterestBucket}
 	bucket, ok := buckets[kind]
@@ -41,12 +38,6 @@ func connect(url string) (*nats.Conn, nats.JetStreamContext, error) {
 	return conn, js, nil
 }
 
-// put writes every record of sets into the bucket of kind as KV puts, with markers delete markers
-// on keys no record has spread evenly among them, all published asynchronously and each
-// acknowledged before it returns. A read streams past every delete marker and lists none, so
-// markers lengthen a read, and the time over which it delivers the records, without lengthening a
-// list answer: that is how polls land inside a read. With steps, it appends one step per set each
-// time records of that set are acknowledged: the records below Upto were all stored by Acked.
 func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, markers int, steps *[]fillStep) (int, error) {
 	config, err := bucketConfig(kind)
 	if err != nil {
@@ -58,11 +49,7 @@ func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, m
 		records += set.count
 	}
 	var futures []nats.PubAckFuture
-	// written counts the records of each set published so far, logged the ones a step names.
 	written, logged := map[string]int{}, map[string]int{}
-	// settle waits until every publish so far is acknowledged and fails on the first refused one.
-	// nats.go refuses a publish while too many are outstanding rather than wait, so publish settles
-	// every thousand.
 	settle := func() error {
 		select {
 		case <-js.PublishAsyncComplete():
@@ -100,7 +87,6 @@ func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, m
 		return settle()
 	}
 	published := 0
-	// publishMarkers publishes the markers due once done records are out: markers*done/records.
 	publishMarkers := func(done int) error {
 		due := markers
 		if records > 0 {
@@ -186,8 +172,6 @@ func runSeed(args []string) error {
 	}
 	defer conn.Close()
 	if *create {
-		// A copied bucket is created only on a server a fixture provisioned, through a connection
-		// marked as the fixture's (internal/bus/bustest): no command creates one elsewhere.
 		if err := bustest.RequireFixtureServer(js); err != nil {
 			return err
 		}
@@ -199,11 +183,8 @@ func runSeed(args []string) error {
 			config.TTL = *ttl
 		}
 		if *create {
-			// A rig command, run by hand until it ends: it runs under no context of its own.
 			_, err = bus.EnsureKeyValue(context.Background(), conn, js, config)
 			if err == nil && *ttl > 0 {
-				// An existing bucket keeps its age. Set MaxAge on the bucket the
-				// fixture provisioned, before a listener starts watching it.
 				err = setFixtureMaxAge(js, config.Bucket, *ttl)
 			}
 		} else {
@@ -222,10 +203,6 @@ func runSeed(args []string) error {
 	return nil
 }
 
-// setFixtureMaxAge sets the age of bucket, on a fixture's server, to maxAge, lowering its
-// duplicates window with it where the window is longer: JetStream refuses a stream whose
-// duplicates window exceeds its age, and a bucket provisioned with the listener's 5 minutes keeps
-// the 2-minute window that age gave it.
 func setFixtureMaxAge(js nats.JetStreamContext, bucket string, maxAge time.Duration) error {
 	info, err := js.StreamInfo("KV_" + bucket)
 	if err != nil {

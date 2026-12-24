@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// requireOneLogRead holds the read to one GET of the global log, at the requested id minus one,
-// with limit=1, no other query and no body.
 func requireOneLogRead(t *testing.T, feed *feedServer, id int64) {
 	t.Helper()
 	want := feedRequest{method: http.MethodGet, path: "/api/v1/events/log", query: fmt.Sprintf("after=%d&limit=1", id-1)}
@@ -27,10 +25,6 @@ func requireOneLogRead(t *testing.T, feed *feedServer, id int64) {
 	}
 }
 
-// The global log stops at its safe horizon: one event of the requested id and project is
-// stored, a higher id proves a gap, and [] proves neither. Every other answer fails the read,
-// and a redirect is not followed. The captures' README records the real writes, the gap left
-// by a rolled-back write, and the malformed answers derived from those captures.
 func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 	ctx := context.Background()
 	updated := capturedFeedEvent(t, "project-updated.log.json")

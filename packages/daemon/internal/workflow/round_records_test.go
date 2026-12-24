@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// taskRecordsAt keeps the round tests' report snapshots, but obtains every run identity from a
-// real insert. Their phase-row entries describe the run to seed, not a second worker resolver. Its
-// transaction stands in for a fact's, and is opened as the daemon opens one (runnerTx): a start a
-// round test drives applies a workflow core event in it, which takes the project barrier
-// (workflowcore's LockComposition), and the core refuses one in a transaction the runner did not
-// open (treelock.ErrNotRunner).
 func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) taskRecords {
 	t.Helper()
 	rows = slices.Clone(rows)
@@ -169,7 +163,6 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 		t.Fatal(err)
 	}
 	if stored != nil {
-		// The current snapshot keeps the caller's line, not the historical report places.
 		current.Steps = stored.Steps
 	}
 	rows, err = records.Phases(t.Context(), tx, kept.Key)
@@ -179,16 +172,8 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	return taskRecords{Store: records, tx: tx, scoped: scoped, issue: &issue, plan: current, rows: rows}
 }
 
-// errTestEnded rolls back the transaction runnerTx holds open once the test ends.
 var errTestEnded = errors.New("the test ended")
 
-// runnerTx opens a transaction of pool through the runner, as the daemon opens a fact's
-// (store.TransactScoped under treelock.Exclusive: the pool's fact gate held exclusive, the project
-// barrier taken exclusive), and holds it open until the test ends, when it rolls back: a round test
-// writes its records in one transaction across many calls. It answers the transaction and the
-// runner's context of it, which carries its commit scope and its held record. The runner's body
-// waits on its own goroutine while the test uses the transaction, so no two goroutines use it at
-// once.
 func runnerTx(t *testing.T, pool store.TxPool) (pgx.Tx, context.Context) {
 	t.Helper()
 	type opened struct {

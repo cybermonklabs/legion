@@ -252,8 +252,6 @@ func TestPasskeyCeremoniesAreSingleUseAndKeepTheirClockMargin(t *testing.T) {
 		!reflect.DeepEqual(stored, hash[:]) {
 		t.Fatalf("stored challenge: %x (%v), want its SHA-256 %x", stored, err, hash)
 	}
-	// A recent lapse stays while an old one is collected. Both cutoffs are staged on the
-	// database's clock, far from the one-minute boundary, with no wall-clock wait.
 	recent, old := sha256.Sum256([]byte("recent")), sha256.Sum256([]byte("old"))
 	if _, err := database.Pool.Exec(t.Context(), `insert into passkey_ceremonies values
 		($1, now()), ($2, now() - interval '2 minutes')`, recent[:], old[:]); err != nil {
@@ -408,7 +406,6 @@ func TestEndingAPasskeySignInRevokesOnlyOnceAndKeepsTheHandle(t *testing.T) {
 		}
 		return err
 	})
-	// A new enrollment uses the kept handle, not a replacement subject.
 	next := enrollTestPasskey(t, database, passkeys, email, testPasskeyCredential("re-enrolled"))
 	if next != generation+1 {
 		t.Fatalf("re-enrollment captured %d, want %d", next, generation+1)

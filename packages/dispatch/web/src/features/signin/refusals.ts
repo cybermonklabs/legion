@@ -57,7 +57,6 @@ const refusals: Partial<Record<PasskeyRefusal, CeremonyRefusal>> = {
   },
 };
 
-/** Translate server refusals and browser failures without retaining a credential or link. */
 export function ceremonyRefusal(error: unknown, ceremony: "create" | "get"): CeremonyRefusal {
   if (error instanceof ApiError) {
     if (ceremony === "create" && error.code === "SIGNIN_SUPERSEDED") {

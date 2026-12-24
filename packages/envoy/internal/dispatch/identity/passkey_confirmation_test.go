@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -54,8 +54,6 @@ func removePasskeyListing(t *testing.T, pool *store.Pool, email string) {
 	}
 }
 
-// passkeyState includes every account, credential, link and session value an end or renewal may
-// change. Reading it also catches a write to signed_in_at during a confirmation.
 func passkeyState(t *testing.T, pool *store.Pool, email string) string {
 	t.Helper()
 	var state string
@@ -358,7 +356,6 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 	if login, err := cookies.Login(request); err != nil || login != email {
 		t.Fatalf("cookie before the confirmation expires: login %q, error %v; want %q", login, err, email)
 	}
-	// Advance the cache clock and age the stored confirmation to the same boundary.
 	cacheClock.Advance(time.Second)
 	if _, err := pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = now() - interval '1 hour' where email = $1`, email); err != nil {
 		t.Fatal(err)

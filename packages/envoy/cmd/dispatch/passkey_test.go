@@ -20,11 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// passkeyLinkLifetime is how long a link enrolls after it is made, by the database's clock.
 const passkeyLinkLifetime = 7 * 24 * time.Hour
 
-// elsewhereOrigin is an origin Dispatch serves nothing at, which a credential made for another
-// site names.
 const elsewhereOrigin = "http://elsewhere.localhost"
 
 func TestTheFirstPasskeySignInWritesARestrictedMember(t *testing.T) {
@@ -118,8 +115,6 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 		}
 		h.requireMember(t, session, email, "restricted")
 
-		// A later link's begin keeps the person's user handle, excludes the passkey they hold, and
-		// writes nothing: its ceremony rides in its cookie.
 		later := h.makeLink(t, email, passkeyOrigin)
 		ceremonies, accounts := h.count(t, "passkey_ceremonies", ""), h.count(t, "passkey_accounts", "")
 		begin, _ := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, later))
@@ -178,7 +173,6 @@ func TestAPasskeyLinkWorksOnce(t *testing.T) {
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
 	link := h.makeLink(t, email, passkeyOrigin)
-	// Two begins of one link, as two tabs make them: each answers while the link is unused.
 	first, firstCeremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
 	second, secondCeremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
 	device := newVirtualAuthenticator(t, passkeyHost(passkeyOrigin), passkeyOrigin)
@@ -200,10 +194,6 @@ func TestAPasskeyLinkWorksOnce(t *testing.T) {
 
 func TestAPasskeyLinkLapsesAfterSevenDays(t *testing.T) {
 	t.Parallel()
-	// The database judges the lapse, so each row stages the link's row off the database's clock.
-	// The row inside the lapse stages it a second short of 7 days and reads the database's clock
-	// after the finish: an enrollment that ended before the lapse must have enrolled, and one that
-	// a slow machine carried past it is tried again with twice the time to spare, up to a minute.
 	t.Run("a_second_short_of_seven_days_enrolls", func(t *testing.T) {
 		h := newPasskeyHarness(t)
 		const email = "inside@outside.example"
@@ -336,12 +326,12 @@ func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
 	const email = "invited@outside.example"
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
-	// The admin's own agent, on a broker token that names the one project INVITED.
 	const scoped = "a-broker-token-of-the-admin-for-INVITED"
 	broker.Says(scoped, ciphertoken.Introspection{
 		Active: true, Session: "passkey-admin-agent", Person: passkeyAdmin, ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects: []string{"INVITED"}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
 		ClientID: ciphertoken.ExchangeClientID, Thumbprint: agent.JKT(),
+		ValidFor: new(int64(5)),
 	})
 	refused := append(h.refusedAdminCallers(t), passkeyRefusedCaller{
 		name: "a_project-scoped_token", status: http.StatusForbidden,
@@ -443,8 +433,6 @@ func TestAPasskeyLinkIsStoredOnlyAsItsHash(t *testing.T) {
 	})
 
 	t.Run("no_row_of_request_keys_passkey_links_or_events_holds_the_token", func(t *testing.T) {
-		// The token as the link writes it, as standard base64 writes it, and as Postgres writes
-		// its bytes in hex.
 		for _, table := range []string{"request_keys", "request_key_steps", "passkey_links", "events"} {
 			var holding int64
 			if err := h.database.Pool.QueryRow(testwait.Context(t), `select count(*) from `+table+` held
@@ -516,8 +504,6 @@ func TestAPasskeyCeremonyIsTakenOnce(t *testing.T) {
 		}
 	})
 
-	// Two processes serve the one database at once: a ceremony lives in its signed cookie and its
-	// use in Postgres, never in the memory of the process that began it.
 	t.Run("a_begin_on_one_process_finishes_on_another", func(t *testing.T) {
 		dispatchSlots.reserve(t, 2)
 		h := newPasskeyHarness(t)
@@ -556,9 +542,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 		name         string
 		rpID, origin string
 	}{
-		// The browser was at another site, which named Dispatch's relying party.
 		{name: "enrollment_from_another_origin", rpID: passkeyHost(passkeyOrigin), origin: elsewhereOrigin},
-		// The browser was at Dispatch, and the credential is another relying party's.
 		{name: "enrollment_for_another_relying_party", rpID: passkeyHost(elsewhereOrigin), origin: passkeyOrigin},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -594,7 +578,6 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 		if options := readCeremonyOptions(t, begin.body); options.PublicKey.RPID != passkeyHost(passkeyServedOrigin) {
 			t.Fatalf("the served address's login begin answered %s, want the relying party %s", begin.body, passkeyHost(passkeyServedOrigin))
 		}
-		// enroll holds the register begin's relying party to the served address's host too.
 		device, _ := h.enroll(t, email, link, passkeyServedOrigin)
 		h.requireMember(t, h.login(t, device, passkeyServedOrigin), email, "restricted")
 	})
@@ -603,7 +586,6 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 		h := newPasskeyHarness(t)
 		const email = "canonical-only@outside.example"
 		device, _ := h.enroll(t, email, invited(t, h, email), passkeyOrigin)
-		// The browser at the served address presents the canonical relying party's passkey.
 		device.origin = passkeyServedOrigin
 		begin, ceremony := beginPasskey(t, h.process, passkeyServedOrigin, "login", "{}")
 		requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyServedOrigin, "login", device.assert(t, begin.body), ceremony),
@@ -707,18 +689,15 @@ func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 	})
 }
 
-// passkeyLinkPath is the admin's route that makes a link for email.
 func passkeyLinkPath(email string) string {
 	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-links"
 }
 
-// credentials is the credential id of each passkey email holds.
 func (h *passkeyHarness) credentials(t *testing.T, email string) [][]byte {
 	t.Helper()
 	return h.byteColumn(t, `select credential_id from passkeys where email = $1 order by created_at`, email)
 }
 
-// linkHashes is what each unused link row of email stores of its token.
 func (h *passkeyHarness) linkHashes(t *testing.T, email string) [][]byte {
 	t.Helper()
 	return h.byteColumn(t, `select token_sha256 from passkey_links where email = $1 and used_at is null order by made_at`, email)
@@ -744,7 +723,6 @@ func (h *passkeyHarness) byteColumn(t *testing.T, query string, args ...any) [][
 	return values
 }
 
-// linkExpiry is when link's row lapses.
 func (h *passkeyHarness) linkExpiry(t *testing.T, link passkeyLink) time.Time {
 	t.Helper()
 	_, raw := linkToken(t, link)
@@ -756,7 +734,6 @@ func (h *passkeyHarness) linkExpiry(t *testing.T, link passkeyLink) time.Time {
 	return expires
 }
 
-// databaseNow is the database's clock now, the clock every lapse is judged by.
 func (h *passkeyHarness) databaseNow(t *testing.T) time.Time {
 	t.Helper()
 	var now time.Time

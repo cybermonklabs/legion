@@ -36,8 +36,6 @@ var (
 // PasskeyCeremonyTimeout bounds both WebAuthn ceremonies and their signed cookies.
 const PasskeyCeremonyTimeout = 5 * time.Minute
 
-// passkeyUserHandleBytes is the length of the random user handle an account's first enrollment
-// makes, which passkey_accounts' check also holds.
 const passkeyUserHandleBytes = 16
 
 // PasskeySignIns settles an invited member and writes their passkey in the same transaction.
@@ -78,8 +76,6 @@ type Passkeys struct {
 	invited        func(context.Context, store.Queryer, string) (bool, error)
 }
 
-// A routing-valid origin may not be a WebAuthn RP, such as an IP literal. Keep its validation
-// refusal so ordinary requests still work and an IP-only configuration never becomes unconfigured.
 type passkeyRelyingParty struct {
 	party   *webauthn.WebAuthn
 	refusal error

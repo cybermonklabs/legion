@@ -96,10 +96,6 @@ type UsedCeremony struct {
 	Expires   time.Time
 }
 
-// useCeremonyTx retains each challenge's hash until a minute after expiry. The margin keeps a
-// database clock ahead of a process from freeing a challenge while its cookie still verifies.
-// Both enrollment and sign-in call UseCeremony in its own transaction before verification, so
-// even a refused finish consumes its challenge. Begins write nothing.
 func useCeremonyTx(ctx context.Context, tx pgx.Tx, ceremony UsedCeremony) error {
 	if _, err := tx.Exec(ctx, `delete from passkey_ceremonies where expires_at <= now() - interval '1 minute'`); err != nil {
 		return fmt.Errorf("delete the lapsed passkey ceremonies: %w", err)
@@ -138,8 +134,6 @@ func (p *PgPasskeys) UseCeremony(ctx context.Context, ceremony UsedCeremony) err
 // The caller has checked the admin's authority and the email's invitation and Workspace rule.
 func MakeLinkTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte, email, madeBy string) (madeAt, expiresAt time.Time, err error) {
 	login := fold.Login(email)
-	// Serialize two link makers even when no link or account exists yet. No other operation
-	// takes this lock, and this operation takes no account or credential lock afterwards.
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey links:' || $1, 0))`, login); err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("lock the person's enrollment links: %w", err)
 	}
@@ -231,8 +225,6 @@ func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte
 	if err != nil {
 		return 0, err
 	}
-	// A consumed link stays used even when another tab proposed a different first handle.
-	// Judge it under lock before establishing the handle or refusing a superseded enrollment.
 	link, err := readPasskeyLink(ctx, tx, tokenHash, "for update")
 	if err != nil {
 		return 0, err
@@ -425,7 +417,6 @@ func deletePasskeysTx(ctx context.Context, tx pgx.Tx, email string, endLinks boo
 	return revoked || endedLinks > 0, nil
 }
 
-// aaguidOf stores no AAGUID for an absent or all-zero authenticator id.
 func aaguidOf(aaguid []byte) []byte {
 	for _, b := range aaguid {
 		if b != 0 {
