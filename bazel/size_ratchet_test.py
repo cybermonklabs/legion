@@ -74,6 +74,9 @@ def rule(
     )
 
 
+BASE_RULES = (rule(deadline=180), rule(SHORT, size="small", deadline=30))
+
+
 class SizeRatchetTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -97,9 +100,15 @@ class SizeRatchetTest(unittest.TestCase):
         self.enterContext(
             patch.object(size_ratchet, "files_at", return_value=self.base_files)
         )
+        self.base_graph = self.enterContext(
+            patch.object(size_ratchet, "base_graph", create=True)
+        )
 
-    def check(self, rules, rows="", *, errors=(), summary=None):
+    def check(
+        self, rules, rows="", *, errors=(), inherited=(), summary=None, base=BASE_RULES
+    ):
         self.head_list.write_text(rows)
+        self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             size_ratchet.check(RuleGraph(rules), self.work)
@@ -107,6 +116,13 @@ class SizeRatchetTest(unittest.TestCase):
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
             self.assertTrue(any(error in line for line in actual), (error, actual))
+        report = self.work / "test-size-inherited"
+        warnings = report.read_text().splitlines() if report.is_file() else []
+        self.assertEqual(len(warnings), len(inherited), warnings)
+        for warning in inherited:
+            self.assertTrue(
+                any(warning in line for line in warnings), (warning, warnings)
+            )
         if summary:
             self.assertIn(summary, output.getvalue())
 
@@ -187,6 +203,77 @@ class SizeRatchetTest(unittest.TestCase):
             [rule(MOVED)],
             row(MOVED, deadline=None),
             errors=("exception added after the change base",),
+        )
+
+    def test_inherited_size_findings_warn_but_added_or_increased_findings_fail(self):
+        unlisted = rule(MOVED, size="small", timeout="moderate", deadline=120)
+        sharded = "//pkg:sharded"
+        base = (rule(deadline=180), unlisted, rule(sharded, size="small", shards=2))
+        budget = f"{MOVED}: unlisted test budget (small, moderate, 120)"
+        shard_count = f"{sharded}: unlisted shard_count 2"
+        self.check(base, row(), inherited=(budget, shard_count), base=base)
+        self.check(
+            (*base, rule("//pkg:planted", size="small", timeout="moderate", deadline=120)),
+            row(),
+            errors=("//pkg:planted: unlisted test budget (small, moderate, 120)",),
+            inherited=(budget, shard_count),
+            base=base,
+        )
+        self.check(
+            (base[0], rule(MOVED, size="small", timeout="moderate", deadline=121), base[2]),
+            row(),
+            errors=(f"{MOVED}: unlisted test budget (small, moderate, 121)",),
+            inherited=(shard_count,),
+            base=base,
+        )
+        self.check(
+            (*base[:2], rule(sharded, size="small", shards=3)),
+            row(),
+            errors=(f"{sharded}: unlisted shard_count 3",),
+            inherited=(budget,),
+            base=base,
+        )
+
+    def test_unchanged_mismatch_and_stale_row_do_not_give_new_budget(self):
+        base = (rule(deadline=181), rule(SHORT, size="small", deadline=30))
+        self.check(
+            base,
+            row() + row(SHORT, deadline=30),
+            inherited=(f"{LABEL}: exception disagrees", f"{SHORT}: stale exception"),
+            base=base,
+        )
+        self.check(
+            base,
+            row(deadline=181) + row(SHORT, deadline=30),
+            errors=(f"{LABEL}: deadline rose from 180 to 181",),
+            inherited=(f"{SHORT}: stale exception",),
+            base=base,
+        )
+        self.check(
+            (rule(deadline=180),),
+            row(),
+            errors=(f"{LABEL}: the change base has no runnable {LABEL}",),
+            base=(base[1],),
+        )
+
+    def test_unreadable_base_graph_does_not_excuse_a_finding(self):
+        self.base_graph.side_effect = ValueError("cannot query base rules")
+        self.check(
+            (rule(MOVED),),
+            errors=(
+                f"{MOVED}: unlisted test budget",
+                "comparison UNKNOWN: cannot query base rules",
+            ),
+        )
+
+    def test_empty_base_graph_is_unknown(self):
+        self.check(
+            (rule(MOVED),),
+            errors=(
+                f"{MOVED}: unlisted test budget",
+                "comparison UNKNOWN: the rule graph contains no runnable tests",
+            ),
+            base=(),
         )
 
     def test_only_manifest_fast_checks_receive_the_moderate_budget(self):
@@ -375,5 +462,6 @@ class SizeRatchetTest(unittest.TestCase):
                     before,
                     size_ratchet.limits(empty / size_ratchet.RC),
                     problems,
+                    {LABEL: before[LABEL].budget},
                 )
                 self.assertEqual(problems, [f"{LABEL}: deadline rose from 180 to 181"])

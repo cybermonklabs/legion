@@ -15,7 +15,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Until their inputs are declared, small tests that run outside the sandbox are included for any changed path.
   The `main-cache` job does the same for a push to `main`, comparing the old and new tips.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
-  The job summary reports remote cache failures or missing evidence separately from the test result.
   The build service runs the full suite. Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
 

@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # setup-bazel's remote cache: whether a job uses it, and the bazel-remote process the job owns.
 # decide writes use=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
-# its version, and starts it reading and writing the R2 bucket straight over HTTPS. drain, which
-# .github/actions/remote-cache-drain runs at the job's end, waits a bounded time for the uploads
-# bazel-remote has queued, and counts the job's remote hits and the bytes it downloaded from the
-# bucket. stop ends the process start owns: it is start's cleanup when a start fails, and the tests
-# call it as a verb; no workflow step runs it.
+# its version, and starts it reading and writing the R2 bucket straight over HTTPS. GitHub's post
+# action waits for queued uploads before the runner ends the cache process.
 set -euo pipefail
 
 usage() {
@@ -236,11 +233,7 @@ start() {
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the R2 bucket over HTTPS, zstd storage"
 }
 
-# The awk functions drain_counts, drain_hits and drain_downloads share, put before each one's
-# program: hex64(s), whether s is 64 lowercase hex digits, a SHA-256 digest as bazel-remote's log
-# prints it; after(marker), the rest of the line after the first marker in it; and object(key),
-# kind:hash of an object key bazel-remote's S3 client names in zstd storage mode,
-# [<prefix>/]<ac or cas.v2>/<first two digits of hash>/<hash>, with kind ac or cas.
+# An object key in bazel-remote's log is [<prefix>/]<ac or cas.v2>/<hash prefix>/<hash>.
 # shellcheck disable=SC2016 # $0 is awk's line, which awk expands, not the shell
 readonly log_awk='
   function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
@@ -254,17 +247,8 @@ readonly log_awk='
   }
 '
 
-# Prints five counts from bazel-remote's log: the uploads it accepted and has not shown finished,
-# less those it dropped; those whose every finished upload failed; those it dropped because its
-# upload queue was full; every upload it accepted; and those of them it shows stored. An accepted
-# upload is a blob Bazel wrote (a ByteStream write, a CAS put or an action cache put) other than
-# the empty blob in the CAS, which bazel-remote never sends. An S3 UPLOAD line for its key shows it
-# finished, with OK or the error that failed it, and an S3 DOWNLOAD that found it in the bucket
-# shows it there. A drop names no blob, so the drops are taken off as a count: a blob dropped twice
-# is taken off twice, which can end the wait before another blob's upload finishes, and
-# bazel-remote drops only once max_queued_uploads (1,000,000, its default, which start keeps)
-# uploads are queued. It prints no line of the log: they name the bucket.
-drain_counts() {
+# Bazel's successful writes enter the proxy's queue; the runner can exit once their uploads finish.
+pending_uploads() {
   awk "$log_awk"'
     # The blob a ByteStream resource name names: its one path segment of 64 hex digits.
     function blob(name,    part, n, i) {
@@ -292,229 +276,39 @@ drain_counts() {
     index($0, "S3 UPLOAD ") {
       split(after("S3 UPLOAD "), field, " ")
       key = object(field[2])
-      if (key != "") {
-        complete[key] = 1
-        if (field[3] == "OK") stored[key] = 1
-      }
+      if (key != "" && field[3] != "") complete[key] = 1
       next
     }
     index($0, "S3 DOWNLOAD ") {
       split(after("S3 DOWNLOAD "), field, " ")
       key = object(field[2])
-      if (key != "" && field[3] == "OK") complete[key] = stored[key] = 1
+      if (key != "" && field[3] == "OK") complete[key] = 1
       next
     }
     index($0, "too many uploads queued") { dropped++ }
     END {
-      for (key in accepted) {
-        total++
-        if (!(key in complete)) missing++
-        else if (!(key in stored)) failed++
-        else kept++
-      }
-      pending = missing > dropped ? missing - dropped : 0
-      print pending + 0, failed + 0, dropped + 0, total + 0, kept + 0
+      for (key in accepted) if (!(key in complete)) missing++
+      print (missing > dropped ? missing - dropped : 0)
     }
   ' "$1"
 }
 
-# Prints three counts of the action cache entries the job read from the cache and did not write
-# itself, from bazel-remote's log (a GRPC AC GET line that ends OK, less each key of a GRPC AC PUT
-# line that ends OK) and from bazel-remote's own directory, where each entry it served is kept:
-# test, an entry with an output under testlogs/ (a test's log or XML, which only a test action
-# writes); build, any other entry; and unread, an entry no longer in the directory to read. A key
-# counts once however often it was read, and one grep reads every entry found, since a job can read
-# thousands. It prints no line of the log: they name the bucket.
-drain_hits() {
-  local log=$1 dir=$2 hash test=0 unread=0
-  local -a entries found=()
-  while read -r hash; do
-    entries=("$dir/ac.v2/${hash:0:2}/$hash"-*)
-    if [ -f "${entries[0]}" ]; then
-      found+=("${entries[0]}")
-    else
-      unread=$((unread + 1))
-    fi
-  done < <(awk "$log_awk"'
-    index($0, "GRPC AC PUT ") {
-      split(after("GRPC AC PUT "), field, " ")
-      if (field[2] == "OK" && hex64(field[1])) wrote[field[1]] = 1
-      next
-    }
-    # GRPC AC GET <hash> OK, or GRPC AC GET NODEPSCHECK <hash> OK.
-    index($0, "GRPC AC GET ") {
-      n = split(after("GRPC AC GET "), field, " ")
-      if (n >= 2 && field[n] == "OK" && hex64(field[n - 1])) served[field[n - 1]] = 1
-    }
-    END { for (key in served) if (!(key in wrote)) print key }
-  ' "$log")
-  # grep -l exits 1 when no entry names testlogs/, and xargs then 123: the count is still whole.
-  if [ "${#found[@]}" -gt 0 ]; then
-    test=$(printf '%s\0' "${found[@]}" | xargs -0 grep -laF testlogs/ -- | wc -l) || true
-  fi
-  echo "$((${#found[@]} - test)) $((test)) $unread"
-}
-
-# Prints three counts of what the job downloaded from the bucket, from bazel-remote's log and its
-# own directory: downloads, its S3 DOWNLOAD lines that end OK, each one GET of the object the line
-# names; bytes, the sizes of those objects summed, since bazel-remote keeps each object it
-# downloaded in its directory byte for byte, under a name that starts with its hash and a hyphen (a
-# CAS blob at cas.v2/<first two digits>/<hash>-<size>-<random>, an action cache entry at
-# ac.v2/<first two digits>/<hash>-<random>); and unread, the downloads whose object is no longer in
-# the directory to size. One find lists the directory, since a job can download thousands of
-# objects. The size is the one the directory holds at the drain, so two cases miscount: an action
-# cache entry that a later write of the job replaced counts at the replacement's size, and bazel-remote
-# logs OK before it reads the body, so a download whose copy failed counts at the size a later
-# fetch of that key stored. The bucket's bill is the measure; this line is the job's estimate.
-# It prints no line of the log: they name the bucket.
-drain_downloads() {
-  awk "$log_awk"'
-    # The listing: <path under the directory> <size in bytes>.
-    FILENAME == ARGV[1] {
-      n = split($1, part, "/")
-      hash = substr(part[n], 1, 64)
-      if (n != 3 || !hex64(hash) || substr(part[n], 65, 1) != "-") next
-      if (part[1] == "cas.v2") size["cas:" hash] = $2
-      else if (part[1] == "ac.v2") size["ac:" hash] = $2
-      next
-    }
-    index($0, "S3 DOWNLOAD ") {
-      split(after("S3 DOWNLOAD "), field, " ")
-      key = object(field[2])
-      if (key == "" || field[3] != "OK") next
-      downloads++
-      if (key in size) bytes += size[key]
-      else unread++
-    }
-    END { printf "%d %.0f %d\n", downloads, bytes, unread }
-  ' <(find "$2" -type f -printf '%P %s\n' 2>/dev/null) "$1"
-}
-
-cache_health() {
-  local state=$1 status reasons
-  shift
-  case "$state" in
-    0) ;;
-    1) status=degraded ;;
-    2) status='health unknown' ;;
-  esac
-  if [ "$state" != 0 ]; then
-    printf -v reasons '%s; ' "$@"
-    reasons=${reasons%; }
-    printf '::warning::setup-bazel: remote cache %s: %s. Do not use this run as a cache baseline.\n' "$status" "$reasons"
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf '### Remote cache %s\n\n%s. The build and test verdict is separate from cache reuse.\n' "$status" "$reasons" >>"$GITHUB_STEP_SUMMARY"
-    fi
-  elif [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    printf '### Remote cache\n\nNo backend failure observed. Read the complete Bazel event stream for cache hits.\n' >>"$GITHUB_STEP_SUMMARY"
-  fi
-  printf 'setup-bazel remote-cache-degraded=%s\n' "$state"
-}
-
-backend_health_counts() {
-  awk "$log_awk"'
-    /(^|[[:space:]])S3 ([A-Z]+([[:space:]]|$)|$)/ {
-      split(after("S3 "), field, " ")
-      key = object(field[3])
-      if (key == "" || field[4] == "" ||
-          field[1] !~ /^(DOWNLOAD|CONTAINS|UPLOAD|COMPOSE)$/) {
-        malformed++
-        next
-      }
-      if (field[1] == "CONTAINS") {
-        # s3proxy.Contains prints NOT FOUND for every StatObject error, not just a cache miss.
-        if (field[4] == "OK") observed++
-        else unresolved[key] = 1
-      } else if (field[1] == "DOWNLOAD" || field[1] == "UPLOAD") {
-        delete unresolved[key]
-        if (field[4] == "OK" || (field[1] == "DOWNLOAD" && field[4] == "NOT" && field[5] == "FOUND")) observed++
-        else failed++
-      }
-    }
-    END {
-      for (key in unresolved) ambiguous++
-      print observed + 0, failed + 0, ambiguous + 0, malformed + 0
-    }
-  ' "$1"
-}
-
-# Waits for the uploads the job's bazel-remote has queued, for at most BAZEL_REMOTE_DRAIN_SECONDS
-# (60 by default): the runner ends bazel-remote with the job, and an upload still queued then is
-# lost. At the bound, or once bazel-remote is gone, it warns with the counts of the uploads it
-# could not show finished, of those that failed (a write the bucket refused) and of
-# those bazel-remote dropped, and still succeeds: a lost upload costs a later run a cache miss,
-# never a wrong result. Then it prints the job's uploads as one line,
-# `setup-bazel remote-cache-uploads: accepted=<n> stored=<n> pending=<n> failed=<n> dropped=<n>`,
-# the job's remote hits (drain_hits) as another,
-# `setup-bazel remote-cache-hits: build=<n> test=<n> unread=<n>`, and what it downloaded from the
-# bucket (drain_downloads) as a third,
-# `setup-bazel remote-cache-s3-downloads: downloads=<n> bytes=<n> unread=<n>`. A job with no
-# bazel-remote of its own has nothing to wait for, no uploads, no hits and no downloads.
 drain() {
   require RUNNER_TEMP
   local seconds=${BAZEL_REMOTE_DRAIN_SECONDS:-60} log="$RUNNER_TEMP/bazel-remote.log"
-  local pid stamp deadline counts pending=0 failed=0 dropped=0 accepted=0 stored=0 waited=false
-  local alive build test unread downloads bytes
-  local backend_requests request_failures ambiguous_stats malformed_records log_end invocation
-  local -a reasons=()
+  local pid stamp deadline pending
   [[ $seconds =~ ^[0-9]+$ ]] ||
     fail "BAZEL_REMOTE_DRAIN_SECONDS is '$seconds', not a whole number of seconds"
-  seconds=$((10#$seconds))
   if [ ! -r "$RUNNER_TEMP/bazel-remote.pid" ] || [ ! -r "$log" ]; then
-    cache_health 2 "the cache process record or log is missing"
-    return
+    return 0
   fi
   read -r pid stamp < "$RUNNER_TEMP/bazel-remote.pid"
-  deadline=$((SECONDS + seconds))
-  while :; do
-    # Liveness first, then the count: once bazel-remote is gone, the count reads every line it
-    # wrote before it ended, and no upload it still had queued can finish.
-    alive=true
-    owned "$pid" "$stamp" || alive=false
-    counts=$(drain_counts "$log")
-    read -r pending failed dropped accepted stored <<< "$counts"
+  deadline=$((SECONDS + 10#$seconds))
+  while [ "$SECONDS" -lt "$deadline" ] && owned "$pid" "$stamp"; do
+    pending=$(pending_uploads "$log")
     [ "$pending" -gt 0 ] || break
-    [ "$alive" = true ] || break
-    [ "$SECONDS" -lt "$deadline" ] || break
-    waited=true
     sleep 0.2
   done
-  if [ "$pending" -gt 0 ] || [ "$failed" -gt 0 ] || [ "$dropped" -gt 0 ]; then
-    reasons+=("upload drain: $pending unfinished within ${seconds}s, $failed failed, $dropped dropped")
-  elif [ "$waited" = true ]; then
-    echo "setup-bazel: remote cache drain: every queued upload is stored"
-  fi
-  [ "$alive" = true ] || reasons+=("the cache process stopped")
-  counts=$(backend_health_counts "$log")
-  read -r backend_requests request_failures ambiguous_stats malformed_records <<< "$counts"
-  if [ "$request_failures" -gt 0 ]; then
-    reasons+=("$request_failures backend request failure(s)")
-  fi
-  for invocation in "$RUNNER_TEMP/bazel-build.log" "$RUNNER_TEMP/bazel-test.log"; do
-    if [ -f "$invocation" ] && grep -Fq 'WARNING: Remote Cache:' "$invocation"; then
-      reasons+=("Bazel reported a cache failure in ${invocation##*/}")
-    fi
-  done
-  echo "setup-bazel remote-cache-uploads: accepted=$accepted stored=$stored pending=$pending failed=$failed dropped=$dropped"
-  counts=$(drain_hits "$log" "$RUNNER_TEMP/bazel-remote")
-  read -r build test unread <<< "$counts"
-  echo "setup-bazel remote-cache-hits: build=$build test=$test unread=$unread"
-  counts=$(drain_downloads "$log" "$RUNNER_TEMP/bazel-remote")
-  read -r downloads bytes unread <<< "$counts"
-  echo "setup-bazel remote-cache-s3-downloads: downloads=$downloads bytes=$bytes unread=$unread"
-  if ! log_end=$(tail -c 1 -- "$log" && printf .) ||
-     [[ $log_end != . && $log_end != $'\n.' ]] ||
-     ((malformed_records > 0)); then
-    cache_health 2 "the backend log contains an unreadable or unfinished record" "${reasons[@]}"
-  elif ((${#reasons[@]} > 0)); then
-    cache_health 1 "${reasons[@]}"
-  elif ((ambiguous_stats > 0)); then
-    cache_health 2 "$ambiguous_stats object lookup(s) could be a miss or a backend failure"
-  elif ((backend_requests == 0)); then
-    cache_health 2 "the backend log shows no verified request"
-  else
-    cache_health 0
-  fi
 }
 
 verb=${1:-}

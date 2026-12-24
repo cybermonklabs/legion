@@ -11,6 +11,9 @@ esac
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 bazel=${BAZEL:-bazel}
+if [[ $bazel == */* && $bazel != /* ]]; then
+  bazel=$PWD/$bazel
+fi
 
 EXCLUDED='
 docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs
@@ -344,6 +347,9 @@ if [ -s "$scratch/test-size-problems" ]; then
   done < "$scratch/test-size-problems"
   failed=1
 fi
+while IFS= read -r finding; do
+  echo "::warning::test size ratchet: the change base has this already: $finding"
+done < "$scratch/test-size-inherited"
 if [ -s "$scratch/test-case-problems" ]; then
   while IFS= read -r problem; do
     echo "::error::test case ratchet: $problem"

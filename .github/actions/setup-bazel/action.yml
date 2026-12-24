@@ -7,9 +7,8 @@ description: >-
   .github/scripts/ci-tools.sh and held to the row's digest.
 
   Sets up the repository cache and Linux sandbox. With four R2 inputs from a same-repository run
-  that Dependabot did not start, starts bazel-remote on loopback. Its post step drains queued
-  uploads and reports cache failures in the job summary. With require-remote-cache, such a run
-  that lacks one of the four fails, naming it.
+  that Dependabot did not start, starts bazel-remote on loopback. Its post step waits for queued
+  uploads. With require-remote-cache, such a run that lacks one of the four fails, naming it.
   For a job that uses the remote cache, LEGION_PLATFORM identifies the system programs and
   libraries that cacheable tests can read outside their declared tools.
 inputs:
@@ -64,10 +63,6 @@ inputs:
       register setup-go's go problem matcher; a job that sets this runs no actions/setup-go.
     required: false
     default: "false"
-outputs:
-  remote-cache:
-    description: Whether the job started bazel-remote, not whether the backend returned cache hits.
-    value: ${{ steps.cache.outputs.use == 'true' }}
 runs:
   using: composite
   steps:
@@ -253,10 +248,3 @@ runs:
         identity=$(bash "$GITHUB_WORKSPACE/bazel/sh/platform-identity.sh")
         [[ "$identity" =~ ^LEGION_PLATFORM=[a-f0-9]{64}$ ]]
         printf '%s\n' "$identity" >> "$GITHUB_ENV"
-
-    - name: Report whether the cache proxy started
-      if: always()
-      shell: bash
-      env:
-        USE: ${{ steps.cache.outputs.use == 'true' }}
-      run: printf 'setup-bazel remote-cache-started=%s\n' "$USE"

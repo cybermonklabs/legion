@@ -1,5 +1,6 @@
 """Check exceptional Bazel test budgets against the graph and the change base."""
 
+import contextlib
 import json
 import os
 import re
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from bazel_patterns import values
+from bazel_patterns import QueryFailed, RuleGraph, values
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -61,9 +62,9 @@ def within_model_limit(limit):
     return nanos > 0
 
 
-def fast_model_legs():
+def fast_model_legs(path):
     try:
-        manifest = json.loads(MODELS.read_bytes())
+        manifest = json.loads(path.read_bytes())
     except (OSError, ValueError):
         return set()
     if not isinstance(manifest, dict) or manifest.get("schema") != 1:
@@ -311,10 +312,11 @@ def compare_budget(label, budget, old, caps, problems):
             )
 
 
-def compare(head, budgets, before, caps, problems):
+def compare(head, budgets, before, caps, problems, earlier):
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
         old = before.get(label)
+        source = label
         if old is None:
             source = row.moved_from
             if source is None:
@@ -337,8 +339,20 @@ def compare(head, budgets, before, caps, problems):
             problems.append(
                 f"{label}: from is only for a newly moved or split exception"
             )
-        if label in budgets:
-            compare_budget(label, budgets[label], old.budget, caps, problems)
+        if label not in budgets:
+            continue
+        if source not in earlier:
+            if row is not None:
+                problems.append(
+                    f"{label}: the change base has no runnable {source} whose budget this exception keeps"
+                )
+            continue
+        rises = []
+        compare_budget(label, budgets[label], earlier[source], caps, rises)
+        if row != before.get(label):
+            budget = row.budget if row is not None else budgets[label]
+            compare_budget(label, budget, old.budget, caps, rises)
+        problems.extend(dict.fromkeys(rises))
 
 
 def files_at(base, scratch, extra_paths=()):
@@ -390,6 +404,111 @@ def base_exceptions(base, files):
     )
 
 
+def base_graph(base, scratch):
+    tree = scratch.resolve() / "size-base"
+
+    def worktree(action, *args):
+        result = subprocess.run(
+            ["git", "worktree", action, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            raise ValueError(
+                f"cannot {action} worktree for change base {base}: {result.stderr.strip()}"
+            )
+
+    worktree("add", "--quiet", "--detach", str(tree), base)
+    try:
+        with contextlib.chdir(tree):
+            return RuleGraph.load(
+                pattern='kind(".*_test rule", //...)',
+                startup_flags=(
+                    "--batch",
+                    f"--output_base={tree.parent / 'size-base-output'}",
+                ),
+            )
+    except (QueryFailed, KeyError, TypeError, ValueError) as error:
+        raise ValueError(
+            f"cannot read the rule graph at change base {base}: {error}"
+        ) from error
+    finally:
+        worktree("remove", "--force", str(tree))
+
+
+@dataclass
+class Declarations:
+    rows: dict[str, ExceptionRow]
+    budgets: dict[str, Budget]
+    shards: dict[str, int]
+    findings: dict[tuple[str, str], str]
+
+    def inherits(self, key, base, caps):
+        if key not in base.findings:
+            return False
+        label, kind = key
+        if kind == "budget":
+            rises = []
+            compare_budget(label, self.budgets[label], base.budgets[label], caps, rises)
+            return not rises
+        if kind == "shards":
+            return self.shards[label] <= base.shards[label]
+        return (
+            self.budgets.get(label) == base.budgets.get(label)
+            and self.rows[label] == base.rows[label]
+        )
+
+
+def declarations(graph, budgets, rows, model_legs, problems):
+    findings = {}
+    shards = {}
+    expected = set()
+    for label, budget in budgets.items():
+        try:
+            count = shard_count(graph.rules[label])
+        except ValueError as error:
+            problems.append(f"{label}: {error}")
+            continue
+        shards[label] = count
+        if not budget.exceptional() and count <= 1:
+            continue
+        row = rows.get(label)
+        if (
+            count <= 1
+            and row is None
+            and holds_model_fast_check(graph.rules[label], budget, model_legs)
+        ):
+            continue
+        expected.add(label)
+        shown = ", ".join(budget.fields())
+        if row is None:
+            if budget.exceptional():
+                deadline_fix = (
+                    " Set the deadline to at most 60 s."
+                    if budget.deadline is not None and budget.deadline > 60
+                    else ""
+                )
+                findings[label, "budget"] = (
+                    f'{label}: unlisted test budget ({shown}): set size = "small" '
+                    f'and use timeout "short" (60 s maximum).{deadline_fix} See CONTRIBUTING.md.'
+                )
+            if count > 1:
+                findings[label, "shards"] = (
+                    f"{label}: unlisted shard_count {count}; use at most one shard"
+                )
+        elif row.budget != budget:
+            listed = ", ".join(row.budget.fields())
+            findings[label, "mismatch"] = (
+                f"{label}: exception disagrees with target ({listed} in list, {shown} in graph)"
+            )
+    for label in sorted(rows.keys() - expected):
+        findings[label, "stale"] = (
+            f"{label}: stale exception; no runnable test with an exceptional budget"
+        )
+    return Declarations(rows, budgets, shards, findings)
+
+
 def check(graph, scratch, *, check_cases=None):
     problems = []
     budgets = graph_budgets(graph, problems)
@@ -403,52 +522,12 @@ def check(graph, scratch, *, check_cases=None):
         head = read_exceptions(EXCEPTIONS.read_bytes(), EXCEPTIONS)
     except (OSError, ValueError) as error:
         problems.append(str(error))
-    if head is not None:
-        expected = set()
-        model_legs = fast_model_legs()
-        for label, budget in budgets.items():
-            try:
-                shards = shard_count(graph.rules[label])
-            except ValueError as error:
-                problems.append(f"{label}: {error}")
-                continue
-            if not budget.exceptional() and shards <= 1:
-                continue
-            if (
-                shards <= 1
-                and label not in head
-                and holds_model_fast_check(graph.rules[label], budget, model_legs)
-            ):
-                continue
-            expected.add(label)
-            shown = ", ".join(budget.fields())
-            row = head.get(label)
-            if row is None:
-                if budget.exceptional():
-                    deadline_fix = (
-                        " Set the deadline to at most 60 s."
-                        if budget.deadline is not None and budget.deadline > 60
-                        else ""
-                    )
-                    problems.append(
-                        f'{label}: unlisted test budget ({shown}): set size = "small" '
-                        f'and use timeout "short" (60 s maximum).{deadline_fix} See CONTRIBUTING.md.'
-                    )
-                if shards > 1:
-                    problems.append(
-                        f"{label}: unlisted shard_count {shards}; use at most one shard"
-                    )
-            elif row.budget != budget:
-                listed = ", ".join(row.budget.fields())
-                problems.append(
-                    f"{label}: exception disagrees with target ({listed} in list, {shown} in graph)"
-                )
-        for label in sorted(head.keys() - expected):
-            problems.append(
-                f"{label}: stale exception; no runnable test with an exceptional budget"
-            )
-    base = None
-    files = None
+    current = (
+        declarations(graph, budgets, head, fast_model_legs(MODELS), problems)
+        if head is not None
+        else None
+    )
+    base = files = earlier = None
     try:
         base = change_base()
         if not base:
@@ -456,9 +535,11 @@ def check(graph, scratch, *, check_cases=None):
                 "test size ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
             )
         else:
-            extra = ("bazel/casecap/graph.py",) if check_cases else ()
-            files = files_at(base, scratch, extra) if extra else files_at(base, scratch)
-        if base and head is not None and caps is not None:
+            extra = (str(MODELS),)
+            if check_cases:
+                extra += ("bazel/casecap/graph.py",)
+            files = files_at(base, scratch, extra)
+        if base and current is not None and caps is not None:
             old_caps = limits(files / RC)
             for category in TIMEOUTS:
                 if caps[category] > old_caps[category]:
@@ -466,7 +547,17 @@ def check(graph, scratch, *, check_cases=None):
                         f"{RC}: CI {category} timeout rose from {old_caps[category]} to {caps[category]}"
                     )
             before, source = base_exceptions(base, files)
-            compare(head, budgets, before, caps, problems)
+            if current.findings or head or before.keys() & budgets.keys():
+                old_graph = base_graph(base, scratch)
+                unknown = []
+                old_budgets = graph_budgets(old_graph, unknown)
+                old_rules = declarations(
+                    old_graph, old_budgets, before, fast_model_legs(files / MODELS), unknown
+                )
+                if unknown:
+                    raise ValueError("\n".join(unknown))
+                compare(head, budgets, before, caps, problems, old_budgets)
+                earlier = old_rules
             summary = f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}"
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         problems.extend(
@@ -475,6 +566,16 @@ def check(graph, scratch, *, check_cases=None):
             else f"comparison UNKNOWN: {line}"
             for line in str(error).splitlines()
         )
+    inherited = []
+    if current is not None:
+        for key, message in current.findings.items():
+            if earlier is not None and current.inherits(key, earlier, caps):
+                inherited.append(message)
+            else:
+                problems.append(message)
+    (scratch / "test-size-inherited").write_text(
+        "".join(f"{finding}\n" for finding in inherited)
+    )
     (scratch / "test-size-problems").write_text(
         "".join(f"{problem}\n" for problem in problems)
     )
