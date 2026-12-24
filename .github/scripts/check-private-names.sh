@@ -572,6 +572,12 @@ run() {
   fi
 }
 
+scan_files() {
+  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
+  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
+    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search "$@" -- < "$files"
+}
+
 # allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
 # example host, one of the two well-known names a pull request's text may hold, the NATS client's
 # property in the Claude plugin's bundle that vendors it, or one of the two Lean names, which are
@@ -596,9 +602,7 @@ search() {
   local label=$1 rule=$2 file rest
   shift 2
   : > "$matches"
-  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
-  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
-    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search -n -o -H -Z -I "$@" -- < "$files"
+  scan_files -n -o -H -Z -I "$@"
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
@@ -619,6 +623,15 @@ search_paths() {
 }
 
 if [ "$rules" = all ]; then
+  if [ "$public_only" = yes ]; then
+    # Keep case-sensitive rules separate. The exact searches still report and allow each match.
+    folded=(-e "$repository_rule" -e "$company_rule" -e "$private_host_rule")
+    if [ "$bare_hosts" = yes ]; then folded+=(-e "$bare_host_rule"); fi
+    : > "$matches"
+    scan_files -l -Z -I -E -i "${folded[@]}"
+    scan_files -l -Z -I -E -e "$proper_noun_rule"
+    sort -z -u "$matches" > "$files"
+  fi
   search "$repository_label" repository_rule -E -i -e "$repository_rule"
   search "$company_label" company_rule -E -i -e "$company_rule"
   search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
