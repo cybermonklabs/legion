@@ -187,6 +187,8 @@ bun_test(
 _ACCEPTANCE_JUDGE_TESTS = [
     "e2e/artifact-leak-check.test.ts",
     "e2e/inbox-open-cause-check.test.ts",
+    "e2e/inbox-thread-parity-compare.test.ts",
+    "e2e/inbox-thread-parity-judge.test.ts",
     "e2e/timing-record-check.test.ts",
 ]
 
