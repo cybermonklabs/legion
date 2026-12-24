@@ -1,5 +1,5 @@
-import Engine.Proofs.R9ADelivery.AlreadyDraining
-import Engine.Proofs.R9ADelivery.ObservationLift
+import Engine.Proofs.R9.DrainConclusionFrame
+import Engine.Proofs.R9ARecovery.FenceSettlement
 import Engine.Proofs.R9ADelivery.DivergentWait
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.FairContinuation.ModelSchedule
@@ -39,7 +39,7 @@ private theorem noReverseDrainDepartureSuccessor (r : Runner Original) (b : Boun
 noncomputable section
 
 -- The literal states reduce the actual composed prefix, including its table writes.
-set_option maxHeartbeats 2000000
+set_option maxHeartbeats 600000
 set_option maxRecDepth 1024
 
 private def root : EscalationKey := ⟨0, 0⟩
@@ -126,13 +126,13 @@ private theorem ordinaryCompletionStepAt (merge : OpaqueMerge.State) (k : Nat) (
     ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (opened rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
   have eStep := completeAddressStep d (.personAsk, 6) ⟨6, .personAsk, .a2, 0⟩ rfl rfl
     ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (opened rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
-  rcases k with _ | _ | _ | _ | _ | extra <;> first
-  | omega
-  | exact aStep
-  | exact bStep
-  | exact cStep
-  | exact dStep
-  | exact eStep
+  rcases k with _ | _ | _ | _ | _ | extra
+  · exact aStep
+  · exact bStep
+  · exact cStep
+  · exact dStep
+  · exact eStep
+  · omega
 
 private def carriedOldWork (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := ordinaryDone merge
@@ -406,8 +406,13 @@ private theorem acceptUnansweredStep (merge : OpaqueMerge.State) :
 
 private def tapeState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   if n ≤ 17 then lateReverseTapeState merge n
-  else if n ≤ 23 then ordinaryStage merge (n-18)
   else match n with
+  | 18 => ordinaryStage merge 0
+  | 19 => ordinaryStage merge 1
+  | 20 => ordinaryStage merge 2
+  | 21 => ordinaryStage merge 3
+  | 22 => ordinaryStage merge 4
+  | 23 => ordinaryDone merge
   | 24 => carriedOldWork merge
   | 25 => checkedLate merge
   | 26 => installedLegacy merge
@@ -433,11 +438,13 @@ private def received : RuleRunner.SenderState :=
 
 private def tapeEvent (n : Nat) : RuleRunner.Event :=
   if n < 17 then lateReverseTapeEvent n
-  else if n = 17 then .drain (.fence 0 .a1)
-  else if early : n < 23 then .drain (.complete 0 (ordinaryAddresses[n-18]'(by
-    change n - 18 < 5
-    omega)))
   else match n with
+  | 17 => .drain (.fence 0 .a1)
+  | 18 => .drain (.complete 0 (.admissionGrant 0, 3))
+  | 19 => .drain (.complete 0 (.start, 3))
+  | 20 => .drain (.complete 0 (.executionGrant, 3))
+  | 21 => .drain (.complete 0 (.personAsk, 5))
+  | 22 => .drain (.complete 0 (.personAsk, 6))
   | 23 => .dutyDrain 0 0 (.work 4) ⟨oldDebt, .carry⟩
   | 24 => .duties (.check root oldSubject none 9)
   | 25 => .drain (.finishSwitch 0 1 .a1)
@@ -947,7 +954,7 @@ private theorem drainGuard {s t : NativeDrain.State} {f g p e}
   cases step <;> first | exact True.intro | assumption | exact ⟨_, by assumption⟩ | exact ⟨_, _, by assumption⟩
 
 private theorem stepGap {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p (.gap e) t) :
-    ∃ cursor, s.gap = some cursor := by cases step; exact ⟨_, by assumption⟩
+    ∃ cursor, s.gap = some cursor := by cases step <;> exact ⟨_, by assumption⟩
 private theorem stepRequest {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p (.request e) t) :
     ∃ cursor, s.request = some cursor := by cases step; exact ⟨_, by assumption⟩
 private theorem stepMode {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p (.mode e) t) :
@@ -977,7 +984,7 @@ private theorem sessionFailure {s t : RuleRunner.State} {p id seq owed}
     (step : RuleRunner.Step Original s p (.duties (.session id seq owed)) t) :
     ∃ key, s.native.duties.failures id = some ⟨key, seq⟩ := by
   cases step
-  cases ‹NativeDuties.Step _ _ _ _ _ _ _›
+  cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
   exact ⟨_, by assumption⟩
 
 private theorem finalizedOutcome {s t : RuleRunner.State} {p key result owed}
@@ -985,7 +992,7 @@ private theorem finalizedOutcome {s t : RuleRunner.State} {p key result owed}
     s.native.finalization.outcomes key = some result := by
   cases step
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _›
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
     cases ‹NativeFinalization.Step _ _ _ _ _ _›
     assumption
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
