@@ -1,7 +1,22 @@
 #!/usr/bin/env bash
-
-
 set -euo pipefail
+
+parts=(released-and-closed testing-echoes restart-histories held-boot held-retry retry-person retry-echo mirror-reads)
+part=${1:-}
+if [[ $# -eq 1 && $part == --list-parts ]]; then
+  printf '%s\n' "${parts[@]}"
+  exit 0
+fi
+if (($#)); then
+  valid=false
+  for known in "${parts[@]}"; do
+    if [[ $part == "$known" ]]; then valid=true; break; fi
+  done
+  if [[ $# -ne 1 || $valid == false ]]; then
+    printf 'usage: %s [--list-parts | part]; parts: %s\n' "$0" "${parts[*]}" >&2
+    exit 2
+  fi
+fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
@@ -43,153 +58,35 @@ else
 fi
 pass
 
-begin released-child
-(
-  live_daemon_proof 'parent waits released child' parent-waits TestParentWaitsLive \
-    "$parent_waits_evidence/released-child" '' "$parent_waits_driver"
-)
-pass
+parent_case() {
+  local group=$1 step=$2 title=$3 slug=$4 test=$5 timeout=${6:-}
+  [[ -z $part || $part == "$group" ]] || return 0
+  begin "$step"
+  (
+    unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
+    live_daemon_proof "parent waits $title" "$slug" "$test" \
+      "$parent_waits_evidence/$step" "$timeout" "$parent_waits_driver"
+  )
+  pass
+}
 
-begin close-before-echo
-(
-  live_daemon_proof 'parent waits close before echo' parent-waits-close TestParentWaitsCloseEchoLive \
-    "$parent_waits_evidence/close-before-echo" '' "$parent_waits_driver"
-)
-pass
-
-begin testing-echo-before-close
-(
-  live_daemon_proof 'parent waits testing echo before close' parent-waits-testing-echo \
-    TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive \
-    "$parent_waits_evidence/testing-echo-before-close" '' "$parent_waits_driver"
-)
-pass
-
-begin late-testing-echo
-(
-  live_daemon_proof 'parent waits late testing echo' parent-waits-late-echo \
-    TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive \
-    "$parent_waits_evidence/late-testing-echo" '' "$parent_waits_driver"
-)
-pass
-
-begin reopen-before-close-echo
-(
-  live_daemon_proof 'parent waits reopen before close echo' parent-waits-reopen \
-    TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive \
-    "$parent_waits_evidence/reopen-before-close-echo" '' "$parent_waits_driver"
-)
-pass
-
-begin closed-root-child
-(
-  live_daemon_proof 'parent waits closed root child' parent-waits-root-child \
-    TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive \
-    "$parent_waits_evidence/closed-root-child" '' "$parent_waits_driver"
-)
-pass
-
-begin restart-late-testing-echo
-(
-  live_daemon_proof 'parent waits restart late testing echo' parent-waits-restart-echo \
-    TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive \
-    "$parent_waits_evidence/restart-late-testing-echo" '' "$parent_waits_driver"
-)
-pass
-
-begin restart-caught-up-listing
-(
-  live_daemon_proof 'parent waits restart caught up listing' parent-waits-restart-listing \
-    TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive \
-    "$parent_waits_evidence/restart-caught-up-listing" '' "$parent_waits_driver"
-)
-pass
-
-begin restart-person-move
-(
-  live_daemon_proof 'parent waits restart person move' parent-waits-restart-person \
-    TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive \
-    "$parent_waits_evidence/restart-person-move" '' "$parent_waits_driver"
-)
-pass
-
-begin restart-person-roundtrip
-(
-  live_daemon_proof 'parent waits restart person round trip' parent-waits-restart-person-roundtrip \
-    TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive \
-    "$parent_waits_evidence/restart-person-roundtrip" '' "$parent_waits_driver"
-)
-pass
-
-begin equal-sequence-todo
-(
-  live_daemon_proof 'parent waits equal sequence todo' parent-waits-equal-todo \
-    TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive \
-    "$parent_waits_evidence/equal-sequence-todo" 5m "$parent_waits_driver"
-)
-pass
-
-begin held-boot-listing
-(
-  live_daemon_proof 'parent waits held boot listing' parent-waits-held-boot \
-    TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive \
-    "$parent_waits_evidence/held-boot-listing" '' "$parent_waits_driver"
-)
-pass
-
-begin held-retry-listing
-(
-  live_daemon_proof 'parent waits held retry listing' parent-waits-held-retry \
-    TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive \
-    "$parent_waits_evidence/held-retry-listing" '' "$parent_waits_driver"
-)
-pass
-
-begin held-listing-person
-(
-  live_daemon_proof 'parent waits held listing person move' parent-waits-held-person \
-    TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive \
-    "$parent_waits_evidence/held-listing-person" '' "$parent_waits_driver"
-)
-pass
-
-begin retry-after-close-person
-(
-  live_daemon_proof 'parent waits retry after close person move' parent-waits-retry-close-person \
-    TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive \
-    "$parent_waits_evidence/retry-after-close-person" '' "$parent_waits_driver"
-)
-pass
-
-begin retry-after-close-echo
-(
-  live_daemon_proof 'parent waits retry after close echo' parent-waits-retry-close-echo \
-    TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive \
-    "$parent_waits_evidence/retry-after-close-echo" '' "$parent_waits_driver"
-)
-pass
-
-begin stale-marked-todo
-(
-  live_daemon_proof 'parent waits stale marked todo' parent-waits-marked-todo \
-    TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive \
-    "$parent_waits_evidence/stale-marked-todo" '' "$parent_waits_driver"
-)
-pass
-
-begin unmarked-mirror-todo
-(
-  live_daemon_proof 'parent waits unmarked mirror todo' parent-waits-unmarked-todo \
-    TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive \
-    "$parent_waits_evidence/unmarked-mirror-todo" '' "$parent_waits_driver"
-)
-pass
-
-begin rerun-before-apply
-(
-  live_daemon_proof 'parent waits rerun before apply' parent-waits-rerun-todo \
-    TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive \
-    "$parent_waits_evidence/rerun-before-apply" '' "$parent_waits_driver"
-)
-pass
+parent_case released-and-closed released-child 'released child' parent-waits TestParentWaitsLive
+parent_case released-and-closed close-before-echo 'close before echo' parent-waits-close TestParentWaitsCloseEchoLive
+parent_case testing-echoes testing-echo-before-close 'testing echo before close' parent-waits-testing-echo TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive
+parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
+parent_case testing-echoes reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
+parent_case released-and-closed closed-root-child 'closed root child' parent-waits-root-child TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive
+parent_case testing-echoes restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
+parent_case restart-histories restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
+parent_case restart-histories restart-person-move 'restart person move' parent-waits-restart-person TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive
+parent_case restart-histories restart-person-roundtrip 'restart person round trip' parent-waits-restart-person-roundtrip TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive
+parent_case held-boot equal-sequence-todo 'equal sequence todo' parent-waits-equal-todo TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive 5m
+parent_case held-boot held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
+parent_case held-retry held-retry-listing 'held retry listing' parent-waits-held-retry TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive
+parent_case held-boot held-listing-person 'held listing person move' parent-waits-held-person TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive
+parent_case retry-person retry-after-close-person 'retry after close person move' parent-waits-retry-close-person TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive
+parent_case retry-echo retry-after-close-echo 'retry after close echo' parent-waits-retry-close-echo TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive
+parent_case mirror-reads stale-marked-todo 'stale marked todo' parent-waits-marked-todo TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive
+parent_case mirror-reads unmarked-mirror-todo 'unmarked mirror todo' parent-waits-unmarked-todo TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive
+parent_case mirror-reads rerun-before-apply 'rerun before apply' parent-waits-rerun-todo TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive
 run_end

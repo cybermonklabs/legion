@@ -38,11 +38,22 @@ export async function withAlice(
   check: (page: Page) => Promise<void>
 ): Promise<void> {
   const alice = await asUser(browser, "alice");
+  let failed = false;
+  let failure: unknown;
   try {
     await check(await alice.newPage());
-  } finally {
-    await alice.close();
+  } catch (error) {
+    failed = true;
+    failure = error;
   }
+  let closeFailure: unknown;
+  try {
+    await alice.close();
+  } catch (error) {
+    closeFailure = error;
+  }
+  if (failed) throw failure;
+  if (closeFailure !== undefined) throw closeFailure;
 }
 
 export async function asPlainHttpUser(browser: Browser, login: string): Promise<BrowserContext> {

@@ -81,11 +81,6 @@ func connectionRuntime(t *testing.T, pool *store.Pool, handler intake.Handler, l
 	return w, logged
 }
 
-// A live ready applied while the store refuses every dial (a real refused dial, a
-// *pgconn.ConnectError with no SQLSTATE and no SafeToRetry mark) is the store's failure: the
-// daemon stops (w.failed), as every failed fact stopped it before, and the fact is not left
-// unapplied as its own, its claim held back for the boot, or alerted. The red run reads the dial
-// as the fact's own failure.
 func TestALiveFactOnARefusedDialStopsTheDaemon(t *testing.T) {
 	t.Parallel()
 	w, logged := connectionRuntime(t, refusedDialPool(t), refusingHandler{}, 5*time.Second)
@@ -108,8 +103,6 @@ func TestALiveFactOnARefusedDialStopsTheDaemon(t *testing.T) {
 	}
 }
 
-// A boot's replay of a ready whose apply meets a real refused dial ends the boot, as a store
-// failure does, and does not skip the fact as its own. The red run skips it and the boot goes on.
 func TestABootReplayEndsTheBootOnARefusedDial(t *testing.T) {
 	t.Parallel()
 	w, logged := connectionRuntime(t, isolatedOutboxPool(t), refusedDialHandler{}, time.Minute)
@@ -127,10 +120,6 @@ func TestABootReplayEndsTheBootOnARefusedDial(t *testing.T) {
 	}
 }
 
-// A connection lost after the statement was sent, as pgx answers it with no SQLSTATE and no
-// SafeToRetry mark (its read path: the raw *net.OpError, io.ErrUnexpectedEOF, or
-// pgconn.ErrConnClosed), is the store's failure. The controls: a 57P01 the store sends for a lost
-// backend is the store's, and a refusal of the workflow's own is not.
 func TestAConnectionLostAfterTheStatementWasSentIsTheStoresFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -150,11 +139,6 @@ func TestAConnectionLostAfterTheStatementWasSentIsTheStoresFailure(t *testing.T)
 	}
 }
 
-// A live ready the store keeps refusing for a cause it may clear (57P01) is tried again until the
-// daemon stops, and each failed attempt is logged with the claim, the fact's event id, the attempt
-// and the error: at WARN for the first three, at ERROR after them. Its life of 9 seconds holds four
-// attempts (fault.Backoff waits 1, 2 and 4 seconds between them). Then the daemon stops (w.failed).
-// The red run logs no attempt: the claim's machine waits in silence.
 func TestALiveFactTheStoreKeepsRefusingLogsEachAttempt(t *testing.T) {
 	t.Parallel()
 	refusal := &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: "terminating connection due to administrator command"}
