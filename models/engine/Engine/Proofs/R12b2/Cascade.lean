@@ -6,6 +6,7 @@ import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.ModeDutyFrame
 import Engine.Proofs.Ownership.Cascades
 import Engine.Proofs.R12a.StopArrival
+import Engine.Proofs.R12b2.R9BOriginal
 
 namespace Engine.V7.Proofs.R12b2.Cascade
 
@@ -1986,6 +1987,31 @@ theorem matchedParentOnlyViolation (merge : OpaqueMerge.State) :
   · exact untouchedChildRefutesCascade (w := cascadeProbe) (by decide)
       (by rw [(pair.states 12 (by decide)).2.1]; rfl)
       (by rw [(pair.states 12 (by decide)).2.1]; rfl) (by decide) badStop rfl missed
+
+private theorem originalCascadeScenario :
+    CertifiedOriginal Temporal (fun r b => singleOwnership r ∧ r9B r b ∧ ParentStop r ∧ Retirement r b) := by
+  intro r input boot fit fair
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := fit.1
+  exact ⟨Ownership.singleOwner r, Contracts.Proofs.R12b2.originalR9B r input boot fit fair,
+    Ownership.parentStop r, Contracts.Proofs.R12a.originalRetirement r configured (project r input)⟩
+
+theorem exactParentOnly (merge : OpaqueMerge.State) : r12_25_parentLeavesChild := by
+  obtain ⟨pair, goodStop, badStop, goodChild, badChild, badRunning, goodEnded, _, _, _, _, _, fails⟩ :=
+    matchedParentOnlyViolation merge
+  obtain ⟨states, edges⟩ := pair.controlFrame
+  refine ⟨Contracts.Proofs.R12b2.fleetOnlyFault (by decide), originalCascadeScenario,
+    pair.good, pair.bad, parentScript false, parentScript true, 12, cascadeProbe, pair.goodBoot, pair.badBoot,
+    pair.goodInputs, pair.badInputs, pair.fixed, pair.matchedScripts, pair.causalMatches, states, edges,
+    pair.goodFair, pair.badFair, ?_, ?_, ⟨goodStop, goodChild, 18, by decide, goodEnded⟩,
+    ⟨badStop, badChild, badRunning⟩,
+    originalCascadeScenario pair.good _ pair.goodBoot pair.goodInputs pair.goodFair, fails⟩
+  · rw [(pair.states 12 (by decide)).1]
+    exact ⟨by decide, rfl, rfl, by decide, rfl⟩
+  · rw [(pair.states 12 (by decide)).2.1]
+    exact ⟨by decide, rfl, rfl, by decide, rfl⟩
+
+#print axioms originalCascadeScenario
+#print axioms exactParentOnly
 
 #print axioms matchedParentOnlyViolation
 

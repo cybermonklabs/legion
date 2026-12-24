@@ -4,6 +4,7 @@ import Engine.Proofs.Ownership.Release
 import Engine.Proofs.R12b2.WorkStop
 import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.ModeDutyFrame
+import Engine.Proofs.R12b2.R9BOriginal
 
 namespace Engine.V7.Contracts.Proofs.R12b2
 
@@ -753,6 +754,24 @@ theorem matchedNoticeContinuation (merge : OpaqueMerge.State) :
     have l := labels n
     split_notice_sample n <;> first | omega |
       exact ⟨l.2.2.1.trans l.2.2.2.1.symm, l.1.trans l.2.1.symm, l.2.2.2.2.1.trans l.2.2.2.2.2.symm⟩
+
+private theorem originalNoticeScenario :
+    CertifiedOriginal Temporal (fun r b => r9B r b ∧ RouteNotice r) := by
+  intro r input boot fit fair
+  exact ⟨originalR9B r input boot fit fair, Ownership.routeNotice r⟩
+
+theorem exactNoticeRecipient (merge : OpaqueMerge.State) : r12_23_controllerInstead := by
+  obtain ⟨good, bad, key, fairGood, fairBad, bootGood, bootBad, fixed, inputGood, inputBad,
+    matched, causal, states, edges, dueGood, dueBad, routedGood, routedBad, fails⟩ :=
+    matchedNoticeContinuation merge
+  refine ⟨?_, originalNoticeScenario, good, bad, noticeScript false, noticeScript true, 7, key,
+    bootGood, bootBad, inputGood, inputBad, fixed, matched, causal, states, edges, fairGood, fairBad,
+    dueGood, dueBad, ⟨7, Nat.le_refl _, routedGood⟩, routedBad,
+    originalNoticeScenario good _ bootGood inputGood fairGood, fails⟩
+  exact fleetOnlyFault (by decide)
+
+#print axioms originalNoticeScenario
+#print axioms exactNoticeRecipient
 
 #print axioms matchedNoticeContinuation
 
