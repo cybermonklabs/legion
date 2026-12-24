@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -101,6 +102,13 @@ func withTablesTriggersOff(t *testing.T, database *store.Store, tables []string,
 func mustExec(t *testing.T, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
+	}
+}
+
+func mustMaintain(t *testing.T, pool *store.Pool, sql string) {
+	t.Helper()
+	if err := testdb.ExecSetupMaintenance(context.Background(), pool, sql); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
 	}
 }

@@ -234,6 +234,5 @@ func (r *runner) gateOff(ctx context.Context) error {
 }
 
 func lockState(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `select id from search_upkeep_state where id for update`)
-	return err
+	return store.ExecLockWait(ctx, tx, `select id from search_upkeep_state where id for update`)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -198,7 +199,7 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 			where g % 100 < 2`,
 			coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind)
 	})
-	mustExec(t, database.Pool, `vacuum analyze embeddings, embedding_queue`)
+	mustMaintain(t, database.Pool, `vacuum analyze embeddings, embedding_queue`)
 
 	if readForeignRows(t, database.Pool, foreignRowsOracle, coverageKinds, configuredIdentity) ||
 		readForeignRows(t, database.Pool, foreignRows, configuredIdentity) {

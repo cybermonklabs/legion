@@ -41,22 +41,30 @@ func recountGap(random func() float64, timeout time.Duration) time.Duration {
 
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
+func lockCounts(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+		return fmt.Errorf("take the counts lock: %w", err)
+	}
+	return nil
+}
+
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	left := deadline.Sub(c.Now())
 	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+coverageRollbackTimeout)
-	failed := "bound the statements and the idle time"
-	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and the idle time and take the counts lock"
-	}
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + setup})
 	if err != nil {
-		return fmt.Errorf("begin and %s: %w", failed, err)
+		return fmt.Errorf("begin and bound the statements and the idle time: %w", err)
 	}
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
+	if locked {
+		if err := lockCounts(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -158,6 +166,10 @@ const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upk
 const upkeepRecountInputs = `lock table issues, artifacts, artifact_versions, embeddings,
 	components, check_results, handoffs, embedding_queue in access share mode`
 
+func lockRecountInputs(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, upkeepRecountInputs)
+}
+
 func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	c, bound := d.clock(), cmp.Or(d.recountBound, coverageRecountTimeout)
 	started := c.Now()
@@ -182,7 +194,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 		if err := guard.QueryRow(ctx, upkeepRecountLock).Scan(&locked); err != nil || !locked {
 			return err
 		}
-		if _, err := guard.Exec(ctx, upkeepRecountInputs); err != nil {
+		if err := lockRecountInputs(ctx, guard); err != nil {
 			return err
 		}
 		d.log().Info("dispatch embedqueue: upkeep recount started", "timeout", bound)
@@ -332,7 +344,7 @@ const upkeepIssueDrift = `
 	order by key`
 
 func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.Time) error {
-	if _, err := tx.Exec(ctx, upkeepRecountInputs); err != nil {
+	if err := lockRecountInputs(ctx, tx); err != nil {
 		return err
 	}
 	if err := upkeep.LockIssues(ctx, tx, keys); err != nil {
@@ -349,7 +361,7 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 }
 
 func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
-	if _, err := tx.Exec(ctx, upkeepRecountInputs); err != nil {
+	if err := lockRecountInputs(ctx, tx); err != nil {
 		return err
 	}
 	kinds, ids, slots := make([]string, len(keys)), make([]string, len(keys)), make([]upkeep.Slot, len(keys))

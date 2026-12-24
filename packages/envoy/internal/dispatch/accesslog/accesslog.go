@@ -48,9 +48,7 @@ type recorder struct {
 	http.ResponseWriter
 	route                 string
 	mu                    sync.Mutex
-	kind                  string
-	id                    string
-	credential            string
+	caller                callerFacts
 	logID                 string
 	messageID             string
 	envoyEnvelopeID       string
@@ -89,6 +87,21 @@ type recorder struct {
 	inboxPage                                        InboxPage
 	ciHeads                                          CIHeads
 	ciHeadsSet                                       bool
+}
+
+type callerFacts struct {
+	kind          string
+	id            string
+	credential    string
+	tokenID       string
+	brokerSession string
+}
+
+func (c callerFacts) lineFields() (kind, id, credential string) {
+	if c.kind == KindBrokerToken && c.brokerSession != "" {
+		return KindSession, c.brokerSession, KindBrokerToken + ":" + c.id
+	}
+	return c.kind, c.id, c.credential
 }
 
 func (rec *recorder) log() *slog.Logger {
@@ -189,7 +202,7 @@ func (rec *recorder) startResponse(status int) {
 		return
 	}
 	rec.mu.Lock()
-	person := rec.kind == KindUser
+	person := rec.caller.kind == KindUser
 	rec.mu.Unlock()
 	if !person {
 		return
@@ -313,36 +326,36 @@ func RecordRequestStart(next http.Handler) http.Handler {
 	})
 }
 
-func Handler(route string, next http.Handler) http.Handler {
-	return HandlerOn(route, next, nil, nil)
+func Handler(route string, next http.Handler, shares *Shares) http.Handler {
+	return HandlerOn(route, next, nil, nil, shares)
 }
 
-func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger) http.Handler {
+func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, logger)
+		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, logger, shares)
 	})
 }
 
-func HandlerFunc(route string, next http.HandlerFunc) http.HandlerFunc {
-	return HandlerFuncOn(route, next, nil, nil)
+func HandlerFunc(route string, next http.HandlerFunc, shares *Shares) http.HandlerFunc {
+	return HandlerFuncOn(route, next, nil, nil, shares)
 }
 
-func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger *slog.Logger) http.HandlerFunc {
-	handler := HandlerOn(route, next, clk, logger)
+func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger *slog.Logger, shares *Shares) http.HandlerFunc {
+	handler := HandlerOn(route, next, clk, logger, shares)
 	return handler.ServeHTTP
 }
 
-func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil)
+func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
+	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
 }
 
-func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger) {
+func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
-		kind:           KindAnonymous,
+		caller:         callerFacts{kind: KindAnonymous},
 		request:        r.Context(),
 		browserTiming:  wantsBrowserTiming(r, route),
 		logger:         logger,
@@ -353,7 +366,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	completed := false
 	defer func() {
 		returned := clk.Now()
-		rec.write(r, address(r), returned.Sub(start), returned, !completed)
+		rec.write(r, address(r), returned.Sub(start), returned, !completed, shares)
 	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
@@ -368,15 +381,17 @@ func Note(ctx context.Context, kind, id string) {
 		return
 	}
 	rec.mu.Lock()
+	caller := &rec.caller
 	switch {
-	case kind == KindSession && rec.kind == KindSharedToken:
-		rec.credential = KindSharedToken
-	case kind == KindSession && (rec.kind == KindToken || rec.kind == KindService || rec.kind == KindBrokerToken):
-		rec.credential = rec.kind + ":" + rec.id
+	case kind == KindSession && caller.kind == KindSharedToken:
+		caller.credential = KindSharedToken
+	case kind == KindSession && (caller.kind == KindToken || caller.kind == KindService || caller.kind == KindBrokerToken):
+		caller.credential = caller.kind + ":" + caller.id
 	case kind != KindSession:
-		rec.credential = ""
+		caller.credential = ""
 	}
-	rec.kind, rec.id = kind, id
+	caller.kind, caller.id = kind, id
+	caller.tokenID, caller.brokerSession = "", ""
 	rec.mu.Unlock()
 }
 
@@ -399,6 +414,39 @@ func NoteDeliveryAccept(ctx context.Context, id string, storedAt time.Time, elap
 	}
 }
 
+// NoteToken is Note for a token credential whose own id keys the request's database-time charge
+// (Shares) while the access line keeps kind and id: a personal token (KindToken, owner,
+// agent_tokens.id or agent_read_tokens.id) or a Kubernetes service-account token (KindService,
+// subject, verified jti else bound pod uid). An empty tokenID leaves the charge to the line's
+// address. A later session note (Note with KindSession) promotes this credential to the line's
+// credential field and charges the session, as after Note.
+func NoteToken(ctx context.Context, kind, id, tokenID string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.caller = callerFacts{kind: kind, id: id, tokenID: tokenID}
+	rec.mu.Unlock()
+}
+
+// NoteBrokerToken is Note for a secrets-broker access token naming writer (person, service or
+// results run) and proving session (ciphertoken.Caller.Session). When session is non-empty, the
+// access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
+// Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
+// Note replaces the caller (as bearerSessionActor does on writes), so search_records keeps holding
+// a broker token's search to the person it acts for. When session is empty, the line keeps
+// caller_kind=broker-token caller=<writer> and Shares charges the line's address.
+func NoteBrokerToken(ctx context.Context, writer, session string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, brokerSession: session}
+	rec.mu.Unlock()
+}
+
 func Caller(ctx context.Context) (kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -406,7 +454,7 @@ func Caller(ctx context.Context) (kind, id string) {
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	return rec.kind, rec.id
+	return rec.caller.kind, rec.caller.id
 }
 
 func RouteOf(ctx context.Context) string {
@@ -719,7 +767,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 			return
 		}
 		rec.mu.Lock()
-		kind, id, credential = rec.kind, rec.id, rec.credential
+		kind, id, credential = rec.caller.lineFields()
 		rec.mu.Unlock()
 		enclosing = rec.route
 		logger = rec.log()
@@ -836,9 +884,9 @@ const (
 	fieldMemberOf = "member_of"
 )
 
-func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool, shares *Shares) {
 	rec.mu.Lock()
-	kind, id, credential := rec.kind, rec.id, rec.credential
+	caller := rec.caller
 	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	messageID := rec.messageID
@@ -869,12 +917,14 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
+	database := time.Duration(rec.timing.database.Load()).Milliseconds()
+	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,
 		fieldPath, Clip(r.URL.EscapedPath()),
-		fieldCallerKind, kind,
-		fieldCaller, Clip(id),
+		fieldCallerKind, lineKind,
+		fieldCaller, Clip(lineID),
 		fieldHost, Clip(r.Host),
 		fieldAddress, Clip(address),
 		fieldPeer, peerAddress(r),
@@ -882,7 +932,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldStatus, status,
 		fieldElapsedMS, elapsed.Milliseconds(),
 		fieldBytesWritten, rec.written,
-		fieldDatabaseMS, time.Duration(rec.timing.database.Load()).Milliseconds(),
+		fieldDatabaseMS, database,
 		fieldDatabaseCalls, rec.timing.statements.Load(),
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
@@ -891,8 +941,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)
 	}
-	if credential != "" {
-		attrs = append(attrs, fieldCredential, credential)
+	if lineCredential != "" {
+		attrs = append(attrs, fieldCredential, lineCredential)
 	}
 	if messageID != "" {
 		attrs = append(attrs, fieldMessageID, messageID)
@@ -922,13 +972,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
-	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}
 	if logID != "" {
 		attrs = append(attrs, "log_id", logID)
 	}
-	if kind == KindUser && status == http.StatusCreated && !aborted {
+	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {
 			attrs = append(attrs, fieldUploadSource, contracts.DispatchFilePickerUploadSource, fieldArtifactID, uploadArtifactID, fieldArtifactVersion, uploadArtifactVersion)
 		}
@@ -939,7 +989,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			}
 		}
 	}
-	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
+	if caller.kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
 			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
 		}
@@ -959,6 +1009,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted {
 		attrs = append(attrs, fieldAborted, true)
 	}
+	kind, key := caller.chargeKey(address)
+	shares.charge(kind, key, database)
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
 		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
 	}

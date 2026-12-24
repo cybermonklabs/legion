@@ -498,7 +498,7 @@ go_test(
 
 # keep
 go_test_part(
-    name = "loadtest_postgres_test",
+    name = "loadtest_comparison_postgres_test",
     of = "loadtest_comparison_test",
     args = [
         "-test.run",

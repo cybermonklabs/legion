@@ -400,11 +400,16 @@ const registryPoolSize = 1
 
 func RegistryPoolSize() int32 { return registryPoolSize }
 
-const listenerConnections = 5
+const ListenerConnections = 5
 
 const HNSWFreezeConnections = 1
 
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
+// HealthRetirementConnections is the health retirement allowance (healthRetirementAllowance) as
+// ConnectionsPerProcess counts it: backends of failed health connections still closing beside the
+// health pool's own, which no pool's size holds, so no pool's gauge carries them.
+const HealthRetirementConnections = healthRetirementAllowance
+
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 type PoolSizes struct {
 	Shared                int32
@@ -433,7 +438,7 @@ const testHooksListenerConnections = 1
 
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
-const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + testHooksListenerConnections + HNSWFreezeConnections
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections
 
 func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 
@@ -657,7 +662,7 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+	if err := ExecLockWait(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
 		cleanup, cancel := duty.LeaseCall()
 		defer cancel()
 		p.forgetGraphQLConnection(lane, index)
@@ -768,6 +773,47 @@ func (p *Pool) Close() {
 func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
+
+// PoolStats is one open pool's connection counts.
+type PoolStats struct {
+	Name string
+	Stat *pgxpool.Stat
+}
+
+// Stats reports the shared pool's and every opened separate pool's connection counts, in one fixed
+// order. An unopened separate pool is omitted and never opened by reading Stats, so scraping it
+// opens no connection.
+func (p *Pool) Stats() []PoolStats {
+	p.mu.Lock()
+	entries := [...]struct {
+		name string
+		pool *pgxpool.Pool
+	}{
+		{"requests", p.pool},
+		{"rooms", p.rooms},
+		{"room-appends", p.roomAppends},
+		{"health", p.health},
+		{"listen", p.listen},
+		{"leases", p.leases},
+		{"outbox", p.outbox},
+		{"relay", p.relay.Load()},
+		{"compaction", p.compaction},
+		{"horizon", p.horizon},
+		{"text-trees", p.textTrees},
+		{"github-graphql-bulk", p.githubGraphQLBulk},
+		{"github-graphql-targeted", p.githubGraphQLTargeted},
+	}
+	p.mu.Unlock()
+
+	stats := make([]PoolStats, 0, len(entries))
+	for _, entry := range entries {
+		if entry.pool == nil {
+			continue
+		}
+		stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat()})
+	}
+	return stats
+}
 
 type ConnectionUse struct {
 	InUse    int32

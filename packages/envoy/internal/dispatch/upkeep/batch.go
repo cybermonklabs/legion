@@ -61,7 +61,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		first, last = marks[0].id, marks[selected-1].id
 
-		if _, err := tx.Exec(ctx, lockUpkeepInputs); err != nil {
+		if err := lockInputs(ctx, tx); err != nil {
 			return err
 		}
 		var keys []string

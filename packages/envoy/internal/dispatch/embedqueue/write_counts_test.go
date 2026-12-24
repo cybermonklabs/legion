@@ -76,8 +76,8 @@ func openWriteCountsStore(t *testing.T) *store.Store {
 // an issue whose title has nothing to embed and of one whose title has (the trigger's
 // embeddings_enqueue inserts each row); a write of the second's title as it was (the enqueue's
 // upsert writes nothing); a change of its title (the upsert updates the row and keeps its vector);
-// and one batch (ProcessBatch), which settles the first row with no vector, claims the second and
-// commits its vector.
+// and one batch (ProcessBatch, under the queue's hold with the queue on, testBatch), which settles
+// the first row with no vector and commits the second's vector, with no claim.
 func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -93,7 +93,7 @@ func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int6
 		mustExec(t, database.Pool, `update issues set title = 'A changed title' where key = 'WCNT-2'`)
 	})
 	got["batch"] = countsOf(t, database, func() {
-		succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}})
+		succeeded, failed, blocked, throttled, err := testBatch(t, ctx, Deps{Store: database, Embedder: &fakeEmbedder{}})
 		if err != nil || succeeded != 2 || failed != 0 || blocked || throttled {
 			t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want 2 done (one settled, one embedded)", succeeded, failed, blocked, throttled, err)
 		}
@@ -107,13 +107,13 @@ var wantQueueWrites = map[string]map[string]int64{
 	"insert":        {"insert": 2},
 	"same title":    {},
 	"changed title": {"update_keep": 1},
-	"batch":         {"update_keep": 2, "update_embed": 1},
+	"batch":         {"update_keep": 1, "update_embed": 1},
 }
 
 // TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode makes each write of queueWrites:
 // the enqueue's inserts count as inserts, its write of an unchanged text counts nothing, its
-// update counts as one that keeps the vector, and the batch counts its settle and its claim as
-// updates that keep the vector and its commit of the row's first vector as update_embed.
+// update counts as one that keeps the vector, and the batch counts its settle as an update that
+// keeps the vector and its commit of the row's first vector as update_embed.
 func TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -149,7 +149,7 @@ func TestTheQueueWritesCatchACountByEmbeddedAt(t *testing.T) {
 	wrong = strings.Replace(wrong, byVector, "when o.embedded_at is distinct from n.embedded_at then 'update_vector'", 1)
 	mustExec(t, database.Pool, wrong)
 	got := queueWrites(t, database)
-	if want := map[string]int64{"update_keep": 1, "update_vector": 1, "update_embed": 1}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
+	if want := map[string]int64{"update_vector": 1, "update_embed": 1}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
 		t.Fatalf("under a count by embedded_at the batch added %v, want %v, which differs from the %v the test wants", got["batch"], want, wantQueueWrites["batch"])
 	}
 }

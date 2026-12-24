@@ -32,7 +32,7 @@ const heartbeatTimeout = 2 * time.Second
 const registryLock int64 = 0x4450524F43524547
 
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)
 	}
 	return nil
@@ -204,7 +204,7 @@ func LiveDashboardBuilds(ctx context.Context, db store.Queryer) ([]string, error
 }
 
 func LiveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := LockRegistry(ctx, tx); err != nil {
 		return 0, fmt.Errorf("lock the live run capability: %w", err)
 	}
 	var shape int
@@ -472,6 +472,15 @@ func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 }
 
 func (r *Registration) Lost() <-chan error { return r.lost }
+
+// PoolStat reports the connection counts of the registry's own one-connection pool, or nil on a
+// nil or zero Registration.
+func (r *Registration) PoolStat() *pgxpool.Stat {
+	if r == nil || r.pool == nil {
+		return nil
+	}
+	return r.pool.Stat()
+}
 
 func (r *Registration) beat(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)

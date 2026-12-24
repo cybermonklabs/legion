@@ -235,6 +235,7 @@ type BlockIndexing struct {
 	scope                                          *pairScope
 	placedIDs                                      []string
 	placedParents                                  []*string
+	placedPositions                                []int32
 	moved                                          []Target
 	linkMoves                                      int
 	rehomed                                        []indexedLink
@@ -785,17 +786,28 @@ type blockState struct {
 
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return queueWindows(b, kind, ownerKey, windows, state)
+		return queueWindowsBounded(b, kind, ownerKey, windows, state, windowsStatementTimeout)
 	})
 }
 
+const windowsStatementTimeout = 150 * time.Second
+
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
+	return queueWindowsBounded(b, kind, ownerKey, windows, state, 0)
+}
+
+func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState, bound time.Duration) error {
 	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
-	b.Queue("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	restore := func() {}
+	if bound > 0 {
+		restore = b.QueueStatementTimeout(bound)
+	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
+	restore()
 	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
 		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
 	`, kind, ownerKey, ids)

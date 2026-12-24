@@ -2,6 +2,7 @@ package legionfacts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -364,6 +366,20 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	}
 }
 
+type passStatementRecorder struct {
+	storetest.StatementRecorder
+}
+
+func (r *passStatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *passStatementRecorder) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL})
+}
+
+func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	record := os.Getenv(recordMainPass) == "1"
 	if !record {
@@ -379,7 +395,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	run, cases := newOneTree(t)
 	run.pass(t)
-	recorder := &storetest.StatementRecorder{}
+	recorder := &passStatementRecorder{}
 	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
@@ -445,14 +461,19 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		return slices.ContainsFunc(addedReads, func(added addedRead) bool { return added.is(statement) })
 	})
 	want := statementsWithout(recorded, taken)
+	if len(want) == 0 {
+		t.Fatalf("%s holds no statement besides the rewritten reads, so the control has none to change", mainPassFile)
+	}
+	want = append(want,
+		normalizedSQL(store.SaveStatementTimeout),
+		normalizedSQL(store.LiftDefaultStatementTimeout),
+		normalizedSQL(store.RestoreStatementTimeout),
+	)
 	if difference := statementsDifference(rest, want); difference != "" {
 		t.Errorf("besides the rewritten reads, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",
 			mainPassFile, difference)
 	}
 
-	if len(want) == 0 {
-		t.Fatalf("%s holds no statement besides the rewritten reads, so the control has none to change", mainPassFile)
-	}
 	perturbed := slices.Clone(want)
 	tokens := strings.Fields(perturbed[0])
 	tokens[len(tokens)-1] += "_perturbed"

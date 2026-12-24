@@ -42,8 +42,10 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 }
 
 func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) error {
-	if _, err := tx.Exec(ctx, `lock table issues, artifacts, artifact_versions in access share mode;
-		lock table embeddings, embedding_queue in row exclusive mode`); err != nil {
+	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "lock the queue's input tables", `lock table issues, artifacts, artifact_versions in access share mode`)
+	store.QueueLockWait(batch, "lock the queue's own tables", `lock table embeddings, embedding_queue in row exclusive mode`)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	var owners []store.Owner
@@ -78,15 +80,23 @@ const lockQueueRows = `select from embedding_queue q
 	join unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash) using (kind, id, content_hash)
 	order by q.kind, q.id for update of q`
 
+func lockVectorRows(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
+	return store.ExecLockWait(ctx, tx, lockVectors, kinds, ids)
+}
+
+func lockQueuedRows(ctx context.Context, tx pgx.Tx, kinds, ids, hashes []string) error {
+	return store.ExecLockWait(ctx, tx, lockQueueRows, kinds, ids, hashes)
+}
+
 func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kinds, ids, hashes []string, err error) {
 	if err = lockItems(ctx, tx, rows); err != nil {
 		return nil, nil, nil, err
 	}
 	kinds, ids, hashes = itemKeys(rows)
-	if _, err = tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
+	if err = lockVectorRows(ctx, tx, kinds, ids); err != nil {
 		return nil, nil, nil, err
 	}
-	if _, err = tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+	if err = lockQueuedRows(ctx, tx, kinds, ids, hashes); err != nil {
 		return nil, nil, nil, err
 	}
 	return kinds, ids, hashes, nil
@@ -211,11 +221,11 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		}
 		kinds, ids, hashes := itemKeys(rows)
 		if permanent {
-			if _, err := tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
+			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+		if err := lockQueuedRows(ctx, tx, kinds, ids, hashes); err != nil {
 			return err
 		}
 		identity := deps.Embedder.Identity()

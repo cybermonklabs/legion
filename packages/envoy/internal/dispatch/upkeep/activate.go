@@ -18,6 +18,10 @@ import (
 const lockUpkeepInputs = `lock table issues, artifacts, artifact_versions, embeddings,
 	components, check_results, handoffs in access share mode`
 
+func lockInputs(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, lockUpkeepInputs)
+}
+
 func (r *runner) activate(ctx context.Context) error {
 	if err := r.write(ctx, func(tx pgx.Tx) error {
 		if err := lockState(ctx, tx); err != nil {
@@ -211,7 +215,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err := r.requireActivation(ctx, tx, false); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `lock table issues in access share mode`); err != nil {
+		if err := lockReconcileIssues(ctx, tx); err != nil {
 			return err
 		}
 		kept, err := KeptTriggers(ctx, tx)
@@ -231,15 +235,13 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err := store.LockOwners(ctx, tx, owners...); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `lock table embeddings in access share mode`); err != nil {
+		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
 		}
 		if err := LockSlots(ctx, tx, slots...); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select e.kind, e.id from embeddings e
-			join unnest($1::text[], $2::text[]) as k(kind, id) using (kind, id)
-			order by e.kind, e.id for share of e`, kinds, ids); err != nil {
+		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
 			return err
 		}
 		if r.beforeReconcileWrite != nil {
@@ -254,6 +256,20 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		return err
 	})
 	return found, err
+}
+
+func lockReconcileIssues(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `lock table issues in access share mode`)
+}
+
+func lockReconcileEmbeddings(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `lock table embeddings in access share mode`)
+}
+
+func lockReconcileVectors(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select e.kind, e.id from embeddings e
+		join unnest($1::text[], $2::text[]) as k(kind, id) using (kind, id)
+		order by e.kind, e.id for share of e`, kinds, ids)
 }
 
 const reconcileQueue = `with candidates as materialized (
@@ -406,7 +422,7 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if _, err := tx.Exec(ctx, lockUpkeepInputs); err != nil {
+	if err := lockInputs(ctx, tx); err != nil {
 		return err
 	}
 	if err := r.checkHold(ctx, tx, false); err != nil {
