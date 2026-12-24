@@ -399,7 +399,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 		if d.githubGap != nil && config.Durable == githubConsumerName(d.project) {
 			gap := start.Native == consumernames.NativeNew
 			if start.Seq > 0 && start.Native == "" {
-				stream, err := d.own.Stream(ctx, notificationStream)
+				stream, err := readNotificationStream(ctx, d.own)
 				if err != nil {
 					return nil, fmt.Errorf("read %s info before recreating the GitHub consumer: %w", notificationStream, err)
 				}

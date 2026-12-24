@@ -488,7 +488,7 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 	if err != nil {
 		return err
 	}
-	fresh, err := js.Stream(ctx, notificationStream)
+	fresh, err := readNotificationStream(ctx, js)
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -570,12 +570,47 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 	return nil
 }
 
+// DispatchTarget is the reconcile target. A scoped daemon's Dispatch lanes each read one filter,
+// and a filtered consumer never acknowledges a message on another filter, so its target is the
+// last message stored on those filters: a later message of another project or family must not
+// hold the reconcile. It reads each lane's last message through the lane's probe, as the scoped
+// grant allows no stored-message read.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		return 0, fmt.Errorf("read notification stream info: %w", err)
+	if !c.spec.Scoped {
+		stream, err := readNotificationStream(ctx, c.js)
+		if err != nil {
+			return 0, fmt.Errorf("read notification stream info: %w", err)
+		}
+		return int64(stream.CachedInfo().State.LastSeq), nil
 	}
-	return int64(stream.CachedInfo().State.LastSeq), nil
+	var group errgroup.Group
+	lasts := make([]uint64, len(c.lanes))
+	for i := range c.lanes {
+		lane := &c.lanes[i]
+		if !lane.dispatch {
+			continue
+		}
+		group.Go(func() error {
+			info, err := c.consumerInfo(ctx, lane.progress.name)
+			if err != nil {
+				return fmt.Errorf("read the Dispatch consumer %s: %w", lane.progress.name, err)
+			}
+			last, err := c.scopedReads.lastStored(ctx, c.js, info)
+			if err != nil {
+				return fmt.Errorf("read the last message on the Dispatch consumer %s's filter: %w", lane.progress.name, err)
+			}
+			lasts[i] = last
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return 0, err
+	}
+	var target uint64
+	for _, last := range lasts {
+		target = max(target, last)
+	}
+	return int64(target), nil
 }
 
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {

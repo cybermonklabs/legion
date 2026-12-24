@@ -93,11 +93,17 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		stored.Time.Truncate(time.Microsecond), projectData, stream.CachedInfo().Created.Truncate(time.Microsecond)); err != nil {
 		t.Fatal(err)
 	}
-	issueSent := publish(t, adminJS, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	publish(t, adminJS, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	// Public Dispatch issues stay readable across projects: the scoped daemon reads ACME's issue too.
+	issueSent := publish(t, adminJS, "notifications.dispatch.issue.ACME-5768.issue.updated",
+		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 	publish(t, adminJS, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	checkSent := publish(t, adminJS, "notifications.github.sjawhar.legion.pr.42.checks", capturedGitHubEnvelope(t, "checks.json"))
 	wakeSent := publish(t, adminJS, legionWakeSubject, envelopeJSON(t, "scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+	// Another project's private Dispatch issue is on none of this daemon's filters.
+	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME-5768.issue.updated",
+		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 
 	const infoSubject = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
 	tap, err := admin.SubscribeSync(infoSubject)
@@ -133,6 +139,8 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 
 	file := daemonGrantTokenFile(t)
 	spec.Scoped = true
+	// A foreign issue becomes a fact only for a watched cross-project blocker.
+	spec.RankWatch = func(key string, _ []string) bool { return key == "ACME-5768" }
 	connect := func() *Consumers {
 		t.Helper()
 		conn, err := natsauth.ConnectService([]string{hub.URL()}, file, natsauth.ServiceTokenFileKey, t.Name(),
@@ -160,17 +168,19 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal("the saved failure did not move to the rank durable")
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(wakeSent.Sequence) {
-		t.Fatalf("target = %d, %v; want %d", target, err, wakeSent.Sequence)
+	if err != nil || target != int64(issueSent.Sequence) {
+		t.Fatalf("target = %d, %v; want %d, the last message on the Dispatch filters: the GitHub, wake and other project's private messages after it (through %d) are on none of them",
+			target, err, issueSent.Sequence, foreignSent.Sequence)
 	}
-	if caught, err := consumers.GitHubCaughtUp(ctx, target); err != nil || caught.CaughtUp {
+	point, err := consumers.StreamPoint(ctx)
+	if err != nil || point.Seq != foreignSent.Sequence {
+		t.Fatalf("stream point = %+v, %v; want sequence %d", point, err, foreignSent.Sequence)
+	}
+	if caught, err := consumers.GitHubCaughtUp(ctx, int64(point.Seq)); err != nil || caught.CaughtUp {
 		t.Fatalf("GitHub backlog = %+v, %v, want behind without a read error", caught, err)
 	}
 	if position, err := consumers.ReconcilePosition(ctx); err != nil || position.Idle {
 		t.Fatalf("Dispatch position = %+v, %v, want pending backlog", position, err)
-	}
-	if point, err := consumers.StreamPoint(ctx); err != nil || point.Seq != wakeSent.Sequence {
-		t.Fatalf("stream point = %+v, %v", point, err)
 	}
 	applied := make(chan string, 16)
 	handler := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
@@ -188,15 +198,15 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	privateWake := publish(t, adminJS, "private.CAPTURE.notifications.legion.wake", envelopeJSON(t, "private-scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
 	assertAcknowledgedThrough(t, stream, "legion-go-CAPTURE-private-wake", privateWake)
-	want := map[string]int{"intake.DispatchIssue": 1, "intake.ProjectUpdated": 1, "intake.PullRequestOpened": 1, "intake.PullRequestChecks": 1, "intake.ListenerWake": 2}
-	for range 6 {
+	want := map[string]int{"intake.DispatchIssue": 1, "intake.ForeignIssue": 1, "intake.ProjectUpdated": 1, "intake.PullRequestOpened": 1, "intake.PullRequestChecks": 1, "intake.ListenerWake": 2}
+	for range 7 {
 		kind := testwait.Receive(t, "the scoped daemon to apply a retained fact", applied)
 		if want[kind] == 0 {
 			t.Fatalf("unexpected or duplicate fact %s", kind)
 		}
 		want[kind]--
 	}
-	if caught, err := consumers.GitHubCaughtUp(ctx, target); err != nil || !caught.CaughtUp {
+	if caught, err := consumers.GitHubCaughtUp(ctx, int64(point.Seq)); err != nil || !caught.CaughtUp {
 		t.Fatalf("GitHub after acknowledgement = %+v, %v", caught, err)
 	}
 	if pos, err := consumers.ReconcilePosition(ctx); err != nil || !pos.Idle {
@@ -224,7 +234,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if got := testwait.Receive(t, "the recovered GitHub durable to apply its missed event", applied); got != "intake.PullRequestOpened" {
 		t.Fatalf("recovery applied %s, want PullRequestOpened", got)
 	}
-	for range 5 { // scoped boot, target, stream point, recovery boot, and the missing durable's position read.
+	for range 4 { // scoped boot, stream point, recovery boot, and the missing durable's position read; the target reads no stream info.
 		if infoHasFilter() {
 			t.Fatal("the scoped daemon put subjects_filter in its stream-info request")
 		}

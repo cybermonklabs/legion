@@ -6,7 +6,10 @@ CHECK_STATES_TESTS = [
     "TestTheIntakeDecodesACheckStateChangedEvent",
 ]
 
-_SOURCE_WALK = ["TestTheVocabularyNamesEveryFactType"]
+_SOURCE_WALK = [
+    "TestTheIntakeReadsTheStreamOnlyThroughReadNotificationStream",
+    "TestTheVocabularyNamesEveryFactType",
+]
 
 go_library(
     name = "intake",

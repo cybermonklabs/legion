@@ -145,10 +145,55 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	return &jetstream.RawStreamMsg{Sequence: meta.Sequence.Stream, Time: meta.Timestamp}, nil
 }
 
+// lastStored reads the last message stored on the consumer's one filter, 0 where the filter
+// stores none. It creates a probe at deliver policy last on the stream leader: nats-server starts
+// that consumer at the filter's last stored sequence L, so before it delivers its info counts L and
+// every later message pending and names L-1 as delivered, and on a filter with nothing stored it
+// counts nothing pending. It reads no stream state and no stored message, as Legion #6234's
+// probes do. The probe shares the -probe slot with firstStoredAfter, whose empty check uses the
+// same leader name.
+func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
+	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
+		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
+	}
+	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
+	defer cancel()
+	name := consumernames.LogicalOf(info.Name) + "-probe"
+	slot := p.slot(name)
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	answer, err := leaderProbe(ctx, js, info, name+"-leader", jetstream.DeliverLastPolicy, 0)
+	if err != nil {
+		return 0, fmt.Errorf("read the last message on %s with the stream leader: %w", info.Config.FilterSubject, err)
+	}
+	if answer.NumPending == 0 {
+		return 0, nil
+	}
+	return answer.Delivered.Stream + 1, nil
+}
+
 // A pull consumer can be assigned to a replica behind the stream leader.
 // Only the leader answers this direct create, so its initial count confirms a
-// pull's empty result. There is no subscriber on the delivery inbox.
+// pull's empty result.
 func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, name string, after uint64) error {
+	answer, err := leaderProbe(ctx, js, info, name, jetstream.DeliverByStartSequencePolicy, after+1)
+	if err != nil {
+		return fmt.Errorf("confirm empty read probe %s with the stream leader: %w", name, err)
+	}
+	if answer.NumPending != 0 {
+		return fmt.Errorf("the stream leader did not confirm that %s has no messages after %d", info.Config.FilterSubject, after)
+	}
+	return nil
+}
+
+// leaderProbe creates a direct consumer on info's filter and returns the stream leader's answer
+// once it is this call's own consumer, before it delivered anything. There is no subscriber on
+// the delivery inbox.
+func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, name string, policy jetstream.DeliverPolicy, start uint64) (*jetstream.ConsumerInfo, error) {
 	type directConfig struct {
 		jetstream.ConsumerConfig
 		Direct bool `json:"direct"`
@@ -157,7 +202,7 @@ func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetst
 	inbox := conn.NewInbox()
 	cfg := directConfig{ConsumerConfig: jetstream.ConsumerConfig{
 		Name: name, Description: inbox, FilterSubject: info.Config.FilterSubject, DeliverSubject: inbox,
-		DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: after + 1,
+		DeliverPolicy: policy, OptStartSeq: start,
 		AckPolicy: jetstream.AckNonePolicy, HeadersOnly: true, Replicas: 1, MemoryStorage: true,
 		InactiveThreshold: 100 * time.Millisecond,
 	}, Direct: true}
@@ -167,37 +212,37 @@ func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetst
 		Action string       `json:"action"`
 	}{info.Stream, cfg, "create"})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	subject := "$JS.API.CONSUMER.CREATE." + info.Stream + "." + name + "." + cfg.FilterSubject
 	for {
 		reply, err := conn.RequestWithContext(ctx, subject, body)
 		if err != nil {
-			return fmt.Errorf("confirm empty read probe %s with the stream leader: %w", name, err)
+			return nil, err
 		}
 		var answer struct {
 			jetstream.ConsumerInfo
 			Error *jetstream.APIError `json:"error"`
 		}
 		if err := json.Unmarshal(reply.Data, &answer); err != nil {
-			return err
+			return nil, err
 		}
 		if answer.Error != nil {
 			if answer.Error.ErrorCode != jetstream.JSErrCodeConsumerExists {
-				return answer.Error
+				return nil, answer.Error
 			}
 			// A previous check's direct consumer can still be expiring on the leader.
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("wait for leader probe %s to expire: %w", name, ctx.Err())
+				return nil, fmt.Errorf("wait for leader probe %s to expire: %w", name, ctx.Err())
 			case <-time.After(cfg.InactiveThreshold):
 				continue
 			}
 		}
 		if answer.Name != name || answer.Config.Description != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
-			answer.Delivered.Consumer != 0 || answer.NumPending != 0 {
-			return fmt.Errorf("the stream leader did not confirm that %s has no messages after %d", cfg.FilterSubject, after)
+			answer.Config.DeliverPolicy != policy || answer.Delivered.Consumer != 0 {
+			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made on %s", name, cfg.FilterSubject)
 		}
-		return nil
+		return &answer.ConsumerInfo, nil
 	}
 }
