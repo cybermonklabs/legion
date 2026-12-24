@@ -14,7 +14,9 @@
 //     executor the new epoch, so a Run of an older holder can start nothing afterwards.
 //   - A model call runs beside the session's loop, which meanwhile feeds nothing: the attempts the
 //     call records are judged once it returns, so a failed attempt that another model follows is
-//     no end of the turn. A cancel request read during the call cancels it.
+//     no end of the turn. A cancel request read during the call cancels it. A compaction runs
+//     beside the loop the same way, bounded as one model attempt is, and writes its checkpoint
+//     or compaction_failed once it returns.
 //   - A failed fenced write, a refused renewal, or Stop without a renewal loses the lease: Step
 //     gets LeaseLost and the driver writes and starts nothing more for the session.
 package driver
@@ -61,6 +63,15 @@ const (
 	// context window.
 	CompactAtWindow = -1
 	windowShare     = 0.85
+	// DefaultShakeProtectTokens, DefaultShakeMinSavings and DefaultKeepRecentTokens are what the
+	// legion-harness binary sets Config.ShakeProtectTokens, Config.ShakeMinSavings and
+	// Config.KeepRecentTokens to: Oh My Pi's automatic shake (DEFAULT_SHAKE_CONFIG in
+	// packages/agent/src/compaction/shake.ts) keeps the newest 16,000 tokens intact and clears
+	// nothing unless it frees 4,000 tokens, and its soft compaction keeps the newest 20,000 tokens
+	// word for word (keepRecentTokens in DEFAULT_COMPACTION_SETTINGS, compaction.ts).
+	DefaultShakeProtectTokens = 16000
+	DefaultShakeMinSavings    = 4000
+	DefaultKeepRecentTokens   = 20000
 )
 
 // NewExecutorDirectory bounds each request without changing the client's connection pool.
@@ -113,12 +124,16 @@ type Config struct {
 	// a deployment that sets the limit must give a positive integer.
 	MaxModelSteps int
 	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
-	// before the model call. CompactAtWindow is 85% of the serving model's context window, where
-	// the deployment knows it; 0 compacts only on a client's request, or when a reply is cut by
-	// the context window.
+	// before the model call. CompactAtWindow is 85% of the serving model's context window, and no
+	// automatic compaction where the deployment does not give it, as Oh My Pi's shouldCompact; 0
+	// compacts only on a client's request, or when a reply is cut by the context window.
 	CompactAt int
-	// ShakeMinBytes is the smallest tool output a shake clears.
-	ShakeMinBytes int
+	// ShakeProtectTokens keeps intact the tool outputs within the newest this many tokens of the
+	// window, and ShakeMinSavings is the fewest tokens a shake frees, else it falls through; 0
+	// protects none and takes any saving. KeepRecentTokens is how much of the newest part a soft
+	// compaction keeps word for word, less where the compaction size leaves no room, as Oh My Pi's
+	// prepareCompaction caps it; 0 keeps none of what it covers.
+	ShakeProtectTokens, ShakeMinSavings, KeepRecentTokens int
 	// CostLimit is the most a turn's model calls may cost, in US dollars, before the driver ends
 	// it with cost_limit; 0 sets none.
 	CostLimit float64
@@ -394,7 +409,7 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 	defer d.wg.Done()
 	for {
 		if err := d.runSession(ctx, sid, e); err != nil && ctx.Err() == nil {
-			d.cfg.Logger.Error("driver: session stopped; its lease runs out and Wake yields it again", "session", sid, "error", err)
+			d.cfg.Logger.Error("driver: session stopped; its lease is released, and a notice or Wake's next sweep yields it again", "session", sid, "error", err)
 		}
 		d.mu.Lock()
 		if e.again && ctx.Err() == nil {
