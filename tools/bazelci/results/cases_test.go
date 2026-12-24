@@ -90,11 +90,6 @@ func TestAPlaywrightRetryIsAFailedTryOfItsCase(t *testing.T) {
 	}
 }
 
-// playwright-cli.xml is Playwright 1.64.1's own JUnit report of two projects run with the browser
-// scripts' reporter mechanism: `--reporter=list,junit` on the command line, and
-// PLAYWRIGHT_JUNIT_OUTPUT_FILE, PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 and
-// PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1, where "same title" of a.e2e.ts fails its first try in the
-// chromium project and b.e2e.ts has a case of the same title.
 func TestTheBrowserScriptsJUnitReportNamesEachCasesProjectAndFailedTry(t *testing.T) {
 	t.Parallel()
 	cases := parse(t, "playwright-cli.xml")
@@ -163,9 +158,6 @@ func TestAResultReadsTheCasesOfTheReportItsOwnSpawnWrote(t *testing.T) {
 	}
 }
 
-// In the captured flaky shape Bazel 8.9.0's compact log gives the second attempt's test.xml
-// (entry 22) the digest of the first attempt's (entry 16), so the log vouches for no copy of the
-// second attempt's report, and its cases are not read.
 func TestAReportTheLogGivesNoDigestOfIsNotRead(t *testing.T) {
 	t.Parallel()
 	passed := row(t, read(t, "flaky"), "//:flaky_test", 1, 2)

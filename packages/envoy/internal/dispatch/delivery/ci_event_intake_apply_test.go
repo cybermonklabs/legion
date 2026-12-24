@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -269,27 +270,36 @@ func TestAParkedRepairIsStoredUnderItsPayloadsKind(t *testing.T) {
 func TestAWorkflowJobMessageIsAcknowledgedNotParked(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	seq := r.publishDelivery(contracts.GithubWorkflowJob, "delivery-job", `{"action":"completed","workflow_job":{"id":9,"run_id":8}}`)
+	seq := r.publishDelivery(contracts.GithubWorkflowJob, "delivery-job", `{"action":"completed","workflow_job":{"id":9,`+
+		`"run_id":8,"run_attempt":1,"head_sha":"abc123","status":"completed","conclusion":"success",`+
+		`"started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z"},`+
+		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`)
 	r.start()
 	r.awaitAckFloor(seq)
 	r.awaitApplied(seq)
-	var runs, claims int
-	if err := r.pool.QueryRow(context.Background(), `select (select count(*) from ci_check_runs),
-		(select count(*) from applied_deliveries where delivery_id = 'delivery-job' and effect = 'ci_job_ack')`).Scan(&runs, &claims); err != nil {
+	var jobs, claims int
+	if err := r.pool.QueryRow(context.Background(), `select
+		(select count(*) from ci_workflow_jobs where job_id = 9 and run_id = 8 and status = 'completed'),
+		(select count(*) from applied_deliveries where delivery_id = 'delivery-job' and effect = 'ci_workflow_job')`).
+		Scan(&jobs, &claims); err != nil {
 		t.Fatal(err)
 	}
-	if parked := r.parkedCount(""); parked != 0 || runs != 0 || claims != 1 {
-		t.Errorf("a workflow_job message left %d parked rows, %d record rows and %d claims of ci_job_ack, want none, none and one",
-			parked, runs, claims)
+	if parked := r.parkedCount(""); parked != 0 || jobs != 1 || claims != 1 {
+		t.Errorf("a workflow_job message left %d parked rows, %d job rows and %d claims of ci_workflow_job, want none, one and one",
+			parked, jobs, claims)
 	}
 }
 
 func checkRunBody(id int64, conclusion string) string {
-	return fmt.Sprintf(`{"action":"completed","check_run":{"id":%d,"head_sha":"abc123","name":"build","status":"completed",`+
+	return checkRunBodyAt(id, "abc123", conclusion)
+}
+
+func checkRunBodyAt(id int64, head, conclusion string) string {
+	return fmt.Sprintf(`{"action":"completed","check_run":{"id":%d,"head_sha":%q,"name":"build","status":"completed",`+
 		`"conclusion":%q,"started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z",`+
 		`"html_url":"https://github.com/octo-org/octo-repo/runs/%d","app":{"id":15368,"slug":"github-actions"},`+
 		`"check_suite":{"id":77},"output":{"title":"done","summary":"all good"}},`+
-		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`, id, conclusion, id)
+		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`, id, head, conclusion, id)
 }
 
 func runRepair(id int64, conclusion string, readAt time.Time, epoch int64, boundary uint64) contracts.Envelope {
@@ -372,5 +382,132 @@ func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 		after.readBoundary == nil || *after.readBoundary != 2 {
 		t.Errorf("the equal answers left the claim %q and the read boundaries %v then %v; want the delivery's claim and 1 then 2",
 			before.delivery, before.readBoundary, after.readBoundary)
+	}
+}
+
+// The CI intake marks owed the check states of the issue that holds an open pull request at a head
+// (check_states_owed) in the batch that changed what the record serves of that head, so the settler
+// reads the head again: a first check_run delivery of a run at the head marks the issue once; a
+// second delivery of the same run with the same content, under a delivery id of its own, changes
+// nothing the record serves and marks nothing; a delivery of a run at another head marks nothing
+// for the issue. The marks are cleared once the intake has bound, so a mark its bind made is not
+// read as the first delivery's.
+//
+// Mutant: CIIntake.commit does not call cievents.MarkOwed (the first delivery marks nothing; fails).
+func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	ctx := t.Context()
+	head, other := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	issue := seedHeadIssue(t, ctx, r.pool, 41)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+		Repo: "octo-org/octo-repo", Number: 41, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/octo-org/octo-repo/pull/41", EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store octo-org/octo-repo#41 at %s: %v", head, err)
+	}
+	r.start()
+	r.awaitBound()
+	marks := func(delivery, body string) int {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+			t.Fatalf("clear the marks: %v", err)
+		}
+		r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, delivery, body))
+		var count int
+		if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+			t.Fatalf("count the marks of %s: %v", issue, err)
+		}
+		return count
+	}
+	if got := marks("delivery-owed-first", checkRunBodyAt(951, head, "success")); got != 1 {
+		t.Errorf("the first delivery of run 951 at %s marked %s %d times, want once", head, issue, got)
+	}
+	if got := marks("delivery-owed-again", checkRunBodyAt(951, head, "success")); got != 0 {
+		t.Errorf("a second delivery of run 951 with the same content marked %s %d times, want none: the record serves the same", issue, got)
+	}
+	if got := marks("delivery-owed-other", checkRunBodyAt(952, other, "failure")); got != 0 {
+		t.Errorf("a delivery of run 952 at another head, %s, marked %s %d times, want none", other, issue, got)
+	}
+	if parked := r.parkedCount(""); parked != 0 {
+		t.Errorf("the deliveries left %d parked rows, want none: each is applied", parked)
+	}
+}
+
+// The CI intake marks owed the check states of every issue that holds an open pull request when it
+// takes the hold, before it reads one message: the build before it writes the record from the CI
+// lane with no mark, and holds this durable until this process takes it over, so without the mark
+// the settler never reads those heads again (cievents.MarkOpenHeadsOwed, as the delivery intake's take-over
+// makes it).
+//
+// Mutant: tryBind makes no mark (the issue is unmarked once the intake has bound; fails).
+func TestTheIntakeTakingTheHoldMarksEveryOpenHeadOwed(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	ctx := t.Context()
+	head := strings.Repeat("ef", 20)
+	issue := seedHeadIssue(t, ctx, r.pool, 42)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+		Repo: "octo-org/octo-repo", Number: 42, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/octo-org/octo-repo/pull/42", EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store octo-org/octo-repo#42 at %s: %v", head, err)
+	}
+	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatalf("clear the marks the head's own write made: %v", err)
+	}
+	r.start()
+	r.awaitBound()
+	var count int
+	if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+		t.Fatalf("count the marks of %s: %v", issue, err)
+	}
+	if count == 0 {
+		t.Errorf("the intake that took the hold left %s unmarked, want its open head marked owed", issue)
+	}
+}
+
+// A bind that takes the hold and then cannot bind the durable marks nothing: while NATS cannot
+// answer for the stream, the intake retries its bind every bindEvery, and a mark at each try would
+// write a row and a notification for every issue with an open head each time, and settle each of
+// them again, for as long as the outage lasts. The mark comes once the durable is bound.
+//
+// Mutant: the mark made right after the hold is taken (the issue is marked at each failed try;
+// fails).
+func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	ctx := t.Context()
+	head := strings.Repeat("ab", 20)
+	issue := seedHeadIssue(t, ctx, r.pool, 43)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+		Repo: "octo-org/octo-repo", Number: 43, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/octo-org/octo-repo/pull/43", EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)
+	}
+	if err := r.js.DeleteStream(bus.Stream); err != nil {
+		t.Fatalf("delete %s, so no bind can read it: %v", bus.Stream, err)
+	}
+	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatalf("clear the marks the head's own write made: %v", err)
+	}
+	r.start()
+	testwait.Until(t, "three binds that took the hold and could not bind the durable", func() (int, bool) {
+		tries := strings.Count(r.logs.String(), "dispatch ci intake: bind the durable")
+		return tries, tries >= 3
+	})
+	var count int
+	if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+		t.Fatalf("count the marks of %s: %v", issue, err)
+	}
+	if count != 0 {
+		t.Errorf("binds that could not bind the durable marked %s %d times, want none", issue, count)
 	}
 }

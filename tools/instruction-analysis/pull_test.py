@@ -229,11 +229,17 @@ class PullTest(unittest.TestCase):
         from unittest.mock import patch
         from labels import read_labels
         from sources import SourceError
-        command = ['gcloud', 'storage', 'cat']
-        with patch('labels.subprocess.run', return_value=CompletedProcess(
-                command, 1, '', 'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.\n')):
-            self.assertEqual(read_labels('gs://example-test/labels'), [])
-        with patch('labels.subprocess.run', return_value=CompletedProcess(
-                command, 1, '', 'ERROR: (gcloud.storage.cat) HTTPError 403: access denied.\n')):
-            with self.assertRaises(SourceError):
-                read_labels('gs://example-test/labels')
+        prefix = 'gs://example-test/labels'
+        uri = f'{prefix}/**.json'
+        command = ['gcloud', 'storage', 'cat', uri]
+        header = 'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\n'
+        for stderr in ('ERROR: (gcloud.storage.cat) One or more URLs matched no objects.\n', f'{header}{uri}\n'):
+            with self.subTest(stderr=stderr), patch('labels.subprocess.run', return_value=CompletedProcess(
+                    command, 1, '', stderr)) as run:
+                self.assertEqual(read_labels(prefix), [])
+                self.assertEqual(run.call_args.args[0], command)
+        for stderr in ('ERROR: (gcloud.storage.cat) HTTPError 403: access denied.\n',
+                       f'{header}gs://example-test/elsewhere/**.json\n'):
+            with self.subTest(stderr=stderr), patch('labels.subprocess.run', return_value=CompletedProcess(
+                    command, 1, '', stderr)), self.assertRaises(SourceError):
+                read_labels(prefix)

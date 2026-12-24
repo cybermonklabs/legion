@@ -114,6 +114,23 @@ export const ASK_MENU_WORDS = Object.freeze({
   hand_on_refused: "The question is being handed on",
   rewrite: "Rewrite",
   rewrite_refused: "A rewrite is running",
+  rewrite_with_instructions: "Rewrite with instructions…",
+} as const);
+
+export const REWRITE_INSTRUCTIONS_WORDS = Object.freeze({
+  choices: [
+    { id: "shorter", instructions: "Make it shorter.", label: "Shorter" },
+    { id: "plainer", instructions: "Use plainer words.", label: "Plainer" },
+    {
+      id: "detail",
+      instructions: "Add the detail the reader needs to answer.",
+      label: "More detail",
+    },
+  ],
+  empty: "Type an instruction or pick a choice",
+  label: "Rewrite with instructions",
+  placeholder: "Describe the change, for example: shorter, keep the term lease mirror",
+  too_long: "Instructions hold at most 2,000 characters",
 } as const);
 
 export const ASK_DECLINE_WORDS = Object.freeze({

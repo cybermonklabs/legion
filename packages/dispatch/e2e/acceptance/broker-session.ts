@@ -29,6 +29,7 @@ async function mint(keyFile: string, session: string, person: string, project: s
     active: true,
     client_id: exchangeClientID,
     exp: Math.floor(Date.now() / 1000) + 3600,
+    valid_for: 8,
     jkt: await sha256(JSON.stringify(publicHalf(key))),
     person,
     project_scope: "person",

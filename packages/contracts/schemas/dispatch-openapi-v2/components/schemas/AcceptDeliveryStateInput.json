@@ -10,6 +10,9 @@
         }
       ]
     },
+    "first_handling": {
+      "type": "string"
+    },
     "state": {
       "type": "string"
     }

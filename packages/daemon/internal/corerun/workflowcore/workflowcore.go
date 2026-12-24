@@ -31,6 +31,7 @@ type Engine interface {
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
 	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error

@@ -176,9 +176,6 @@ func TestDuplicateExtrasFailBeforeInspect(t *testing.T) {
 	}
 }
 
-// CI names its service images ghcr.io:443/… so that the runner pulls them with no login. That port
-// names the registry ghcr.io/… names, so the identity is the one the bare host gives, and every
-// test's key stays as it was; another port is another registry, and keys another identity.
 func TestReferenceIsKeyedWithoutAnExplicitHTTPSPort(t *testing.T) {
 	digest := "@sha256:" + strings.Repeat("b", 64)
 	identity := func(reference string) string {

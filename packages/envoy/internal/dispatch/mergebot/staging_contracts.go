@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,9 @@ type StagingReads interface {
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
+	MainRunsAt(context.Context, string, string) ([]GroupRun, error)
+	RunState(context.Context, string, string, int64) (GroupRun, error)
+	MainRunInputs(context.Context, string, string, int64) (json.RawMessage, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.
@@ -54,6 +58,7 @@ type StagingStore interface {
 	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []StagingDrop) (bool, error)
 	SettleStageEraHalves(ctx context.Context, repo string) error
 	Staging(ctx context.Context, repo string, id uuid.UUID) (Staging, bool, error)
+	StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error)
 	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)

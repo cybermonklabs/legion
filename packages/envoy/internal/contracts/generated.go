@@ -558,6 +558,7 @@ var CheckCICasesNotEnded = []string{
 	"github_unreadable",
 	"read_failed",
 	"not_started",
+	"ambiguous",
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the

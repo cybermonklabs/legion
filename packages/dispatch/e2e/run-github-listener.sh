@@ -44,7 +44,8 @@ export PATH="$path" TMPDIR="$tmp" HOME=/nonexistent XDG_CACHE_HOME=/nonexistent 
   XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
   NATS_URLS="$nats_urls" ENVOY_NATS_REPLICAS=1 ENVOY_WEBHOOKS=github ENVOY_VERDICT_APP_ID=1 \
   ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" ENVOY_API_TOKEN="$api_token" \
-  ENVOY_MACHINE_ID="$machine_id" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0
+  ENVOY_MACHINE_ID="$machine_id" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 \
+  ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true ENVOY_GITHUB_CI_COPIES=on
 if [ -n "$bodies" ]; then export ENVOY_GITHUB_BODIES="$bodies"; fi
 "$provisioner" -url "$nats_urls" >&2
 exec "$listener_bin"

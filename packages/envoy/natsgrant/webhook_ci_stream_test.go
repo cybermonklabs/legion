@@ -60,12 +60,16 @@ func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *tes
 		"$JS.API.CONSUMER.INFO." + stream + ".example-ci-reader",
 		"$JS.API.CONSUMER.CREATE." + stream + ".example-ci-reader",
 		"$JS.API.CONSUMER.CREATE." + stream + ".example-ci-reader.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
 	}
 	for name, grant := range map[string]Permissions{
 		"WebhookListener":     webhookListener(Listener("example-hub"), table),
 		"WebhookListenerHost": webhookListener(ListenerHost("example-hub"), table),
 	} {
-		require.Equal(t, want, grant.Publish[len(grant.Publish)-len(want):], "%s publish ends with the declared durable's calls", name)
+		require.Equal(t, want, grant.Publish[len(grant.Publish)-len(want):], "%s publish ends with the declared durable's calls and the repair calls", name)
 		require.True(t, ciEventsAdmits(grant.Publish, "$JS.API.CONSUMER.CREATE."+stream+".example-ci-reader.notifications.ci.acme.widgets.workflow_job"),
 			"%s does not admit the filtered create nats.go sends", name)
 		for _, entry := range grant.Publish {

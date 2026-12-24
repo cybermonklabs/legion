@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -45,6 +46,16 @@ func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 				t.Fatalf("RollCount(%v) = %d, want %d", tc.weights, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTheStoreCheckHoldsTheStoreAtThePeakRate(t *testing.T) {
+	t.Parallel()
+	const unitsPerMinute, bytesPerMinute = 110, 270 << 20
+	perUnit := int64(bytesPerMinute / unitsPerMinute)
+	budget, every := conflicts.StoreBudget(), conflicts.StoreCheckEvery()
+	if peak, limit := budget+every*perUnit, budget+budget/4; peak > limit {
+		t.Fatalf("at %d units and %d bytes a minute, a check every %d units lets the store and trash reach %d bytes, over %d, a quarter above the budget %d", unitsPerMinute, bytesPerMinute, every, peak, limit, budget)
 	}
 }
 
@@ -248,6 +259,151 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets the package variables maintainEvery, storeBudget, storeCheckEvery and the pack limits.
+func TestDiskAndPacksStayBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		moves bool
+		packs bool
+	}{
+		{name: "the base stays still"},
+		{name: "the base moves each pass", moves: true},
+		{name: "only the packs pile up", packs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conflicts.SetMaintainEvery(t, 1<<62)
+			conflicts.SetStoreCheckEvery(t, 1)
+			conflicts.SetStoreBudget(t, 1<<40)
+			conflicts.SetPackLimits(t, 1<<30, 1<<30)
+			o := mergewindowtest.NewOrigin(t)
+			work := o.Clone(t)
+			base := o.SHA("main")
+			gitDir := t.TempDir()
+			clone := filepath.Join(gitDir, "o", "r")
+			h := conflicts.NewHandler(gitDir, o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+			server := httptest.NewServer(h)
+			t.Cleanup(server.Close)
+			client := conflicts.NewClient(server.URL, server.Client())
+			unchanged := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(unchanged) })
+			oracle := httptest.NewServer(unchanged)
+			t.Cleanup(oracle.Close)
+			oracleClient := conflicts.NewClient(oracle.URL, oracle.Client())
+
+			measure := func() (derived int64, packs int) {
+				t.Helper()
+				conflicts.WaitMaintenance(h)
+				loose, err := filepath.Glob(filepath.Join(clone, "objects", "[0-9a-f][0-9a-f]"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, dir := range append(loose, filepath.Join(clone, "comparison-objects"), filepath.Join(clone, "maintenance-trash")) {
+					derived += diskUse(t, dir)
+				}
+				return derived, packFiles(t, clone)
+			}
+			pass := func(n int) {
+				t.Helper()
+				if tc.moves && n > 0 {
+					base = o.Commit(t, work, base, fmt.Sprintf("main %d", n), map[string]string{fmt.Sprintf("main/%d.txt", n): "main\n"})
+				}
+				shared := fmt.Sprintf("shared/%d.txt", n)
+				protected := o.Commit(t, work, base, fmt.Sprintf("protected %d", n), map[string]string{
+					shared: "protected\n", fmt.Sprintf("pkg/p%d/protected/f.txt", n): "protected\n"})
+				questions := make([]conflicts.Question, 4)
+				for k := range questions {
+					files := map[string]string{fmt.Sprintf("pkg/p%d/h%d/f.txt", n, k): fmt.Sprintf("head %d %d\n", n, k)}
+					if k%2 == 0 {
+						files[shared] = fmt.Sprintf("head %d\n", k)
+					}
+					questions[k] = conflicts.Question{Head: o.Commit(t, work, base, fmt.Sprintf("head %d %d", n, k), files), Protected: protected}
+				}
+				got := askAll(t, client, base, questions...)
+				if want := askAll(t, oracleClient, base, questions...); !answersEqual(got, want) {
+					t.Fatalf("answers of pass %d: %+v, want the unchanged worker's %+v", n, got, want)
+				}
+			}
+
+			pass(0)
+			firstDerived, firstPacks := measure()
+			pass(1)
+			secondDerived, secondPacks := measure()
+			perPass, packsPerPass := secondDerived-firstDerived, secondPacks-firstPacks
+			if perPass <= 0 || packsPerPass <= 0 {
+				t.Fatalf("the comparisons derived %d bytes and the clone held %d packs after one pass, and %d bytes and %d packs after two, so this test cannot see them grow", firstDerived, firstPacks, secondDerived, secondPacks)
+			}
+			if tc.packs {
+				conflicts.SetPackLimits(t, 2*packsPerPass, secondPacks)
+			} else {
+				conflicts.SetStoreBudget(t, 2*perPass)
+			}
+			derivedBound, packsBound := secondDerived+3*perPass, secondPacks+3*packsPerPass
+			const passes = 12
+			mostDerived, mostPacks := secondDerived, secondPacks
+			for n := 2; n < passes; n++ {
+				pass(n)
+				derived, packs := measure()
+				mostDerived, mostPacks = max(mostDerived, derived), max(mostPacks, packs)
+			}
+			if (!tc.packs && mostDerived > derivedBound) || mostPacks > packsBound {
+				t.Fatalf("over %d passes the comparisons derived %d bytes and the clone held %d packs at most, one pass adding %d bytes and %d packs: want at most %d bytes and %d packs, those after two passes and three passes' worth", passes, mostDerived, mostPacks, perPass, packsPerPass, derivedBound, packsBound)
+			}
+			st, _ := conflicts.Stats(h, "o/r")
+			if tc.packs {
+				if !slices.ContainsFunc(st.Maintenance, func(p conflicts.MaintenancePass) bool { return p.Error == "" }) {
+					t.Fatalf("maintenance passes %+v, want one with no error", st.Maintenance)
+				}
+				return
+			}
+			if !slices.ContainsFunc(st.Maintenance, func(p conflicts.MaintenancePass) bool { return p.DroppedStore && p.Error == "" }) {
+				t.Fatalf("maintenance passes %+v, want one that dropped the comparison store with no error", st.Maintenance)
+			}
+		})
+	}
+}
+
+func diskUse(t *testing.T, dir string) int64 {
+	t.Helper()
+	var used int64
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%s has no stat", info.Name())
+		}
+		used += stat.Blocks * 512
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return used
+}
+
+func packFiles(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(path, ".pack") {
+			n++
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
 func askAll(t *testing.T, client *conflicts.Client, base string, qs ...conflicts.Question) []conflicts.Answer {
 	t.Helper()
 	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})

@@ -72,6 +72,7 @@ internal/dispatch/routes internal/dispatch/agentstream dispatch-module-order-pla
 internal/dispatch/routes internal/dispatch/api dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/architecture dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/auth dispatch-module-order-platform INFRA-7489
+internal/dispatch/routes internal/dispatch/cievents dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/docs dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/embed dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/githubapi dispatch-module-order-platform INFRA-7489

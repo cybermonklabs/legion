@@ -371,14 +371,6 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 	})
 }
 
-// Family 1 at the daemon's missing-current site, in each order, on one copy, an R1 cluster and R3:
-// on fixed names the predecessor's late state write lands in the state of the consumer made again
-// under its name, so after the restart it delivers from past the predecessor's floor and loses the
-// messages it was created to deliver (the control, M4), or, in the create-error order, the create
-// fails and the boot with it; an order whose control delivers is a compatibility row there
-// (collisionOrder). On fresh names the consumer made again is another name, created at the
-// predecessor's last floor + 1, and after the restart every message from there arrives.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds consumer state writes at that hook's hold points (Hooks.Hold).
@@ -441,14 +433,6 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 	}
 }
 
-// Family 2, a paused creator: a boot's create of its wake consumer's fresh name is held before the
-// server serves it, so the boot never hears an answer and stops with the operation open. The next
-// boot finds the candidate nowhere, retires it once its reservation is two seconds old, and creates
-// another; the held create is then served and the candidate lands, late. A third boot keeps the
-// second boot's consumer, the candidate is never selected, no name is created twice, and the
-// operator's status lists the candidate as retired and cleanup deletes it. On main the hold is
-// never reached: main creates the fixed name, which is no fresh name.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T) {
 	server, url := testnats.StartInProcess(t)

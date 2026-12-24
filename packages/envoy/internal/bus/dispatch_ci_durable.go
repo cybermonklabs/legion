@@ -99,6 +99,11 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 	return fmt.Errorf("bus: create %s's %s: %w", Stream, want.Durable, response.Error)
 }
 
+// UpdateCIDurable updates an existing notification consumer without recreating it.
+func (c *Client) UpdateCIDurable(ctx context.Context, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
+	return c.JS().UpdateConsumer(Stream, &config, nats.Context(ctx))
+}
+
 // CIDurableDifferences names, by its JSON key, each setting of deployed, the durable as the server
 // reports it, that differs from want: its filters (in any order, whichever field holds them), deliver
 // subject (a pull consumer has none), acknowledgement and replay policies, delivery limit,

@@ -15,15 +15,12 @@ func errorAtToken(t *Token, msg string) *ExprError {
 	}
 }
 
-// ExprParser is a parser for expression syntax. To know the details, see
-// https://docs.github.com/en/actions/learn-github-actions/expressions
 type ExprParser struct {
 	cur   *Token
 	lexer *ExprLexer
 	err   *ExprError
 }
 
-// NewExprParser creates new ExprParser instance.
 func NewExprParser() *ExprParser {
 	return &ExprParser{}
 }
@@ -312,7 +309,6 @@ func (p *ExprParser) parseLogicalOr() ExprNode {
 	return &LogicalOpNode{LogicalOpNodeKindOr, l, r}
 }
 
-// Err returns an error which was caused while previous parsing.
 func (p *ExprParser) Err() *ExprError {
 	if err := p.lexer.Err(); err != nil {
 		return err
@@ -320,7 +316,6 @@ func (p *ExprParser) Err() *ExprError {
 	return p.err
 }
 
-// Parse parses token sequence lexed by a given lexer into syntax tree.
 func (p *ExprParser) Parse(l *ExprLexer) (ExprNode, *ExprError) {
 	p.err = nil
 	p.lexer = l

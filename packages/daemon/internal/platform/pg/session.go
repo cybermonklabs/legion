@@ -68,11 +68,16 @@ func (b *sessionBegin) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	if b.session.ended {
 		return nil, ErrSessionEnded
 	}
-	tx, err := b.session.conn.BeginTx(ctx, options)
+	first, err := b.session.pool.admitBegin(ctx, options)
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: tx, handout: b.session.handout, readOnly: options.AccessMode == pgx.ReadOnly}, nil
+	tx, err := b.session.pool.beginOn(ctx, b.session.conn, options, first)
+	if err != nil {
+		return nil, err
+	}
+	tx.handout = b.session.handout
+	return tx, nil
 }
 
 func (s *Session) Release(ctx context.Context) {

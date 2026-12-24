@@ -1,18 +1,3 @@
-// Command tagged-tests prints the -test.run pattern of the tests of one Go package that a build
-// tag selects: the tests of its files constrained by `//go:build <tag>` alone, as TaggedFilter
-// (tagged.go) reads them, with its refusals: a file whose constraint names the tag
-// in another shape, and a package with no test so constrained. The public test of a tagged Go
-// wrapper (bazel/go/defs.bzl, go_tagged_test) runs it over the package's test files when the test
-// runs, so no list of the tag's tests is written into a BUILD file.
-//
-// Usage:
-//
-//	tagged-tests --tag <tag> <package directory>
-//
-// The directory is absolute, or relative to the working directory (a test's is the runfiles root
-// of the main repository, where a package's test files are at its path when the test holds them
-// in its data). It prints one line, the pattern `^(A|B)$`, and exits 0; on a refusal it prints the
-// reason on stderr and exits 1; on a wrong usage it exits 2.
 package main
 
 import (

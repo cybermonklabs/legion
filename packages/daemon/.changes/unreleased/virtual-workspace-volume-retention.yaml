@@ -1,0 +1,8 @@
+kind: Fixed
+custom:
+  Issue: INFRA-759
+body: |-
+  A project can select virtual workspaces while keeping the volumes of its ordinary microVM
+  issue pods. Virtual pods keep no volume when they end. Selecting an issue with a kept
+  checkout does not replace its claim; its next pod continues to use that checkout while
+  `microvm.keep_volume` is true.

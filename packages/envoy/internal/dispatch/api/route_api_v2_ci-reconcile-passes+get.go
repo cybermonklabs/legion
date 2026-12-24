@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -26,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listCIReconcilePassesV2,
 		Resource: "ci-reconcile-passes", Kind: kindCollection, TimeFields: []string{"started_at"},
 		Query:    ciReconcilePassesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[cireconcile.PassRecord]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[passRecord]{}},
 		Refusals: listRefusals(),
 	}
 })

@@ -353,27 +353,27 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if compared, held := c.linkedBases[key]; held {
 		return compared
 	}
+	walked := c.spelledOnce(repo)
+	if check.When == checkWhenAfterMerge {
+		compared := c.repositoryBranchBases(ctx, check, walked, true)
+		for index := range compared.bases {
+			compared.bases[index].Repo = repo
+		}
+		c.linkedBases[key] = compared
+		return compared
+	}
 	ownRepo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || ownRepo == nil {
 		return noBases(model.ReasonReadFailed)
 	}
 	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
-	linked := c.linkedMerged(ctx, check.IssueKey)
+	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
-	walked := c.spelledOnce(repo)
-	var compared comparison
-	switch {
-	case !merged && check.When == checkWhenAfterMerge && missed:
-		compared = noBases(model.ReasonReadFailed)
-	case !merged && check.When == checkWhenAfterMerge:
-		compared = noBases(model.ReasonNotMerged)
-	default:
-		compared = c.branchesIn(ctx, check, walked, true, merged)
-	}
+	compared := c.branchesIn(ctx, check, walked, true, merged)
 	for index := range compared.bases {
 		compared.bases[index].Repo = repo
 	}
@@ -395,7 +395,7 @@ type linkedMergesAnswer struct {
 	read  bool
 }
 
-func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey string) linkedMergesAnswer {
+func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey string) linkedMergesAnswer {
 	if answer, held := c.linkedMerges[issueKey]; held {
 		return answer
 	}

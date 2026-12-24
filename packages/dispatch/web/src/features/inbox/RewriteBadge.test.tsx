@@ -6,6 +6,7 @@ import { useState } from "react";
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { RewriteBadge, RewriteBadgeSizes } from "./RewriteBadge";
 
 test("a rewrite that runs reads Rewriting…, which is no control", () => {
@@ -84,6 +85,54 @@ test("a surface with no key for the original names none in the tooltip", () => {
   }
 });
 
+test("a rewrite that kept what its instructions asked to change names the rule in its tooltip", () => {
+  const reason = "A rewrite keeps each option's label.";
+  const view = render(
+    <RewriteBadge
+      onToggle={() => {}}
+      rewrite={{ reason, state: "rewritten" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge.textContent).toBe("Rewritten");
+    expect(badge).toHaveAttribute("title", `${reason} Show the original wording (w)`);
+    view.rerender(
+      <RewriteBadge
+        onToggle={() => {}}
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal
+        toggleKey="w"
+      />
+    );
+    expect(screen.getByRole("button", { name: "Original" })).toHaveAttribute(
+      "title",
+      `${reason} Show the rewrite (w)`
+    );
+  } finally {
+    view.unmount();
+  }
+  const page = render(
+    <NoTooltips>
+      <RewriteBadge
+        onToggle={() => {}}
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal={false}
+        toggleKey="w"
+      />
+    </NoTooltips>
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewritten" });
+    expect(badge).not.toHaveAttribute("title");
+    expect(badge).toHaveAccessibleDescription(`${reason} Show the original wording (w)`);
+  } finally {
+    page.unmount();
+  }
+});
+
 test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and tries again", async () => {
   const user = userEvent.setup();
   const onRetry = mock(() => {});
@@ -102,6 +151,29 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
     expect(badge.textContent).toBe("Rewrite failed");
     expect(view.container.textContent).not.toContain(reason);
     expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
+    await user.click(badge);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a failed rewrite of the person's instructions offers them again to change in place of Try again", async () => {
+  const user = userEvent.setup();
+  const onRetry = mock(() => {});
+  const reason = "A rewrite keeps each option's label. Option 1 has the label “Go” in the rewrite.";
+  const view = render(
+    <RewriteBadge
+      onRetry={onRetry}
+      onToggle={() => {}}
+      rewrite={{ instructions: "Rename the option Go to Ship.", reason, state: "failed" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewrite failed" });
+    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
     await user.click(badge);
     expect(onRetry).toHaveBeenCalledTimes(1);
   } finally {

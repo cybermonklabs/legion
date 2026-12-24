@@ -37,7 +37,6 @@ func (c command) environ() []string {
 	return append(env, c.env...)
 }
 
-// String is the command as a shell line, for command.txt.
 func (c command) String() string {
 	var b strings.Builder
 	b.WriteString("(cd ")

@@ -216,7 +216,7 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 		"root-enrolled":          {spec: rootSpec(t), agentSecrets: rootEnrolled()},
 		"root-microvm":           {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}},
 		"root-microvm-kept":      {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
-		"root-microvm-virtual":   {spec: rootSpec(t), sandbox: virtualSandbox(testVirtual())},
+		"root-microvm-virtual":   {spec: rootSpec(t), sandbox: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM(), Virtual: testVirtual()}},
 		"root-exchange-identity": {spec: rootSpec(t), agentSecrets: exchangeEnrolled()},
 	}
 }
@@ -326,6 +326,9 @@ func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(
 			tc.apply(r)
 			l := launchOf(t, r, tc.spec)
 			want := stopEvictionAnnotations(r, l.kind, l.microVM, true, l.gatewayMark.seq)
+			if name == "root-microvm-virtual" {
+				want[podShapeAnnotation] = podShape(r, l.kind, l.microVM, true)
+			}
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
@@ -452,7 +455,7 @@ func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
 func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool, gatewaySeq int64) map[string]string {
 	want := map[string]string{
 		doNotDisruptAnnotation:     "true",
-		podShapeAnnotation:         podShape(r, kind, microVM),
+		podShapeAnnotation:         podShape(r, kind, microVM, false),
 		contractAnnotation:         strconv.Itoa(testContracts.Daemon),
 		gatewayClassSeqAnnotation:  strconv.FormatInt(gatewaySeq, 10),
 		settingsOverlaysAnnotation: noOverlaysRecord(kind.roles(r.issueRoles)),
@@ -2135,7 +2138,7 @@ func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
 			if l.kind == (controllerPod{}) {
 				t.Skip("the controller's Sandbox owns its volume")
 			}
-			if keptVolume(issuePod{}, tc.sandbox.MicroVM) {
+			if l.keepsVolume() {
 				t.Skip("a microVM pod's Sandbox owns its kept volume (TestOnlyAMicroVMPodKeepsItsVolume)")
 			}
 			if got := r.sandboxManifest(l).Spec.VolumeClaimTemplates; len(got) != 0 {
@@ -2635,7 +2638,7 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
-	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
+	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM(), false),
 		contractAnnotation: strconv.Itoa(testContracts.Daemon), gatewayClassSeqAnnotation: "0", leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
 		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {

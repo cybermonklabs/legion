@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestKeepTimeRoleSubjects(t *testing.T) {
@@ -158,6 +160,92 @@ func TestLastStoredMessageAnswersTheNewestMessageOnTheSubject(t *testing.T) {
 	}
 	if string(stored.Data) != `{"n":3}` {
 		t.Fatalf("body = %q, want the newest of the three", stored.Data)
+	}
+}
+
+func TestDirectSendProofKeepsItsFirstHandlingWhenTheWriteAnswerIsLost(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testnats.URL(t)
+	owner, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	proxy := testnats.StartProxy(t, url)
+	writer, err := bus.Connect([]string{proxy.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(writer.Close)
+	const session = "ses_proof"
+	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "A person's Send."})
+	ack, err := writer.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
+	if err != nil || ack.Duplicate || ack.Sequence == 0 {
+		t.Fatalf("store the original publication: %+v, %v", ack, err)
+	}
+	repeated := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "The same mode retry."})
+	repeat, err := writer.PublishEnrolledDirectSend(ctx, repeated, listenerwire.DirectSend{MessageID: message, Attempt: 2}, epoch)
+	if err != nil || !repeat.Duplicate || repeat.Sequence != ack.Sequence {
+		t.Fatalf("same-mode retry = %+v, %v; want the original sequence %d", repeat, err, ack.Sequence)
+	}
+	raw, err := owner.JS().GetMsg(bus.Stream, ack.Sequence, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamID, err := owner.StreamID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, pub := bus.DirectSendOnFrame(session, streamID, bus.SessionMessage{
+		Subject: raw.Subject, Header: raw.Header, StreamSeq: raw.Sequence,
+	})
+	if attempt != (bus.DirectSendAttempt{Session: session, Message: message, Attempt: 1}) ||
+		pub.EventID != item.EventID || pub.Sequence != ack.Sequence || pub.StreamID != streamID {
+		t.Fatalf("the first stored copy was replaced: attempt %+v, publication %+v", attempt, pub)
+	}
+	if err := writer.RecordDirectSendOrigin(ctx, attempt, pub); err != nil {
+		t.Fatal(err)
+	}
+	info, err := owner.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
+	at := time.Now().UTC()
+	written := make(chan error, 1)
+	go func() { written <- writer.RecordDirectSendHandling(ctx, attempt, pub, key, token, at) }()
+	testwait.Receive(t, "the handling write to be stored without its acknowledgement", held.Held())
+	if err := testwait.Receive(t, "the handling writer to confirm through readback", written); err != nil {
+		t.Fatalf("confirm the handling without its acknowledgement: %v", err)
+	}
+	held.Release()
+	if err := writer.RecordDirectSendHandling(ctx, attempt, pub, key, token, at.Add(time.Minute)); !errors.Is(err, bus.ErrCursorMoved) {
+		t.Fatalf("replayed handling = %v, want the original record left untouched", err)
+	}
+	if got, event, err := owner.DirectSendReceivedAt(ctx, session, message, 1, key, token); err != nil || !got.Equal(at) || event != item.EventID {
+		t.Fatalf("read the exact proof: %v %q %v, want %v %q", got, event, err, at, item.EventID)
+	}
+	for _, row := range []struct {
+		name, session, key, token string
+		attempt                   int
+	}{
+		{"different invocation", session, "26e7bc18-8092-4c8f-aec8-25f9528cbe7e", token, 1},
+		{"different capability", session, key, "ZYXWVUTSRQPONMLKJIHGFEDCBA", 1},
+		{"different attempt", session, key, token, 2},
+		{"different recipient", "ses_other", key, token, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			proofCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+			if got, event, _ := owner.DirectSendReceivedAt(proofCtx, row.session, message, row.attempt, row.key, row.token); !got.IsZero() || event != "" {
+				t.Fatalf("the mismatched request got a first receipt: %v %q", got, event)
+			}
+		})
 	}
 }
 

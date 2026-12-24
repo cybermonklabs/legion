@@ -280,5 +280,6 @@ export function stubReads(): { mockRestore(): void }[] {
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
   ];
 }

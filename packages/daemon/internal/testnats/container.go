@@ -42,6 +42,10 @@ func (s *ContainerServer) Logs() (string, error) {
 
 func StartContainer(t testing.TB, release string, users ...NkeyUser) (*ContainerServer, string) {
 	t.Helper()
+	if os.Getenv("LEGION_TEST_IMAGE_HELPER_ABSENT") == "not-run" && os.Getenv(imageHelperEnv) == "" {
+		t.Attr("legion.not_run", "image-helper-absent")
+		t.Skip("needs the NATS image helper")
+	}
 	config := ""
 	if len(users) > 0 {
 		config = nkeyConfig(users)

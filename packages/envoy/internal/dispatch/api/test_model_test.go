@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -19,13 +18,7 @@ const testModelName = "candidate-x"
 
 func testModelRequest(t *testing.T, handler http.Handler, method, target string, body any, login, model string) *httptest.ResponseRecorder {
 	t.Helper()
-	data, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := httptest.NewRequest(method, target, bytes.NewReader(data))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", login)
+	request := newDispatchRequest(t, method, target, body, login)
 	request.Header.Set(TestModelHeader, model)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

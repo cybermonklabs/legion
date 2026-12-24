@@ -344,14 +344,26 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 		h.run(h.clone, "switch", "--quiet", "main")
 		h.run(h.clone, "merge", "--quiet", "--no-ff", "--message", "merge the two public histories", "parent-side")
 		req := h.request()
-		if err := New(h.options(t)).Push(bound(t), req); err != nil {
+		h.stubGit(t, whenForkGit(`[[ $verb == rev-parse ]] && has_arg objects "$@"`,
+			"printf '%s\\n' "+shQuote(onePackObjectDir(t))+"; exit 0"), "")
+		guard := New(h.options(t))
+		guard.tipInventoryPacks = 1
+		guard.directTipReadBound = -1 // Exercise the inventory fallback without waiting.
+		if err := guard.Push(bound(t), req); err != nil {
 			t.Fatalf("got %v, want the push to pass", err)
 		}
 		var walks []forkCall
+		var inventories int
 		for _, call := range h.calls(t, "git") {
 			if slices.Contains(call.Argv, "rev-list") {
 				walks = append(walks, call)
 			}
+			if slices.Contains(call.Argv, "--batch-all-objects") {
+				inventories++
+			}
+		}
+		if inventories != 1 {
+			t.Errorf("destination and parent used %d inventories, want one shared inventory", inventories)
 		}
 		if len(walks) != 1 {
 			t.Fatalf("got %d rev-list calls, want one walk", len(walks))

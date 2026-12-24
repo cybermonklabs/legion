@@ -120,7 +120,6 @@ func openGit() (*gitTree, error) {
 
 func (t *gitTree) Files() []ciruns.File { return t.files }
 
-// Read gives a file's bytes from the index; a symlink's are its target's.
 func (t *gitTree) Read(p string) ([]byte, error) {
 	for range 8 {
 		blob, ok := t.blobs[p]

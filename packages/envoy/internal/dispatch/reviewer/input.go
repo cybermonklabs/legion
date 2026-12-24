@@ -38,6 +38,8 @@ type extra struct {
 	question, answer string
 	// words are the words a person asked to define.
 	words []string
+	// instructions are the reader's own instructions for a rewrite; shown where not empty.
+	instructions string
 }
 
 // input is the user message of a call about the record's text: the record's parts, each in a
@@ -89,6 +91,9 @@ func (r Record) input(x extra) (message string, cut int) {
 			b.WriteString("The reader asked about no word before this text.\n")
 		}
 		b.WriteString("</reader_words>\n")
+	}
+	if x.instructions != "" {
+		fmt.Fprintf(&b, "\n<reader_instructions>\n%s\n</reader_instructions>\n", embedded(x.instructions))
 	}
 	if x.answer != "" {
 		fmt.Fprintf(&b, "\n<question_to_writer>\n%s\n</question_to_writer>\n\n<writer_answer>\n%s\n</writer_answer>\n", embedded(x.question), embedded(x.answer))

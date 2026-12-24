@@ -16,6 +16,7 @@ type Clock interface {
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 	WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc)
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
+	WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc)
 }
 
 type Timer interface {
@@ -60,6 +61,10 @@ func (realClock) WithTimeoutCause(ctx context.Context, d time.Duration, cause er
 
 func (realClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(ctx, at)
+}
+
+func (realClock) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return context.WithDeadlineCause(ctx, at, cause)
 }
 
 type realTimer struct{ timer *time.Timer }

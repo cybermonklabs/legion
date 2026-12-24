@@ -166,7 +166,7 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 		return p.abandonAttempt(ctx, row)
 	}
-	if !head.AttributionComplete {
+	if !head.AttributionComplete || head.CloseCommitReadFailed {
 		if head.CommitReadUnanswered {
 			p.incomplete++
 			return nil

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch Board reads visible cards in pages and shows counts for collapsed columns without downloading their full card lists.
+time: 2026-12-23T20:04:09Z
+custom:
+  Issue: INFRA-7103

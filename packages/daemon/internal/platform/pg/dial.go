@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -57,7 +58,15 @@ func (c *Conn) IsClosed() bool {
 	return closed
 }
 
+var ErrDialledWrite = errors.New("platform/pg: a dialled connection opens read-only transactions only, since no leader gate guards its writes")
+
 func (c *Conn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := refuseOptionsText(options); err != nil {
+		return nil, err
+	}
+	if options.AccessMode != pgx.ReadOnly {
+		return nil, ErrDialledWrite
+	}
 	return c.conn.BeginTx(ctx, options)
 }
 
