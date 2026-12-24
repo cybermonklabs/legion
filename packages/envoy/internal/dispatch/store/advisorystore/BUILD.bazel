@@ -49,6 +49,7 @@ go_test(
     ],
     embed = [":advisorystore"],
     services = ["postgres"],
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/lint/advisorylocks",
