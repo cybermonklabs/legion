@@ -537,25 +537,119 @@ theorem exactWorkerFailureAndDuty :
   exact ⟨timed, rfl, opened, rfl, rfl, .deliver delivery, .drop _ _ _ _ _ rfl ⟨_, _, _, delivery⟩,
     ⟨rfl, rfl⟩, noDuplicateReceipt _ _ _⟩
 
-/-- R49: with a budget of two, the first failure leaves the run unexhausted,
-so it cannot become an obligation of its architect; with a budget of one the
-same failure does (`exactWorkerFailureAndDuty`). -/
-theorem unexhaustedWorkerNotOwed {owed : Nat} {next : State} {t : TimedFleet.State}
-    {z' : NativeFinalization.State} :
-    ¬ Step recordedFailure { failedFleet with workerBudget := 2 } {} .dispatch (.session 5 0 owed) next t z' := by
-  intro step
-  cases step with
-  | session _ _ _ _ run _ _ _ ofRun exhausted _ _ =>
-    have same : ({ failedFleet with workerBudget := 2 } : TimedFleet.State).workerRun 5 = some (0, ⟨0, 2⟩) :=
-      rfl
-    rw [same] at ofRun
-    cases ofRun
-    revert exhausted
-    unfold TimedFleet.State.workerRunExhausted
+/-! ### R49: a budget-two worker run composed from actual steps
+
+The budget is read at boot (`Boots`), so these states differ from the
+budget-one fixture above only by the configured count and the slot and
+request the retry needs. Failure 1 is recorded and opens no obligation; the
+capped backoff then passes; a fresh attempt of the same request starts and is
+sent; failure 2 exhausts the run, which opens exactly one obligation of its
+architect. `exactWorkerFailureAndDuty` is the budget-one run. -/
+
+private def req : V3.RequestKey := ⟨0, 2⟩
+private def work : V3.WorkRequest := ⟨2, 5⟩
+private def two : TimedFleet.State := { pendingFleet with
+  fleet := { pendingFleet.fleet with
+    occupied := [⟨0, key, issue.row.basis, .alreadyWorking⟩]
+    engine := { pendingFleet.fleet.engine with world := { pendingFleet.fleet.engine.world with
+      dispatch := { pendingFleet.fleet.engine.world.dispatch with
+        work := fun i => if i = 0 then put (fun _ => none) req (some work) else fun _ => none }
+      daemon := { pendingFleet.fleet.engine.world.daemon with slots := [0] } } } }
+  workerBudget := 2 }
+private def twoFailed : TimedFleet.State := { two with
+  fleet := two.afterFailure 5 ticket .firstTurnTimedOut
+  results := put two.results 5 (some (.timedOut 3)) }
+private def twoTicked : TimedFleet.State := { twoFailed with now := 4 }
+private def retryTicket : TimedFleet.StartClock := ⟨key, .worker, 5⟩
+private def twoRetriedFleet : Fleet.State := { twoTicked.fleet with engine := { twoTicked.fleet.engine with
+  world := { twoTicked.fleet.engine.world with daemon := { twoTicked.fleet.engine.world.daemon with
+    attempts := put twoTicked.fleet.engine.world.daemon.attempts 6 (some ⟨key, .worker, .pending⟩)
+    workerTickets := put twoTicked.fleet.engine.world.daemon.workerTickets 6
+      (some ⟨key, req, work, 6, 0⟩) } } } }
+private def twoRetried : TimedFleet.State := { twoTicked with
+  fleet := twoRetriedFleet, starts := put twoTicked.starts 6 (some retryTicket) }
+private def twoSentFleet : Fleet.State := { twoRetriedFleet with engine := { twoRetriedFleet.engine with
+  world := { twoRetriedFleet.engine.world with daemon := { twoRetriedFleet.engine.world.daemon with
+    runtimeOutbox := put twoRetriedFleet.engine.world.daemon.runtimeOutbox 6 (some key) } } } }
+private def twoSent : TimedFleet.State := { twoRetried with
+  fleet := twoSentFleet, sent := put twoRetried.sent 6 (some ()) }
+private def twoLate : TimedFleet.State := { twoSent with now := 5 }
+private def twoFailed2 : TimedFleet.State := { twoLate with
+  fleet := twoLate.afterFailure 6 retryTicket .firstTurnTimedOut
+  results := put twoLate.results 6 (some (.timedOut 5)) }
+private def twoRecorded1 : State := ({} : State).captureFleet two twoFailed (.timeout 5)
+private def twoRecorded2 : State := twoRecorded1.captureFleet twoLate twoFailed2 (.timeout 6)
+private def twoOwed : State :=
+  { twoRecorded2.markSource (.session 6 1) key 4 with
+    consumedFailures := put twoRecorded2.consumedFailures 6 (some 4) }
+
+theorem budgetTwoWorkerRun :
+    TimedFleet.Step two .daemon (.timeout 5) twoFailed ∧
+    failureSequenceAt {} twoRecorded1 5 = some 0 ∧
+    (∀ owed next t z', ¬ Step twoRecorded1 twoFailed {} .dispatch (.session 5 0 owed) next t z') ∧
+    ¬ twoFailed.workerRetryDue key 6 twoRetriedFleet ∧
+    TimedFleet.Step twoFailed .daemon .tick twoTicked ∧
+    TimedFleet.Step twoTicked .daemon (.retryWorker key 6) twoRetried ∧
+    twoRetried.fleet.engine.world.daemon.workerTickets 6 = some ⟨key, req, work, 6, 0⟩ ∧
+    TimedFleet.Step twoRetried .daemon (.send 6) twoSent ∧
+    TimedFleet.Step twoSent .daemon .tick twoLate ∧
+    TimedFleet.Step twoLate .daemon (.timeout 6) twoFailed2 ∧
+    failureSequenceAt twoRecorded1 twoRecorded2 6 = some 1 ∧
+    twoFailed2.workerRunExhausted (0, req) ∧
+    Step twoRecorded2 twoFailed2 {} .dispatch (.session 6 1 4) twoOwed (openOwed twoFailed2 key 4) {} ∧
+    (∀ owed next t z', ¬ Step twoOwed (openOwed twoFailed2 key 4) {} .dispatch (.session 5 0 owed) next t z') := by
+  have tickets : twoTicked.fleet.engine.world.daemon.workerTickets =
+      put (fun _ => none) 5 (some ⟨key, req, work, 5, 0⟩) := rfl
+  have settled : ∀ other turn, twoTicked.fleet.engine.world.daemon.workerTickets other = some turn →
+      turn.key = key → turn.request = req → twoTicked.fleet.engine.failures other ≠ none := by
+    intro other turn found _ _
+    by_cases same : other = 5
+    · subst same
+      exact fun h => absurd h (by decide)
+    · rw [tickets] at found
+      simp [put, same] at found
+  have v7 : V7.Step twoTicked.fleet.engine .daemon (.retryWorker key 6) twoRetriedFleet.engine :=
+    .retryWorker _ key 6 issue req work rfl rfl (Or.inl rfl) (List.mem_cons_self ..) rfl rfl
+      ⟨5, ⟨key, req, work, 5, 0⟩, rfl, rfl, rfl, rfl⟩ settled rfl
+  have retryMove : Fleet.Step twoTicked.fleet .daemon (.engine (.retryWorker key 6)) twoRetriedFleet :=
+    .engine _ _ _ _ v7 trivial ⟨⟨0, rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inl rfl⟩⟩
+  have due : twoTicked.workerRetryDue key 6 twoRetriedFleet :=
+    ⟨⟨key, req, work, 6, 0⟩, rfl, rfl, by unfold TimedFleet.State.workerRunExhausted; decide, by decide⟩
+  have sendMove : Fleet.Step twoRetried.fleet .daemon (.engine (.engine (.sendStart 6))) twoSentFleet :=
+    .engine _ _ _ _ (.engine _ _ _ _ (.sendStart _ 6 ⟨key, .worker, .pending⟩ issue rfl rfl rfl rfl) rfl)
+      trivial ⟨0, rfl⟩
+  refine ⟨.timeout _ _ ticket ⟨rfl, rfl, rfl⟩ (by decide), rfl, ?_, ?_, .tick _,
+    .retryWorker _ _ _ _ retryMove due rfl rfl, rfl,
+    .send _ 6 retryTicket _ ⟨rfl, rfl, rfl⟩ sendMove, .tick _,
+    .timeout _ _ retryTicket ⟨rfl, rfl, rfl⟩ (by decide), rfl,
+    by unfold TimedFleet.State.workerRunExhausted; decide,
+    .session _ _ _ _ _ _ key (0, req) rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ rfl
+      (by unfold TimedFleet.State.workerRunExhausted; decide) (fun _ _ => rfl) ⟨rfl, rfl⟩, ?_⟩
+  · intro owed next t z' step
+    cases step with
+    | session _ _ _ _ run _ _ _ ofRun exhausted _ _ =>
+      have same : twoFailed.workerRun 5 = some (0, req) := rfl
+      rw [same] at ofRun
+      cases ofRun
+      revert exhausted
+      unfold TimedFleet.State.workerRunExhausted
+      decide
+  · rintro ⟨turn, found, _, _, late⟩
+    have issued : twoRetriedFleet.engine.world.daemon.workerTickets 6 = some ⟨key, req, work, 6, 0⟩ := rfl
+    rw [issued] at found
+    cases found
+    revert late
     decide
+  · intro owed next t z' step
+    cases step with
+    | session _ _ _ _ run _ _ _ ofRun _ once _ =>
+      have same : (openOwed twoFailed2 key 4).workerRun 5 = some (0, req) := rfl
+      rw [same] at ofRun
+      cases ofRun
+      exact absurd (once 6 rfl) (by decide)
 
 #print axioms exactWorkerFailureAndDuty
-#print axioms unexhaustedWorkerNotOwed
+#print axioms budgetTwoWorkerRun
 
 end Controls
 

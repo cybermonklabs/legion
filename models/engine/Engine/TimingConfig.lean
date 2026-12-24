@@ -8,5 +8,8 @@ structure Limits where
   failure : IssueId → Nat := fun _ => 1
   stop : IssueId → Nat := fun _ => 1
   stopFeed : IssueId → Nat := fun _ => 1
+  /-- R49: how many attempts of one worker run may fail; the failure that
+  reaches it exhausts the run. A count, not a timer. -/
+  workerBudget : Nat := 1
 
 end Engine.V7.NativeTiming

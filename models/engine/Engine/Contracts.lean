@@ -145,10 +145,12 @@ theorem Runner.workSilenceExpires {rules : Rules} (r : Runner rules) (n id : Nat
   exact ⟨owner, before, after, found, next, effects⟩
 
 -- Mode, transport and replay may be attached at boot, but cannot seed work.
+-- The worker retry budget is read from the configuration at boot (R49).
 def Boots {rules : Rules} (r : Runner rules) : Prop :=
   let s := r.state 0
   (∃ capacity startLimit backoffCap,
-    s.fleet = { fleet := { engine := { world := {}, capacity } }, startLimit, backoffCap }) ∧
+    s.fleet = { fleet := { engine := { world := {}, capacity } }, startLimit, backoffCap,
+                workerBudget := r.limits.workerBudget }) ∧
   (∃ mode, s.mode = OpaqueModeDrain.initial mode) ∧
   (∀ c, s.gap = some c → c = (GapControls.initial s.fleet).cursor) ∧
   (∀ c, s.request = some c → c = { id := c.id }) ∧ r.sender 0 = {} ∧
@@ -373,6 +375,7 @@ structure Boundary where
   cancelledStart : Nat → SessionId → Prop
   attemptMode : SessionId → Nat
   failureLimit : IssueId → Nat
+  workerBudget : Nat
   stopLimit : IssueId → Nat
   stopFeedBound : IssueId → Nat
   stopFeedInput : Nat → StopReceipt → Prop
@@ -2321,7 +2324,7 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
 
 private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runner Original where
   state n := {
-    fleet := { fleet := { engine := { world := {} } }, now := n }
+    fleet := { fleet := { engine := { world := {} } }, now := n, workerBudget := limits.workerBudget }
     merge
     mode := OpaqueModeDrain.initial .a2
     native := { limits := some limits } }
@@ -2331,7 +2334,7 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
   senderEvent _ := none
   valid n := by
     let s : RuleRunner.State := {
-      fleet := { fleet := { engine := { world := {} } }, now := n }
+      fleet := { fleet := { engine := { world := {} } }, now := n, workerBudget := limits.workerBudget }
       merge
       mode := OpaqueModeDrain.initial .a2
       native := { limits := some limits } }
@@ -2622,6 +2625,7 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     attemptMode := fun id => (selectObserved fun epoch => ∃ n ticket x, StartWritten r n id ticket ∧
       (world (r.state n)).dispatch.issues ticket.key.issue = some x ∧ x.modeEpoch = epoch).getD 0
     failureLimit := r.limits.failure
+    workerBudget := r.limits.workerBudget
     stopLimit := r.limits.stop
     stopFeedBound := r.limits.stopFeed
     stopFeedInput := fun n s => r.event n = .ingress (.stopFeed s)
@@ -2978,7 +2982,8 @@ def RootAlwaysFails (r : Runner Original) (b : Boundary) : Prop :=
 
 def SameInputs (a b : Boundary) : Prop :=
   a.creationOrder = b.creationOrder ∧
-  a.failureLimit = b.failureLimit ∧ a.stopLimit = b.stopLimit ∧ a.stopFeedBound = b.stopFeedBound
+  a.failureLimit = b.failureLimit ∧ a.workerBudget = b.workerBudget ∧
+    a.stopLimit = b.stopLimit ∧ a.stopFeedBound = b.stopFeedBound
 
 private def ExactlyOne : List Prop → Prop
   | [] => False

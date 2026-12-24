@@ -376,6 +376,14 @@ theorem projectsFleet {s t : State} {p : Part} {e : Event} (step : Step s p e t)
   | exact failureProjects _ _ _ _ (by assumption)
   | exact exitProjects _ _ _ (by assumption)
 
+/-- R49: no timed step writes the worker retry budget read at boot. -/
+theorem Step.keepsWorkerBudget {s t : State} {p : Part} {e : Event} (step : Step s p e t) :
+    t.workerBudget = s.workerBudget := by
+  cases step <;> try (unfold State.afterBase; split)
+  all_goals rfl
+
+#print axioms Step.keepsWorkerBudget
+
 /-- No ordinary timed guard or result other than the snapshot depends on
 the input snapshot. The owner and event stay fixed. -/
 theorem Step.rebaseRecovery {s t : State} {p : Part} {e : Event} (move : Step s p e t)
