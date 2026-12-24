@@ -709,6 +709,8 @@ func (v *invariants) live() {
 			return armed
 		}
 		switch {
+		case l.Claimed && l.Leaving:
+			v.fail("invariant: %s keeps a receipt answered input_claimed in a context a scope change stops, which counts it as refused, so the context never hands the mailbox over", lane)
 		case l.Item != 0 && l.Waiting && !timer(nativeclient.TimerHost) && !slices.ContainsFunc(v.calls, func(c invariantCall) bool { return c.lane == lane }):
 			v.fail("invariant: %s holds the item of ticket %d, which the host answered wait or error for, with no retry armed and no host call outstanding on its lane", lane, l.Item)
 		case l.Refused && l.Mailbox == "" && l.Sendable && !timer(nativeclient.TimerDeadLetter):

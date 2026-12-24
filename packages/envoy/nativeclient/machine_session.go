@@ -86,6 +86,7 @@ func (m *Machine) changeScope(in ChangeScope) {
 			n.registered = false
 			m.contexts[n.id] = n
 			o.successor, n.predecessor = n, o
+			m.leaveClaimed(o)
 			m.moves = append(m.moves, o)
 			m.endChanges(o, ErrContextLeaving)
 			return

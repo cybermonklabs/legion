@@ -655,10 +655,21 @@ const (
 	// holds, or one of a role whose held pair ended, Detail its Envoy-Frame-Request; or a buffered
 	// role frame dropped when the held pair ends or a new epoch comes, Detail "ended" or "epoch".
 	CountWrongPair = "wrong_pair"
-	// CountRoleEnded: a receipt refusal, or a lease read naming another holder or pair, ended the
-	// held pair with its pending and queued receipts; Detail is the refusal's reason or what the
-	// lease read named.
+	// CountRoleEnded: a receipt refusal that ends the hold (native.ReceiptRefusalEndsHold:
+	// other_holder or other_pair), or a lease read naming another holder or pair, ended the held
+	// pair with its pending and queued receipts; Detail is the refusal's reason or what the lease
+	// read named.
 	CountRoleEnded = "role_ended"
+	// CountInputClaimed: the role service refused a role receipt input_claimed. The receipt stays
+	// pending and goes again after Periods.Retry, and its copy is not passed; a context a scope
+	// change stops counts it as refused and sends it no more. Each such answer counts; Detail is
+	// "<mailbox> <receipt_seq> age <age>", the age measured from the copy's stored time.
+	CountInputClaimed = native.ReceiptRefusalInputClaimed
+	// CountNotOwed: the role service refused a role receipt not_owed. The receipt goes no more and
+	// the hold stays; a refused copy whose refusal receipt it was passes with no host call. A
+	// refusal for a reason the library does not know goes the same way and counts under that
+	// reason. Detail is "<mailbox> <receipt_seq>".
+	CountNotOwed = native.ReceiptRefusalNotOwed
 	// CountPredecessorMissing: an answered page of an ordered role read that let the mailbox go no
 	// further, since the item next in line waits for a predecessor that neither the page nor its gap
 	// evidence brought; the next page, from the same position, goes after Periods.Retry.

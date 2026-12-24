@@ -40,6 +40,13 @@ body: |-
   Reconnects do not repeat that notice; a new session reports it again.
   It delivers a held role's copies in stored order with ordered role receipts,
   and retires every context of a session that ends.
+  A refused role receipt acts by its reason: only `other_holder` and
+  `other_pair` end the hold; `not_owed` or a reason the library does not know
+  ends that receipt alone and passes a refused copy with no host call; and
+  `input_claimed` keeps the receipt pending, sends it again after
+  `Periods.Retry` and counts each answer (`CountInputClaimed`) with the copy's
+  age from its stored time, except in a scope change's old context, which
+  counts it as refused so it can hand the mailbox over.
   Each context change, a registration, a follow, an unfollow or a retirement,
   draws one change id of 128 bits from the session's random source and keeps
   it for every retry, a lost answer, an `unavailable`, a reconnect, a recovery

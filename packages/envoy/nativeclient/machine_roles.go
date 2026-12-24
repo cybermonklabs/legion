@@ -42,7 +42,9 @@ import (
 //     holds at once. The old context gives the host nothing new from it and reads it no more, but
 //     still sends the receipts it owes; it hands the mailbox over once no copy of it is with the
 //     host and each receipt it owes is durable or refused, and only then does the new context work
-//     the mailbox, so two contexts never work one mailbox at the same time.
+//     the mailbox, so two contexts never work one mailbox at the same time. A receipt answered
+//     input_claimed counts as refused there: the old context sends it no more, nor the receipts
+//     behind it, and the new context's read meets their copies again.
 //   - Gap evidence (a role gap frame, a stored gap marker, a role read answer's gap) is reported
 //     whatever the position, under its gap digest, once the items before it in stored order are
 //     passed or the message it covers is. A recorded scalar gap passes its own sequence, so the
@@ -54,7 +56,7 @@ import (
 //     success completes the pending receipt, a retry sends it again after its interval, and no
 //     answer within Periods.RoleAnswer, or a lost connection, leaves its result unknown until a
 //     lease read decides: this session at the same pair sends it again, anything else ends the
-//     pair with every receipt it holds, as a refusal does.
+//     pair with every receipt it holds, as a refusal that ends the hold does.
 //   - A copy the host must never see, a family copy of the daemon's agent-input family (which a
 //     role mailbox never holds by right), one whose body is no envelope, or one whose source the
 //     publisher-source table refuses on the send endpoint's subject the role service wrote as its
@@ -65,7 +67,15 @@ import (
 //     moves the project's position past it; only the role service moves a role mailbox's
 //     position, so a role copy never goes to catch-up's dead-letter intake. The mailbox gives
 //     nothing past the refused copy until that receipt's success, whose position passes it as a
-//     handled receipt's success passes its copy.
+//     handled receipt's success passes its copy, or until a refusal of it that passes the copy.
+//   - A receipt's refusal acts by its reason. other_holder and other_pair
+//     (native.ReceiptRefusalEndsHold) end the pair with every receipt it holds. input_claimed
+//     keeps the receipt pending and sends it again Periods.Retry after each such answer, and
+//     counts each answer with the copy's age from its stored time, which the receipt keeps; the
+//     copy is not passed, so nothing past a refused copy goes to the host, and a handled copy's
+//     later copies go to the host while their receipts wait behind it. not_owed, or a reason the
+//     library does not know, ends that receipt alone and counts it, and the mailbox goes on: a
+//     refused copy whose refusal receipt is refused so passes with no host call.
 //   - A new epoch inherits no receipt and reads each mailbox again from the position its lease
 //     names; a new stream identity is shown as a stream_replaced gap, voids the recorded
 //     descriptors, which are digests of the old identity, and reads the mailbox again from its
@@ -76,8 +86,8 @@ type roleState struct {
 	name       string
 	generation uint64
 	epoch      uint64
-	// ended says a receipt refusal or a lease read ended the held pair: the role takes nothing
-	// until a RoleHeld names a new pair.
+	// ended says a receipt refusal that ends the hold, or a lease read, ended the held pair: the
+	// role takes nothing until a RoleHeld names a new pair.
 	ended bool
 	// mailboxes are the role's project mailboxes, by project in order.
 	mailboxes []*roleMailbox
@@ -189,15 +199,21 @@ const (
 	// receiptUnknown has no answer within Periods.RoleAnswer, or lost its connection: a lease
 	// read decides it.
 	receiptUnknown
+	// receiptClaimed has an input_claimed answer: the same receipt goes again at its timer,
+	// Periods.Retry after that answer.
+	receiptClaimed
 )
 
-// receipt is one receipt of a role mailbox: its message's sequence, the refusal a refused copy's
-// receipt carries (nil for a handled copy's), and for the pending one its last attempt.
+// receipt is one receipt of a role mailbox: its message's sequence and stored time, the refusal a
+// refused copy's receipt carries (nil for a handled copy's), and for the pending one its last
+// attempt. The stored time is kept here because the message's frame leaves the buffer once the
+// host or a refusal takes it, and an input_claimed answer counts the copy's age from that time.
 type receipt struct {
-	seq     uint64
-	refusal *native.RoleReceiptRefusal
-	attempt uint64
-	state   receiptState
+	seq      uint64
+	storedAt time.Time
+	refusal  *native.RoleReceiptRefusal
+	attempt  uint64
+	state    receiptState
 }
 
 // newRoleState is the state of held role h of session sid, or an error naming what h gets wrong.
@@ -773,7 +789,7 @@ func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 	if d := e.refusal; d != nil {
 		m.count(c, d.reason, d.detail)
 		mb.item = &roleItem{run: mb.run, entry: e}
-		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, refusal: &native.RoleReceiptRefusal{Reason: d.reason, Detail: d.detail}})
+		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: d.reason, Detail: d.detail}})
 		return
 	}
 	m.hostCall(func(t uint64) Effect {
@@ -829,7 +845,7 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 	switch {
 	case e.copy != nil:
 		mb.head = max(reach, e.frame.Sequence)
-		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence})
+		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt()})
 	case e.gap.Kind == native.GapKindStreamReplaced:
 		m.replaceRole(mb)
 	case e.gap.RoleGap.Form == native.GapFormRange:
@@ -1026,13 +1042,13 @@ func (m *Machine) sendReceipt(c *contextState, mb *roleMailbox, now time.Time) {
 // it, also with a position above its sequence, and the next goes; a refusal receipt's success, the
 // role service's word that it stored the dead letter and moved the position past the copy, also
 // lets the mailbox go on past its refused copy. retry sends the same receipt again after its
-// interval; a refusal ends the pair.
+// interval; a refusal acts by its reason (receiptRefused).
 func (m *Machine) receiptAnswer(c *contextState, now time.Time, in ReceiptAnswer) {
 	var mb *roleMailbox
 	if subject, err := in.Request.MailboxSubject(); err == nil {
 		mb = c.roleMailbox(subject)
 	}
-	if mb == nil || mb.receipt == nil || mb.receipt.state == receiptRetry || in.Attempt != mb.receipt.attempt ||
+	if mb == nil || mb.receipt == nil || mb.receipt.state == receiptRetry || mb.receipt.state == receiptClaimed || in.Attempt != mb.receipt.attempt ||
 		!in.Request.Equal(mb.receiptRequest(mb.receipt)) || in.Answer.ReceiptSeq != mb.receipt.seq {
 		m.count(c, CountStaleAnswer, "receipt")
 		return
@@ -1044,14 +1060,62 @@ func (m *Machine) receiptAnswer(c *contextState, now time.Time, in ReceiptAnswer
 		mb.receipt = nil
 		mb.committed = max(mb.committed, in.Answer.Position)
 		mb.head = max(mb.head, mb.committed)
-		if it := mb.item; done.refusal != nil && it != nil && it.refused() && it.entry.frame.Sequence == done.seq {
+		if mb.refusedCopyOf(done) {
 			mb.item = nil
 		}
 	case native.ReceiptOutcomeRetry:
 		mb.receipt.state = receiptRetry
 		m.armTimer(mb.timer(c, TimerReceipt), now.Add(max(m.periods.Retry, retryWait(in.Answer.RetryAfterMs))))
 	default:
-		m.endRole(c, mb.role, in.Answer.Reason)
+		m.receiptRefused(c, mb, now, in.Answer.Reason)
+	}
+}
+
+// receiptRefused takes the refusal of the mailbox's pending receipt for reason. Only other_holder
+// and other_pair say that the hold is no longer this client's, and end the pair. input_claimed
+// keeps the receipt pending, to go again after Periods.Retry, and never passes its copy; a context
+// a scope change stops counts it as refused instead, and drops its traversal (dropRun) so that it
+// can hand the mailbox over. not_owed, or a reason the library does not know, ends that receipt
+// alone: a refused copy whose refusal receipt it ends passes with no host call.
+func (m *Machine) receiptRefused(c *contextState, mb *roleMailbox, now time.Time, reason string) {
+	r := mb.receipt
+	switch {
+	case native.ReceiptRefusalEndsHold(reason):
+		m.endRole(c, mb.role, reason)
+	case reason == native.ReceiptRefusalInputClaimed:
+		m.count(c, CountInputClaimed, fmt.Sprintf("%s %d age %s", mb.subject, r.seq, now.Sub(r.storedAt)))
+		if c.leaving() {
+			m.dropRun(c, mb)
+			return
+		}
+		r.state = receiptClaimed
+		m.armTimer(mb.timer(c, TimerReceipt), now.Add(m.periods.Retry))
+	default:
+		m.count(c, reason, fmt.Sprintf("%s %d", mb.subject, r.seq))
+		mb.receipt = nil
+		if mb.refusedCopyOf(r) {
+			mb.item = nil
+			mb.head = max(mb.reach(), r.seq)
+		}
+	}
+}
+
+// refusedCopyOf says the mailbox's item is the refused copy whose refusal receipt is r.
+func (mb *roleMailbox) refusedCopyOf(r *receipt) bool {
+	it := mb.item
+	return r.refusal != nil && it != nil && it.refused() && it.entry.frame.Sequence == r.seq
+}
+
+// leaveClaimed takes the scope change that stops context c: each of its role mailboxes whose
+// pending receipt waits to go again after an input_claimed answer counts that receipt as refused
+// and drops its traversal (dropRun), so c sends it no more and can hand the mailbox over.
+func (m *Machine) leaveClaimed(c *contextState) {
+	for _, r := range c.roles {
+		for _, mb := range r.mailboxes {
+			if rc := mb.receipt; rc != nil && rc.state == receiptClaimed {
+				m.dropRun(c, mb)
+			}
+		}
 	}
 }
 
@@ -1114,8 +1178,7 @@ func (m *Machine) endRole(c *contextState, r *roleState, detail string) {
 }
 
 // dropRoleWork drops what the mailbox holds for the pair it held: its buffered frames, its read
-// with the frames it passed over and the read a hold owed, its receipts and lease read, the host's
-// answer for the item with it, and a refused copy, which the next traversal meets again.
+// with the frames it passed over and the read a hold owed, and its traversal (dropRun).
 func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) {
 	for _, e := range mb.buf {
 		if e.framed() {
@@ -1125,6 +1188,12 @@ func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) 
 	mb.clear()
 	m.endRoleRead(c, mb)
 	mb.through, mb.owed = 0, false
+	m.dropRun(c, mb)
+}
+
+// dropRun ends the mailbox's traversal: its receipts and lease read, the host's answer for the
+// item with it, and a refused copy, which the next traversal meets again.
+func (m *Machine) dropRun(c *contextState, mb *roleMailbox) {
 	mb.receipt, mb.queue, mb.lease = nil, nil, 0
 	m.disarmTimer(mb.timer(c, TimerReceipt))
 	m.disarmTimer(mb.timer(c, TimerLease))
@@ -1258,7 +1327,7 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 			// No answer: the result is unknown, and a lease read decides it.
 			r.state = receiptUnknown
 			m.readLease(c, mb, now)
-		case r.state == receiptRetry:
+		case r.state == receiptRetry || r.state == receiptClaimed:
 			m.sendReceipt(c, mb, now)
 		}
 	case TimerLease:

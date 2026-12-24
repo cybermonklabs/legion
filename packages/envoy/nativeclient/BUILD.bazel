@@ -111,6 +111,7 @@ go_test(
         "session_missing_head_slot_live_test.go",
         "session_pair_change_live_test.go",
         "session_protocol_live_test.go",
+        "session_receipt_reasons_test.go",
         "session_records_live_test.go",
         "session_registration_standin_live_test.go",
         "session_report_live_test.go",

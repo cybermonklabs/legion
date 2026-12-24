@@ -184,10 +184,13 @@ type HostLane struct {
 	// the recovery report that overlaps a Handle, 0 for none, on the context's own lane alone.
 	Question, Overlap uint64
 	// Receipt says the mailbox owes a role receipt: one sent, waiting for its retry or of unknown
-	// result, or one queued behind it or for its turn. Ended says the role's pair ended, so the
-	// mailbox takes nothing. ReadHold says the mailbox's ordered read waits for its timer before it
-	// asks again.
+	// result, or one queued behind it or for its turn. Claimed says the pending receipt waits to go
+	// again after an input_claimed answer, and Leaving that a scope change stops the lane's
+	// context. Ended says the role's pair ended, so the mailbox takes nothing. ReadHold says the
+	// mailbox's ordered read waits for its timer before it asks again.
 	Receipt  bool
+	Claimed  bool
+	Leaving  bool
 	Ended    bool
 	ReadHold bool
 }
@@ -215,7 +218,8 @@ func HostLanes(m *Machine) []HostLane {
 			mailboxes = append(mailboxes, r.mailboxes...)
 		}
 		for _, mb := range mailboxes {
-			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold}
+			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold, Leaving: c.leaving()}
+			lane.Claimed = mb.receipt != nil && mb.receipt.state == receiptClaimed
 			if it := mb.item; it != nil {
 				lane.Refused = it.refused()
 				if !lane.Refused {
