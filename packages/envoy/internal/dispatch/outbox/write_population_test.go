@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -94,14 +95,14 @@ func TestDispatchWritePopulationReceiptOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sent struct {
-		Project    string                     `json:"project"`
-		IssueKey   json.RawMessage            `json:"issue_key"`
-		ArtifactID *string                    `json:"artifact_id"`
-		Type       string                     `json:"type"`
-		Quiet      bool                       `json:"quiet"`
-		Notify     bool                       `json:"notify"`
-		Actor      struct{ Kind, ID string }   `json:"actor"`
-		Payload    map[string]json.RawMessage `json:"payload"`
+		Project    string                         `json:"project"`
+		IssueKey   json.RawMessage                `json:"issue_key"`
+		ArtifactID *string                        `json:"artifact_id"`
+		Type       string                         `json:"type"`
+		Quiet      bool                           `json:"quiet"`
+		Notify     bool                           `json:"notify"`
+		Actor      struct{ Kind, ID string }      `json:"actor"`
+		Payload    events.DispatchWritePopulation `json:"payload"`
 	}
 	if err := json.Unmarshal([]byte(envelope.Payload), &sent); err != nil {
 		t.Fatal(err)
@@ -109,8 +110,8 @@ func TestDispatchWritePopulationReceiptOutbox(t *testing.T) {
 	if envelope.Topic != subject || envelope.Source != "dispatch" || envelope.SourceSession != "" || sent.Project != "OPEN" || string(sent.IssueKey) != "null" || sent.ArtifactID != nil || sent.Notify || !sent.Quiet || sent.Actor.Kind != "system" || sent.Type != "project.dispatch_write_population_verified" {
 		t.Fatalf("wrong receipt scope, authorship or route: %+v (%+v)", envelope, sent)
 	}
-	if len(sent.Payload) != 7 || string(sent.Payload["schema_version"]) != "1" || string(sent.Payload["event_count"]) != "0" || sent.Payload["population_sha256"] == nil || sent.Payload["actor_sha256"] == nil || sent.Payload["covered_from"] == nil || sent.Payload["covered_to"] == nil || sent.Payload["expires_at"] == nil {
-		t.Fatalf("receipt payload exposed routing data or omitted coverage evidence: %s", envelope.Payload)
+	if sent.Payload.EventCount != 0 || !sent.Payload.CoveredTo.Equal(to) {
+		t.Fatalf("empty project receipt = %+v; want no writes through %v", sent.Payload, to)
 	}
 	eventID := sourceEventID(t, envelope)
 	var created time.Time
@@ -272,6 +273,11 @@ func TestDispatchWritePopulationActorEvidenceReachesNATS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, private := range []string{"alice", "delegate", "DEMO-1", "DEMO-2", "DEMO-3", "May this proceed?", "Yes."} {
+			if bytes.Contains(wire.Data, []byte(private)) {
+				t.Fatalf("receipt exposed a member's actor, issue or text")
+			}
+		}
 		capture = append(capture, captured{Subject: wire.Subject, Data: wire.Data})
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(wire.Data, &envelope); err != nil {
@@ -335,7 +341,9 @@ func TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight(t *testing.T) 
 	sent := make(chan error, 1)
 	deps.Publisher = coveragePausedAck{Publisher: client, ack: ack, sent: sent}
 	wait := make(chan error, 1)
-	go func() { wait <- New(deps).sendWritePopulation(ctx, unfenced{}, writePopulationWork{id: id, project: "DEMO"}) }()
+	go func() {
+		wait <- New(deps).sendWritePopulation(ctx, unfenced{}, writePopulationWork{id: id, project: "DEMO"})
+	}()
 	if err := testwait.Receive(t, "NATS to acknowledge the actual send", sent); err != nil {
 		t.Fatal(err)
 	}

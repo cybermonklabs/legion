@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -471,6 +472,65 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 			consumerRegistration(session, "epoch-2", "notifications.dispatch.issue."+scopeProject+".>")), http.StatusOK, "the registration at the edge")
 		own := storeScopeEvent(t, rig, ownIssue, "")
 		requireOnlyOwnIssue(t, rig, client, relay, own, contracts.RoleSubject("INFRA", infraRole))
+	})
+
+	t.Run("a coverage receipt on another project's record lane", func(t *testing.T) {
+		rig := newScopeRig(t)
+		const session = "ses_scope_coverage"
+		const own = "notifications.dispatch.record.PRIV.coverage.project.dispatch_write_population_verified"
+		const other = "notifications.dispatch.record.PUB.coverage.project.dispatch_write_population_verified"
+		const family = "notifications.dispatch.record.*.coverage.>"
+		token := rig.personToken(session, scopeProject)
+		requireTopicRefusal(t, rig.subscribe(t, token, session, own, other, family), "topic_not_in_project", other, family)
+		client, _ := registerScopeSession(t, rig, session, own)
+
+		js := rig.harness.client.JS()
+		name, ok := bus.SessionConsumerName(session)
+		if !ok {
+			t.Fatalf("no consumer name for %s", session)
+		}
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := info.Config
+		if config.FilterSubject != "" {
+			config.FilterSubjects = []string{config.FilterSubject}
+			config.FilterSubject = ""
+		}
+		config.FilterSubjects = append(config.FilterSubjects, other)
+		if _, err := js.UpdateConsumer(bus.Stream, &config); err != nil {
+			t.Fatalf("plant a broader stored consumer: %v", err)
+		}
+		publishReceipt := func(subject, project string, eventID int64) contracts.Envelope {
+			t.Helper()
+			item := listenerTestEnvelope(subject, id.New())
+			item.Source = "dispatch"
+			item.Payload = payloadJSON(t, struct {
+				model.Event
+				Quiet bool `json:"quiet"`
+			}{
+				Event: model.Event{ID: eventID, Project: project, Type: "project.dispatch_write_population_verified",
+					Actor: model.Actor{Kind: "system", ID: "dispatch"}, CreatedAt: payloadCreated,
+					Payload: map[string]any{"schema_version": 1, "event_count": 0}},
+				Quiet: true,
+			})
+			if !contracts.DispatchPayloadIsEvent([]byte(item.Payload)) {
+				t.Fatal("fixture did not encode a native Dispatch event")
+			}
+			if _, err := js.Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatal(err)
+			}
+			return item
+		}
+		denied := publishReceipt(other, scopeOtherProject, 41)
+		allowed := publishReceipt(own, scopeProject, 42)
+		frames := takeScopeFrames(t, client, 1, 5*time.Second)
+		if frames[0].item.EventID != allowed.EventID {
+			t.Fatalf("the socket delivered %s; permitted %s, unrelated %s", frames[0].item.EventID, allowed.EventID, denied.EventID)
+		}
+		noScopeFrame(t, client, time.Second, "after the permitted coverage receipt")
+		requireWithheld(t, rig, 1)
 	})
 
 	t.Run("another project's subject added to its consumer", func(t *testing.T) {

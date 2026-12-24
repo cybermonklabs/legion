@@ -108,6 +108,12 @@ func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "CORE", "Paged issue", "A spec")
+	var receiptID int64
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (seq,type,actor,payload,notify)
+		values (0,'project.dispatch_write_population_verified','{"kind":"system","id":"dispatch"}','{"pending":true}',false)
+		returning id`).Scan(&receiptID); err != nil {
+		t.Fatal(err)
+	}
 	for index := range 3 {
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 			"body": fmt.Sprintf("comment %d", index),
@@ -120,6 +126,27 @@ func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	whole, _ := readEventLogBehindHorizon(t, handler, database, "the event log, at least 5 events to page", func(rows []eventLogRow) bool {
 		return len(rows) >= 5
 	})
+	assertNoReceipt := func(version string, rows []eventLogRow) {
+		t.Helper()
+		var after bool
+		for _, row := range rows {
+			if row.ID == receiptID {
+				t.Errorf("%s event log returned the internal receipt %d", version, receiptID)
+			}
+			after = after || row.ID > receiptID
+		}
+		if !after {
+			t.Errorf("%s event log did not reach any ordinary write after receipt %d", version, receiptID)
+		}
+	}
+	assertNoReceipt("v1", whole)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/events", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/events: status=%d body=%s", response.Code, response.Body.String())
+	}
+	assertNoReceipt("v2", decodeBody[struct {
+		Items []eventLogRow `json:"items"`
+	}](t, response).Items)
 	var paged []eventLogRow
 	after := int64(0)
 	for {

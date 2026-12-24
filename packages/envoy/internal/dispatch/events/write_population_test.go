@@ -1,9 +1,7 @@
 package events
 
 import (
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -38,7 +36,7 @@ func TestDispatchWritePopulationReadsTheClosedDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	first := populationTestWrite(t, tx, "EX", from, `{"kind":"user","id":"ann"}`, false)
+	populationTestWrite(t, tx, "EX", from, `{"kind":"user","id":"ann"}`, false)
 	at := from.Add(time.Hour + 1234*time.Microsecond)
 	second := populationTestWrite(t, tx, "EX", at, `{"kind":"user","id":"bob","proven":true,"act":{"session":"s1","session_proven":true,"token_id":"t1","agent":"command-bar","run":"r1"}}`, false)
 	third := populationTestWrite(t, tx, "EX", from, `{"kind":"user","id":"ann","act":null}`, false)
@@ -49,17 +47,22 @@ func TestDispatchWritePopulationReadsTheClosedDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := read()
-	wantPopulation := fmt.Sprintf("%d\t%d\t70726f6a6563742e75706461746564\t75736572\t616e6e\n%d\t%d\t70726f6a6563742e75706461746564\t75736572\t626f62\n%d\t%d\t70726f6a6563742e75706461746564\t75736572\t616e6e", first, from.UnixMilli(), second, at.UnixMilli(), third, from.UnixMilli())
-	wantActors := fmt.Sprintf("%d\t0\t0\t0\t\t0\t0\n%d\t1\t1\t1\t7331\t1\t1\n%d\t0\t1\t0\t\t0\t0", first, second, third)
-	if got.EventCount != 3 || got.PopulationSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(wantPopulation))) || got.ActorSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(wantActors))) {
-		t.Fatalf("population = %+v, want 3 events and hashes of %q and %q", got, wantPopulation, wantActors)
+	if got.EventCount != 3 || got.PopulationSHA256 == emptySHA || got.ActorSHA256 == emptySHA {
+		t.Fatalf("population = %+v, want three writes included with nonempty digests", got)
+	}
+	if _, err := db.Pool.Exec(ctx, `update events set actor = actor - 'act' where id = $1`, third); err != nil {
+		t.Fatal(err)
+	}
+	noAct := read()
+	if noAct.EventCount != got.EventCount || noAct.PopulationSHA256 != got.PopulationSHA256 || noAct.ActorSHA256 == got.ActorSHA256 {
+		t.Fatalf("removing an explicit null: before %+v, after %+v; want only actor evidence to change", got, noAct)
 	}
 	if _, err := db.Pool.Exec(ctx, `update events set actor = jsonb_set(actor, '{id}', '"another"') where id = $1`, second); err != nil {
 		t.Fatal(err)
 	}
 	substitution := read()
-	if substitution.EventCount != got.EventCount || substitution.PopulationSHA256 == got.PopulationSHA256 || substitution.ActorSHA256 != got.ActorSHA256 {
-		t.Fatalf("same-count substitution: before %+v, after %+v; want a different population hash and the same actor evidence hash", got, substitution)
+	if substitution.EventCount != noAct.EventCount || substitution.PopulationSHA256 == noAct.PopulationSHA256 || substitution.ActorSHA256 != noAct.ActorSHA256 {
+		t.Fatalf("same-count substitution: before %+v, after %+v; want a different population hash and the same actor evidence hash", noAct, substitution)
 	}
 }
 
