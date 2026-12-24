@@ -1672,26 +1672,6 @@ class Shape(unittest.TestCase):
         return {path.name: load(path.read_text()) or {} for path in sorted((REPO / ".github/workflows").iterdir())
                 if path.suffix in (".yaml", ".yml")}
 
-    def test_title_and_body_edits_replace_the_required_text_verdict(self):
-        workflow = self.workflow_documents()["pr-title.yaml"]
-        job = workflow["jobs"]["pr-title"]
-        self.assertEqual(job["runs-on"], "ubuntu-24.04")
-        for head_repo in (42, 43):
-            groups = {}
-            for field in ("title", "body", "base"):
-                with self.subTest(changed=field, fork=head_repo != 42):
-                    changes = {name: {"from": "old"} if name == field else None for name in ("title", "body", "base")}
-                    event = {"action": "edited", "changes": changes,
-                             "pull_request": {"number": 7, "head": {"repo": {"id": head_repo}},
-                                              "base": {"repo": {"id": 42}}}}
-                    evaluator = Evaluator({"github": {"event_name": "pull_request", "event": event}})
-                    groups[field] = interpolate(workflow["concurrency"]["group"], evaluator)
-                    self.assertEqual(runs(job, evaluator, "PR Title"), field != "base")
-                    if field != "base":
-                        self.assertEqual(interpolate(job["name"], evaluator), "pr-title")
-            self.assertEqual(groups["title"], groups["body"])
-            self.assertNotEqual(groups["body"], groups["base"])
-
     @staticmethod
     def verdict_name_carriers(documents):
         """Each (file, job) whose name's text can carry the verdict's name: a plain name, the job's id where it
@@ -1742,6 +1722,7 @@ class Shape(unittest.TestCase):
         triggers = document.get("on", document.get(True))
         self.assertEqual(triggers, {"pull_request": {"types": ["edited"]}})
         job = document["jobs"]["pr-title"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
         concurrency = document["concurrency"]
         self.assertIs(concurrency["cancel-in-progress"], False)
         groups = {}
