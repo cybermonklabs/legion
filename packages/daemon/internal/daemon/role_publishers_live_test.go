@@ -139,6 +139,7 @@ type rpControl struct {
 	stalled      atomic.Int64
 	stop         chan struct{}
 	stopOnce     sync.Once
+	beats        sync.WaitGroup
 	broker       *rpBroker
 }
 
@@ -166,6 +167,10 @@ func TestRolePublishersLiveControl(t *testing.T) {
 	transport := rpTransport()
 	defer transport.CloseIdleConnections()
 	c := &rpControl{t: t, conn: conn, js: js, client: &http.Client{Transport: transport}, stop: make(chan struct{}), completed: map[string]rpObserved{}, bearer: bearer, broker: &rpBroker{}}
+	defer func() {
+		c.stopOnce.Do(func() { close(c.stop) })
+		c.beats.Wait()
+	}()
 	proxy, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
@@ -454,9 +459,13 @@ func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 		c.active = nil
 		return rpStarted{}, err
 	}
-	if err := c.register(run, holder, input.Row != "e"); err != nil {
+	relay := input.Row != "e"
+	if err := c.register(run, holder, relay); err != nil {
 		c.active = nil
 		return rpStarted{}, err
+	}
+	if relay {
+		c.heartbeat(run, holder)
 	}
 	if err := c.claim(holder, role); err != nil {
 		c.active = nil
@@ -539,17 +548,51 @@ func rpRegistrationTryAgain(answer rpAnswer) (string, bool) {
 	return "", false
 }
 
-func (c *rpControl) register(run *rpRun, session string, relay bool) error {
-	request := map[string]any{
+const rpRegisterPath = "/v1/interests/subscribe"
+
+func rpRegistration(run *rpRun, session string) map[string]any {
+	return map[string]any{
 		"session_id": session, "title": "role publisher live holder", "topics": []string{}, "self_subscribed": true,
 		"capabilities": []string{"prompt", "steer", "btw"}, "delivery": map[string]any{"consumer": true, "epoch": run.ID + session},
 	}
-	const path = "/v1/interests/subscribe"
+}
+
+func (c *rpControl) heartbeat(run *rpRun, session string) {
+	request := rpRegistration(run, session)
+	c.beats.Add(1)
+	go func() {
+		defer c.beats.Done()
+		ticker := time.NewTicker(sessiontiming.Heartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.stop:
+				return
+			case <-ticker.C:
+			}
+			c.mu.Lock()
+			active := c.active == run
+			c.mu.Unlock()
+			if !active {
+				return
+			}
+			answer, err := c.call(http.MethodPost, rpRegisterPath, request)
+			if err != nil {
+				c.t.Logf("%s: heartbeat registration of %s failed: %v; it registers again at the next heartbeat", run.ID, session, err)
+				continue
+			}
+			c.t.Logf("%s: heartbeat registration of %s answered %d: %s", run.ID, session, answer.status, answer.body)
+		}
+	}()
+}
+
+func (c *rpControl) register(run *rpRun, session string, relay bool) error {
+	request := rpRegistration(run, session)
 	giveUp := time.Now().Add(testwait.Bounded(c.t, sessiontiming.LiveWindow, sessiontiming.CallTimeout))
 	var answer rpAnswer
 	for attempt := 1; ; attempt++ {
 		var err error
-		if answer, err = c.call(http.MethodPost, path, request); err != nil {
+		if answer, err = c.call(http.MethodPost, rpRegisterPath, request); err != nil {
 			return err
 		}
 		if answer.status/100 == 2 {
@@ -557,12 +600,12 @@ func (c *rpControl) register(run *rpRun, session string, relay bool) error {
 		}
 		why, again := rpRegistrationTryAgain(answer)
 		if !again {
-			return fmt.Errorf("POST %s answered %d: %s", path, answer.status, answer.body)
+			return fmt.Errorf("POST %s answered %d: %s", rpRegisterPath, answer.status, answer.body)
 		}
 		if !time.Now().Add(sessiontiming.CallRetryDelay).Before(giveUp) {
-			return fmt.Errorf("%s: gave up registering %s again after %d attempts: POST %s answered %d: %s", run.ID, session, attempt, path, answer.status, answer.body)
+			return fmt.Errorf("%s: gave up registering %s again after %d attempts: POST %s answered %d: %s", run.ID, session, attempt, rpRegisterPath, answer.status, answer.body)
 		}
-		c.t.Logf("%s: POST %s of %s answered %d %s at attempt %d; registering it again in %s", run.ID, path, session, answer.status, why, attempt, sessiontiming.CallRetryDelay)
+		c.t.Logf("%s: POST %s of %s answered %d %s at attempt %d; registering it again in %s", run.ID, rpRegisterPath, session, answer.status, why, attempt, sessiontiming.CallRetryDelay)
 		time.Sleep(sessiontiming.CallRetryDelay)
 	}
 	if !relay {
@@ -613,6 +656,7 @@ func (c *rpControl) release(run *rpRun) error {
 	if err := c.register(run, run.NextHolder, true); err != nil {
 		return err
 	}
+	c.heartbeat(run, run.NextHolder)
 	return c.claim(run.NextHolder, run.Role)
 }
 
