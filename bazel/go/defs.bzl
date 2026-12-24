@@ -315,7 +315,7 @@ def _with_package_test_files(data):
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, shard_resources = {}, **kwargs):
     """A Go test. Set package_test_files = False when data lists its runtime fixtures.
 
     A deadline, a check, a tag, tools, images or shards gives it one public shell test and one
@@ -335,7 +335,10 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     Each shard is a test target of its own with every attribute of the test, so CI places each in a
     leg as it places any test, where Bazel's shard_count would run every shard of one target in one
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
-    holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
+    holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
+
+    shard_resources maps one-based shard numbers to CPU core or memory MiB overrides. Shards
+    without overrides keep the resource tags in `tags`."""
     all_files()
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
@@ -354,6 +357,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         attrs = kwargs,
         keep_inner_args = not shared_inner,
         shards = shards,
+        shard_resources = shard_resources,
     )
 
 def go_analysis_test(name, tools = [], **kwargs):
@@ -380,12 +384,14 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
         env_inherit = list(env_inherit) + ["PATH"]
     return env, env_inherit
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, shard_resources = {}):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 2):
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
     if shards != None and "shard_count" in attrs:
         fail("%s: give it shards or shard_count, not both: Bazel would shard each of its shards again" % name)
+    if shard_resources and shards == None:
+        fail("%s: shard_resources requires generated shards" % name)
     docker_images_check("go_test " + _label(name), tags, images, env = attrs.get("env", {}))
     env, env_inherit = _test_service_env(
         name,
@@ -423,7 +429,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     keep_inner_args = keep_inner_args and not shards
     _go_test_binary(name = inner, data = data, tags = ["ci-inner"], testonly = True, **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
 
-    public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb)
+    public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, shard_resources = shard_resources)
     if shards:
         # Listing runs TestMain, so it needs the same command-line tools as the shards.
         checker = "//bazel/go:shard-partition-check.sh"
