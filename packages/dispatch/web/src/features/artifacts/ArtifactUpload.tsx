@@ -94,8 +94,7 @@ export async function captureUploadBase(
       return { deleteCount: undefined, token: undefined };
     }
     if (error instanceof ApiError && isDocumentSchemaError(error)) {
-      const count = error.body.delete_count;
-      return { deleteCount: typeof count === "number" ? count : undefined, token: undefined };
+      return { deleteCount: error.deleteCount, token: undefined };
     }
     return { unreadable: error };
   }

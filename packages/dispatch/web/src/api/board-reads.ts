@@ -79,8 +79,8 @@ async function readCell(
         ) {
           return false;
         }
-        const key = error.body.key;
-        return typeof key === "string" && key !== "label" && Object.hasOwn(filters, key);
+        const key = error.filterKey;
+        return key !== undefined && key !== "label" && Object.hasOwn(filters, key);
       },
       { signal, exhausted: notOfferedYetError }
     );

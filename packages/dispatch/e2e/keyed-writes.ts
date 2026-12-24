@@ -210,6 +210,16 @@ export function pendingWrites(page: Page): Locator {
   return page.getByRole("region", { name: "Pending changes" });
 }
 
+export function tabEntries(page: Page, prefix: string): Promise<Record<string, string>> {
+  return page.evaluate(
+    (start) =>
+      Object.fromEntries(
+        Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
+      ),
+    prefix
+  );
+}
+
 export async function keptEntry(page: Page, name: string): Promise<unknown> {
   const kept = await page.evaluate((key) => window.sessionStorage.getItem(key), name);
   return JSON.parse(kept ?? "null");

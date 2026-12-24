@@ -146,6 +146,8 @@ interface ErrorPayload {
   deleted_at?: string;
   deleted_by?: Actor;
   limit?: number;
+  key?: unknown;
+  delete_count?: unknown;
 }
 
 export class ApiError extends Error {
@@ -161,6 +163,8 @@ export class ApiError extends Error {
   readonly deletedAt: string | undefined;
   readonly deletedBy: Actor | undefined;
   readonly limit: number | undefined;
+  readonly filterKey: string | undefined;
+  readonly deleteCount: number | undefined;
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
@@ -178,6 +182,8 @@ export class ApiError extends Error {
     this.deletedAt = payload.deleted_at;
     this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
+    this.filterKey = typeof payload.key === "string" ? payload.key : undefined;
+    this.deleteCount = typeof payload.delete_count === "number" ? payload.delete_count : undefined;
     const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
     this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
   }

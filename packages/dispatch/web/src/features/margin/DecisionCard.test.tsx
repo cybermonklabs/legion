@@ -29,6 +29,7 @@ import type {
   DecisionKeep,
   DecisionLink,
   IssueDecisions,
+  IssueDetails,
   ReferenceTarget,
   ReferenceTargets,
 } from "../../api/types";
