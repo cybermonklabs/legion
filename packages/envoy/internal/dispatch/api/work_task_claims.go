@@ -11,7 +11,7 @@ import (
 
 const sharedWorkRootSQL = `
 	with recursive ancestors(root, key, parent_key) as (
-	    select key, key, parent_key from issues where key in ($1, $2) and project_key = $3 and mode = $4
+	    select key, key, parent_key from issues where key in ($1, $2) and project_key = $3
 	    union all
 	    select a.root, p.key, p.parent_key from ancestors a join issues p on p.key = a.parent_key
 	)
@@ -30,7 +30,7 @@ func lockWorkTaskState(ctx context.Context, tx pgx.Tx, source, task string) (str
 
 func lockQualifiedTaskState(ctx context.Context, tx pgx.Tx, issue engineIssue, source, task string) (string, bool, error) {
 	var related bool
-	if err := tx.QueryRow(ctx, sharedWorkRootSQL, issue.Key, source, issue.Project, issue.Mode).Scan(&related); err != nil || !related {
+	if err := tx.QueryRow(ctx, sharedWorkRootSQL, issue.Key, source, issue.Project).Scan(&related); err != nil || !related {
 		return "", false, err
 	}
 	return lockWorkTaskState(ctx, tx, source, task)

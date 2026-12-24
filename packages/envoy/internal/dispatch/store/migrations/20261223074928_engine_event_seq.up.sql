@@ -9,12 +9,7 @@ ALTER TABLE events
     ADD COLUMN event_seq bigint,
     ADD COLUMN engine_project text,
     ADD COLUMN engine_payload jsonb,
-    ADD COLUMN engine_issue_key text,
-    ADD CONSTRAINT events_engine_only_has_no_legacy_owner CHECK (
-        engine_issue_key IS NULL OR (
-            engine_payload IS NOT NULL AND num_nonnulls(issue_key, artifact_id, project_key) = 0
-        )
-    ) NOT VALID;
+    ADD COLUMN engine_issue_key text;
 
 CREATE FUNCTION assign_engine_event_seq() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -22,7 +17,7 @@ DECLARE
     issue_revision integer := new.seq;
 BEGIN
     IF new.engine_issue_key IS NOT NULL THEN
-        SELECT project_key, last_seq INTO STRICT new.engine_project, issue_revision
+        SELECT project_key, last_seq INTO new.engine_project, issue_revision
         FROM issues WHERE key = subject_issue;
     ELSE
         new.engine_project := coalesce(new.project_key, (select project_key from issues where key = subject_issue));

@@ -17,9 +17,6 @@ func planActionRefusal(detail string) error {
 }
 
 func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, plan engineevent.EnginePlanSelectAction) error {
-	if plan.PlanRevision < 1 || plan.Source == "" {
-		return errorf(apicode.StatusWriteInput, "plan_select needs a plan revision and source")
-	}
 	if _, err := tx.Exec(ctx, `
 		insert into work_plans (issue_key, plan_revision, source, document_ref, roles, tasks)
 		values ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)
@@ -33,9 +30,6 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 	seen := make(map[engineevent.EngineEventPullRequest]string)
 	selected := make(map[string]struct{}, len(plan.Tasks))
 	for _, task := range plan.Tasks {
-		if task.TaskID == "" {
-			return errorf(apicode.StatusWriteInput, "each selected task needs a task ID")
-		}
 		selected[task.TaskID] = struct{}{}
 		if _, err := tx.Exec(ctx, `insert into work_tasks (issue_key, task_id) values ($1, $2) on conflict do nothing`, issue.Key, task.TaskID); err != nil {
 			return err
