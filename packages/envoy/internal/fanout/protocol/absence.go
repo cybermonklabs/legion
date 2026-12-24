@@ -122,14 +122,14 @@ func (p *Partition) absenceDue(key ContextKey, st ContextState, now time.Time) a
 	case Standing:
 		from, released := p.released[key]
 		if !released {
-			if absence >= AbsenceLimit {
+			if absence >= p.absenceBound() {
 				return absenceReadsRelease
 			}
 			return absenceOwesNothing
 		}
 		absence = p.absenceSince(key.Session, absence, from, now)
 	}
-	if absence >= AbsenceLimit {
+	if absence >= p.absenceBound() {
 		return absenceRetires
 	}
 	return absenceOwesNothing
@@ -159,6 +159,14 @@ func (p *Partition) rewake() time.Duration {
 		return p.cfg.RewakeInterval
 	}
 	return RewakeInterval
+}
+
+// absenceBound is the absence after which a context owes its retirement request.
+func (p *Partition) absenceBound() time.Duration {
+	if p.cfg.AbsenceBound > 0 {
+		return p.cfg.AbsenceBound
+	}
+	return AbsenceLimit
 }
 
 // RetirementOwed reports whether session sid's context cid still owes the retirement request

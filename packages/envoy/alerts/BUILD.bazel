@@ -30,6 +30,7 @@ harness_test(
         "//packages/envoy/alerts/check:srcs",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "//packages/envoy/internal/fanout/service:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},

@@ -125,6 +125,9 @@ type Config struct {
 	// RewakeInterval is how often a waiting copy owes its marked session a wake again, and a held
 	// context's release is read again, zero for the spec's RewakeInterval. A test sets a shorter one.
 	RewakeInterval time.Duration
+	// AbsenceBound is the absence after which a context owes its retirement request, zero for the
+	// spec's AbsenceLimit. A test sets a shorter one.
+	AbsenceBound time.Duration
 }
 
 // WriteKind is what a write is.
