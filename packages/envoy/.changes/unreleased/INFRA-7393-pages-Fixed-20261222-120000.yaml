@@ -1,11 +1,15 @@
 kind: Fixed
 body: |-
-  Dispatch's server guides, merge-bot and running-dispatch pages, the store's README, the
-  infrastructure, deploy, load-test and scripts READMEs, pgmigrate's package doc and the doc
-  comments of the API's refusal codes and the Legion intake now say what the code does: a fresh
-  read of every line found each sentence that stated as current what the code does not do, told
-  history in the present tense, or copied a list or a limit's value the code holds, and each now
-  states the code's behaviour or links the code that holds the list.
+  Dispatch's server guides and the store's README keep only what is true and what the code cannot
+  show: an outside constraint, a boundary or an invariant with its reason, or a true operator step.
+  Their paragraphs that restated the code, told history or were false are gone, and so are five
+  guides that held nothing else: Closing stale pull requests, Document edit operations, Element
+  weights, Identifier warnings and Dispatch topics. Code comments that held text moved out of the
+  server README are deleted, the package comments of `cmd/dispatch` and `internal/pgmigrate`
+  among them, and each fact of theirs that the code cannot show is now on its module's page or in
+  `packages/envoy/ARCHITECTURE.md`. The migration header notes that cited deleted text keep only
+  their replaces lines; no migration statement changes. The running-dispatch, merge-bot, envoy
+  and infrastructure pages say what the code does.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-7393
