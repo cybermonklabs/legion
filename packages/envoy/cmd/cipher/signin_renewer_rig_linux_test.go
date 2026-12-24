@@ -438,23 +438,13 @@ func (r *renewalRig) holdLeasesLive() {
 	}
 }
 
-const renewalStoppedUnused = "stopped: nothing has used it"
-
-func (r *renewalRig) requireRenewalEnds(want string) {
+func (r *renewalRig) requireRenewalEnds(want string) time.Time {
 	r.t.Helper()
 	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
 	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
 		r.t.Fatalf("delete the broker_serving row: %v", err)
 	}
 	ends := r.leaseExpiry()
-	// Only a stop for no use bounds the last lease by the last use: the other stops end a renewer
-	// that a live grant still needed.
-	if want == renewalStoppedUnused {
-		if used := r.usedAt(); ends.Sub(used) > 2*r.lease+r.lease/3 {
-			r.t.Fatalf("the renewer stopped, and the enrollment's last lease ends %s, %s after the use at %s; want two leases at most, %s, and a third of a lease (renewer log %q)",
-				ends, ends.Sub(used), used, 2*r.lease, r.renewerLog())
-		}
-	}
 	r.waitFor("the enrollment's lease to lapse at "+ends.Format(time.RFC3339Nano), func() bool {
 		var live bool
 		var expires, now time.Time
@@ -472,4 +462,5 @@ func (r *renewalRig) requireRenewalEnds(want string) {
 	if log := r.renewerLog(); !strings.Contains(log, want) {
 		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)
 	}
+	return ends
 }

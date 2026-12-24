@@ -708,8 +708,6 @@ go_test_part(
     shared = True,
 )
 
-# The renewer rows each wait out up to 12 s of real leases, so they run here from the binary's
-# start, not after a shard's serial tests, and with a slot each (-test.parallel=14), not in waves.
 # keep
 go_test_part(
     name = "cipher_renewer_test",
