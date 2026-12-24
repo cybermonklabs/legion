@@ -174,9 +174,11 @@ function Distributions({
             Windows group attempts by start time. Only successful attempts are measured, from start
             to recorded completion. Each run attempt counts once, so a re-run is its own attempt.
             Failed attempts are counted apart. Pending, cancelled and skipped attempts count as
-            missing. In the comparison, an attempt counts only when GitHub shows that its head
-            revision contains the change; a pull request run tests a merge with its base branch, so
-            this can leave out runs that did test the change.
+            missing. In the comparison, an attempt counts when the server's mirror of the repository
+            shows that its revision contains the change, or when it is a pull request run created at
+            least five minutes after the change merged into its base branch, since GitHub tests that
+            pull request merged with the base. The baseline leaves out the change's own pull
+            request.
           </p>
         </>
       )}
@@ -216,9 +218,9 @@ function Distributions({
       </table>
       {containment && (
         <p className="mt-3 text-sm text-text-muted">
-          The comparison measures only attempts whose revision contains the change:{" "}
-          {containment.contains} do, {containment.lacks} ran a revision without it, and{" "}
-          {containment.unchecked} are not yet checked against GitHub.
+          The comparison measures only attempts that tested the change: {containment.contains} did,{" "}
+          {containment.lacks} tested a revision without it, and {containment.unknown} could not be
+          placed.
         </p>
       )}
     </section>

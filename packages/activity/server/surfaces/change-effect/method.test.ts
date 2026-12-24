@@ -215,23 +215,22 @@ test("99 failures and 1 success per window cannot pass at the default rules", ()
 test("a comparison with too many attempts not known to contain the change cannot pass", () => {
   const passing = compare(input, {
     ...matching,
-    containment: { contains: 20, lacks: 5, unchecked: 1 },
+    containment: { contains: 20, lacks: 5, unknown: 1 },
   });
   expect(passing.verdict).toBe("met");
-  expect(passing.containment).toEqual({ contains: 20, lacks: 5, unchecked: 1 });
+  expect(passing.containment).toEqual({ contains: 20, lacks: 5, unknown: 1 });
   const without = compare(input, {
     ...matching,
-    containment: { contains: 20, lacks: 7, unchecked: 0 },
+    containment: { contains: 20, lacks: 7, unknown: 0 },
   });
   expect(without.verdict).toBe("not-verifiable");
   expect(without.reasons).toEqual([
-    "7 of 27 comparison attempts ran a revision without the change. Over 25% of attempts are not known to contain the change, so the comparison does not measure it.",
+    "7 of 27 comparison attempts are not known to contain the change: 7 tested a revision without it and 0 could not be placed. Over 25%, the comparison does not measure the change.",
   ]);
-  const pending = compare(input, {
+  const unplaced = compare(input, {
     ...matching,
-    containment: { contains: 20, lacks: 0, unchecked: 10 },
+    containment: { contains: 20, lacks: 0, unknown: 10 },
   });
-  expect(pending.reasons[0]).toBe(
-    "0 of 30 comparison attempts ran a revision without the change and 10 are not yet checked against GitHub; run the comparison again in a few minutes to finish the check. Over 25% of attempts are not known to contain the change, so the comparison does not measure it."
-  );
+  expect(unplaced.verdict).toBe("not-verifiable");
+  expect(unplaced.reasons[0]).toStartWith("10 of 30 comparison attempts are not known");
 });

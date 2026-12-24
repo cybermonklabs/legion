@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { Params, StoreReader } from "../../sources/store";
-import type { Ancestry } from "./ancestry";
 import {
   type Destination,
   type EffectInput,
@@ -10,6 +9,7 @@ import {
   parseDestination,
 } from "./contract";
 import type { EffectEvidence } from "./method";
+import type { MirrorReader, MirrorView } from "./storage";
 
 const changesSql = `/* change-effect: changes */
 WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
@@ -128,6 +128,7 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
     runs AS (
         SELECT run_id, run_attempt, workflow_id, action, action_rank, status, conclusion, run_started_at AS started,
             updated_at AS updated, if(run_attempt = 1, created_at, updated_at) AS request_clock,
+            CAST(created_at AS Nullable(DateTime64(3, 'UTC'))) AS created, pull_requests AS pulls,
             head_sha AS head, received_at, written_at, delivery_id, 1 AS native
         FROM events.ci_runs_public
         WHERE repository = {repository:String} AND path = {workflow:String}
@@ -144,6 +145,7 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
             parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'run_started_at'), 3, 'UTC') AS started,
             parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'updated_at'), 3, 'UTC') AS updated,
             if(action = 'requested', updated, NULL) AS request_clock,
+            CAST(NULL AS Nullable(DateTime64(3, 'UTC'))) AS created, CAST([] AS Array(UInt64)) AS pulls,
             JSONExtractString(payload, 'head_sha') AS head, received_at, written_at, delivery_id, 0 AS native
         FROM events.github_deliveries_public
         WHERE repository = {repository:String} AND kind = 'workflow'
@@ -159,7 +161,8 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
             minOrNullIf(request_clock, request_clock <= received_at AND (run_attempt = 1 AND native = 1
                 OR action = 'requested')) AS requested,
             min(received_at) AS first_received, max(written_at) AS observed,
-            anyIf(head, head != '') AS head_revision
+            anyIf(head, head != '') AS head_revision, minOrNull(created) AS run_created,
+            argMax(pulls, length(pulls)) AS pull_numbers
         FROM runs
         GROUP BY run_id, run_attempt
     ), clocks AS (
@@ -179,10 +182,8 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
         FROM clocks
     )
 SELECT cohort, countIf(run_id > 0 AND run_attempt > 0 AND isNotNull(event_clock)) AS total,
-    groupArrayIf(duration_ms, run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS samples,
-    countIf(is_failed AND run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS failed,
-    groupArrayIf(tuple(head_revision, duration_ms, is_failed),
-        cohort = 'comparison' AND run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS attempts,
+    groupArrayIf(tuple(head_revision, duration_ms, is_failed, toUnixTimestamp64Milli(run_created), pull_numbers),
+        run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS attempts,
     groupUniqArrayIf(selected_workflow_id, selected_workflow_id > 0) AS workflow_ids,
     toUnixTimestamp64Milli(minIf(event_clock, isNotNull(event_clock))) AS first_ms,
     toUnixTimestamp64Milli(maxIf(event_clock, isNotNull(event_clock))) AS last_ms,
@@ -192,8 +193,8 @@ FROM assigned
 WHERE cohort != ''
 GROUP BY cohort
 UNION ALL
-SELECT 'unplaced' AS cohort, toUInt64(0) AS total, CAST([], 'Array(Int64)') AS samples,
-    toUInt64(0) AS failed, CAST([], 'Array(Tuple(String, Nullable(Int64), UInt8))') AS attempts,
+SELECT 'unplaced' AS cohort, toUInt64(0) AS total,
+    CAST([], 'Array(Tuple(String, Nullable(Int64), UInt8, Nullable(Int64), Array(UInt64)))') AS attempts,
     CAST([], 'Array(UInt64)') AS workflow_ids,
     CAST(NULL, 'Nullable(Int64)') AS first_ms, CAST(NULL, 'Nullable(Int64)') AS last_ms,
     toInt64(0) AS through_ms, uniqExact(delivery_id) AS unplaced
@@ -227,6 +228,14 @@ FROM (
         AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
         AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
 )`;
+
+const pullBasesSql = `/* change-effect: pull-bases */
+WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff
+SELECT number, argMax(JSONExtractString(payload, 'base_ref'), (received_at, written_at, fact_key)) AS base
+FROM events.github_deliveries_public
+WHERE repository = {repository:String} AND kind = 'pr' AND number IN {numbers:Array(UInt64)}
+    AND received_at <= cutoff AND written_at <= cutoff
+GROUP BY number`;
 
 const nonnegative = z
   .union([z.int().nonnegative(), z.string().regex(/^\d+$/).transform(Number)])
@@ -266,15 +275,30 @@ const mergedCountRow = z.object({ cohort: cohortSchema, total: nonnegative, thro
 const workflowRow = z.object({
   cohort: z.enum(["baseline", "comparison", "unplaced"]),
   total: nonnegative,
-  samples: z.array(nonnegative),
-  failed: nonnegative,
-  attempts: z.array(z.tuple([z.string(), nonnegative.nullable(), flag])),
+  attempts: z.array(
+    z
+      .tuple([
+        z.string(),
+        nonnegative.nullable(),
+        flag,
+        nonnegative.nullable(),
+        z.array(nonnegative),
+      ])
+      .transform(([head, duration, failed, created, pulls]) => ({
+        head,
+        duration,
+        failed,
+        created,
+        pulls,
+      }))
+  ),
   workflow_ids: z.array(nativeId),
   first_ms: stamp.nullable(),
   last_ms: stamp.nullable(),
   through_ms: stamp,
   unplaced: nonnegative,
 });
+const pullBaseRow = z.object({ number: nonnegative, base: z.string() });
 const captureRow = z.object({
   baseline_before: nonnegative,
   baseline_first: nonnegative,
@@ -395,13 +419,67 @@ function captureGap(row: z.output<typeof captureRow>, cohort: (typeof cohorts)[n
 
 const hours = (ms: number) => `${Math.round(ms / 360_000) / 10} hours`;
 
+export type Containment = "contains" | "lacks" | "unknown";
+type Attempt = z.output<typeof workflowRow>["attempts"][number];
+export type ChangePoint = { revision: string; branch: string; at: number; number: number | null };
+
+// GitHub runs a pull request workflow on a merge of the head with the base branch, made when
+// the run is created; this margin allows for GitHub making that merge after the base moved.
+export const mergeRefMarginMs = 5 * 60_000;
+
+export function classifyAttempt(
+  attempt: Pick<Attempt, "head" | "created" | "pulls">,
+  event: string | undefined,
+  change: ChangePoint,
+  view: MirrorView | null,
+  bases: ReadonlyMap<number, string>
+): Containment {
+  const row = view?.heads.get(attempt.head);
+  const depth = view?.changeDepth ?? null;
+  const fromHead: Containment =
+    depth === null || !row || row.contained === null
+      ? "unknown"
+      : depth <= row.contained
+        ? "contains"
+        : depth <= row.checked
+          ? "lacks"
+          : "unknown";
+  if (fromHead === "contains" || event !== "pull_request" || attempt.created === null) {
+    return fromHead;
+  }
+  if (!attempt.pulls.some((number) => bases.get(number) === change.branch)) return fromHead;
+  if (attempt.created >= change.at + mergeRefMarginMs) return "contains";
+  return attempt.created >= change.at ? "unknown" : fromHead;
+}
+
+function mirrorCoverage(repository: string, view: MirrorView | null) {
+  if (!view || view.fetchedAt === null || view.branch === null) {
+    return {
+      source: "Git mirror",
+      state: "unknown" as const,
+      through: null,
+      detail: `The server holds no mirror of ${repository}${view?.error ? `: ${view.error}` : ""}. Only pull request runs created after the merge can count as containing the change.`,
+    };
+  }
+  const size = `${Math.round((view.bytes ?? 0) / 1_048_576)} MiB`;
+  const onChain =
+    view.changeDepth === null
+      ? ` The change revision is not on ${view.branch}'s first-parent history in the mirror, so a run counts as containing it only as a pull request run created after the merge.`
+      : ` The change is commit ${view.changeDepth} of ${view.length} on ${view.branch}'s first-parent history.`;
+  return {
+    source: "Git mirror",
+    state: view.error ? ("unknown" as const) : ("observed" as const),
+    through: new Date(view.fetchedAt).toISOString(),
+    detail: `A treeless mirror of ${repository} (${size}).${onChain}${view.error ? ` The last fetch failed: ${view.error}` : ""}`,
+  };
+}
+
 async function readCohorts(
   store: StoreReader,
-  ancestry: Ancestry,
+  mirror: MirrorReader,
   input: EffectInput,
   params: Params,
-  branch: string,
-  change: string,
+  change: ChangePoint,
   signal: AbortSignal
 ) {
   const baseline: EffectEvidence["baseline"] = { total: null, failed: null, samples: [] };
@@ -409,14 +487,20 @@ async function readCohorts(
   const coverage: EffectEvidence["coverage"] = [];
   const byCohort = { baseline, comparison };
   if (input.metric === "ci-wait") {
-    const records = branch
-      ? await rows(store, mergedCountsSql, { ...params, branch }, mergedCountRow, signal)
+    const records = change.branch
+      ? await rows(
+          store,
+          mergedCountsSql,
+          { ...params, branch: change.branch },
+          mergedCountRow,
+          signal
+        )
       : [];
     for (const cohort of cohorts) {
       const record = records.find((row) => row.cohort === cohort);
       const detail = record
         ? `${record.total} merge receipts on the selected base. This source does not certify the full population.`
-        : branch
+        : change.branch
           ? "No merge receipts on the selected base. The size of the population is unknown."
           : "The input and captured change do not identify the base branch for the merge population.";
       coverage.push({
@@ -441,6 +525,18 @@ async function readCohorts(
     rows(store, workflowDurationSql, params, workflowRow, signal),
     rows(store, captureSql, { ...params, maxGapMs }, captureRow, signal),
   ]);
+  const compared = records.find((row) => row.cohort === "comparison")?.attempts ?? [];
+  const numbers = [...new Set(compared.flatMap((attempt) => attempt.pulls))];
+  const bases = new Map(
+    (numbers.length
+      ? await rows(store, pullBasesSql, { ...params, numbers }, pullBaseRow, signal)
+      : []
+    ).map((row) => [row.number, row.base])
+  );
+  const view = mirror(input.repository, change.revision, [
+    ...new Set(compared.map((attempt) => attempt.head)),
+  ]);
+  coverage.push(mirrorCoverage(input.repository, view));
   const workflowIds = new Set(records.flatMap((row) => row.workflow_ids));
   const markers = records.some((row) => row.cohort === "unplaced");
   let containment: EffectEvidence["containment"] = null;
@@ -463,38 +559,38 @@ async function readCohorts(
         "No captured attempts for this workflow and window. The size of the population is unknown.";
     } else {
       const span = `The first captured attempt started at ${record.first_ms ?? "an unknown time"} and the last at ${record.last_ms ?? "an unknown time"}. The longest gap between this workflow's captured runs, edges included, is ${hours(gap)}.`;
-      let attempts = record.attempts;
+      let kept = record.attempts;
+      let note = "";
+      if (cohort === "baseline" && change.number !== null) {
+        const own = change.number;
+        kept = kept.filter((attempt) => !attempt.pulls.includes(own));
+        const dropped = record.attempts.length - kept.length;
+        if (dropped > 0) {
+          note = ` ${dropped} attempts on pull request #${own} itself are left out, because they ran the change before it merged.`;
+        }
+      }
       if (cohort === "comparison") {
-        const classes = await ancestry.classify(
-          input.repository,
-          change,
-          attempts.map(([head]) => head),
-          signal
+        const classes = kept.map((attempt) =>
+          classifyAttempt(attempt, input.workflowEvent, change, view, bases)
         );
-        const count = (kind: string) =>
-          attempts.filter(([head]) => (classes.get(head) ?? "unknown") === kind).length;
+        const count = (kind: Containment) => classes.filter((value) => value === kind).length;
         containment = {
           contains: count("contains"),
           lacks: count("lacks"),
-          unchecked: count("unknown"),
+          unknown: count("unknown"),
         };
-        attempts = attempts.filter(([head]) => classes.get(head) === "contains");
+        kept = kept.filter((_, index) => classes[index] === "contains");
+        note = ` Of ${record.attempts.length} captured attempts, ${containment.contains} tested a revision that contains the change, ${containment.lacks} tested one without it and ${containment.unknown} cannot be placed; only the first group is measured.`;
       }
-      sample.samples =
-        cohort === "comparison"
-          ? attempts.flatMap(([, duration]) => (duration === null ? [] : [duration]))
-          : record.samples;
-      sample.failed =
-        cohort === "comparison" ? attempts.filter(([, , failed]) => failed).length : record.failed;
+      sample.samples = kept.flatMap((attempt) =>
+        attempt.duration === null ? [] : [attempt.duration]
+      );
+      sample.failed = kept.filter((attempt) => attempt.failed).length;
       if (markers || record.unplaced > 0) {
         detail = `${record.total} attempts with known keys and clocks. Missing run bodies or identities prevent a complete count. ${span}`;
       } else {
-        sample.total = cohort === "comparison" ? attempts.length : record.total;
-        const without =
-          cohort === "comparison" && containment
-            ? ` Of ${record.total} captured attempts, ${containment.contains} ran a revision that contains the change, ${containment.lacks} ran one without it and ${containment.unchecked} are not yet checked against GitHub; only the first group is measured.`
-            : "";
-        detail = `${sample.total} attempts measured: ${sample.samples.length} succeeded with a start and an end, ${sample.failed} failed.${without} ${span}`;
+        sample.total = kept.length;
+        detail = `${sample.total} attempts measured: ${sample.samples.length} succeeded with a start and an end, ${sample.failed} failed.${note} ${span}`;
       }
     }
     coverage.push({
@@ -563,7 +659,7 @@ export function verifyCriteriaRecord(
 }
 
 export type EvidenceContext = {
-  ancestry: Ancestry;
+  mirror: MirrorReader;
   dispatchOrigin: string | null;
   changeNumbers?: readonly number[];
 };
@@ -572,7 +668,7 @@ export async function readEvidence(
   store: StoreReader,
   input: EffectInput,
   signal: AbortSignal,
-  { ancestry, dispatchOrigin, changeNumbers }: EvidenceContext
+  { mirror, dispatchOrigin, changeNumbers }: EvidenceContext
 ): Promise<EffectEvidence> {
   signal.throwIfAborted();
   const numbers = [...new Set(changeNumbers ?? (input.number === undefined ? [] : [input.number]))];
@@ -613,14 +709,18 @@ export async function readEvidence(
     };
   });
   // For a merge whose record the store holds, runs are checked against the recorded merge
-  // revision, so a wrong entered revision changes the destination verdict, not the population.
-  const change =
-    input.changeKind === "merge" && merge?.merge_ms && merge.revision
-      ? merge.revision
-      : input.revision;
+  // revision and time, so a wrong entered revision changes the destination verdict, not the
+  // population.
+  const recorded = input.changeKind === "merge" && merge?.merge_ms && merge.revision ? merge : null;
+  const change: ChangePoint = {
+    revision: recorded?.revision ?? input.revision,
+    branch: branch || merge?.base || "",
+    at: Date.parse(recorded?.merge_ms ?? input.changeAt),
+    number: input.number ?? null,
+  };
   const [target, result] = await Promise.all([
     readDestination(store, input, params, destination, merge, signal),
-    readCohorts(store, ancestry, input, params, branch || merge?.base || "", change, signal),
+    readCohorts(store, mirror, input, params, change, signal),
   ]);
   result.coverage.push(target.receipt);
   if (numbers.length) {

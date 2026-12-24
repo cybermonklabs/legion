@@ -214,7 +214,7 @@ export const effectResponseSchema = z.strictObject({
       href: httpsLink,
     })
   ),
-  containment: z.strictObject({ contains: count, lacks: count, unchecked: count }).nullable(),
+  containment: z.strictObject({ contains: count, lacks: count, unknown: count }).nullable(),
   criteriaRecord: z.strictObject({ verified: z.boolean(), detail: z.string().min(1) }),
   coverage: z.array(
     z.strictObject({

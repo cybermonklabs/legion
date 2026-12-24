@@ -16,20 +16,8 @@ import { EffectResult } from "./result";
 type Comparison =
   | { state: "idle" }
   | { state: "pending"; request: EffectRequest; focus: boolean }
-  | {
-      state: "ready";
-      request: EffectRequest;
-      result: EffectResponse;
-      focus: boolean;
-      caseId: string | null;
-      rechecks: number;
-    }
+  | { state: "ready"; result: EffectResponse; focus: boolean; caseId: string | null }
   | { state: "failed"; message: string; focus: boolean };
-
-// The server checks each run's revision against GitHub in the background and answers from its
-// cache on the next request, so the page asks again until every attempt is checked.
-const recheckMs = 3_000;
-const maxRechecks = 40;
 
 function mergeNotice(
   number: string,
@@ -95,11 +83,9 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
         setEditorOpen(false);
         setComparison({
           state: "ready",
-          request,
           result,
           focus,
           caseId: "case" in request ? request.case : null,
-          rechecks: 0,
         });
       },
       (cause: unknown) => {
@@ -113,30 +99,6 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
       }
     );
     return () => controller.abort();
-  }, [comparison]);
-
-  useEffect(() => {
-    if (comparison.state !== "ready") return;
-    const { request, result, rechecks } = comparison;
-    if ((result.containment?.unchecked ?? 0) === 0 || rechecks >= maxRechecks) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void readEffect(request, controller.signal).then(
-        (next) => {
-          if (controller.signal.aborted) return;
-          setComparison((current) =>
-            current.state === "ready" && current.request === request
-              ? { ...current, result: next, focus: false, rechecks: current.rechecks + 1 }
-              : current
-          );
-        },
-        () => undefined
-      );
-    }, recheckMs);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
   }, [comparison]);
 
   useEffect(() => {
@@ -248,13 +210,6 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
       {comparison.state === "ready" && (
         <>
           {caseNote && <p className="text-sm text-text-muted">Case note: {caseNote}</p>}
-          {(comparison.result.containment?.unchecked ?? 0) > 0 && (
-            <p role="status" className="text-sm text-text-muted">
-              {comparison.rechecks < maxRechecks
-                ? `Checking ${comparison.result.containment?.unchecked} attempts against GitHub. The result updates when the check finishes.`
-                : `${comparison.result.containment?.unchecked} attempts are still not checked against GitHub. Run the comparison again later.`}
-            </p>
-          )}
           <EffectResult result={comparison.result} heading={heading} />
         </>
       )}

@@ -6,9 +6,9 @@ import {
   replaySql,
 } from "../../sources/sql-workload";
 import type { Param, StoreReader } from "../../sources/store";
-import type { Containment } from "./ancestry";
 import type { EffectInput } from "./contract";
 import { type EvidenceContext, readEvidence, readMerge } from "./source";
+import { readHeads } from "./storage";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -44,7 +44,7 @@ const input: EffectInput = {
 };
 
 const nativeColumns =
-  "repository String, path String, event String, head_branch String, head_sha String, run_id UInt64, run_attempt UInt32, workflow_id UInt64, action String, action_rank UInt8, status String, conclusion String, run_started_at Nullable(DateTime64(3,'UTC')), updated_at Nullable(DateTime64(3,'UTC')), created_at Nullable(DateTime64(3,'UTC')), received_at DateTime64(3,'UTC'), written_at DateTime64(3,'UTC'), delivery_id String";
+  "repository String, path String, event String, head_branch String, head_sha String, run_id UInt64, run_attempt UInt32, workflow_id UInt64, action String, action_rank UInt8, status String, conclusion String, run_started_at Nullable(DateTime64(3,'UTC')), updated_at Nullable(DateTime64(3,'UTC')), created_at Nullable(DateTime64(3,'UTC')), received_at DateTime64(3,'UTC'), written_at DateTime64(3,'UTC'), delivery_id String, pull_requests Array(UInt64)";
 
 function run(
   id: number,
@@ -60,6 +60,7 @@ function run(
     revision?: string;
     attempt?: number;
     delivery?: string;
+    pulls?: number[];
   } = {}
 ) {
   return `(${[
@@ -83,7 +84,7 @@ function run(
     args.delivery ?? String(id),
   ]
     .map(literal)
-    .join(",")})`;
+    .join(",")},${literal(args.pulls ?? [])})`;
 }
 
 const nativeRows = [
@@ -101,6 +102,16 @@ const nativeRows = [
   run(6, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-02 00:05:02", { branch: "wrong" }),
   run(7, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-02 00:05:02", {
     event: "pull_request",
+    revision: "d".repeat(40),
+    pulls: [25],
+  }),
+  run(14, "2026-01-01 22:00:00", "2026-01-01 22:00:04", "2026-01-01 22:00:05", {
+    event: "pull_request",
+    pulls: [24],
+  }),
+  run(15, "2026-01-01 22:10:00", "2026-01-01 22:10:06", "2026-01-01 22:10:07", {
+    event: "pull_request",
+    pulls: [25],
   }),
   run(8, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-02 00:05:02", {
     repository: "example/other",
@@ -262,17 +273,20 @@ afterAll(async () => {
 });
 
 const withoutChange = "d".repeat(40);
+// The fake mirror puts the change at commit 10 of 12 on main; "d…" holds only 9 of them.
 const context: EvidenceContext = {
   dispatchOrigin: "https://dispatch.example",
-  ancestry: {
-    classify: async (_repository, _change, heads) =>
-      new Map(
-        heads.map((head): [string, Containment] => [
-          head,
-          head === withoutChange ? "lacks" : /^[0-9a-f]{40}$/.test(head) ? "contains" : "unknown",
-        ])
-      ),
-  },
+  mirror: (_repository, _change, heads) => ({
+    branch: "main",
+    length: 12,
+    bytes: 1_048_576,
+    fetchedAt: Date.parse("2026-01-02T00:30:00Z"),
+    error: null,
+    changeDepth: 10,
+    heads: new Map(
+      heads.map((head) => [head, { contained: head === withoutChange ? 9 : 10, checked: 12 }])
+    ),
+  }),
 };
 
 sqlTest(
@@ -285,10 +299,25 @@ sqlTest(
       at: "2026-01-02T00:00:05.000Z",
     });
     expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [2000] });
-    expect(evidence.containment).toEqual({ contains: 3, lacks: 1, unchecked: 0 });
+    expect(evidence.containment).toEqual({ contains: 3, lacks: 1, unknown: 0 });
     expect(evidence.comparison.total).toBe(3);
     expect(evidence.comparison.failed).toBe(0);
     expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 3000]);
+  }
+);
+
+sqlTest(
+  "a pull request run counts by its base and creation time, and the change's own runs leave the baseline",
+  async () => {
+    const evidence = await readEvidence(
+      store,
+      { ...input, number: 24, workflowEvent: "pull_request", workflowBranch: undefined },
+      new AbortController().signal,
+      context
+    );
+    expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [6000] });
+    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 0 });
+    expect(evidence.comparison).toEqual({ total: 1, failed: 0, samples: [1000] });
   }
 );
 
@@ -313,7 +342,7 @@ sqlTest(
       context
     );
     expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
-    expect(evidence.coverage[0]?.detail).toContain(
+    expect(evidence.coverage[1]?.detail).toContain(
       "The longest gap between this workflow's captured runs, edges included, is 19 hours."
     );
   }
@@ -423,5 +452,40 @@ sqlTest(
       verified: true,
       detail: "Pull request #24 names DEMO-24.",
     });
+  }
+);
+
+sqlTest(
+  "the refresh reads the distinct run heads of each mirrored repository in its spans",
+  async () => {
+    const heads = await readHeads(
+      store,
+      ["example/project"],
+      [
+        { from: Date.parse("2026-01-02T00:00:00Z"), to: Date.parse("2026-01-02T00:02:00Z") },
+        { from: Date.parse("2026-01-02T00:06:00Z"), to: Date.parse("2026-01-02T00:07:00Z") },
+      ],
+      new AbortController().signal
+    );
+    expect([...heads.keys()]).toEqual(["example/project"]);
+    expect(heads.get("example/project")?.toSorted()).toEqual(
+      ["b".repeat(40), "d".repeat(40), revision].toSorted()
+    );
+    const span = (from: string, to: string) => [{ from: Date.parse(from), to: Date.parse(to) }];
+    const signal = new AbortController().signal;
+    const quiet = await readHeads(
+      store,
+      ["example/other"],
+      span("2026-01-02T00:06:00Z", "2026-01-02T00:07:00Z"),
+      signal
+    );
+    expect(quiet.size).toBe(0);
+    const other = await readHeads(
+      store,
+      ["example/other"],
+      span("2026-01-02T00:05:00Z", "2026-01-02T00:06:00Z"),
+      signal
+    );
+    expect(other.get("example/other")).toEqual(["b".repeat(40)]);
   }
 );

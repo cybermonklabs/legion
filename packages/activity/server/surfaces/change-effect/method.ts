@@ -115,21 +115,17 @@ export function compare(input: EffectInput, evidence: EffectEvidence): EffectRes
       }
     }
     const { containment } = evidence;
-    const checked = containment
-      ? containment.contains + containment.lacks + containment.unchecked
+    const attempts = containment
+      ? containment.contains + containment.lacks + containment.unknown
       : 0;
     if (
       containment &&
-      checked > 0 &&
-      (containment.lacks + containment.unchecked) * 100 >
-        methodRules.maxWithoutChangePercent * checked
+      attempts > 0 &&
+      (containment.lacks + containment.unknown) * 100 >
+        methodRules.maxWithoutChangePercent * attempts
     ) {
       reasons.push(
-        `${containment.lacks} of ${checked} comparison attempts ran a revision without the change${
-          containment.unchecked > 0
-            ? ` and ${containment.unchecked} are not yet checked against GitHub; run the comparison again in a few minutes to finish the check`
-            : ""
-        }. Over ${methodRules.maxWithoutChangePercent}% of attempts are not known to contain the change, so the comparison does not measure it.`
+        `${containment.lacks + containment.unknown} of ${attempts} comparison attempts are not known to contain the change: ${containment.lacks} tested a revision without it and ${containment.unknown} could not be placed. Over ${methodRules.maxWithoutChangePercent}%, the comparison does not measure the change.`
       );
     }
     if (

@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
 import type { StoreReader } from "../../sources/store";
-import type { Containment } from "./ancestry";
 import type { EffectInput } from "./contract";
-import { type EvidenceContext, readEvidence, readMerge, verifyCriteriaRecord } from "./source";
+import {
+  type ChangePoint,
+  classifyAttempt,
+  type EvidenceContext,
+  mergeRefMarginMs,
+  readEvidence,
+  readMerge,
+  verifyCriteriaRecord,
+} from "./source";
+import type { MirrorView } from "./storage";
 
 const revision = "a".repeat(40);
 const otherRevision = "b".repeat(40);
@@ -56,14 +64,38 @@ const push = {
 };
 const signal = new AbortController().signal;
 
-function context(classes: Record<string, Containment> = {}): EvidenceContext {
+// The fake mirror puts the change at commit 10 of 12 on main; a head contains it from 10 up.
+function view(
+  contained: Record<string, number | null | "absent"> = {},
+  heads: readonly string[] = []
+): MirrorView {
+  return {
+    branch: "main",
+    length: 12,
+    bytes: 4_194_304,
+    fetchedAt: changeMs + 4000,
+    error: null,
+    changeDepth: 10,
+    heads: new Map(
+      heads
+        .filter((head) => contained[head] !== "absent")
+        .map((head) => {
+          const value = contained[head];
+          return [
+            head,
+            { contained: value === undefined || value === "absent" ? 10 : value, checked: 12 },
+          ];
+        })
+    ),
+  };
+}
+
+function context(contained: Record<string, number | null | "absent"> = {}): EvidenceContext {
   return {
     dispatchOrigin: "https://dispatch.example",
-    ancestry: {
-      classify: async (repository, change, heads, querySignal) => {
-        expect([repository, change, querySignal]).toEqual(["example/project", revision, signal]);
-        return new Map(heads.map((head) => [head, classes[head] ?? "contains"]));
-      },
+    mirror: (repository, change, heads) => {
+      expect([repository, change]).toEqual(["example/project", revision]);
+      return view(contained, heads);
     },
   };
 }
@@ -99,28 +131,32 @@ function captureRow(
 }
 const captured = [captureRow()];
 
+type AttemptRow = [string, string | null, number, string | null, string[]];
 function cohortRow(
   cohort: string,
   total: number,
   samples: number[],
   failed: number,
-  options: { ids?: string[]; head?: string; attempts?: unknown[] } = {}
+  options: { ids?: string[]; head?: string; attempts?: AttemptRow[] } = {}
 ) {
   const head = options.head ?? otherRevision;
+  const created = String(cohort === "comparison" ? changeMs + hour : changeMs - hour);
   const attempts =
     options.attempts ??
-    (cohort === "comparison"
-      ? [
-          ...samples.map((sample) => [head, String(sample), 0]),
-          ...Array.from({ length: failed }, () => [head, null, 1]),
-          ...Array.from({ length: total - samples.length - failed }, () => [head, null, 0]),
-        ]
-      : []);
+    ([
+      ...samples.map((sample) => [head, String(sample), 0, created, []]),
+      ...Array.from({ length: failed }, () => [head, null, 1, created, []]),
+      ...Array.from({ length: total - samples.length - failed }, () => [
+        head,
+        null,
+        0,
+        created,
+        [],
+      ]),
+    ] as AttemptRow[]);
   return {
     cohort,
     total: String(total),
-    samples: samples.map(String),
-    failed: String(failed),
     attempts,
     workflow_ids: options.ids ?? ["116"],
     first_ms: String(changeMs - hour),
@@ -164,7 +200,7 @@ test("a wrong input revision changes the destination verdict, not the measured p
       revision,
       href: "https://github.com/example/project/actions/runs/42",
     });
-    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unchecked: 0 });
+    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 0 });
   }
 });
 
@@ -206,19 +242,31 @@ test("workflow samples keep successful durations in milliseconds and count failu
   expect(evidence.destination.state).toBe("observed");
   expect(evidence.baseline).toEqual({ total: 3, failed: 1, samples: [1234] });
   expect(evidence.comparison).toEqual({ total: 1, failed: 0, samples: [900] });
-  expect(evidence.coverage[0]?.detail).toBe(
+  expect(evidence.coverage.map((row) => row.source).slice(0, 3)).toEqual([
+    "Git mirror",
+    "GitHub Actions workflow attempts: baseline",
+    "GitHub Actions workflow attempts: comparison",
+  ]);
+  expect(evidence.coverage[0]).toMatchObject({
+    state: "observed",
+    detail:
+      "A treeless mirror of example/project (4 MiB). The change is commit 10 of 12 on main's first-parent history.",
+  });
+  expect(evidence.coverage[1]?.detail).toBe(
     "3 attempts measured: 1 succeeded with a start and an end, 1 failed. The first captured attempt started at 2026-01-01T23:00:00.000Z and the last at 2026-01-01T23:59:00.000Z. The longest gap between this workflow's captured runs, edges included, is 2 hours."
   );
 });
 
-test("the comparison measures only attempts whose revision contains the change", async () => {
-  const attempts = [
-    [otherRevision, "900", 0],
-    [otherRevision, null, 1],
-    [unrelatedRevision, "100", 0],
-    [unrelatedRevision, null, 1],
-    ["f".repeat(40), "120", 0],
-    [otherRevision, null, 0],
+test("the comparison measures only attempts whose revision the mirror shows contains the change", async () => {
+  const created = String(changeMs + hour);
+  const attempts: AttemptRow[] = [
+    [otherRevision, "900", 0, created, []],
+    [otherRevision, null, 1, created, []],
+    [unrelatedRevision, "100", 0, created, []],
+    [unrelatedRevision, null, 1, created, []],
+    ["f".repeat(40), "120", 0, created, []],
+    ["c".repeat(40), "130", 0, created, []],
+    [otherRevision, null, 0, created, []],
   ];
   const evidence = await readEvidence(
     fixture({
@@ -226,20 +274,93 @@ test("the comparison measures only attempts whose revision contains the change",
       "push-destination": [push],
       "workflow-duration": [
         cohortRow("baseline", 3, [1234], 1),
-        cohortRow("comparison", 6, [900, 100, 120], 2, { attempts }),
+        cohortRow("comparison", 7, [900, 100, 120, 130], 2, { attempts }),
       ],
       capture: captured,
     }),
     input,
     signal,
-    context({ [unrelatedRevision]: "lacks", ["f".repeat(40)]: "unknown" })
+    context({ [unrelatedRevision]: 9, ["f".repeat(40)]: null, ["c".repeat(40)]: "absent" })
   );
   expect(evidence.comparison).toEqual({ total: 3, failed: 1, samples: [900] });
-  expect(evidence.containment).toEqual({ contains: 3, lacks: 2, unchecked: 1 });
-  expect(evidence.coverage[1]?.detail).toContain(
-    "Of 6 captured attempts, 3 ran a revision that contains the change, 2 ran one without it and 1 are not yet checked against GitHub"
+  expect(evidence.containment).toEqual({ contains: 3, lacks: 2, unknown: 2 });
+  expect(evidence.coverage[2]?.detail).toContain(
+    "Of 7 captured attempts, 3 tested a revision that contains the change, 2 tested one without it and 2 cannot be placed; only the first group is measured."
   );
   expect(evidence.baseline).toEqual({ total: 3, failed: 1, samples: [1234] });
+});
+
+test("the baseline leaves out the change's own pull request", async () => {
+  const created = String(changeMs - hour);
+  const evidence = await readEvidence(
+    fixture({
+      changes,
+      "push-destination": [push],
+      "workflow-duration": [
+        cohortRow("baseline", 3, [1000, 2000, 3000], 0, {
+          attempts: [
+            [otherRevision, "1000", 0, created, ["24"]],
+            [otherRevision, "2000", 0, created, ["23"]],
+            [otherRevision, "3000", 0, created, []],
+          ],
+        }),
+        cohortRow("comparison", 1, [900], 0),
+      ],
+      capture: captured,
+      "pull-bases": [],
+    }),
+    input,
+    signal,
+    context()
+  );
+  expect(evidence.baseline).toEqual({ total: 2, failed: 0, samples: [2000, 3000] });
+  expect(evidence.coverage[1]?.detail).toContain(
+    "1 attempts on pull request #24 itself are left out, because they ran the change before it merged."
+  );
+});
+
+test("a pull request run tests its base, so its creation time can place it", () => {
+  const change: ChangePoint = { revision, branch: "main", at: changeMs, number: 24 };
+  const bases = new Map([
+    [30, "main"],
+    [31, "release"],
+  ]);
+  const mirror = view({ [otherRevision]: 9, ["c".repeat(40)]: "absent" }, [
+    otherRevision,
+    "c".repeat(40),
+  ]);
+  const place = (head: string, created: number | null, pulls: number[], event = "pull_request") =>
+    classifyAttempt({ head, created, pulls }, event, change, mirror, bases);
+  const later = changeMs + mergeRefMarginMs;
+  expect(place(otherRevision, later, [30])).toBe("contains");
+  expect(place("c".repeat(40), later, [30])).toBe("contains");
+  expect(place(otherRevision, later - 1, [30])).toBe("unknown");
+  expect(place(otherRevision, changeMs - 1, [30])).toBe("lacks");
+  expect(place(otherRevision, later, [31])).toBe("lacks");
+  expect(place(otherRevision, later, [])).toBe("lacks");
+  expect(place(otherRevision, null, [30])).toBe("lacks");
+  expect(place(otherRevision, later, [30], "push")).toBe("lacks");
+  expect(place("c".repeat(40), later, [30], "push")).toBe("unknown");
+  expect(
+    classifyAttempt(
+      { head: otherRevision, created: later, pulls: [30] },
+      "pull_request",
+      change,
+      null,
+      bases
+    )
+  ).toBe("contains");
+  expect(
+    classifyAttempt({ head: otherRevision, created: later, pulls: [] }, "push", change, null, bases)
+  ).toBe("unknown");
+  const ahead = view({ [otherRevision]: 10 }, [otherRevision]);
+  expect(
+    classifyAttempt({ head: otherRevision, created: null, pulls: [] }, "push", change, ahead, bases)
+  ).toBe("contains");
+  const stale = { ...view({ [otherRevision]: 9 }, [otherRevision]), changeDepth: 13 };
+  expect(
+    classifyAttempt({ head: otherRevision, created: null, pulls: [] }, "push", change, stale, bases)
+  ).toBe("unknown");
 });
 
 test("an attempt or marker the store cannot place leaves the population unknown", async () => {
@@ -296,8 +417,8 @@ test("a gap in the selected workflow's receipts, or a missing edge, leaves the w
     );
     expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
     expect(evidence.comparison.total).toBe(1);
-    expect(evidence.coverage[0]).toMatchObject({ state: "unknown" });
-    expect(evidence.coverage[0]?.detail).toContain(expected);
+    expect(evidence.coverage[1]).toMatchObject({ state: "unknown" });
+    expect(evidence.coverage[1]?.detail).toContain(expected);
   }
 });
 

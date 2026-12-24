@@ -41,12 +41,25 @@ Each rule that fails makes the result not verifiable, with its own reason.
 - **No gap over 6 hours in the selected workflow's receipts.** The check reads only the selected repository and workflow path: the last receipt before the window, every receipt inside it and the first receipt after it, all by the cutoff.
   A longer gap, or no receipt on one side, means the store may have missed runs, so the window's population is unknown.
   Set the cutoff late enough that the workflow has run after the comparison ends.
-- **At most 25% of comparison attempts not known to contain the change.** The comparison measures only attempts whose head revision contains the change revision: the pull request's recorded merge revision when the store holds it, else the entered revision.
-  GitHub's compare API (`repos/<repository>/compare/<change>...<head>`) answers that once per distinct head revision; the answers never change, so the server keeps them in memory.
-  At most four calls run at once, fetching pauses while fewer than 5,000 calls remain in the shared hourly budget, and one request waits at most two seconds for answers.
-  Attempts still unchecked count against the 25%, so a first comparison of a busy window can read not verifiable; run it again a few minutes later.
-  A pull request run tests a merge of its head with the base branch, so this rule can leave out runs that did test the change; it never counts a run that did not.
-  Without `ACTIVITY_GITHUB_TOKEN_FILE`, no attempt can be checked, and a workflow-duration comparison reads not verifiable.
+- **At most 25% of comparison attempts not known to contain the change.** The comparison measures only attempts that tested the change revision: the pull request's recorded merge revision when the store holds it, else the entered revision.
+  An attempt tested it when its own revision contains it, or when it is a pull request run created at least five minutes after the change merged into that pull request's base branch, because GitHub runs a pull request workflow on a merge of the head with the base, made when the run is created.
+  An attempt created within those five minutes, or whose revision the mirror does not hold, cannot be placed and counts against the 25%.
+  The baseline leaves out attempts on the change's own pull request, because they ran the change before it merged.
+
+## Git mirror
+
+No request calls GitHub.
+Each refresh fetches a treeless bare mirror (`git clone --bare --filter=tree:0`) of each repository in `ACTIVITY_CHANGE_EFFECT_REPOSITORIES` and each configured case into `change-effect-mirrors/<owner>/<name>.git` next to `ACTIVITY_DB_PATH`.
+It fetches every branch and every pull request head (`refs/pull/*/head`), so a head stays reachable after its branch is deleted.
+Git runs with `GIT_NO_LAZY_FETCH=1`, so a commit the mirror lacks is never fetched on demand.
+The refresh then stores the default branch's first-parent history and, for each head of a run received in the last eight days or in a configured case's comparison window, how much of that history the head contains.
+The first-parent commits a head contains always form a prefix of that history, so one number per head answers the question for every change on it.
+One walk of every reachable commit, parents first (`git rev-list --all --topo-order --reverse --parents`), gives that number for all heads at once.
+A head contains the change when the change's place on that history is within that number.
+The page reads these tables; it never runs git.
+A head the mirror does not hold after the fetch is stored as unknown.
+A change that is not on the default branch's first-parent history can be placed only through the pull request rule.
+The result's source coverage shows the mirror's size, its last fetch and any fetch error.
 
 ## Criteria source
 
