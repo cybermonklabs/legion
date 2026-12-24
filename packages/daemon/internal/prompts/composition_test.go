@@ -170,37 +170,9 @@ func TestArchitectA2Composed(t *testing.T) {
 	})
 }
 
-func TestArchitectA2OverdueChildChoices(t *testing.T) {
-	t.Parallel()
-	for _, root := range []bool{true, false} {
-		t.Run(fmt.Sprintf("root=%t", root), func(t *testing.T) {
-			prompt := assembledA2Architect(t, root)
-			choices := sectionIn(t, prompt, "Overdue child admission")
-			for _, terms := range [][]string{
-				{"`overdue_child`", "`obligation_ids`"},
-				{"`defer`", "`until`"},
-				{"Do the child's work"},
-				{"Change the child's plan"},
-				{"--child CHILD", "--result verified", "--result cancelled", "--reason"},
-				{`"kind":"stop"`, "your own issue", "same decision"},
-				{"`premise_stale`", "read the work record again"},
-			} {
-				for _, term := range terms {
-					if !strings.Contains(choices, term) {
-						t.Errorf("the assembled overdue-child choices lack %q", term)
-					}
-				}
-			}
-			if strings.Contains(prompt, "--status in_progress") {
-				t.Error("the architect prompt tells an ordinary agent to write admission status")
-			}
-		})
-	}
-}
-
 func TestArchitectA2ArmInstructions(t *testing.T) {
 	t.Parallel()
-	prompt := assembledA2Architect(t, true)
+	prompt := assembledA2Architect(t)
 	policy := sectionIn(t, prompt, "Workflow experiment")
 	for _, row := range []struct {
 		group string
@@ -226,13 +198,13 @@ func TestArchitectA2ArmInstructions(t *testing.T) {
 	}
 }
 
-func assembledA2Architect(t *testing.T, root bool) string {
+func assembledA2Architect(t *testing.T) string {
 	t.Helper()
 	composer, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts, err := composer.ForMode("a2").Compose(claim.RoleArchitect, root)
+	parts, err := composer.ForMode("a2").Compose(claim.RoleArchitect, true)
 	if err != nil || len(parts.RolePromptPaths) != 1 {
 		t.Fatalf("assemble A2 architect: %v, %v", parts, err)
 	}

@@ -29,7 +29,6 @@ type Settings struct {
 	StateDir                                string                     `json:"state_dir"`
 	Runtime                                 RuntimeSettings            `json:"runtime"`
 	AdmissionCap                            int                        `json:"admission_cap"`
-	AdmissionP0Bound                        *int                       `json:"admission_p0_bound,omitempty"`
 	DaemonURL                               string                     `json:"daemon_url"`
 	WorkerStreamPort                        int                        `json:"worker_stream_port"`
 	OmpInvocation                           string                     `json:"omp_invocation,omitempty"`
@@ -330,7 +329,6 @@ func SettingsOf(cfg config.Config) Settings {
 		StateDir:                                cfg.StateDir,
 		Runtime:                                 RuntimeSettings{Name: cfg.Runtime.Name, Kubernetes: kubernetesSettingsOf(cfg.Runtime.Kubernetes), Tmux: tmuxSettingsOf(cfg.Runtime.Tmux)},
 		AdmissionCap:                            cfg.AdmissionCap,
-		AdmissionP0Bound:                        cfg.AdmissionP0Bound,
 		DaemonURL:                               endpointOf(cfg.DaemonURL),
 		WorkerStreamPort:                        cfg.WorkerStreamPort,
 		OmpInvocation:                           cfg.OmpInvocation,

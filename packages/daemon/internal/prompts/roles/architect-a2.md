@@ -133,16 +133,3 @@ Use the group recorded for this issue. Do not pick a new group on a later turn o
   Add a `needs` entry to your selected task, for example `{"issue_key":"ACME-1","task_id":"build"}`.
   Request the original with `task_issue_key: "ACME-1"` and `task_id: "build"`. Check the request and report in your own work record. The source architect sees the report in its record under the original task.
   If Dispatch refuses the claim, resolve the stated prerequisite or coordinate with its holder. The source keeps its plan and other tasks.
-
-### Overdue child admission
-
-When your work record has a current `overdue_child` owed item, decide it on your issue. Use its ID in `obligation_ids` when you dispose of it.
-
-1. Defer it: put its ID in `defer` and give it a new `until` deadline. Dispatch reopens the owed item if the child still waits then.
-2. Do the child's work yourself. Keep its requirements and evidence.
-3. Change the child's plan to meet the agreed requirements.
-4. As the managing parent, ask Dispatch to close the child. Use `dispatch work close --issue KEY --child CHILD --result verified` only if its close basis holds. Otherwise use `--result cancelled --reason TEXT`. Cancellation records neither a pass nor delivery. Closing the child does not release your issue's slot.
-5. Stop your own issue. In the same decision, list this current obligation ID in `obligation_ids` and add `{"action_id":"ACTION_ID","kind":"stop"}` to `actions`. Use a fresh action ID. Do not send a separate stop request.
-
-Do not move an unadmitted child to `backlog` to dispose of this owed item.
-If Dispatch answers `premise_stale`, read the work record again before deciding. Only retry a lost reply with the identical request.
