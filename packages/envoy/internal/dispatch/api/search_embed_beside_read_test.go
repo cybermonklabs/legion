@@ -22,10 +22,52 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const bm25ReadSQLStart = "select list, kind, id, written_at"
+
+func isBM25ReadSQL(sql string) bool { return strings.HasSuffix(sql, searchroutes.SearchBM25ReadOrder) }
+
+// The tests' tracer finds the BM25 read in each form searchBM25ReadSQL writes, on each path: a
+// word's, which opens with the probe of the stored word counts' statistics (searchBM25Probe), and
+// a phrase's, which also reads its condition's first rows (searchBM25ConditionCandidates); and it
+// takes the capped count after the read (searchBM25CountSQL) for no read.
+//
+// Control: a test of the read's opening select finds no read that opens with a CTE.
+func TestTheTracerFindsTheBM25ReadInEachForm(t *testing.T) {
+	t.Parallel()
+	var reads []string
+	for _, text := range []string{"orrery", `"orrery gear"`} {
+		parameters := conditionSearch(text)
+		for path := range searchroutes.SearchBM25Paths {
+			if read := bm25ReadOn(parameters, path); read != "" {
+				reads = append(reads, read)
+			}
+		}
+	}
+	if !slices.ContainsFunc(reads, func(read string) bool { return strings.HasPrefix(read, "with ") }) {
+		t.Fatalf("none of the %d reads opens with a CTE, so this test checks none", len(reads))
+	}
+	requireFound := func(tb testing.TB, name string, found func(string) bool) {
+		tb.Helper()
+		for _, read := range reads {
+			if !found(read) {
+				tb.Errorf("%s finds no BM25 read in the read that opens %q", name, read[:min(60, len(read))])
+			}
+		}
+	}
+	requireFound(t, "the tracer", isBM25ReadSQL)
+	if count := conditionSearch("orrery").Bm25Count(); isBM25ReadSQL(count) {
+		t.Errorf("the tracer takes the capped count for the BM25 read: %q", count[:min(60, len(count))])
+	}
+	explaintest.RequireControlFails(t, "a test of the read's opening select", "the control",
+		"a test that finds each form of the read from one that misses the forms with a CTE", nil,
+		func(tb testing.TB) {
+			requireFound(tb, "the control", func(sql string) bool { return strings.HasPrefix(sql, bm25ReadSQLStart) })
+		})
+}
 
 const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
 
@@ -44,7 +86,7 @@ func newBM25ReadTracer() *bm25ReadTracer {
 type bm25ReadTraceKey struct{}
 
 func (r *bm25ReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, bm25ReadTraceKey{}, r.armed.Load() && strings.HasPrefix(data.SQL, bm25ReadSQLStart))
+	return context.WithValue(ctx, bm25ReadTraceKey{}, r.armed.Load() && isBM25ReadSQL(data.SQL))
 }
 
 func (r *bm25ReadTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -75,14 +117,14 @@ type gatedQueryEmbedder struct {
 
 func newGatedQueryEmbedder(text string, fail error) *gatedQueryEmbedder {
 	return &gatedQueryEmbedder{
-		fakeEmbedder: sqltest.FakeEmbedder{Vectors: map[string][]float32{text: sqltest.QueryVector()}},
+		FakeEmbedder: sqltest.FakeEmbedder{Vectors: map[string][]float32{text: sqltest.QueryVector()}},
 		text:         text, fail: fail, entered: make(chan struct{}, 1), gate: make(chan struct{}),
 	}
 }
 
 func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
 	if kind != embed.InputQuery || texts[0] != e.text {
-		return e.fakeEmbedder.Embed(ctx, texts, kind)
+		return e.FakeEmbedder.Embed(ctx, texts, kind)
 	}
 	select {
 	case e.entered <- struct{}{}:
@@ -96,7 +138,7 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 	if e.fail != nil {
 		return nil, e.fail
 	}
-	return e.fakeEmbedder.Embed(ctx, texts, kind)
+	return e.FakeEmbedder.Embed(ctx, texts, kind)
 }
 
 func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, storedSearchRecord) {
@@ -173,7 +215,7 @@ func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, m
 	testwait.Until(t, "the search's BM25 read to wait on search_items", func() (string, bool) {
 		events := trace.recorded()[mark:]
 		at := slices.IndexFunc(events, func(event statementTraceEvent) bool {
-			return !event.ended && strings.HasPrefix(event.sql, bm25ReadSQLStart)
+			return !event.ended && isBM25ReadSQL(event.sql)
 		})
 		if at < 0 {
 			return "it has not begun", false
@@ -230,7 +272,7 @@ func (h heldBM25Read) endRead(t *testing.T) {
 	}
 	testwait.Until(t, "the cancelled read to end", func() (string, bool) {
 		ended := slices.ContainsFunc(h.trace.recorded()[h.mark:], func(event statementTraceEvent) bool {
-			return event.ended && event.err != nil && event.pid == h.pid && strings.HasPrefix(event.sql, bm25ReadSQLStart)
+			return event.ended && event.err != nil && event.pid == h.pid && isBM25ReadSQL(event.sql)
 		})
 		return fmt.Sprintf("the read on backend %d has ended with an error: %t", h.pid, ended), ended
 	})

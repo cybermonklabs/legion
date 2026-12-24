@@ -231,7 +231,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 			return
 		}
 		s.listReferenceReads(w, decoded)
-	})
+	}, nil)
 	caller := context.WithValue(ctx, resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
 	request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/first", "/api/v1/comments/second"), nil).WithContext(caller)
 	response := httptest.NewRecorder()
@@ -371,7 +371,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 				return
 			}
 			s.listReferenceReads(w, decoded)
-		})
+		}, nil)
 		caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
 		reads := make([]string, 0, c.aborts+2)
 		for index := range c.aborts {
@@ -469,7 +469,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 			return
 		}
 		s.listReferenceReads(w, decoded)
-	})
+	}, nil)
 	caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
 	request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/busy?view=full", "/api/v1/comments/fine"), nil).WithContext(caller)
 	request.Header.Set("User-Agent", "reference-reads-test/1")

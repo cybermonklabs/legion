@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-
-
 const searchBM25WideShare = 0.08
 
 const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
@@ -57,7 +55,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchroutes.SearchPar
 	return read, nil
 }
 
-const searchEngineReadingSQL = `select case when not q.operators then $1
+const searchEngineReadingSQL = `select case when not q.operators then regexp_replace(q.text, '(?<=^[^"]*(?:"[^"]*"[^"]*)*):', ' ', 'g')
             when querytree(q.full)::text = 'T' then ''
             else coalesce((select string_agg(w.token, ' ' order by w.at)
                              from (select distinct on (lower(d.token)) d.token, d.at
@@ -69,15 +67,16 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        case when q.operators then q.full::text else '' end,
        q.operators and q.full::text ~ '<(-|[0-9]+)>',
        q.operators and position(' | ' in q.full::text) > 0,
-       q.operators and position('!' in q.full::text) > 0,
+       q.operators and position('!' in regexp_replace(q.full::text, '''(?:[^'']|'''')*''', '', 'g')) > 0,
        numnode(q.full)
-  from (select w.full, w.full <> coalesce(
+  from (select w.full, w.text, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
-                    from regexp_split_to_table($1, '[ \t\n\r\f\v()!&|<]+') with ordinality as t(word, at)
-                    cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
+                    from regexp_matches(w.text, '"[^"]*"|[^ \t\n\r\f\v()!&|<":]+', 'g') with ordinality as t(word, at)
+                    cross join lateral (select phraseto_tsquery('english', t.word[1]) as alone) p
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
-          from (select websearch_to_tsquery('english', ` + searchroutes.SearchWebsearchText + `) as full) w) q`
+          from (select websearch_to_tsquery('english', r.text) as full, r.text
+                  from (select ` + searchroutes.SearchWebsearchText + ` as text) r) w) q`
 
 type searchQuerier interface {
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row

@@ -10,9 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/testwait"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 type heldEmbeddingAnswer struct {

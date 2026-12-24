@@ -14,23 +14,23 @@ import (
 )
 
 type Dependencies struct {
-	Store                 *store.Store
-	Origins                text.Origins
-	EmbedderIdentity      func() string
-	RequireAuthenticated  apiroute.RequireAuthenticated
-	CallerViewer          func(*http.Request) (model.Viewer, error)
-	WriteHandlerError     apiroute.WriteHandlerError
-	WriteError            func(http.ResponseWriter, *http.Request, apicode.Code, string)
-	Errorf                apiroute.Errorf
-	WriteJSON             apiroute.WriteJSON
-	OpenedHitInput        func(*http.Request) SearchOpenedHitInput
-	Begin                 func(context.Context) (pgx.Tx, error)
-	LookupActor             apiroute.LookupActor
+	Store                    *store.Store
+	Origins                  text.Origins
+	EmbedderIdentity         func() string
+	RequireAuthenticated     apiroute.RequireAuthenticated
+	CallerViewer             func(*http.Request) (model.Viewer, error)
+	WriteHandlerError        apiroute.WriteHandlerError
+	WriteError               func(http.ResponseWriter, *http.Request, apicode.Code, string)
+	Errorf                   apiroute.Errorf
+	WriteJSON                apiroute.WriteJSON
+	OpenedHitInput           func(*http.Request) SearchOpenedHitInput
+	Begin                    func(context.Context) (pgx.Tx, error)
+	LookupActor              apiroute.LookupActor
 	WriteAuthenticationError apiroute.WriteHandlerError
-	RecordsQuery            func(*http.Request) SearchRecordsQuery
-	ViewerAt                func(context.Context, model.Actor) (model.Viewer, error)
-	PositionRefusalCode     func(*http.Request) apicode.Code
-	WriteRecordsPage        func(http.ResponseWriter, []SearchRecordRead, int, int, int)
+	RecordsQuery             func(*http.Request) SearchRecordsQuery
+	ViewerAt                 func(context.Context, model.Actor) (model.Viewer, error)
+	PositionRefusalCode      func(*http.Request) apicode.Code
+	WriteRecordsPage         func(http.ResponseWriter, []SearchRecordRead, int, int, int)
 }
 
 type Service struct {

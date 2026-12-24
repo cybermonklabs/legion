@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var searchKeywordLegsSQL = searchKeywordLegs(searchroutes.SearchKeywordRank)
+var searchKeywordLegsSQL = searchroutes.KeywordLegs(searchroutes.SearchKeywordRank)
 
 func searchSplitLiteral(t *testing.T, value any, vector string) string {
 	t.Helper()

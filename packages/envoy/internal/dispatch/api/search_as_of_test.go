@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-
-
 type searchAtCutWorld struct {
 	handler  http.Handler
 	database *store.Store

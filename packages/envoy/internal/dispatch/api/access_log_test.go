@@ -1232,7 +1232,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 			n := resolved.Load()
 			return n, n >= 10
 		})
-	}), nil, logger)
+	}), nil, logger, nil)
 	request := httptest.NewRequest(http.MethodGet, "/ws/live", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
 	socket.ServeHTTP(httptest.NewRecorder(), request)
@@ -1359,7 +1359,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	const degradedQuery = "lighthouse keeper"
-	embedder := refusingQueryEmbedder{fakeEmbedder: &sqltest.FakeEmbedder{}, refused: degradedQuery}
+	embedder := refusingQueryEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{}, refused: degradedQuery}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
@@ -1505,7 +1505,7 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	t.Parallel()
 	const degradedQuery = "lighthouse keeper"
-	embedder := refusingQueryEmbedder{fakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}, refused: degradedQuery}
+	embedder := refusingQueryEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}, refused: degradedQuery}
 	logged, logger := serverLog()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
@@ -1679,7 +1679,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 				found++
 			}
 		}
-	}, nil, logger).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
+	}, nil, logger, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
 	if found == 0 {
 		t.Fatalf("the answerer's search did not find %s, so no statement ran", issue.Key)
 	}

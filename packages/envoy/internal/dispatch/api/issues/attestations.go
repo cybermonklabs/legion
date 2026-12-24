@@ -68,6 +68,14 @@ func (input AttestationInput) write(r *http.Request) (workflowstore.AttestationW
 }
 
 func (s *Attestations) Put(w http.ResponseWriter, r *http.Request) {
+	s.record(w, r, false)
+}
+
+func (s *Attestations) PutPullRequest(w http.ResponseWriter, r *http.Request) {
+	s.record(w, r, true)
+}
+
+func (s *Attestations) record(w http.ResponseWriter, r *http.Request, named bool) {
 	if !s.deps.RequireAuthenticated(w, r) || !s.deps.RequireIssue(w, r, r.PathValue("key")) {
 		return
 	}
@@ -80,6 +88,14 @@ func (s *Attestations) Put(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.deps.WriteError(w, r, apicode.StepInput, err.Error())
 		return
+	}
+	if named {
+		number, err := strconv.Atoi(r.PathValue("number"))
+		if err != nil || number < 1 {
+			s.deps.WriteError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
+			return
+		}
+		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
 	}
 	tx, err := s.deps.Begin(r.Context())
 	if err != nil {

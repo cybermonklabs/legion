@@ -51,7 +51,7 @@ type crossProjectEmbedder struct {
 }
 
 func newCrossProjectEmbedder() *crossProjectEmbedder {
-	return &crossProjectEmbedder{fakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}}
+	return &crossProjectEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}}
 }
 
 func (e *crossProjectEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
@@ -69,7 +69,7 @@ func (e *crossProjectEmbedder) Embed(ctx context.Context, texts []string, inputT
 			return nil, ctx.Err()
 		}
 	}
-	return e.fakeEmbedder.Embed(ctx, texts, inputType)
+	return e.FakeEmbedder.Embed(ctx, texts, inputType)
 }
 
 func (e *crossProjectEmbedder) hold() (called <-chan struct{}, release func()) {
@@ -126,7 +126,7 @@ func seedAnsweredQuestion(
 			`update asks set question = $2 where id = $1::uuid`, id, question)
 	}
 	answerSearchAsk(t, handler, id, map[string]any{"text": answer})
-	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+id, sqltest.AngledVector(similarity, axis))
+	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+id, sqltest.AngledVector(similarity, axis))
 	return id
 }
 
@@ -360,15 +360,15 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	owner := createAdviceIssue(t, handler, "XANS", "Backlog drain notes", &spec)
 
 	unanswered := createSearchAsk(t, handler, owner.Key, "Which queue do we drain first at peak?", "Yes", "No")
-	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+unanswered, sqltest.AngledVector(0.95, 2))
+	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+unanswered, sqltest.AngledVector(0.95, 2))
 
 	optionOnly := createSearchAsk(t, handler, owner.Key, "Do we drain the queue nightly?", "Yes", "No")
 	answerSearchAsk(t, handler, optionOnly, map[string]any{"selected": []string{"Yes"}})
-	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+optionOnly, sqltest.AngledVector(0.94, 3))
+	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+optionOnly, sqltest.AngledVector(0.94, 3))
 
 	blankText := createSearchAsk(t, handler, owner.Key, "Do we drain the queue each morning?", "Yes", "No")
 	answerSearchAsk(t, handler, blankText, map[string]any{"selected": []string{"Yes"}, "text": "   "})
-	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+blankText, sqltest.AngledVector(0.93, 4))
+	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+blankText, sqltest.AngledVector(0.93, 4))
 
 	resolved := seedAnsweredQuestion(t, handler, database, embedder, owner.Key,
 		"Which buffer do we flush when the backlog grows?",
@@ -400,7 +400,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer the approval request: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+approval, sqltest.AngledVector(0.91, 6))
+	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+approval, sqltest.AngledVector(0.91, 6))
 
 	belowFloor := seedAnsweredQuestion(t, handler, database, embedder, owner.Key,
 		"Which log do we trim when the disk fills?",
@@ -591,9 +591,9 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	refreshTermStats(t, database, "XONCE")
 	processAllPending(t, database, embedder)
 
-	before := embedderCalls(embedder.fakeEmbedder)
+	before := embedderCalls(embedder.FakeEmbedder)
 	suggestions := crossProjectCheckHeld(t, deps, "XONCE")
-	calls := embedderCalls(embedder.fakeEmbedder) - before
+	calls := embedderCalls(embedder.FakeEmbedder) - before
 	if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v, want %s: a check that offered nothing would say nothing about the call count", ids, offered)
 	}
@@ -900,10 +900,10 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 	createSuggestionProject(t, handler, "XABOVE")
 	owner := createSearchIssue(t, handler, "XABOVE", "Backlog runbook", "What to do when the backlog grows.")
 	nearer := createSearchAsk(t, handler, owner, "Which queue do we drain first at peak?", "Yes", "No")
-	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+nearer, sqltest.AngledVector(0.95, 2))
+	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+nearer, sqltest.AngledVector(0.95, 2))
 	textFree := createSearchAsk(t, handler, owner, "Do we drain the queue nightly?", "Yes", "No")
 	answerSearchAsk(t, handler, textFree, map[string]any{"selected": []string{"Yes"}})
-	embedWindowsAs(t, database, embedder.fakeEmbedder, "ask_part", "ask/"+textFree, sqltest.AngledVector(0.94, 3))
+	embedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+textFree, sqltest.AngledVector(0.94, 3))
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.4, 4)

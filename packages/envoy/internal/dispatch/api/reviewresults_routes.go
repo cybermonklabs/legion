@@ -10,13 +10,13 @@ type CIStamps = reviewresults.CIStamps
 
 func (s *server) bindReviewResults() {
 	s.ciVerification = reviewresults.NewCIVerification(reviewresults.CIVerificationDeps{
-		Stamps: s.deps.CIStamps,
-		ReadyPool: s.readyPool,
-		ActingViewer: s.actingViewer,
-		Query: v2Query[reviewresults.CIVerificationQuery],
+		Stamps:            s.deps.CIStamps,
+		ReadyPool:         s.readyPool,
+		ActingViewer:      s.actingViewer,
+		Query:             v2Query[reviewresults.CIVerificationQuery],
 		WriteHandlerError: s.writeHandlerError,
-		Errorf: apiErrorf,
-		WriteJSON: WriteJSON,
+		Errorf:            apiErrorf,
+		WriteJSON:         WriteJSON,
 	})
 }
 

@@ -54,12 +54,12 @@ func (e *heldSearchEmbedder) Embed(ctx context.Context, texts []string, kind emb
 			}
 		}
 	}
-	return e.fakeEmbedder.Embed(ctx, texts, kind)
+	return e.FakeEmbedder.Embed(ctx, texts, kind)
 }
 
 func newHeldSearchEmbedder() *heldSearchEmbedder {
 	return &heldSearchEmbedder{
-		fakeEmbedder: sqltest.FakeEmbedder{Vectors: map[string][]float32{"sextant": sqltest.QueryVector()}},
+		FakeEmbedder: sqltest.FakeEmbedder{Vectors: map[string][]float32{"sextant": sqltest.QueryVector()}},
 		entered:      make(chan string, 16),
 		release:      make(chan struct{}),
 	}

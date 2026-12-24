@@ -1,8 +1,6 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
@@ -13,17 +11,13 @@ var ErrDashboardAssetNotFound = documents.ErrDashboardAssetNotFound
 
 func (s *server) bindDocuments() {
 	s.sourceMaps = documents.NewSourceMaps(documents.SourceMapsDeps{
-		DashboardAssets: s.deps.DashboardAssets,
-		Clock: s.clock,
+		DashboardAssets:      s.deps.DashboardAssets,
+		Clock:                s.clock,
 		RequireAuthenticated: s.requireAuthenticated,
-		WriteHandlerError: s.writeHandlerError,
-		WriteError: writeError,
-		WriteRetryAfter: func(w http.ResponseWriter, r *http.Request, code apicode.Code, retryAfter int, message string) {
-			busy := errorf(code, "%s", message)
-			busy.retryAfter = retryAfter
-			s.writeHandlerError(w, r, busy)
-		},
-		AnswerNotModified: answerNotModified,
+		WriteHandlerError:    s.writeHandlerError,
+		WriteError:           writeError,
+		WriteRetryAfter:      s.writeRetryAfter,
+		AnswerNotModified:    answerNotModified,
 	})
 }
 

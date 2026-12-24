@@ -10,16 +10,16 @@ import (
 
 func (s *server) bindInboxCounts() {
 	s.inboxCounts = conversation.NewInboxCounts(conversation.InboxCountsDeps{
-		Store: s.deps.Store,
-		ActingPerson: s.actingPerson,
+		Store:                     s.deps.Store,
+		ActingPerson:              s.actingPerson,
 		RequestCredentialArgument: s.requestCredentialArgument,
 		RequireProject: func(ctx context.Context, key string) error {
 			_, err := s.loadProject(ctx, s.deps.Store.Pool, key)
 			return err
 		},
-		Now: func() time.Time { return s.clock().Now() },
+		Now:               func() time.Time { return s.clock().Now() },
 		WriteHandlerError: s.writeHandlerError,
-		WriteJSON: WriteJSON,
+		WriteJSON:         WriteJSON,
 	})
 }
 

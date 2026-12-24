@@ -60,7 +60,7 @@ func (f *FakeEmbedder) Embed(ctx context.Context, texts []string, inputType embe
 
 // Identity and Limits are Bedrock's: the identity embedqueue records today for the vectors these
 // tests embed.
-func (f *FakeEmbedder) Identity() string     { return embed.BedrockModel }
+func (f *FakeEmbedder) Identity() string { return embed.BedrockModel }
 
 func (f *FakeEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 

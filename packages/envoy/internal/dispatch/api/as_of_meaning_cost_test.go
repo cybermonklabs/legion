@@ -9,9 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-
 
 var asOfProductionCounts = sqltest.AsOfSyntheticCounts{
 	Projects: 22, Issues: 13_493,
@@ -47,7 +46,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts sqltes
 	if err != nil {
 		t.Fatalf("record the destinations of the answers: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.events`); err != nil {
 		t.Fatalf("vacuum the events: %v", err)
 	}
 	t.Logf("recorded the topic of the session that opened each ask as the published destination of its answer (%d events)",
@@ -56,7 +55,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts sqltes
 
 	started = time.Now()
 	sqltest.FillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.Newest)))
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_text_versions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.search_text_versions`); err != nil {
 		t.Fatalf("vacuum the keyword table: %v", err)
 	}
 	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))

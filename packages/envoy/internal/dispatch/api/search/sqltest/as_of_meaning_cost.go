@@ -30,7 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type AsOfSyntheticCounts struct {
@@ -164,6 +166,19 @@ func AsOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		memory, strconv.Itoa(workers)); err != nil {
 		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
+	before := storetest.StatementTimeoutIn(t, conn, "before the synthetic vector index builds")
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(cleanup, `select set_config('statement_timeout', $1, false)`,
+			strconv.FormatInt(before.Milliseconds(), 10)); err != nil {
+			t.Errorf("restore statement_timeout after the synthetic vector index builds: %v", err)
+			_ = conn.Conn().Close(cleanup)
+		}
+	}()
+	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		t.Fatalf("turn off statement_timeout for the synthetic vector index builds: %v", err)
+	}
 	var steps []string
 	for _, index := range asOfSyntheticVectorIndexes {
 		var present bool
@@ -185,7 +200,7 @@ func AsOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.embeddings`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
 	}
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
@@ -241,7 +256,7 @@ func newAsOfSyntheticClock(t *testing.T) asOfSyntheticClock {
 
 func (c asOfSyntheticClock) start() int64 { return c.at[0] }
 
-func (c asOfSyntheticClock) end() int64   { return c.at[len(c.at)-1] }
+func (c asOfSyntheticClock) end() int64 { return c.at[len(c.at)-1] }
 
 func (c asOfSyntheticClock) shareAt(at int64) float64 {
 	next := sort.Search(len(c.at), func(index int) bool { return c.at[index] > at })

@@ -187,6 +187,7 @@ type routeRow struct {
 	CreatesCredential       bool
 	CreatesCredentialStates []string
 	Scope                   writeScope
+	WritesContent           bool
 	ProjectOf               projectPath
 	AdminsReach             bool
 	AccessAccountsReach     bool
@@ -227,7 +228,7 @@ func bindDomainRow(row apiroute.Row) routeRow {
 		Resource: row.Resource, Kind: row.Kind, Key: row.Key, TimeFields: row.TimeFields,
 		Position: row.Position, CrossProject: row.CrossProject,
 		Query: row.Query, Body: row.Body, Shape: routeShape(row.Shape), Refusals: row.Refusals,
-		List: listBounds(row.List),
+		List:        listBounds(row.List),
 		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative,
 		Authorities: row.Authorities, CreatesCredential: row.CreatesCredential,
 		CreatesCredentialStates: row.CreatesCredentialStates, Scope: row.Scope, ProjectOf: row.ProjectOf,
@@ -236,6 +237,12 @@ func bindDomainRow(row apiroute.Row) routeRow {
 		DelegationRead: row.DelegationRead, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
 		ProjectScopedCallers: row.ProjectScopedCallers,
 	}
+}
+
+func (s *server) writeRetryAfter(w http.ResponseWriter, r *http.Request, code apicode.Code, retryAfter int, message string) {
+	refusal := errorf(code, "%s", message)
+	refusal.retryAfter = retryAfter
+	s.writeHandlerError(w, r, refusal)
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -292,7 +299,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
+		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks,
 	}

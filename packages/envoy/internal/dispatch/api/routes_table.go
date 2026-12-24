@@ -24,9 +24,10 @@ import (
 type routeAuth = apiroute.Auth
 
 const (
-	authPublic = apiroute.AuthPublic
-	authAny    = apiroute.AuthAny
-	authBearer = apiroute.AuthBearer
+	authPublic  = apiroute.AuthPublic
+	authAny     = apiroute.AuthAny
+	authBearer  = apiroute.AuthBearer
+	authBrowser = apiroute.AuthBrowser
 )
 
 type writeScope = apiroute.WriteScope
@@ -119,6 +120,8 @@ type routeDecl struct {
 	TestHook bool
 
 	WriteClass writeScope
+
+	WritesContent bool
 
 	ID *idRoute
 

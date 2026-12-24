@@ -21,7 +21,7 @@ type SourceMapsDeps struct {
 }
 
 type SourceMaps struct {
-	deps SourceMapsDeps
+	deps           SourceMapsDeps
 	sourceMapReads *semaphore.Weighted
 }
 

@@ -619,6 +619,19 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	}
 }
 
+func searchTransactionBegins(sql string) bool {
+	text := strings.ToLower(strings.TrimSpace(sql))
+	return text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction")
+}
+
+func searchTransactionEnds(sql string) bool {
+	switch strings.ToLower(strings.TrimSpace(sql)) {
+	case "commit", "rollback", "end", "abort":
+		return true
+	}
+	return false
+}
+
 type backendStatement struct {
 	pid uint32
 	sql string
@@ -658,6 +671,47 @@ func (b *backendStatements) statements() []backendStatement {
 	return slices.Clone(b.seen)
 }
 
+var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
+
+func unboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
+	settings := append([]string{setting}, more...)
+	pid := seen[at].pid
+	missing := slices.Clone(settings)
+	var ran []string
+	for earlier := at - 1; earlier >= 0; earlier-- {
+		if seen[earlier].pid != pid {
+			continue
+		}
+		text := strings.ToLower(strings.TrimSpace(seen[earlier].sql))
+		switch {
+		case searchTransactionEnds(text):
+			return fmt.Sprintf("it ran on backend %d in no transaction: the last one there ended (%s) before it and none began after",
+				pid, text)
+		case searchTransactionBegins(text):
+			if len(missing) == 0 {
+				return ""
+			}
+			transactionRan := "the transaction ran no `set local` statement"
+			if len(ran) > 0 {
+				slices.Reverse(ran)
+				transactionRan = fmt.Sprintf("the transaction ran %q", ran)
+			}
+			return fmt.Sprintf("it ran on backend %d in a transaction that did not run %q after its begin (apart: %t); %s",
+				pid, settings, apart, transactionRan)
+		case strings.HasPrefix(text, "set local "):
+			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
+			held := strings.Split(text, "; ")
+			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
+			if apart {
+				missing = slices.DeleteFunc(missing, holds)
+			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
+				missing = nil
+			}
+		}
+	}
+	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
 type refusingQueryEmbedder struct {
 	*sqltest.FakeEmbedder
 	refused string
@@ -667,11 +721,213 @@ func (e refusingQueryEmbedder) Embed(ctx context.Context, texts []string, inputT
 	if inputType == embed.InputQuery && slices.Contains(texts, e.refused) {
 		return nil, errors.New("the model service did not answer")
 	}
-	return e.fakeEmbedder.Embed(ctx, texts, inputType)
+	return e.FakeEmbedder.Embed(ctx, texts, inputType)
 }
 
 func searchSetStatementName(set searchroutes.SearchKinds, field string) string {
 	return fmt.Sprintf("set %d %s", set, field)
+}
+
+const searchReadName = "the bm25 read"
+
+func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
+	t.Parallel()
+	const degradedQuery, anyWordQuery = "lighthouse keeper", "lighthouse zzzabsent"
+	embedder := refusingQueryEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{anyWordQuery: sqltest.QueryVector()}}, refused: degradedQuery}
+	statements := &backendStatements{}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
+	issue := createInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
+	processAllPending(t, database, embedder)
+	RefreshEverySearchTermStats(context.Background(), database.Pool)
+	sqltest.RecordEmbeddingProjectKeyFill(t, database, true)
+
+	sets := len(searchroutes.SearchStatementsByKinds)
+	texts := map[string]string{}
+	want := 0
+	for set := range searchroutes.SearchKinds(sets) {
+		fields := sqltest.StatementFields(set.Statements())
+		want += len(fields)
+		if set != searchroutes.SearchNoKind && set|searchroutes.SearchMeaningUnindexedKinds == searchroutes.SearchNoKind {
+			want -= 2
+		}
+		for _, field := range fields {
+			if _, named := texts[field.Text]; !named {
+				texts[field.Text] = searchSetStatementName(set, field.Name)
+			}
+		}
+	}
+	if len(texts) != want {
+		t.Fatalf("the %d sets of kinds build %d distinct texts, want %d: a text two statements share is counted for one of them alone",
+			sets, len(texts), want)
+	}
+	reads := map[string]string{}
+	for set := range searchroutes.SearchKinds(sets) {
+		for path := range searchroutes.SearchBM25Paths {
+			if read := set.Statements().Bm25Read[path]; reads[read] == "" {
+				reads[read] = searchSetStatementName(set, fmt.Sprintf("bm25Read on path %d", path))
+			}
+		}
+	}
+	if want := (sets - 1) * int(searchroutes.SearchBM25Paths); len(reads) != want {
+		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
+			sets, len(reads), want)
+	}
+	counts, countOf := map[string]string{}, map[string]string{}
+	for set := range searchroutes.SearchKinds(sets) {
+		own := set.Statements()
+		for path := range searchroutes.SearchBM25Paths {
+			countOf[own.Bm25Read[path]] = own.Bm25Count
+		}
+		if counts[own.Bm25Count] == "" {
+			counts[own.Bm25Count] = searchSetStatementName(set, "bm25Count")
+		}
+	}
+	if len(counts) != sets-1 || counts[""] != "" {
+		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's but searchNoKind's, which is set 0's, none empty",
+			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
+	}
+
+	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
+		return func(t *testing.T) displaymodel.SearchResponse {
+			t.Helper()
+			return searchResponseOn(t, handler, path, query.Encode())
+		}
+	}
+	direct := func(parameters searchroutes.SearchParameters) func(*testing.T) displaymodel.SearchResponse {
+		return func(t *testing.T) displaymodel.SearchResponse {
+			t.Helper()
+			served := directServer(deps)
+			response, err := served.runSearch(withHeldViewer(context.Background(), parameters.Viewer), directSearchOrigin(), parameters)
+			served.detached.Wait()
+			if err != nil {
+				t.Fatalf("run the search %+v: %v", parameters, err)
+			}
+			return response
+		}
+	}
+	type searchShape struct {
+		name      string
+		search    func(*testing.T) displaymodel.SearchResponse
+		statement string
+		read      string
+		degraded  bool
+	}
+	every := searchroutes.SearchKinds(0).Statements()
+	wide, narrow := every.Bm25Read[searchroutes.SearchBM25Wide], every.Bm25Read[searchroutes.SearchBM25Narrow]
+	shapes := []searchShape{
+		{"keyword, keywords only", over("/api/v1/search/results",
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.Keyword, wide, false},
+		{"keyword, degraded because no embedder answered", over("/api/v1/search",
+			url.Values{"q": {degradedQuery}}), every.Keyword, wide, true},
+		{"meaning, every project", over("/api/v1/search",
+			url.Values{"q": {"lighthouse"}}), every.MeaningEvery, wide, false},
+		{"meaning, one project with the fill done", over("/api/v1/search",
+			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.MeaningScoped, narrow, false},
+		{"meaning, joined for a filtered search", over("/api/v1/search/results",
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.MeaningJoined, narrow, false},
+		{"keyword, any word", over("/api/v1/search/results",
+			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.Keyword, wide, false},
+		{"meaning, any word", over("/api/v1/search",
+			url.Values{"q": {anyWordQuery}}), every.MeaningEvery, wide, false},
+	}
+	for set := range searchroutes.SearchKinds(sets) {
+		own := set.Statements()
+		wide, narrow := own.Bm25Read[searchroutes.SearchBM25Wide], own.Bm25Read[searchroutes.SearchBM25Narrow]
+		if set == searchroutes.SearchNoKind {
+			every := searchroutes.SearchParameters{Text: "lighthouse", Kinds: set, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
+			keywords, scoped, joined := every, every, every
+			keywords.KeywordsOnly, scoped.Project, joined.Author = true, "BOUND", "alice"
+			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
+			shapes = append(shapes,
+				searchShape{name + ", keyword, keywords only", direct(keywords), own.Keyword, wide, false},
+				searchShape{name + ", meaning, every project", direct(every), own.MeaningEvery, wide, false},
+				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.MeaningScoped, narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.MeaningJoined, narrow, false},
+			)
+			continue
+		}
+		kinds := sqltest.SearchKindsAsked(set)
+		query := func(more url.Values) url.Values {
+			more["q"], more["kind"] = []string{"lighthouse"}, kinds
+			return more
+		}
+		name := fmt.Sprintf("set %d, kind %s", set, strings.Join(kinds, " and "))
+		shapes = append(shapes,
+			searchShape{name + ", keyword, keywords only",
+				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.Keyword, wide, false},
+			searchShape{name + ", meaning, every project",
+				over("/api/v1/search", query(url.Values{})), own.MeaningEvery, wide, false},
+			searchShape{name + ", meaning, one project with the fill done",
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.MeaningScoped, narrow, false},
+			searchShape{name + ", meaning, joined for a filtered search",
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.MeaningJoined, narrow, false},
+		)
+	}
+
+	covered := map[string]bool{}
+	for _, shape := range shapes {
+		t.Run(shape.name, func(t *testing.T) {
+			mark := len(statements.statements())
+			response := shape.search(t)
+			if (response.Degraded != "") != shape.degraded {
+				t.Fatalf("the search answered degraded=%q, want degraded %v: the fixture no longer reaches this shape",
+					response.Degraded, shape.degraded)
+			}
+			if strings.HasSuffix(shape.name, ", any word") && !slices.ContainsFunc(response.Results, func(hit displaymodel.SearchResult) bool {
+				return hit.Kind == "issue" && hit.ID == issue.Key
+			}) {
+				t.Fatalf("the any-word search did not find issue %s: %+v", issue.Key, response.Results)
+			}
+			seen := statements.statements()
+			ran := map[string]int{}
+			readAt, countAt := -1, -1
+			for at := mark; at < len(seen); at++ {
+				name, ok := texts[seen[at].sql]
+				if !ok {
+					if name, ok = reads[seen[at].sql]; ok {
+						readAt = at
+					} else if name, ok = counts[seen[at].sql]; ok {
+						countAt = at
+					} else {
+						continue
+					}
+				}
+				ran[name]++
+				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchroutes.SearchClientConnectionCheck); why != "" {
+					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
+				} else {
+					covered[name] = true
+				}
+				var why string
+				switch {
+				case counts[seen[at].sql] != "":
+					why = boundLeftBetween(seen, readAt, at, searchReadName)
+				case seen[at].sql == shape.statement:
+					why = boundLeftBetween(seen, countAt, at, searchCountName)
+				}
+				if why != "" {
+					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
+				}
+			}
+			if want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1, counts[countOf[shape.read]]: 1}; !maps.Equal(ran, want) {
+				t.Fatalf("the search ran %v of search's %d statements, %d reads and %d counts, want %v", ran, len(texts), len(reads), len(counts), want)
+			}
+		})
+	}
+	for set := range searchroutes.SearchKinds(sets) {
+		for _, field := range sqltest.StatementFields(set.Statements()) {
+			if name := texts[field.Text]; !covered[name] {
+				t.Errorf("%s (%s) ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound",
+					searchSetStatementName(set, field.Name), name)
+			}
+		}
+	}
+	for _, name := range slices.Concat(slices.Collect(maps.Values(reads)), slices.Collect(maps.Values(counts))) {
+		if !covered[name] {
+			t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
+		}
+	}
 }
 
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
@@ -797,9 +1053,9 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
 	embedder := refusingQueryEmbedder{
-		fakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{
+		FakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{
 			issueEmbeddingText(title, spec): sqltest.AngledVector(0.9, 2),
-			sqltest.SearchAtCutQuery:                sqltest.QueryVector(),
+			sqltest.SearchAtCutQuery:        sqltest.QueryVector(),
 		}},
 		refused: "quillmotor",
 	}

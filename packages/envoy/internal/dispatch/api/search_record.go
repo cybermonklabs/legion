@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-
-
 var SearchRecordStatuses = []string{searchroutes.SearchOutcomeOK, searchroutes.SearchOutcomeFailed, searchroutes.SearchOutcomeTimedOut, searchroutes.SearchOutcomeCanceled}
 
 var SearchRecordFallbackReasons = []string{

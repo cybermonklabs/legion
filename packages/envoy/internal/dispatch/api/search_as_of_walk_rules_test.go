@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 )
 
-
-
 func cutWalkCrossing(side sqltest.CutWalkSide, limit int) (string, sqltest.CutWalkRun, bool) {
 	runs := sqltest.CutWalkRuns(side, limit)
 	for _, distance := range slices.Sorted(maps.Keys(runs)) {

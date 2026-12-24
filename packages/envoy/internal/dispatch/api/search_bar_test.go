@@ -692,15 +692,15 @@ func TestSearchRefusesAFilterItCannotRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	cases := map[string]string{
-		"q=astrolabe&status=":                                          "INVALID_STATUS",
-		"q=astrolabe&status=almost":                                    "INVALID_STATUS",
-		"q=astrolabe&status=todo&status=done":                          "INVALID_STATUS",
-		"q=astrolabe&author=":                                          "INVALID_AUTHOR",
-		"q=astrolabe&author=alice&author=bob":                          "INVALID_AUTHOR",
-		"q=astrolabe&author=two+people":                                "INVALID_AUTHOR",
+		"q=astrolabe&status=":                 "INVALID_STATUS",
+		"q=astrolabe&status=almost":           "INVALID_STATUS",
+		"q=astrolabe&status=todo&status=done": "INVALID_STATUS",
+		"q=astrolabe&author=":                 "INVALID_AUTHOR",
+		"q=astrolabe&author=alice&author=bob": "INVALID_AUTHOR",
+		"q=astrolabe&author=two+people":       "INVALID_AUTHOR",
 		"q=astrolabe&author=" + strings.Repeat("a", searchroutes.SearchAuthorMax+1): "INVALID_AUTHOR",
-		"q=astrolabe&updated_since=":                                   "INVALID_UPDATED_SINCE",
-		"q=astrolabe&updated_since=yesterday":                          "INVALID_UPDATED_SINCE",
+		"q=astrolabe&updated_since=":          "INVALID_UPDATED_SINCE",
+		"q=astrolabe&updated_since=yesterday": "INVALID_UPDATED_SINCE",
 		"q=astrolabe&updated_since=2026-01-01T00:00:00Z&updated_since=2026-02-01T00:00:00Z": "INVALID_UPDATED_SINCE",
 	}
 	for query, code := range cases {

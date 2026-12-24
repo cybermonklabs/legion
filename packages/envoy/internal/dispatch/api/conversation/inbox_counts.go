@@ -176,12 +176,12 @@ func (s *InboxCounts) SessionCounts(w http.ResponseWriter, r *http.Request) {
 
 type InboxCountsDeps struct {
 	Store                     *store.Store
-	ActingPerson               func(http.ResponseWriter, *http.Request) (model.Actor, bool)
+	ActingPerson              func(http.ResponseWriter, *http.Request) (model.Actor, bool)
 	RequestCredentialArgument func(*http.Request) ([]byte, error)
-	RequireProject             func(context.Context, string) error
-	Now                        func() time.Time
-	WriteHandlerError          apiroute.WriteHandlerError
-	WriteJSON                  apiroute.WriteJSON
+	RequireProject            func(context.Context, string) error
+	Now                       func() time.Time
+	WriteHandlerError         apiroute.WriteHandlerError
+	WriteJSON                 apiroute.WriteJSON
 }
 
 type InboxCounts struct {

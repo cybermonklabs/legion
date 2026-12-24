@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-
-
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchroutes.SearchKinds) string {
 	return searchroutes.SearchAsOfMeaningQueryWalking(versions, ranksFirst, searchroutes.MeaningEveryProject, kinds)
 }

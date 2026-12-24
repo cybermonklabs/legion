@@ -42,8 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-
-
 func issueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
 
 func processAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
@@ -116,7 +114,7 @@ func windowOwedItems(t *testing.T, database *store.Store) {
 
 func windowOwedOwners(t *testing.T, deps Deps) {
 	t.Helper()
-	service, ok := deps.Docs.(*docs.Service)
+	service, ok := documentServiceOf(deps.Docs)
 	if !ok {
 		t.Fatal("the test server holds no document service to run the block-index tick with")
 	}
@@ -584,7 +582,7 @@ func (r *recordingEmbedder) Embed(ctx context.Context, texts []string, inputType
 	r.mu.Lock()
 	r.texts = append(r.texts, texts...)
 	r.mu.Unlock()
-	return r.fakeEmbedder.Embed(ctx, texts, inputType)
+	return r.FakeEmbedder.Embed(ctx, texts, inputType)
 }
 
 func maxBlock(word string) string {
@@ -602,7 +600,7 @@ func maxBlock(word string) string {
 // agree; a block past either bound had no vector for its tail at all, which is what windows fix.
 func TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole(t *testing.T) {
 	t.Parallel()
-	embedder := &recordingEmbedder{fakeEmbedder: &sqltest.FakeEmbedder{}}
+	embedder := &recordingEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "LONG", "Longest bodies", "Body text.")
 	commentBody, messageBody := maxBlock("astrolabe"), maxBlock("sextant")
@@ -1109,12 +1107,15 @@ func crowdOneItemsWindows(
 	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select $6, $5 || '#c' || n, 'another window of one item',
 		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, sqltest.SearchMeaningArmKinds[kind]); err != nil {
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, sqltest.SearchMeaningArmKinds[kind])
+		return err
+	}); err != nil {
 		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)
 	}
 }

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchtest"
 )
 
 func TestSearchSnippetsKeepTagTextInACommentAndADocument(t *testing.T) {
@@ -96,8 +96,6 @@ func readSnippetTree(t *testing.T, tree json.RawMessage) snippetReading {
 	reading.text = text.String()
 	return reading
 }
-
-
 
 func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 	t.Parallel()

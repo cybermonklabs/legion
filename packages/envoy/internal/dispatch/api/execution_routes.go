@@ -8,24 +8,26 @@ import (
 
 func (s *server) bindExecution() {
 	s.deliverySettingsRoutes = execution.NewDeliverySettings(execution.DeliverySettingsDeps{
-		Store: s.deps.Store,
-		GitHub: s.deps.GitHub,
+		Store:                s.deps.Store,
+		GitHub:               s.deps.GitHub,
 		RequireAuthenticated: s.requireAuthenticated,
-		RequireActor: s.requireActor,
-		DecodeJSON: decodeJSON,
-		ParseSourceRepo: parseSourceRepo,
-		WarnOfALoneCR: warnOfALoneCR,
-		WriteHandlerError: s.writeHandlerError,
-		WriteError: writeError,
-		WriteJSON: WriteJSON,
+		RequireActor:         s.requireActor,
+		DecodeJSON:           decodeJSON,
+		ParseSourceRepo:      parseSourceRepo,
+		WarnOfALoneCR:        warnOfALoneCR,
+		WriteHandlerError:    s.writeHandlerError,
+		WriteError:           writeError,
+		WriteRetryAfter:      s.writeRetryAfter,
+		GitHubReason:         gitHubReason,
+		WriteJSON:            WriteJSON,
 	})
 	s.sessionLookup = execution.NewSessionLookup(execution.KnownSessionsDeps{
-		Store: s.deps.Store,
+		Store:                s.deps.Store,
 		RequireAuthenticated: s.requireAuthenticated,
-		WriteHandlerError: s.writeHandlerError,
-		Errorf: apiErrorf,
-		WriteJSON: WriteJSON,
-		Query: v2Query[execution.KnownSessionsV2Query],
+		WriteHandlerError:    s.writeHandlerError,
+		Errorf:               apiErrorf,
+		WriteJSON:            WriteJSON,
+		Query:                v2Query[execution.KnownSessionsV2Query],
 		WritePage: func(w http.ResponseWriter, sessions []execution.KnownSession, limit, offset int) {
 			WriteJSON(w, http.StatusOK, pageOf(sessions, pageQuery{Limit: limit, Offset: offset}))
 		},

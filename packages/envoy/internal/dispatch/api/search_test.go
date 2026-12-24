@@ -757,8 +757,6 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 	}
 }
 
-
-
 func TestSearchRejectsInvalidQueries(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

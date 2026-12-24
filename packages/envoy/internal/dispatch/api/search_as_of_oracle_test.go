@@ -41,9 +41,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-
 
 // The TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold a search at a past time to main's, the frozen
 // oracle (cutMainMeaningQuery), on the same database by the six rules of the walk's acceptance:
@@ -1115,7 +1114,7 @@ func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	}
 	cut := asof.CutAt(now)
 	sqltest.FillTextVersionsPast(t, database, cut)
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatal(err)
 	}
 	return cut

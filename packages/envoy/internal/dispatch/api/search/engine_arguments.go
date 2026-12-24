@@ -120,12 +120,44 @@ type searchReading struct {
 
 func ReadSearchQuery(q string) searchReading {
 	var reading searchReading
-	for _, token := range strings.Fields(q) {
-		if strings.EqualFold(token, "or") || strings.HasPrefix(token, "-") {
-			continue
+	isBreak := func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`!&|()<`, r) }
+	dashes := 0
+	readTerm := func(term string) {
+		switch {
+		case strings.EqualFold(term, "or"):
+			dashes = 0
+		case !searchHasWordRune(term):
+			dashes += strings.Count(term, "-")
+		default:
+			word := strings.TrimLeft(term, "-")
+			dashes += len(term) - len(word)
+			if dashes%2 == 0 {
+				reading.Words = append(reading.Words, strings.TrimRight(word, "-"))
+			}
+			dashes = 0
 		}
-		if word := strings.Trim(token, `"`); searchHasWordRune(word) {
-			reading.Words = append(reading.Words, word)
+	}
+	for rest := q; rest != ""; {
+		end := strings.IndexFunc(rest, func(r rune) bool { return r == '"' || isBreak(r) })
+		switch {
+		case end < 0:
+			readTerm(rest)
+			rest = ""
+		case rest[end] != '"':
+			readTerm(rest[:end])
+			rest = strings.TrimLeftFunc(rest[end:], isBreak)
+		default:
+			readTerm(rest[:end])
+			var body string
+			body, rest, _ = strings.Cut(rest[end+1:], `"`)
+			if dashes%2 == 0 {
+				for _, piece := range strings.FieldsFunc(body, isBreak) {
+					if piece = strings.Trim(piece, "-"); searchHasWordRune(piece) {
+						reading.Words = append(reading.Words, piece)
+					}
+				}
+			}
+			dashes = 0
 		}
 	}
 	return reading

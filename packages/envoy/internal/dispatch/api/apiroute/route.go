@@ -12,9 +12,10 @@ import (
 type Auth string
 
 const (
-	AuthPublic Auth = "public"
-	AuthAny    Auth = "any"
-	AuthBearer Auth = "bearer"
+	AuthPublic  Auth = "public"
+	AuthAny     Auth = "any"
+	AuthBearer  Auth = "bearer"
+	AuthBrowser Auth = "browser"
 )
 
 type Sight int

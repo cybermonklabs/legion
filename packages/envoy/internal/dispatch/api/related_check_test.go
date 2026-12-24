@@ -404,7 +404,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	createSuggestionProject(t, handler, "MSLOW")
 	key := createSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
 	srv := directServer(deps)
-	embedder := &heldQueryEmbedder{fakeEmbedder: &sqltest.FakeEmbedder{}, called: make(chan context.Context, 1)}
+	embedder := &heldQueryEmbedder{FakeEmbedder: &sqltest.FakeEmbedder{}, called: make(chan context.Context, 1)}
 	srv.deps.Embedder = embedder
 	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk

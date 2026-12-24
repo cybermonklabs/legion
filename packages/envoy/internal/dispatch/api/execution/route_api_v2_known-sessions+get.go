@@ -27,8 +27,8 @@ func KnownSessionsRoute(handler http.HandlerFunc) apiroute.Row {
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, KnownSessionIDMax),
 		Handler:  handler,
 		Resource: "known-sessions", Kind: apiroute.KindCollection,
-		Query:    KnownSessionsV2Query{},
-		List:     apiroute.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:    apiroute.Shape{Status: http.StatusOK},
+		Query: KnownSessionsV2Query{},
+		List:  apiroute.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape: apiroute.Shape{Status: http.StatusOK},
 	}
 }

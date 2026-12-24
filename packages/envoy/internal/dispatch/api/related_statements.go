@@ -14,7 +14,7 @@ const (
 )
 
 var (
-	relatedKeywordLegs           = searchKeywordLegs(relatedCoordinationRank)
+	relatedKeywordLegs           = searchroutes.KeywordLegs(relatedCoordinationRank)
 	relatedKeywordQuery          = relatedQOpener(relatedKeywordSeen) + relatedTermWeights(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	relatedKeywordExcludingQuery = relatedQOpener(relatedKeywordExcludingSeen) + relatedTermWeights(9) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), relatedKeywordExcludingSeen)

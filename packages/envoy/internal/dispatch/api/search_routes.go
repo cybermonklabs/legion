@@ -9,7 +9,7 @@ import (
 
 func (s *server) bindSearchRoutes() {
 	s.searchRoutes = searchroutes.New(searchroutes.Dependencies{
-		Store: s.deps.Store,
+		Store:   s.deps.Store,
 		Origins: s.deps.Origins,
 		EmbedderIdentity: func() string {
 			if s.deps.Embedder == nil {
@@ -17,18 +17,18 @@ func (s *server) bindSearchRoutes() {
 			}
 			return s.deps.Embedder.Identity()
 		},
-		RequireAuthenticated: s.requireAuthenticated,
-		CallerViewer: s.callerViewer,
-		WriteHandlerError: s.writeHandlerError,
-		WriteError: writeError,
-		Errorf: apiErrorf,
-		OpenedHitInput: v2Body[searchroutes.SearchOpenedHitInput],
-		Begin: s.begin,
-		WriteJSON: WriteJSON,
-		LookupActor: s.optionalActor,
+		RequireAuthenticated:     s.requireAuthenticated,
+		CallerViewer:             s.callerViewer,
+		WriteHandlerError:        s.writeHandlerError,
+		WriteError:               writeError,
+		Errorf:                   apiErrorf,
+		OpenedHitInput:           v2Body[searchroutes.SearchOpenedHitInput],
+		Begin:                    s.begin,
+		WriteJSON:                WriteJSON,
+		LookupActor:              s.optionalActor,
 		WriteAuthenticationError: s.writeAuthenticationError,
-		RecordsQuery: v2Query[searchroutes.SearchRecordsQuery],
-		ViewerAt: s.viewerAt,
+		RecordsQuery:             v2Query[searchroutes.SearchRecordsQuery],
+		ViewerAt:                 s.viewerAt,
 		PositionRefusalCode: func(r *http.Request) apicode.Code {
 			if requestAPIVersion(r) == apiV2 {
 				return apicode.PositionInvalid
