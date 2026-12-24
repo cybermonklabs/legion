@@ -9,9 +9,16 @@ import (
 	"testing"
 )
 
+// The three captured GitHub group runs (testdata/native/README.md says how each was read and
+// trimmed).
 const (
+	// greenStaging is the merge bot's staging run of #7055 alone on main b53a7a8d: green.
 	greenStaging = "50503770135"
-	redGroup     = "50559890508"
+	// redGroup is a staging run whose test-x86_64 (12) failed
+	// //packages/daemon/internal/daemon:daemon_group5_test; its untouched step said fail, so ci-ok
+	// failed.
+	redGroup = "50559890508"
+	// greenBrowser is a green staging run whose seven test-browser legs ran 22 browser targets.
 	greenBrowser = "50554931514"
 )
 
@@ -35,6 +42,9 @@ func ciOkConclusion(t *testing.T, n NativeEvidence) string {
 	return ""
 }
 
+// runnerFromNative is a runner run that saw exactly what the GitHub run saw: each check the
+// runner records with GitHub's outcome, the same targets, and the canary and the Postgres contract
+// as targets.
 func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	checks := maps.Clone(nativeCheckOutcomes(n))
 	r := RunnerEvidence{Verdict: "red", Selection: n.Selection, Checks: checks}
@@ -54,6 +64,7 @@ func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	return r
 }
 
+// NativeVerdict reproduces GitHub's ci-ok conclusion of each captured run.
 func TestNativeVerdictReproducesCiOk(t *testing.T) {
 	for run, wantGreen := range map[string]bool{greenStaging: true, redGroup: false, greenBrowser: true} {
 		t.Run(run, func(t *testing.T) {
@@ -206,6 +217,10 @@ func writeNativeFixtureFile(t *testing.T, dir, name, content string) {
 	}
 }
 
+// NativeVerdict judges each group route as ci.yaml's ci-ok does: only the merge bot's staging push
+// refuses an attempt after the first, since a merge group's failed jobs may run again in the same
+// run; the staging push requires that private-names ran and succeeded; and elsewhere private-names
+// is judged as every other needed job.
 func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 	asMergeGroup := func(n *NativeEvidence) {
 		n.Event = "merge_group"
@@ -214,6 +229,7 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		mutate func(t *testing.T, n *NativeEvidence)
+		// reason is the reason the verdict must give; empty where it stays green.
 		reason string
 	}{
 		{
@@ -234,6 +250,8 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 			reason: "ci-ok: private-names ended failure",
 		},
 		{
+			// Skipped, since the rule for every other job passes a job that skipped itself while
+			// targets succeeded.
 			name:   "a staging push whose private-names skipped",
 			mutate: func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "private-names", "").Conclusion = "skipped" },
 			reason: `ci-ok: private-names ended "skipped" on the merge bot's staging push`,
@@ -256,12 +274,19 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 	}
 }
 
+// ci-ok admits a failed test job where its untouched step said pass, and so does NativeVerdict: the
+// admitted job's failed checks then fail no verdict. ci-ok-judge.sh admits only a job whose GitHub
+// result is failure, and the untouched step speaks only of legs whose verdict failed. So a failed
+// leg the untouched step did not admit stays red; so does a job with a cancelled or unfinished leg;
+// so does a job whose legs GitHub passed, whatever check failed in them; and an owed check that
+// left no result stays red in any job.
 func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 	for _, row := range []struct {
 		name      string
 		untouched string
 		mutate    func(t *testing.T, n *NativeEvidence)
-		reason    string
+		// reason is a reason the verdict must give; empty where it is green.
+		reason string
 	}{
 		{name: "a failed leg the untouched step admitted", untouched: "pass"},
 		{name: "a failed leg the untouched step did not admit", untouched: "fail", reason: "ci-ok: test-x86_64 ended failure"},
@@ -313,6 +338,8 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 				if !n.Selection.Legs["test-arm64"]["1"].Docker {
 					t.Fatal("test-arm64 (1) is no docker leg in the capture")
 				}
+				// test-arm64 (2) fails by its verdict alone, so the job has a leg GitHub failed and
+				// only the missing canary keeps it from admission.
 				failed := jobLeg(t, n, "test-arm64", "2")
 				concludeStep(t, failed, "Judge this leg", "failure")
 				failed.Conclusion = "failure"
@@ -326,6 +353,8 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 			if n.Untouched != "fail" || jobLeg(t, &n, "test-x86_64", "12").Conclusion != "failure" {
 				t.Fatalf("the red run's untouched step said %q; want fail, over a failed test-x86_64 (12)", n.Untouched)
 			}
+			// The run as ci-ok ends it where it admits the failed leg: its judge step and the job
+			// itself succeed.
 			ci := jobLeg(t, &n, "ci-ok", "")
 			judge := slices.IndexFunc(ci.Steps, func(s NativeStep) bool { return s.Label == "Judge every job of this run" })
 			if judge < 0 {
@@ -351,6 +380,8 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 	}
 }
 
+// A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
+// reads every check ID and every target of both sides.
 func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 	for _, run := range []string{greenStaging, redGroup, greenBrowser} {
 		t.Run(run, func(t *testing.T) {
@@ -425,6 +456,8 @@ func concludeStep(t *testing.T, job *NativeJob, label, conclusion string) {
 	t.Fatalf("%s has no step %q", job.name(), label)
 }
 
+// firstLegLabel is the first label test-x86_64 (1) requested in the capture; empty where it has
+// none, which t (where given) fails.
 func firstLegLabel(t *testing.T, n NativeEvidence) string {
 	labels := n.Selection.Legs["test-x86_64"]["1"].Labels
 	if len(labels) == 0 {
@@ -436,13 +469,21 @@ func firstLegLabel(t *testing.T, n NativeEvidence) string {
 	return canonicalLabel(labels[0])
 }
 
+// The mutated-run controls: each a copy of a green captured run with one owed result broken.
+// Each makes the native verdict red for its own reason, and CompareGroup reports the disagreement
+// with a runner run that omitted the same check; one breaks the runner side while both verdicts
+// are green.
 var controls = []struct {
-	name     string
-	run      string
-	native   func(t *testing.T, n *NativeEvidence)
-	runner   func(t *testing.T, r *RunnerEvidence)
-	reason   string
-	id       string
+	name   string
+	run    string
+	native func(t *testing.T, n *NativeEvidence)
+	runner func(t *testing.T, r *RunnerEvidence)
+	// reason is a native verdict reason the control must give; empty where the verdict stays green.
+	reason string
+	// id is the check row that must disagree.
+	id string
+	// label, where set, names the x86_64 target row that must disagree, and absentOn the side that
+	// has no result of it.
 	label    func(n NativeEvidence) string
 	absentOn string
 }{
@@ -494,6 +535,8 @@ var controls = []struct {
 					delete(leg.Summaries, label)
 				}
 			}
+			// bazel-cache verdict fails a requested label with no judgment, so GitHub's verdict step
+			// concludes failure on such a stream.
 			concludeStep(t, jobLeg(t, n, "test-x86_64", "1"), "Judge this leg", "failure")
 		},
 		reason:   "test-x86_64 (1): check verdict failed",
@@ -543,6 +586,8 @@ var controls = []struct {
 		name: "the build graph's step concluded failure on a run whose ci.yaml has it",
 		run:  greenStaging,
 		native: func(t *testing.T, n *NativeEvidence) {
+			// As LoadNative reads a run whose own ci.yaml has the two graph steps after Set up Bazel:
+			// every test-arm64 leg lists them, and leg 1's write step failed.
 			const read, write = "Read whether this leg runs a test that reads the build graph", "Write the build graph for this leg's tests that read it"
 			legs := 0
 			for i := range n.Jobs {

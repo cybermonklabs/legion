@@ -37,6 +37,8 @@ func (g *setupEvidenceReads) FailedTargets(ctx context.Context, repo string, run
 	return g.evidence.FailedTargets(ctx, repo, run)
 }
 
+// Use the real job/artifact adapter: a step name alone cannot establish that a
+// failed-target file was absent, or that a different failed job was explained.
 func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, setupFile bool) *setupEvidenceReads {
 	t.Helper()
 	file := stagingFile(t, "staging-failed-targets.json")
@@ -225,6 +227,7 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		recover bool
 	}{
 		{"Set up job", true},
+		// A service container that did not start: GitHub's own step, which no workflow names.
 		{"Initialize containers", true},
 		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
 		{"Read the Go version go.work names", true},
@@ -237,15 +240,20 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
+		// The runner's closing steps, which no workflow names either.
 		{"Stop containers", true},
 		{"Complete job", true},
+		// The cleanup half of a setup step, under GitHub's "Post <step>" name.
 		{"Post Set up Bazel", true},
 		{"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
 		{"Post Run ./.github/actions/setup-bun", true},
+		// Uploads of evidence earlier steps wrote: GitHub's artifact service fails them.
 		{"Keep this leg's evidence", true},
 		{"Warn that this leg's evidence was not kept", true},
+		// A Post step is setup only where its step is, and ci-leg.sh's evidence step is the leg's own.
 		{"Post Judge this leg", false},
 		{"Keep the ordinary run's evidence", false},
+		// Steps of retired workflows and retired legs, which the bot's push run does not run.
 		{"Install pinned Quint for model replay", false},
 		{"Upload the go test events", false},
 		{"Restore the previous build", false},
