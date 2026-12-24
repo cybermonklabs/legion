@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The event store's `events.github_rate_hour_cells_mv` sums a `github_rate` message's calls in
+  memory that grows linearly with the message's calls and with the reader's batch, not with the
+  square of the calls. Before, one 64 KiB message of 1,023 calls of a 1,024-byte caller took 2.08 GiB
+  to insert, and 16 messages of 1,000 calls took 2.04 GiB, past the 2 GB query cap of the reader's
+  `legion_connect` profile, so the reader's insert failed with code 241; they now take 13.91 MiB and
+  21.59 MiB. The `github_rate_hour_cells_linear` migration replaces the view's query; its columns
+  and values are the same, and rows written before it stay as they were.
+time: 2026-12-24T09:15:00Z
+custom:
+  Issue: INFRA-979
