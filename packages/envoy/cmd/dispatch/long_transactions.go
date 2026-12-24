@@ -13,12 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 )
 
-// longTransactions reads the transaction log without a database or any setting.
 func longTransactions(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 	return readLongTransactions(args, os.Stdin, stdout, stderr)
 }
 
-// processList is the repeatable --process flag.
 type processList []string
 
 func (p *processList) String() string { return strings.Join(*p, ",") }
@@ -31,12 +29,6 @@ func (p *processList) Set(value string) error {
 	return nil
 }
 
-// readLongTransactions judges the span --from to --to of the logs it is given (longtx.Judge) and
-// prints every record in the span, each long transaction open in it, each coverage record and
-// coverage gap, and the verdict, in text or as JSON. It exits 0 only when the span is proven:
-// the processes' coverage holds the whole span, no gap, no long transaction and no coverage
-// record. It exits 1 for any other reading, an empty log among them, and 2 for arguments or a log
-// it cannot read. Every file is opened before any log is read, so a missing one exits 2 at once.
 func readLongTransactions(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("long-transactions", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -92,8 +84,6 @@ func readLongTransactions(args []string, stdin io.Reader, stdout, stderr io.Writ
 	return 0
 }
 
-// writeVerdict prints verdict as text: each record in the span, then each long transaction, each
-// coverage record, each gap and each process, then the counts and the verdict.
 func writeVerdict(w reportWriter, verdict longtx.Verdict) {
 	for _, line := range verdict.Records {
 		w.printf("%s %s %s process=%s", longtx.Stamp(line.Time), line.Source, line.Kind, line.Process)
@@ -145,7 +135,6 @@ func writeVerdict(w reportWriter, verdict longtx.Verdict) {
 		len(verdict.Records), len(verdict.Transactions), len(verdict.Coverage), len(verdict.Gaps), len(verdict.Processes), verdict.Acknowledgements)
 }
 
-// endText is the end evidence of a long transaction as both text reports print it.
 func endText(tx longtx.Transaction) string {
 	if !tx.Ended {
 		return "no end record"

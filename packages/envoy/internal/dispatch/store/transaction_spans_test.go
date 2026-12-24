@@ -19,11 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// spanThreshold is the span threshold of the span records' tests, the one the recipe sets.
 const spanThreshold = time.Second
 
-// spanRecords is each span record of text, a test's log, as longtx.Each reads it: the open records
-// and the end records, each in the log's order.
 func spanRecords(t *testing.T, text string) (opened, ended []longtx.Entry) {
 	t.Helper()
 	if err := longtx.Each(strings.NewReader(text), testSource, func(entry longtx.Entry) {
@@ -39,9 +36,6 @@ func spanRecords(t *testing.T, text string) (opened, ended []longtx.Entry) {
 	return opened, ended
 }
 
-// spanFaults is how entry, a span record, falls short of one written at threshold: its span the id
-// its process and pid make with a number after them, its exempt exempt, its span_start a time in
-// UTC to the microsecond, its threshold_ms threshold, and an initiating_path.
 func spanFaults(entry longtx.Entry, threshold time.Duration, exempt bool) []string {
 	attributes := entry.Attributes
 	var faults []string
@@ -64,8 +58,6 @@ func spanFaults(entry longtx.Entry, threshold time.Duration, exempt bool) []stri
 	return faults
 }
 
-// microsecondFaults is how value, the attribute key of a span record, falls short of a time in RFC
-// 3339 in UTC to the microsecond.
 func microsecondFaults(key, value string) []string {
 	if _, err := time.Parse(spanLayout, value); err != nil || len(value) != len("2006-01-02T15:04:05.000000Z") || !strings.HasSuffix(value, "Z") {
 		return []string{fmt.Sprintf("%s %q is no time in RFC 3339 in UTC to the microsecond", key, value)}
@@ -73,10 +65,6 @@ func microsecondFaults(key, value string) []string {
 	return nil
 }
 
-// spanEndFaults is how ended, the end record of the span whose open record is opened, falls short
-// of an end by end at least least after the span's start: every attribute of the open record the
-// same, a span_end in UTC to the microsecond no earlier than its span_start, a length_us of at
-// least least, and end.
 func spanEndFaults(opened, ended longtx.Entry, end string, least time.Duration) []string {
 	var faults []string
 	for _, key := range []string{longtx.ProcessKey, longtx.ExemptKey, longtx.SpanKey, longtx.PIDKey, longtx.BackendStartKey,
@@ -99,9 +87,6 @@ func spanEndFaults(opened, ended longtx.Entry, end string, least time.Duration) 
 	return faults
 }
 
-// oneSpan fails unless log holds one span open record and one end record, which it answers. A
-// span's end record is written before the call that ended it returns: at the ReadyForQuery that
-// call reads, or at its end where it left its connection closed (lost), so no caller waits for it.
 func oneSpan(t *testing.T, log *logtest.Buffer) (opened, ended longtx.Entry) {
 	t.Helper()
 	open, end := spanRecords(t, log.String())
@@ -198,7 +183,6 @@ func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
 	}
 	for _, work := range []func(pgx.Tx) error{
 		func(tx pgx.Tx) error {
-			// Two hundred rows of a kilobyte each take many reads of the connection.
 			for range 2 {
 				rows, err := tx.Query(ctx, `select n, repeat('x', 1000) from generate_series(1, $1) n`, 200)
 				if err != nil {
@@ -455,8 +439,6 @@ func TestTheBackendStartReadAtConnectIsASpanOfItsOwn(t *testing.T) {
 	observerPID := observed.Conn().PgConn().PID()
 	observed.Release()
 	identify := strings.TrimPrefix(runtime.FuncForPC(reflect.ValueOf((*watchedConn).identify).Pointer()).Name(), modulePrefix)
-	// Each read's records are written before its connection is handed out, so before QueryRow and
-	// Acquire returned.
 	opened, ended := spanRecords(t, log.text.String())
 	type connectRead struct{ opened, ended []longtx.Entry }
 	reads := map[string]connectRead{}

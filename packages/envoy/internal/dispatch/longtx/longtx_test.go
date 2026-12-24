@@ -194,8 +194,6 @@ func TestReadCapturedFixtures(t *testing.T) {
 	}
 }
 
-// fixtureSpan is one span of a fixture's expectations: the span, the records it holds, and,
-// where judged, the verdict's pass and its long transactions', coverage records' and gaps' counts.
 type fixtureSpan struct {
 	From, To time.Time
 	Lines    []Line
@@ -246,8 +244,6 @@ func TestJudgeCapturedFixtures(t *testing.T) {
 	}
 }
 
-// lifecycle is a process's lifecycle records, one each 4 s from at, the last a stop where stop is
-// set, and nothing after the last where it is not.
 func lifecycle(process string, at time.Time, covered int, stop bool) string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "time=%s level=INFO msg=%q process=%s interval_ms=4000\n", at.Format(time.RFC3339Nano), StartedMessage, process)
@@ -405,8 +401,6 @@ func TestJudgeIncludesDelayedTransactionsByTheirEarliestStart(t *testing.T) {
 		}
 		log := covered + fmt.Sprintf("time=2026-01-01T00:00:07.200Z msg=%q process=p tx=t pid=1 vxid=1/1 xact_start=2026-01-01T00:00:02Z %s %s\n",
 			message, row.record, row.bound)
-		// Also inspect a broad span, so the older-record fallback's start is checked without
-		// relying on a pass over an interval that the older format cannot prove.
 		verdict, err := Judge([]Log{{Source: "probe", Reader: strings.NewReader(log)}}, start, start.Add(8*time.Second), nil)
 		want := start
 		if row.bound == "" {

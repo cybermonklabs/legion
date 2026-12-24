@@ -37,9 +37,6 @@ func Straddles(line longtx.Line) bool {
 	return line.Kind == longtx.CoverageLine && line.Reason == longtx.ReasonUnresolved && line.LengthMinMs <= after && line.LengthMs >= after
 }
 
-// settledLate is whether line is a short record that its backend's state_change bounds within
-// 5 s, written more than 5 s after its transaction's earliest start. A record's time is to the
-// millisecond, the earliest start to the nanosecond.
 func settledLate(line longtx.Line) bool {
 	return line.Kind == longtx.ShortLine && line.StateChange != "" && line.BoundMs <= longtx.After.Milliseconds() &&
 		!line.EarliestStart.IsZero() && line.Time.Add(time.Millisecond).Sub(line.EarliestStart) > longtx.After

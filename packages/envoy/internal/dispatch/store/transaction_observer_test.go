@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// kindsOf is the kind of each of lines, in order.
 func kindsOf(lines []longtx.Line) []longtx.Kind {
 	kinds := make([]longtx.Kind, len(lines))
 	for i, line := range lines {
@@ -80,8 +79,6 @@ func TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart(t *t
 	if coverage[0].LengthMs <= 5000 || coverage[0].LengthMinMs >= 5000 {
 		t.Errorf("the first transaction's bounds %d to %d ms, want them to straddle 5000", coverage[0].LengthMinMs, coverage[0].LengthMs)
 	}
-	// The second transaction's database age only begins at its first sighting. Its client-clock
-	// lower start bound must still include a span just after the first transaction ended.
 	from, to := epoch.Add(5350*time.Millisecond), epoch.Add(5450*time.Millisecond)
 	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(log.text.String())}}, from, to, nil)
 	if err != nil || verdict.Pass || len(verdict.Transactions) != 1 || verdict.Transactions[0].Tx != second ||
@@ -93,20 +90,6 @@ func TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart(t *t
 	}
 }
 
-// unreadResponse runs one simple-protocol message of two statements on a connection of a watched
-// store of the test's own and reads the first one's row alone: the second waits for an advisory
-// lock the test holds. Once a read of the observer has found the transaction open, the test lets
-// the lock go, which ends the transaction on the server while its answer waits unread. The end
-// waits for that read because a read that a loaded runner makes late can otherwise find the
-// transaction already gone, and then no read has found it open. With hold set, the test takes the
-// observer's one connection before it lets the lock go, and gives it back 5.3 s after the
-// transaction's xact_start, so the look due before 5 s comes late. The hold counts from xact_start,
-// which the server sets after the traced call began, so the watch's own count from that call's
-// start has passed 5 s too when the look answers, however late the call began. The answer is read
-// 6.5 s after xact_start. The result is the log's records, with the transaction's xact_start and
-// its end on the server, its backend's state_change, which the test reads on a connection of its
-// own while the answer waits unread: once the client has it, the connection can run more and move
-// state_change. A held run writes its records to the capture file too (transactionWatchCapture).
 func unreadResponse(t *testing.T, hold bool) unread {
 	t.Helper()
 	database := watchedDatabase(t)
@@ -183,8 +166,6 @@ func unreadResponse(t *testing.T, hold bool) unread {
 	return result
 }
 
-// unread is what unreadResponse found: the log's records, and the transaction's xact_start and its
-// end, on the database's clock.
 type unread struct {
 	lines            []longtx.Line
 	xactStart, ended time.Time
@@ -240,7 +221,6 @@ func TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsSettledByStateChange(t 
 func TestAFailedObservationIsACoverageRecordAndNeverAPass(t *testing.T) {
 	t.Parallel()
 	store, log := openWatched(t, watchedDatabase(t), true)
-	// The observer's pool refuses every read from here on.
 	store.Pool.observer.Close()
 	if err := beginOnPool(context.Background(), store.Pool, 5300*time.Millisecond, false); err != nil {
 		t.Fatal(err)
@@ -365,7 +345,6 @@ func TestUnsettledObservationsStayIncompleteUntilSettledOrEnded(t *testing.T) {
 	if got := watch.incomplete.Load(); got != 0 {
 		t.Errorf("settled read leaves %d incomplete candidates, want none", got)
 	}
-	// A new failed episode gets its own coverage record after the previous one settles.
 	observe(errors.New("first failed episode"))
 	observe(nil)
 	observe(errors.New("second failed episode"))
@@ -517,14 +496,12 @@ func TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves(t *testin
 	}
 }
 
-// recordedStart is the backend start the watch recorded for conn.
 func recordedStart(conn *watchedConn) time.Time {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 	return conn.backendStart
 }
 
-// backendStartOf is the start Postgres gives the backend of pid, read on the store's shared pool.
 func backendStartOf(t *testing.T, store *Store, pid uint32) time.Time {
 	t.Helper()
 	var started time.Time
@@ -534,7 +511,6 @@ func backendStartOf(t *testing.T, store *Store, pid uint32) time.Time {
 	return started
 }
 
-// reportFaults fails t with each of faults, the faults of a check that must pass.
 func reportFaults(t *testing.T, faults []string) {
 	t.Helper()
 	for _, fault := range faults {
@@ -542,8 +518,6 @@ func reportFaults(t *testing.T, faults []string) {
 	}
 }
 
-// requireFails fails t when faults, those of a check given input a correct observer never writes,
-// are none: the negative control what names.
 func requireFails(t *testing.T, what string, faults []string) {
 	t.Helper()
 	if len(faults) == 0 {
@@ -553,15 +527,12 @@ func requireFails(t *testing.T, what string, faults []string) {
 	t.Logf("negative control %s fails as it should: %s", what, faults[0])
 }
 
-// finishCandidate closes conn's candidate, as the ReadyForQuery that ends its work would.
 func finishCandidate(conn *watchedConn) {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 	conn.finish()
 }
 
-// observeAt hands conn's candidate a read sent at sent and answered at answered that found view,
-// or that failed with readErr, as the observer hands each candidate the read it made for it.
 func observeAt(conn *watchedConn, view backendView, sent, answered time.Time, readErr error) {
 	conn.mu.Lock()
 	conn.queuedFor = conn.cand.seq
@@ -569,16 +540,12 @@ func observeAt(conn *watchedConn, view backendView, sent, answered time.Time, re
 	conn.observed(view, sent, answered, readErr)
 }
 
-// dueOf is when the next read of conn's candidate is due.
 func dueOf(conn *watchedConn) time.Time {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 	return conn.cand.due
 }
 
-// openView is a read's view of the backend that started at started holding the transaction vxid,
-// open since xact, its snapshot taken at at on the database's clock; goneView is that backend
-// with no transaction open.
 func openView(started, xact time.Time, vxid string, at time.Time) backendView {
 	return backendView{found: true, backendStart: started, xactStart: xact, vxid: vxid, lower: at, upper: at}
 }
@@ -587,9 +554,6 @@ func goneView(started, at time.Time) backendView {
 	return backendView{found: true, backendStart: started, lower: at, upper: at}
 }
 
-// lookCandidate opens a candidate on a watched connection of pid 7, for a test inside a synctest
-// bubble, and answers it, its watch's log, the moment it opened and its backend's start. Its
-// transaction, 3/9, begins as it opens, and the database's clock is the client's.
 func lookCandidate() (*watchedConn, *logtest.Buffer, time.Time, time.Time) {
 	text := &logtest.Buffer{}
 	conn := &watchedConn{watch: newTransactionWatch(slog.New(slog.NewTextHandler(text, nil)), 0), pid: 7}
@@ -741,14 +705,8 @@ func TestAnEndBetweenTheThresholdLooksRemainsUnresolved(t *testing.T) {
 	})
 }
 
-// scriptedBackend is a read of backend 7 elapsed after its candidate opened: the view it answers,
-// of the backend that started at started, its transaction 3/9 begun as the candidate opened at
-// epoch where it holds one, or the error it fails with.
 type scriptedBackend func(elapsed time.Duration, started, epoch time.Time) (backendView, error)
 
-// scriptedResult is what scriptedRun saw: the log's text, the moment of each read after the
-// candidate opened, the backend's start, and the watch's counts at the end, of coverage records,
-// incomplete candidates and unresolved ones.
 type scriptedResult struct {
 	text                             string
 	reads                            []time.Duration
@@ -756,10 +714,6 @@ type scriptedResult struct {
 	failures, incomplete, unresolved int64
 }
 
-// scriptedRun watches one candidate of backend 7 with the evidence threshold at evidenceAfter,
-// zero for none, in a bubble whose clock only the test moves: its observer runs, each read
-// answered by script at once, the database's clock the client's, and the candidate ends with its
-// ReadyForQuery ends after it opened. multi marks its message as one of several statements.
 func scriptedRun(t *testing.T, evidenceAfter time.Duration, multi bool, ends time.Duration, script scriptedBackend) scriptedResult {
 	t.Helper()
 	var result scriptedResult
@@ -796,9 +750,6 @@ func scriptedRun(t *testing.T, evidenceAfter time.Duration, multi bool, ends tim
 	return result
 }
 
-// scriptedCandidate opens a candidate on a watched connection of pid 7 on watch, its message one
-// of several statements where multi is set, as lookCandidate opens one: from a frame of its own, so
-// the candidate's path names the frame that called it.
 func scriptedCandidate(watch *transactionWatch, multi bool) *watchedConn {
 	conn := &watchedConn{watch: watch, pid: 7}
 	conn.multi.Store(multi)
@@ -806,7 +757,6 @@ func scriptedCandidate(watch *transactionWatch, multi bool) *watchedConn {
 	return conn
 }
 
-// openUntil is a backend whose transaction is open until end and gone after it.
 func openUntil(end time.Duration) scriptedBackend {
 	return func(elapsed time.Duration, started, epoch time.Time) (backendView, error) {
 		if elapsed < end {
@@ -816,7 +766,6 @@ func openUntil(end time.Duration) scriptedBackend {
 	}
 }
 
-// transactionLogText is text less its evidence records: what the transaction log writes.
 func transactionLogText(text string) string {
 	lines := strings.SplitAfter(text, "\n")
 	return strings.Join(slices.DeleteFunc(lines, func(line string) bool {
@@ -857,8 +806,7 @@ func TestTheEvidenceThresholdLeavesTheTransactionLogAsItIs(t *testing.T) {
 		multi  bool
 		ends   time.Duration
 		script scriptedBackend
-		// looks is the evidence looks the threshold adds, where every read answers.
-		looks []time.Duration
+		looks  []time.Duration
 	}{
 		{name: "a transaction of 6 s", ends: 6 * time.Second, script: openUntil(6 * time.Second), looks: []time.Duration{ms(2450), ms(2501)}},
 		{name: "a transaction of 3 s", ends: 3 * time.Second, script: openUntil(3 * time.Second), looks: []time.Duration{ms(2450), ms(2501)}},
@@ -1167,7 +1115,6 @@ func TestAFatalObserverConnectionRecoversWithoutPoisoningLaterCoverage(t *testin
 	database := watchedDatabase(t)
 	parsed, err := url.Parse(database)
 	if err != nil {
-		// url.Parse's error can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
 	name := pgx.Identifier{strings.TrimPrefix(parsed.Path, "/")}.Sanitize()
@@ -1187,8 +1134,6 @@ func TestAFatalObserverConnectionRecoversWithoutPoisoningLaterCoverage(t *testin
 		t.Fatalf("connect to the server's administrative database: %v", err)
 	}
 	defer adminConn.Close(ctx)
-	// allow takes a connection of its own, so the cleanup that allows connections again still has
-	// one after the test's administrative connection has closed.
 	allow := func(allowed bool) error {
 		conn, err := pgx.Connect(ctx, admin.String())
 		if err != nil {
@@ -1310,7 +1255,6 @@ func TestAFatalObserverConnectionRecoversWithoutPoisoningLaterCoverage(t *testin
 	}
 }
 
-// coveredAfter is each acknowledgement of text written after after.
 func coveredAfter(t *testing.T, text string, after time.Time) []longtx.Line {
 	t.Helper()
 	var covered []longtx.Line
@@ -1347,8 +1291,6 @@ func TestTheObserverReadsItsOwnLoginsBackendsWithoutAStatisticsGrant(t *testing.
 	}
 }
 
-// plainRole is a login of the test's own on database, no superuser and in no role, dropped when
-// the test ends, and the URL that logs in as it.
 func plainRole(t *testing.T, database string) (string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1402,8 +1344,6 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The test closes the store itself to read its stop record; this closes it where a step fails
-	// first, and does nothing after that close.
 	t.Cleanup(opened.Pool.Close)
 	ctx := context.Background()
 	for range 5 {
@@ -1427,7 +1367,6 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	if lines[0].Kind != longtx.StartedLine || lines[len(lines)-1].Kind != longtx.StoppedLine || lines[len(lines)-1].Unresolved != 0 {
 		t.Fatalf("the lifecycle: first %+v, last %+v, want the start first and a stop with nothing unresolved last", lines[0], lines[len(lines)-1])
 	}
-	// Judge exactly the lifecycle interval, using the timestamps the text log preserves.
 	started, stopped := lines[0].Time, lines[len(lines)-1].Time
 	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(text.String())}}, started, stopped, nil)
 	if err != nil {
@@ -1459,9 +1398,6 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	if _, err := conn.Exec(ctx, `begin`); err != nil {
 		t.Fatal(err)
 	}
-	// The log stamps each record to the millisecond (slog's text handler), and the held store's
-	// stop record can come within the millisecond of this moment, so the window starts at the
-	// millisecond's start: a later start would leave the stop record before it.
 	from := time.Now().Truncate(time.Millisecond)
 	testwait.Returns(t, "the held store's pools to close", held.Pool.Close)
 	verdict, err = longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(text.String())}}, from, time.Now(), nil)
@@ -1490,10 +1426,6 @@ func TestOpenFollowsNoTransactionAndOpensNoObserver(t *testing.T) {
 	}
 }
 
-// captureBackend reads one backend of a connection of the test's own, apart from store's pools,
-// through store's observer, as the observer reads every backend: once while the connection holds a
-// transaction, and once after it committed and, where after is not empty, ran after too, so that
-// the backend went idle that much later. Each answers as Postgres's view had it.
 func captureBackend(t *testing.T, store *Store, database, after string) (open, idle backendView) {
 	t.Helper()
 	ctx := context.Background()
@@ -1531,10 +1463,6 @@ func captureBackend(t *testing.T, store *Store, database, after string) (open, i
 	return open, idle
 }
 
-// boundRecords is what a candidate of pid 7 writes, inside a synctest bubble, when its first read,
-// 4.5 s after it opened, finds open, the transaction it tracks, and its next, answered 5.3 s after
-// it opened, finds later: by the client's clock the transaction's length lies on both sides of
-// 5 s.
 func boundRecords(t *testing.T, open, later backendView) []longtx.Line {
 	t.Helper()
 	var lines []longtx.Line
@@ -1549,7 +1477,6 @@ func boundRecords(t *testing.T, open, later backendView) []longtx.Line {
 	return lines
 }
 
-// within is whether bound, in whole milliseconds, is length rounded up.
 func within(bound int64, length time.Duration) bool {
 	return time.Duration(bound)*time.Millisecond >= length && time.Duration(bound-1)*time.Millisecond < length
 }
@@ -1610,9 +1537,6 @@ func TestAnotherBackendsStateChangeDoesNotSettleAStraddle(t *testing.T) {
 	}
 }
 
-// unsettledView is a read of the backend started at started that found its transaction changing:
-// the first look at its lock found 3/9 and the second 3/10, the snapshot taken at at on the
-// database's clock, or, with at zero, with no time a look could read.
 func unsettledView(started, at time.Time) backendView {
 	return backendView{found: true, pid: 7, backendStart: started, xactStart: started.Add(time.Minute),
 		before: "3/9", after: "3/10", lower: at, upper: at}
@@ -1660,10 +1584,6 @@ func TestAnUnsettledReadIsIncompleteOnlyWhereItsBackendMayHoldA5sTransaction(t *
 	}
 }
 
-// protocolCandidate is a connection of pid 7, its backend started an hour ago and identified, whose
-// protocol the watch follows whole through a writer and a reader of the test's own, for a test
-// inside a synctest bubble: write is the client sending message, and answer the server's
-// ReadyForQuery of status.
 func protocolCandidate(t *testing.T) (conn *watchedConn, write func(pgproto3.FrontendMessage), answer func(byte)) {
 	conn = &watchedConn{watch: newTransactionWatch(slog.New(slog.DiscardHandler), 0), pid: 7, whole: true,
 		backendStart: time.Now().Add(-time.Hour)}
@@ -1689,9 +1609,6 @@ func protocolCandidate(t *testing.T) (conn *watchedConn, write func(pgproto3.Fro
 	return conn, write, answer
 }
 
-// readUnsettledAt hands conn's candidate an unsettled read of its backend answered now whose
-// snapshot no look could time, so that only the client's sends can bound it, and answers how many
-// candidates are incomplete after it.
 func readUnsettledAt(conn *watchedConn) int64 {
 	conn.mu.Lock()
 	view := unsettledView(conn.backendStart, time.Time{})

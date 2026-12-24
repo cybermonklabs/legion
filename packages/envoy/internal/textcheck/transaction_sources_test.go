@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/envoy/**/*.go TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory and TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound run go list -deps ./cmd/dispatch from packages/envoy (../..) and parse each non-test Go file of every package of this module it lists, and internal/dispatch/store/transaction_watch_test.go and transaction_observer_test.go
-
 import (
 	"errors"
 	"fmt"
@@ -17,33 +15,12 @@ import (
 	"testing"
 )
 
-// connectionSource is one entry of transactionSources: a function of Dispatch's server program
-// whose body opens connections to Postgres.
 type connectionSource struct {
-	// watched is the text the function's body holds that gives the connections it opens the
-	// transaction watch (store.transactionWatch), which writes R3's lines: the call that installs
-	// it on the shared pool's configuration, or the read of that configuration a copy starts
-	// from. Empty for a source whose transactions R3 leaves out, which reason says.
 	watched string
-	// what names the connections the function opens.
-	what string
-	// reason says why R3 leaves the source's transactions out, where watched is empty.
-	reason string
+	what    string
+	reason  string
 }
 
-// transactionSources is the inventory of every function of Dispatch's server program, cmd/dispatch
-// and each package of this module that it imports (go list -deps), whose body opens a connection
-// to Postgres: a pool (pgxpool.New, pgxpool.NewWithConfig) or a connection of its own
-// (pgx.Connect, pgx.ConnectConfig, pgconn.Connect, pgconn.ConnectConfig,
-// pgconn.ConnectWithOptions). It is keyed by the function's package, as a path in this module, and
-// its name, a method's with its receiver. A connection taken from a pool, or hijacked out of one
-// (Pool.Listener, Pool.Dedicated, a lease pass's detach), is the pool's, so it is no source here.
-//
-// The transaction watch is a pgx tracer on a connection's configuration: it sees every
-// statement, batch and copy sent on the connection, a transaction's begin and its end among them,
-// so it sees every transaction opened on it, an implicit one included. A source the server runs
-// either installs it or copies the configuration that holds it; every other source is a
-// subcommand's or the migration runner's, which R3 leaves out.
 var transactionSources = map[string]connectionSource{
 	"internal/dispatch/store.openStore": {
 		watched: "watch.install(config.ConnConfig)",
@@ -82,11 +59,6 @@ var transactionSources = map[string]connectionSource{
 	},
 }
 
-// transactionWays is every way a transaction opens on a connection of the server, each with the
-// function of internal/dispatch/store/transaction_watch_test.go that opens one that way in each case
-// of R3's tests there, which run every way through each of them (transactionWatchCases). The
-// observer's own reads are their own way, which TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves
-// opens on its connection.
 var transactionWays = map[string]string{
 	"Pool.Begin":   "beginOnPool",
 	"Pool.BeginTx": "beginTxOnPool",
@@ -103,9 +75,6 @@ var transactionWays = map[string]string{
 	"the transaction observer's own read":            "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
 }
 
-// transactionWatchCases is each case of R3's tests: each test of
-// internal/dispatch/store/transaction_watch_test.go that runs every way of transactionWays, and the
-// cases of the observation contract beside them, in that file and in transaction_observer_test.go.
 var transactionWatchCases = []string{
 	"TestATransactionOpenPast5sThenCommittedLogsItsLineAndItsEnd",
 	"TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd",
@@ -123,30 +92,15 @@ var transactionWatchCases = []string{
 	"TestTheServerStoreWritesItsLifecycleAndShortWorkPasses",
 }
 
-// transactionTests are the store's test files that declare transactionWays' openers and
-// transactionWatchCases.
 var transactionTests = []string{"internal/dispatch/store/transaction_watch_test.go", "internal/dispatch/store/transaction_observer_test.go"}
 
-// transactionBound is one entry of transactionBounds: the transactions of one kind of connection
-// of the server and what bounds each one's whole length, not one statement's.
 type transactionBound struct {
-	// what names the connections.
-	what string
-	// source is the key of the function in transactionSources that opens them.
-	source string
-	// function is the key, as transactionSources keys a function, of the function whose body
-	// installs the bound, and text the text there that installs it. Both are empty where nothing
-	// bounds the whole transaction at 5 s or less yet.
+	what           string
+	source         string
 	function, text string
-	// why says how the bound holds the whole transaction within 5 s, or what bounds there are
-	// today where none does.
-	why string
+	why            string
 }
 
-// transactionBounds is, for each source of transactionSources that R3 covers, every kind of
-// connection it opens and the bound on each transaction's whole length there (R2). An entry with
-// no bound is the work R2 still owes: a statement's own bound does not bound a transaction of
-// several statements and the waits between them.
 var transactionBounds = []transactionBound{
 	{
 		what:     "the transaction observer's connection",
@@ -174,9 +128,6 @@ var transactionBounds = []transactionBound{
 	},
 }
 
-// serverFunctions is the source text of every function of each non-test Go file of Dispatch's
-// server program (go list -deps ./cmd/dispatch), keyed as transactionSources keys a function, and
-// the key of each that opens a connection to Postgres (fileFunctions).
 func serverFunctions(t *testing.T) (map[string][]string, map[string][]string) {
 	t.Helper()
 	form := `{{with .Module}}{{if and .Main (eq .Path "` + envoyModule + `")}}{{$.ImportPath}}{{"\t"}}{{$.Dir}}{{range $.GoFiles}}{{"\t"}}{{.}}{{end}}{{"\n"}}{{end}}{{end}}`
@@ -301,17 +252,12 @@ func TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound(t *testi
 	}
 }
 
-// connectionConstructors names, by the import path of their package, the functions that open a
-// connection to Postgres.
 var connectionConstructors = map[string][]string{
 	"github.com/jackc/pgx/v5/pgxpool": {"New", "NewWithConfig"},
 	"github.com/jackc/pgx/v5":         {"Connect", "ConnectConfig"},
 	"github.com/jackc/pgx/v5/pgconn":  {"Connect", "ConnectConfig", "ConnectWithOptions"},
 }
 
-// fileFunctions answers, for the Go file path of package pkg, the source text of every function,
-// and of each whose body calls a function of connectionConstructors, each keyed as
-// transactionSources keys it. A call outside any function is keyed by the file.
 func fileFunctions(path, pkg string) (map[string]string, map[string]string, error) {
 	text, err := os.ReadFile(path)
 	if err != nil {
@@ -378,7 +324,6 @@ func fileFunctions(path, pkg string) (map[string]string, map[string]string, erro
 	return all, sources, nil
 }
 
-// functionName is function's name, a method's as (Receiver).Name or (*Receiver).Name.
 func functionName(function *ast.FuncDecl) string {
 	if function.Recv == nil || len(function.Recv.List) == 0 {
 		return function.Name.Name
@@ -398,7 +343,6 @@ func functionName(function *ast.FuncDecl) string {
 	return function.Name.Name
 }
 
-// declaredFunctions is the name of each function the Go file path declares.
 func declaredFunctions(path string) (map[string]bool, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	if err != nil {

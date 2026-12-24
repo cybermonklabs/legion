@@ -31,15 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// transactionWatchCapture names a file the transaction log's tests append to, as the server's text
-// handler writes them, the records of the Pool.Begin way of each of their cases and of the
-// observer's own cases that open their store to capture: how longtx/testdata/local-dispatch.slog
-// was captured (its README names the command). Empty, as every run but that one leaves it,
-// captures nothing.
 var transactionWatchCapture = flag.String("transaction-watch-capture", "", "append the transaction log's records of the Pool.Begin way of each case, and of the observer's capturing cases, to this file")
 
-// captured is the file transactionWatchCapture names, opened at its first line, and the lock its
-// writers share.
 var captured struct {
 	once sync.Once
 	mu   sync.Mutex
@@ -47,7 +40,6 @@ var captured struct {
 	err  error
 }
 
-// capturedWriter is a writer to the capture file.
 type capturedWriter struct{}
 
 func (capturedWriter) Write(p []byte) (int, error) {
@@ -62,16 +54,11 @@ func (capturedWriter) Write(p []byte) (int, error) {
 	return captured.file.Write(p)
 }
 
-// watchedLog is the log a store of openWatched writes its transaction lines to: as text, as the
-// server's text handler writes it to stderr, and as the records the logger was handed.
 type watchedLog struct {
 	text    *logtest.Buffer
 	records *logtest.Recorder
 }
 
-// openWatched is a watched test store on databaseURL whose transaction watch writes to a logger of
-// the store's own and writes no lifecycle record, opened with opts, and which closes when t ends.
-// capture also writes its text to the capture file, where one is named (transactionWatchCapture).
 func openWatched(t *testing.T, databaseURL string, capture bool, opts ...OpenOption) (*Store, *watchedLog) {
 	t.Helper()
 	log := &watchedLog{text: &logtest.Buffer{}, records: &logtest.Recorder{}}
@@ -90,9 +77,6 @@ func openWatched(t *testing.T, databaseURL string, capture bool, opts ...OpenOpt
 	return store, log
 }
 
-// watchedDatabase is a database of the test's own, dropped when it ends, holding the table the
-// copy way writes (copyAlone), and the one-row table and the function a concurrent index build's
-// way builds its index over (buildIndexConcurrently).
 func watchedDatabase(t *testing.T) string {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -106,9 +90,6 @@ func watchedDatabase(t *testing.T) string {
 	if _, err := conn.Exec(ctx, `create table transaction_watch_copy (n int)`); err != nil {
 		t.Fatalf("create the copy's table: %v", err)
 	}
-	// The function sleeps seconds, then raises where fail is set. It says it is immutable, as an
-	// index expression's function must, so a build of an index over it sleeps once for each row it
-	// indexes.
 	if _, err := conn.Exec(ctx, `create table transaction_watch_build (seconds float8, fail boolean);
 		insert into transaction_watch_build values (0, false);
 		create function transaction_watch_held(seconds float8, fail boolean) returns float8
@@ -125,29 +106,16 @@ func watchedDatabase(t *testing.T) string {
 	return databaseURL
 }
 
-// A transactionWay opens a transaction one way the server opens one, holds it open for hold, and
-// ends it: it commits, or where fail is set rolls back, or for a statement, batch or copy sent
-// outside a transaction ends in an error.
 type transactionWay struct {
-	name string
-	// opener opens and ends the transaction. A path the transaction log writes names it first.
-	opener string
-	open   func(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error
-	// ends is how its transaction ends where it does not fail: commit, but rollback for a read at
-	// a cut, which the pool always rolls back.
-	ends string
-	// failsWithError is whether a failing run returns an error: a statement, batch or copy sent
-	// outside a transaction does, a rollback does not.
+	name           string
+	opener         string
+	open           func(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error
+	ends           string
 	failsWithError bool
-	// application is the application_name its connection carries, where its pool names one.
-	application string
-	// unwatched is a way the transaction log leaves out: the migration runner's, and a concurrent
-	// index build's.
-	unwatched bool
+	application    string
+	unwatched      bool
 }
 
-// transactionWays is every way the server opens a transaction, the inventory's
-// (internal/textcheck's transactionWays).
 var transactionWays = []transactionWay{
 	{name: "Pool.Begin", opener: "beginOnPool", open: beginOnPool, ends: longtx.Commit},
 	{name: "Pool.BeginTx", opener: "beginTxOnPool", open: beginTxOnPool, ends: longtx.Commit},
@@ -164,10 +132,8 @@ var transactionWays = []transactionWay{
 	{name: "a concurrent index build", opener: "buildIndexConcurrently", open: buildIndexConcurrently, ends: longtx.Commit, failsWithError: true, unwatched: true},
 }
 
-// dedicatedApplicationName is the name beginOnDedicated's connection takes.
 const dedicatedApplicationName = "dispatch-test-dedicated"
 
-// holdFor holds its caller for hold, the span a way keeps its transaction open, or until ctx ends.
 func holdFor(ctx context.Context, hold time.Duration) {
 	select {
 	case <-time.After(hold):
@@ -175,8 +141,6 @@ func holdFor(ctx context.Context, hold time.Duration) {
 	}
 }
 
-// holdThenEnd holds tx open for hold, then rolls it back where fail is set and commits it
-// otherwise.
 func holdThenEnd(ctx context.Context, tx pgx.Tx, hold time.Duration, fail bool) error {
 	holdFor(ctx, hold)
 	if fail {
@@ -239,9 +203,6 @@ func beginOnDedicated(ctx context.Context, pool *Pool, hold time.Duration, fail 
 	return holdThenEnd(ctx, tx, hold, fail)
 }
 
-// queueBeginOnRoomAppends opens its transaction as the room appends do (docs/room_appends.go): a
-// batch on a connection of the room-appends pool that queues a statement, then begin, then the
-// transaction's first read, and a batch that ends it.
 func queueBeginOnRoomAppends(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	appends, err := pool.RoomAppends()
 	if err != nil {
@@ -269,7 +230,6 @@ func queueBeginOnRoomAppends(ctx context.Context, pool *Pool, hold time.Duration
 	return conn.SendBatch(ctx, ending).Close()
 }
 
-// heldStatement is a statement that runs for hold, and fails at its end where fail is set.
 func heldStatement(hold time.Duration, fail bool) (string, float64) {
 	if fail {
 		return `select (pg_sleep($1::float8)::text || 'x')::int`, hold.Seconds()
@@ -303,8 +263,6 @@ func sendBatchAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bo
 	return pool.SendBatch(ctx, batch).Close()
 }
 
-// heldRows is a copy's one row, which comes hold after the copy starts, or a failure there where
-// fail is set; ctx is the copy's, whose end ends the hold.
 type heldRows struct {
 	ctx  context.Context
 	hold time.Duration
@@ -335,27 +293,16 @@ func copyAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bool) e
 	return err
 }
 
-// execAtACut runs its statement at a cut, which the pool runs in a read-only transaction it opens
-// on pgx's pool itself (pool_cut.go) and rolls back.
 func execAtACut(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	statement, seconds := heldStatement(hold, fail)
 	_, err := pool.Exec(asof.WithCut(ctx, asof.CutAt(time.Now())), statement, seconds)
 	return err
 }
 
-// beginUnderTheMigrationRunner opens its transaction under the mark the migration runner puts on
-// its context (migrateThrough), whose transactions the log leaves out.
 func beginUnderTheMigrationRunner(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	return beginOnPool(withoutTransactionWatch(ctx), pool, hold, fail)
 }
 
-// buildIndexConcurrently sends its statements as the search index build and the meaning-vector
-// index build send their concurrent ones (buildOutlivingContext), under the mark whose statements
-// the log leaves out: a CREATE INDEX CONCURRENTLY of an index over transaction_watch_build's one
-// row, whose expression sleeps hold and then, where fail is set, raises, so the build fails and
-// leaves its index INVALID (watchedDatabase); then a DROP INDEX CONCURRENTLY of that index, built
-// or left, so the next build starts from none. The update that sets the row's hold and failure is
-// no part of the build and runs unmarked, a short statement the log watches.
 func buildIndexConcurrently(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	if _, err := pool.Exec(ctx, `update transaction_watch_build set seconds = $1, fail = $2`, hold.Seconds(), fail); err != nil {
 		return err
@@ -367,9 +314,6 @@ func buildIndexConcurrently(ctx context.Context, pool *Pool, hold time.Duration,
 	return errors.Join(buildErr, dropErr)
 }
 
-// wayRun is one way's run in one case: its store's log, when it opened its transaction and when
-// its call returned, what it returned, and, in a case that reads the log before the end, the log
-// as it read then.
 type wayRun struct {
 	way      transactionWay
 	store    *Store
@@ -380,29 +324,15 @@ type wayRun struct {
 	before   string
 }
 
-// transactionCase is one case of the transaction log's tests, which every way runs: a transaction
-// held open for hold that fails where fail is set, and, where readAt is set, a read of each log
-// that long after the transaction opened, before it ends, when atRead, where set, runs too, given a
-// connection of the test's own to the test's database, opened before the ways open theirs, and a
-// channel closed once every way's call has returned. evidenceAfter, where set, is each store's
-// evidence threshold (WithTransactionEvidenceAfter).
 type transactionCase struct {
 	hold          time.Duration
 	fail          bool
 	readAt        time.Duration
 	evidenceAfter time.Duration
 	atRead        func(t *testing.T, reader *pgx.Conn, returned <-chan struct{})
-	// check holds each watched way's lines, as the log reads whole (longtx.Read), to the case.
-	check func(t *testing.T, run wayRun, lines []longtx.Line)
+	check         func(t *testing.T, run wayRun, lines []longtx.Line)
 }
 
-// runTransactionCase runs every way through c side by side, each on a store of its own over one
-// database of the test's own, and checks each: the text of its log reads back (longtx.Read) as
-// exactly the lines its logger was handed, a way the log leaves out wrote none, and c's own
-// check. It then reads each watched way's log for the span from just before its transaction
-// opened to 5.5 s after, and holds that read to every line of the log in the span, and to the
-// same read of the export of Cloud Logging (longtx/testdata/cloud-logging-export.json) with the
-// lines put in it as its entries.
 func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 	t.Helper()
 	database := watchedDatabase(t)
@@ -413,13 +343,10 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 	runs := make([]wayRun, len(transactionWays))
 	for i, way := range transactionWays {
 		runs[i].way = way
-		// The capture file holds the transaction log as a server writes it with no evidence
-		// threshold set, as every deployment runs.
 		runs[i].store, runs[i].log = openWatched(t, database, way.name == "Pool.Begin" && c.evidenceAfter == 0, opts...)
 	}
 	var reader *pgx.Conn
 	if c.atRead != nil {
-		// Opened now, so no read waits for a connection of its own while the ways hold theirs.
 		connected, err := pgx.Connect(context.Background(), database)
 		if err != nil {
 			t.Fatalf("connect a reader of the test's own to its database: %v", err)
@@ -485,11 +412,6 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 	return runs
 }
 
-// unwatchedFaults is how lines, the log of a store whose one transaction is a way the log leaves
-// out, differ from what that store may write: nothing of that transaction. Its observer still reads
-// on a connection of its own, and a loaded runner can hold such a read past observerReadTimeout,
-// which leaves that read's failed record (observerReadPastLimit). That record is the observer's,
-// not the way's, so the check takes it and nothing else.
 func unwatchedFaults(lines []longtx.Line) []string {
 	var faults []string
 	for _, line := range lines {
@@ -500,10 +422,6 @@ func unwatchedFaults(lines []longtx.Line) []string {
 	return faults
 }
 
-// observerReadPastLimit is whether line is the failed coverage record of a read for the
-// observer's own connection that ran past observerReadTimeout: the observer's application, and the
-// read's deadline error, bare or as pgconn words it where the deadline ended the read's dial
-// ("timeout: context deadline exceeded").
 func observerReadPastLimit(line longtx.Line) bool {
 	return line.Kind == longtx.CoverageLine && line.Reason == longtx.ReasonFailed &&
 		line.Application == observerApplicationName && strings.HasSuffix(line.Error, context.DeadlineExceeded.Error())
@@ -599,10 +517,8 @@ func TestAWayTheLogLeavesOutTakesOnlyTheObserversOwnReadPastItsLimit(t *testing.
 	}
 }
 
-// endOfTime is past every line a test reads.
 var endOfTime = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// readLines is what the reading program reads of text, the lines of one test's log, in [from, to].
 func readLines(t *testing.T, text string, from, to time.Time) []longtx.Line {
 	t.Helper()
 	lines, err := longtx.Read(strings.NewReader(text), testSource, from, to)
@@ -612,12 +528,8 @@ func readLines(t *testing.T, text string, from, to time.Time) []longtx.Line {
 	return lines
 }
 
-// testSource is the source the tests read a local log as, and the pod they put its lines in an
-// export under, so the two reads answer the same lines.
 const testSource = "dispatch-transaction-watch-test"
 
-// recordedLines is each of the transaction log's records of records in [from, to], as the
-// reading program should read it: at its time to the millisecond, as the text handler writes it.
 func recordedLines(records []slog.Record, from, to time.Time) []longtx.Line {
 	kinds := map[string]longtx.Kind{
 		longtx.OpenMessage: longtx.OpenLine, longtx.EndMessage: longtx.EndLine, longtx.ShortMessage: longtx.ShortLine, longtx.CoverageMessage: longtx.CoverageLine,
@@ -696,7 +608,6 @@ func recordedLines(records []slog.Record, from, to time.Time) []longtx.Line {
 	return lines
 }
 
-// sameLines says how got differs from want, line by line, or nil where it does not.
 func sameLines(got, want []longtx.Line) error {
 	var faults []string
 	for i := range max(len(got), len(want)) {
@@ -720,9 +631,6 @@ func sameLines(got, want []longtx.Line) error {
 	return nil
 }
 
-// checkSpan holds the reading program's read of run's log in [from, to] to every line its logger
-// was handed in the span, and to its read of the Cloud Logging export that holds the log's lines
-// as entries, and answers the lines.
 func checkSpan(t *testing.T, run wayRun, from, to time.Time) []longtx.Line {
 	t.Helper()
 	text := run.log.text.String()
@@ -740,12 +648,8 @@ func checkSpan(t *testing.T, run wayRun, from, to time.Time) []longtx.Line {
 	return lines
 }
 
-// cloudLoggingExport is the export of Cloud Logging the tests put their lines in.
 const cloudLoggingExport = "../longtx/testdata/cloud-logging-export.json"
 
-// exportOf is the export of Cloud Logging (cloudLoggingExport), its entries as captured, with each
-// line of text after them as an entry of its own in the form of the export's first: its
-// textPayload the line, its timestamp the line's own time, and its pod testSource.
 func exportOf(t *testing.T, text string) []byte {
 	t.Helper()
 	captured, err := os.ReadFile(cloudLoggingExport)
@@ -783,8 +687,6 @@ func exportOf(t *testing.T, text string) []byte {
 	return export
 }
 
-// checkLine holds line to what every line of run's transaction says: its path names the way's
-// opener first, in this file, and its pid and application are its connection's.
 func checkLine(t *testing.T, run wayRun, line longtx.Line) {
 	t.Helper()
 	if want := "dispatch/store." + run.way.opener + " transaction_watch_test.go:"; !strings.HasPrefix(line.Path, want) {
@@ -802,11 +704,6 @@ func checkLine(t *testing.T, run wayRun, line longtx.Line) {
 	}
 }
 
-// checkOpenThenEnd holds lines to one transaction's open line, at 5 s or past it, and its end
-// line, at least hold long and no longer than the call that held it, ending as end says. A read
-// of the observer can find the transaction ended on the server before the client reads the
-// server's answer, and the end line then says end=unknown seen=observed, written before the call
-// returned.
 func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.Duration, end string) {
 	t.Helper()
 	if len(lines) != 2 || lines[0].Kind != longtx.OpenLine || lines[1].Kind != longtx.EndLine {
@@ -833,15 +730,6 @@ func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.D
 	}
 }
 
-// pastThresholdHold is how long the cases of a transaction past 5 s hold it open. The watch proves
-// a transaction long only by a read of the observer that still finds it open past 5 s, and a loaded
-// runner can make that read late: one that comes after the transaction ended leaves it unresolved
-// coverage, as the watch must (the store's README, "The transaction observer reads a candidate on
-// each side of 5 s"). So the hold leaves that read a second past 5 s, as
-// TestATransactionOpenPast16sLogsALineEach5sUnderOneID leaves the line of each later mark.
-// TestTheObserverLooksBeforeAndAfterTheThreshold and
-// TestAnEndBetweenTheThresholdLooksRemainsUnresolved hold the reads just past 5 s on a clock the
-// test moves.
 const pastThresholdHold = 6 * time.Second
 
 // A transaction held open past 5 s (pastThresholdHold) and then committed has the line written
@@ -971,8 +859,6 @@ func TestATransactionThatEndsBeforeTheEvidenceThresholdHasNoEvidenceRecord(t *te
 		}})
 }
 
-// evidenceEntries is each evidence record (longtx.EvidenceMessage) of text, a test's log, as
-// longtx.Each reads it.
 func evidenceEntries(t *testing.T, text string) []longtx.Entry {
 	t.Helper()
 	var entries []longtx.Entry
@@ -986,10 +872,6 @@ func evidenceEntries(t *testing.T, text string) []longtx.Entry {
 	return entries
 }
 
-// evidenceFaults is how entry, an evidence record, falls short of one of a transaction proven open
-// at least threshold: its tx the identity its pid, backend start and virtual transaction id make
-// (longtx.TxID), its age_ms at least threshold, its threshold_ms threshold, and its
-// initiating_path starting with its path's first frame, by name.
 func evidenceFaults(entry longtx.Entry, threshold time.Duration) []string {
 	attributes := entry.Attributes
 	var faults []string
@@ -1011,16 +893,8 @@ func evidenceFaults(entry longtx.Entry, threshold time.Duration) []string {
 	return faults
 }
 
-// openTransactionReadEvery is how far apart openTransactionsWhile's reads start: each is one
-// statement, and a tenth of the second a transaction of the evidence case spends between 2 s old
-// and its end, so several reads land in that second.
 const openTransactionReadEvery = 100 * time.Millisecond
 
-// openTransactionsWhile is the identity (longtx.TxID) of each transaction of reader's database
-// that one of its reads found open at least older, reading every openTransactionReadEvery until
-// returned is closed, each read one statement on reader, a connection of the test's own, which no
-// watch follows: the backend's pid and start and the virtual transaction id of the transaction's
-// own lock, as the fixtures read them from inside a transaction (fixtureIdentityItems).
 func openTransactionsWhile(t *testing.T, reader *pgx.Conn, older time.Duration, returned <-chan struct{}) map[string]bool {
 	t.Helper()
 	ctx := context.Background()
@@ -1099,7 +973,6 @@ func TestATransactionOpenPast16sLogsALineEach5sUnderOneID(t *testing.T) {
 	}
 }
 
-// keptPastThresholdWhy is the reason a test keeps a short query's rows past the log's threshold.
 const keptPastThresholdWhy = "the rows are kept past the log's 5 s threshold after the server's transaction ended, the stimulus the log must not take for a long transaction; nothing reports a line that is not written"
 
 // A query whose server transaction has ended must not become a long transaction just because
@@ -1219,9 +1092,6 @@ func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 		t.Fatalf("hold the transactions: %v, %v", releasedErr, dedicatedErr)
 	}
 	for name, log := range map[string]*watchedLog{"released": releasedLog, "Dedicated": dedicatedLog} {
-		// The released connection's end is written at its release; the closed connection of
-		// Dedicated's is found by the observation its Terminate asks for at once
-		// (watchedConn.terminating).
 		logtest.AwaitLogged(t, log.text, name+"'s end line", longtx.EndMessage)
 		lines := readLines(t, log.text.String(), time.Time{}, endOfTime)
 		if len(lines) != 2 || lines[0].Kind != longtx.OpenLine || lines[1].Kind != longtx.EndLine {
@@ -1314,7 +1184,6 @@ func TestEveryPoolTheStoreOpensCarriesTheTransactionWatch(t *testing.T) {
 	}
 }
 
-// poolFields is the name of each field of Pool that holds a pgx pool.
 func poolFields() []string {
 	var fields []string
 	pool := reflect.TypeFor[Pool]()
@@ -1327,7 +1196,6 @@ func poolFields() []string {
 	return fields
 }
 
-// holdsWatch is whether tracer is a transactionWatch or a multitracer holding one.
 func holdsWatch(tracer pgx.QueryTracer) bool {
 	switch tracer := tracer.(type) {
 	case *transactionWatch:
@@ -1342,7 +1210,6 @@ func holdsWatch(tracer pgx.QueryTracer) bool {
 	return false
 }
 
-// watched is whether conn's query tracer holds the transaction watch.
 func watched(conn *pgx.Conn) bool {
 	return holdsWatch(conn.Config().Tracer)
 }
@@ -1448,7 +1315,6 @@ func TestTheProtocolObserverHandlesFragmentedFramesAndPrepareCompletion(t *testi
 			reader.scan([]byte{b})
 		}
 	}
-	// StartupMessage has only a length, unlike the typed messages that follow it.
 	write(0, 0, 0, 8, 0, 3, 0, 0)
 	if conn.active.Load() || conn.pending.Load() != 0 {
 		t.Fatalf("the startup message opened a candidate (%t) or counted a Sync (%d)", conn.active.Load(), conn.pending.Load())
