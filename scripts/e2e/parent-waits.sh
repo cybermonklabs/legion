@@ -63,6 +63,7 @@ parent_case() {
   [[ -z $part || $part == "$group" ]] || return 0
   begin "$step"
   (
+    unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
     live_daemon_proof "parent waits $title" "$slug" "$test" \
       "$parent_waits_evidence/$step" "$timeout" "$parent_waits_driver"
   )
