@@ -15,11 +15,7 @@ go_test(
     data = [
         "//:bazel_pins",  # keep
         "//tests/models:manifest.json",  # keep
-        "//tests/models:role-epoch/README.md",  # keep
-        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",  # keep
-        "//tests/models:role-epoch/faults/destination-skips-check.patch",  # keep
-        "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
-        "//tests/models:role-epoch/role_epoch.qnt",  # keep
+        "//tests/models:role_epoch_model",  # keep
     ],
     shared_inner = True,  # keep
     tools = ["quint"],  # keep
@@ -62,11 +58,7 @@ with_tools_test(
         "//:bazel_pins",
         "//bazel/go:test2json",
         "//tests/models:manifest.json",
-        "//tests/models:role-epoch/README.md",
-        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",
-        "//tests/models:role-epoch/faults/destination-skips-check.patch",
-        "//tests/models:role-epoch/faults/restore-without-raise.patch",
-        "//tests/models:role-epoch/role_epoch.qnt",
+        "//tests/models:role_epoch_model",
         "//tests/models:role_epoch_model_reads",
         "//tools/models/cmd/models",
     ],

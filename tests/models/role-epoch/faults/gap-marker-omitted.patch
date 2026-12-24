@@ -1,0 +1,19 @@
+# gap-marker-omitted: a notice and a clear of the slot with no stored gap marker violate gapsKeepDurableEvidence.
+--- a/tests/models/role-epoch/lease_expiry.qnt
++++ b/tests/models/role-epoch/lease_expiry.qnt
+@@ -115,7 +115,6 @@
+     val sl = pr.slot
+     all {
+       sl.kind != "",
+-      sl.marker,
+       not(sl.notice),
+       commit({
+         ...now,
+@@ -132,7 +131,6 @@
+     val sl = pr.slot
+     all {
+       sl.kind != "",
+-      sl.marker,
+       sl.notice,
+       sl.kind != "refused" or pr.handled >= sl.seq,
+       commit({

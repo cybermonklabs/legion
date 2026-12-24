@@ -1,0 +1,11 @@
+# refusal-overwrites-pending-slot: a refusal installed over a pending decision violates everyDecisionReachesSender.
+--- a/tests/models/role-epoch/lease_refusal.qnt
++++ b/tests/models/role-epoch/lease_refusal.qnt
+@@ -14,7 +14,6 @@
+     else if (p == "" or not(SEES.get(l.holder).contains(p))) answerOf("refused", "other_holder", l)
+     else if (s <= pr.handled or expiryCovers(pr, s)) answerOf("success", "current", l)
+     else if (pr.owner.attempt != "" and pr.owner.seq == s) answerOf("refused", "input_claimed", l)
+-    else if (pr.slot.kind != "") answerOf("retry", "slot_busy", l)
+     else if (prefixBlocked(m, pr, p, s)) answerOf("retry", "prefix", l)
+     else answerOf("success", "installed", setProject(l, p, {
+       ...pr,

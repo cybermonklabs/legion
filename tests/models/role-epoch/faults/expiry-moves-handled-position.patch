@@ -1,0 +1,11 @@
+# expiry-moves-handled-position: an expiry that also raises the handled position violates handledRisesOnlyByReceipt.
+--- a/tests/models/role-epoch/lease_expiry.qnt
++++ b/tests/models/role-epoch/lease_expiry.qnt
+@@ -36,6 +36,7 @@
+     setProject(l, p, {
+       ...pr,
+       floor: s,
++      handled: s,
+       slot: { kind: "expired", seq: s, pub: pub, readState: readStateOf(l, b, p, s, pub), nonce: nonce, marker: false, notice: false },
+     })
+   }

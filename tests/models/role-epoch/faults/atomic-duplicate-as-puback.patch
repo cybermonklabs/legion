@@ -1,0 +1,12 @@
+# atomic-duplicate-as-puback: an atomic duplicate error taken as a stored answer with no leader read violates sendAnswerIsStored.
+--- a/tests/models/role-epoch/lease_receipts.qnt
++++ b/tests/models/role-epoch/lease_receipts.qnt
+@@ -33,7 +33,7 @@
+   // answers the sender stored; otherwise the send answers retry.
+   action publishDuplicate(p: str): bool = {
+     val pub = bucket.pubs + 1
+-    val stored = seqOf(mailbox, pub) > 0
++    val stored = true
+     all {
+       lease.state == "active",
+       not(replicas.recovering),

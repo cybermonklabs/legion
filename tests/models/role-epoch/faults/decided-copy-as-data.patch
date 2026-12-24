@@ -1,0 +1,12 @@
+# decided-copy-as-data: a delivery that sends a copy committed expiry covers as data violates decidedCopyNeverData.
+--- a/tests/models/role-epoch/lease_delivery.qnt
++++ b/tests/models/role-epoch/lease_delivery.qnt
+@@ -12,7 +12,7 @@
+     val waiting = mailbox.entries.keys().filter(s => s > position and mailbox.entries.get(s).present and mailbox.entries.get(s).project == p)
+     val s = minOf(waiting)
+     val e = if (waiting == Set()) copyEntry(p, 0, 0) else mailbox.entries.get(s)
+-    val gap = e.kind != "data" or expiryCovers(pr, s)
++    val gap = e.kind != "data"
+     val evidence = e.kind != "data" or covers(pr.range, s) or mailbox.entries.keys().exists(t => mailbox.entries.get(t).present and mailbox.entries.get(t).kind != "data" and mailbox.entries.get(t).pub == e.pub)
+     all {
+       waiting != Set(),

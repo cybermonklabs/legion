@@ -1,0 +1,12 @@
+# expiry-decides-pending-refusal: an expiry that decides a copy whose recipient refusal is pending violates oneDecisionPerMessage.
+--- a/tests/models/role-epoch/lease_expiry.qnt
++++ b/tests/models/role-epoch/lease_expiry.qnt
+@@ -20,7 +20,7 @@
+     if (l.state != "active" or s == 0) false
+     else all {
+       m.entries.get(s).age >= 1,
+-      l.projects.get(p).slot.kind == "",
++      l.projects.get(p).slot.kind == "" or l.projects.get(p).slot.kind == "refused",
+     }
+   }
+ 

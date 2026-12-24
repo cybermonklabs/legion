@@ -138,14 +138,16 @@ exports_files(
 
 # keep
 exports_files(
-    [
-        "manifest.json",
-        "role-epoch/README.md",
-        "role-epoch/faults/destination-keeps-stale-epoch.patch",
-        "role-epoch/faults/destination-skips-check.patch",
-        "role-epoch/faults/restore-without-raise.patch",
-        "role-epoch/role_epoch.qnt",
+    ["manifest.json"],
+    visibility = [
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "role_epoch_model",
+    srcs = glob(["role-epoch/**"]),
     visibility = [
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],

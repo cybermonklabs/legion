@@ -1,0 +1,12 @@
+# input-clear-without-quiescence-b: a cancellation receipt that accepts proof for the current O alone violates cancelledNeverAdmitted.
+--- a/tests/models/role-epoch/lease_inputs.qnt
++++ b/tests/models/role-epoch/lease_inputs.qnt
+@@ -153,7 +153,7 @@
+   }
+ 
+   // The cancellation proof the receipt accepts: every prior possible attempt cannot commit.
+-  pure def cancellationProved(proof: str): bool = proof == "all"
++  pure def cancellationProved(proof: str): bool = proof == "all" or proof == "current"
+ 
+   // The holder's authorized-cancellation receipt for the input at s.
+   action cancelReceipt(s: int, proof: str): bool = {

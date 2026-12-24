@@ -1,0 +1,12 @@
+# expiry-outside-lease-cas: a paused expiry that decides on a lease revision other than the one it read violates oneDecisionPerMessage.
+--- a/tests/models/role-epoch/lease_expiry.qnt
++++ b/tests/models/role-epoch/lease_expiry.qnt
+@@ -79,7 +79,7 @@
+     val x = replicas.expiry
+     all {
+       x.seq > 0,
+-      if (lease.rev == x.rev) decideExpiry("expiryResume", x.project, x.seq)
++      if (true) decideExpiry("expiryResume", x.project, x.seq)
+       else commit({
+         ...now,
+         replicas: { ...replicas, expiry: NO_PAUSED },

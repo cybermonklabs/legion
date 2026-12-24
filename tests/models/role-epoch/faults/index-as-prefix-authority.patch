@@ -1,0 +1,12 @@
+# index-as-prefix-authority: a prefix check that reads only copies with an index key violates noCreditPastUndecidedCopy.
+--- a/tests/models/role-epoch/lease_receipts.qnt
++++ b/tests/models/role-epoch/lease_receipts.qnt
+@@ -76,7 +76,7 @@
+   // An undecided copy of p is stored above the greater of its handled position and floor and
+   // below the target.
+   pure def prefixBlocked(m: Mailbox, pr: Project, p: str, target: int): bool =
+-    presentData(m, p).exists(s => s > max2(pr.handled, pr.floor) and s < target and not(covers(pr.range, s)))
++    presentData(m, p).filter(s => m.entries.get(s).indexed).exists(s => s > max2(pr.handled, pr.floor) and s < target and not(covers(pr.range, s)))
+ 
+   // A handled receipt moves the position past s. It keeps exposure evidence above the new
+   // position and removes the descriptor once s is above its through.

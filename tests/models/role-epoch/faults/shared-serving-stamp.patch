@@ -1,0 +1,12 @@
+# shared-serving-stamp: every helper of a move puts the same serving stamp, so a late helper restores a trusted stamp, which violates servesOnlyACompleteGeneration.
+--- a/tests/models/role-epoch/lease_generation.qnt
++++ b/tests/models/role-epoch/lease_generation.qnt
+@@ -20,7 +20,7 @@
+   pure def moveSource(b: Bucket, g: int): int = maxOf(keyGenerations(b).filter(k => k < g and b.generations.get(k).complete))
+   pure def movingStamp(g: int): Stamp = { kind: "moving", gen: g, nonce: 0 }
+   // The serving stamp that helper h of the move to generation g puts: unique to that attempt.
+-  pure def servingStamp(g: int, h: int): Stamp = { kind: "serving", gen: g, nonce: h }
++  pure def servingStamp(g: int, h: int): Stamp = { kind: "serving", gen: g, nonce: 0 }
+   pure def keysOf(b: Bucket, g: int): Keys =
+     if (b.generations.keys().contains(g)) b.generations.get(g) else { lease: false, complete: false, writes: Set(), rev: 0 }
+   pure def withObject(w: World, o: GenObject): World = { ...w, object: o, objects: w.objects.union(Set(o)) }
