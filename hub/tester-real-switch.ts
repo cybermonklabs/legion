@@ -266,6 +266,8 @@ if (MODE === "unheld") {
   await switchTo(A, "A2", "resume");
   await Bun.sleep(1500);
   out.a2CarriesRT = registrations.some((r) => r.session === A && r.at >= toA && r.topics.includes(RT));
+  out.a2Registrations = registrations.filter((r) => r.session === A && r.at >= toA).map((r) => `${r.status}:${r.topics.map((t) => t.split(".").slice(-1)[0]).join(",")}`);
+  out.a2Claims = requests.filter((line) => line.startsWith("A2 ") && line.includes("/v1/roles"));
 }
 out.waitFailures = waitFailures;
 out.registrations = registrations.map((r) => `${r.visit}:${r.session === A ? "a" : "b"}@${r.at}/${r.status} ${r.topics.map((t) => t.split(".").slice(-1)[0]).join(",")}`);
