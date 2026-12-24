@@ -21,10 +21,6 @@ Dispatch accepts the broker proof for that project's daemon session, not a beare
 Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
-`legion engine snapshot --project <KEY>` uses the same daemon identity.
-Its JSON includes the current project state and the `watermark`, the last event sequence that state includes.
-An incomplete snapshot does not print a watermark.
-
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md).
 The command uses the rig daemon's broker identity, not the driver's.
 The evidence directory retains the command's JSON Lines and the NATS control:

@@ -18,25 +18,6 @@ func (c *HTTPClient) EngineEventsAfter(ctx context.Context, project string, afte
 	return page, err
 }
 
-func (c *HTTPClient) Snapshot(ctx context.Context, project string) (engineevent.EngineSnapshot, error) {
-	query := url.Values{"project": {project}}
-	snapshot := engineevent.EngineSnapshot{Watermark: -1}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/engine/snapshot?"+query.Encode(), nil, &snapshot); err != nil {
-		return engineevent.EngineSnapshot{}, err
-	}
-	if snapshot.Project != project {
-		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch engine snapshot names project %q, want %q", snapshot.Project, project)
-	}
-	if snapshot.Watermark < 0 {
-		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch engine snapshot for %s has no valid watermark", project)
-	}
-	if snapshot.Issues == nil || snapshot.Obligations == nil || snapshot.Rank.OrderedKeys == nil ||
-		snapshot.SessionRequests == nil || snapshot.Plans == nil || snapshot.ArchitectAuthority == nil {
-		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch engine snapshot for %s is missing a required section", project)
-	}
-	return snapshot, nil
-}
-
 func (c *HTTPClient) PostQueuedEngineRequest(ctx context.Context, issue, kind, id string, body json.RawMessage) (engineevent.EngineHTTPAnswer, error) {
 	var route string
 	switch kind {
