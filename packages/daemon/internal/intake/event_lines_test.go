@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,12 +11,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -36,6 +39,40 @@ import (
 func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 	t.Run("on fixed names", answerLinesOnFixedNames)
 	t.Run("on fresh names", answerLinesOnFreshNames)
+}
+
+// A daemon on fresh names that recreates its GitHub durable at a saved stream sequence first reads
+// the info of ENVOY_NOTIFICATIONS, to learn whether the stream still holds that sequence. That
+// read's answer writes its own envoy.jetstream_api_error line, of family STREAM.INFO and caller
+// durableNames.create, and no create follows it: here the server holds no such stream, so it
+// answers 10059.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestTheGitHubRecreateWritesTheLineOfItsStreamRead(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+	pool := migratedPool(t)
+	js := testnats.JetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec.GitHubGap = func(context.Context) error { return nil }
+	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
+	if err != nil {
+		t.Fatalf("the daemon's creator: %v", err)
+	}
+	defer d.close()
+	github := githubConsumerName(spec.Project)
+	create := d.create(jetstream.ConsumerConfig{Durable: github, AckPolicy: jetstream.AckExplicitPolicy})
+	if _, err := create(testwait.Context(t), consumernames.FreshName(github), consumernames.Start{Seq: 5}); !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatalf("the recreate of %s at stream sequence 5 on a server with no %s = %v, want %v", github, notificationStream, err, jetstream.ErrStreamNotFound)
+	}
+	var written []map[string]any
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.jetstream_api_error" {
+			written = append(written, entry)
+		}
+	}
+	if len(written) != 1 || written[0]["family"] != "STREAM.INFO" || written[0]["code"] != float64(10059) || written[0]["caller"] != "durableNames.create" {
+		t.Fatalf("the recreate wrote the API error lines %v, want one of family STREAM.INFO, code 10059 and caller durableNames.create", written)
+	}
 }
 
 func answerLinesOnFreshNames(t *testing.T) {
