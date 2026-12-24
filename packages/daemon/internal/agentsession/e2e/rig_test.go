@@ -169,7 +169,11 @@ type rig struct {
 const memoryTeardown = 3 * time.Second
 
 type rigOptions struct {
-	memoryTest   bool
+	memoryTest bool
+	// stepTest is a rig that measures long step runs: its context, like a memory rig's, ends
+	// memoryTeardown before the binary's deadline, not testwait's 30 s margin before it, which
+	// left a 200-step window under 18 s of a 60 s deadline.
+	stepTest     bool
 	memorySpan   time.Duration
 	idlePressure bool
 	wrapModel    func(string) string
@@ -183,7 +187,7 @@ func newRig(t *testing.T, m mode) *rig {
 func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	t.Helper()
 	var ctx context.Context
-	if opts.memoryTest {
+	if opts.memoryTest || opts.stepTest {
 		// The 60-second Bazel wrapper already leaves time for teardown.
 		span := opts.memorySpan
 		if span == 0 {

@@ -37,35 +37,41 @@ const (
 )
 
 // TestDriverMemoryA10 checks that resuming a turn does not read its whole
-// history. The two topologies use the same three checkpointed fixtures. Each
-// fixture and each measured turn has its own share of the rig's time.
+// history. The two topologies use the same three checkpointed fixtures, written
+// before the driver starts, as in the checkpoint-history and deep tests:
+// fixture writes are not work the measured process needs to handle between
+// samples. With the driver started first, the turn after the 50 MiB write took
+// 7.6 s in both modes on a CI node (12a7), against 0.3-0.5 s for the other two.
+// The three turns are one measured span.
 func TestDriverMemoryA10(t *testing.T) {
-	fixtureShare := map[int]float64{20: 0.1, 50: 0.15, 200: 0.35}
+	sizes := []int{20, 50, 200}
+	fixtureShare := map[int]float64{20: 0.03, 50: 0.07, 200: 0.3}
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
+		sids := map[int]uuid.UUID{}
+		history := map[int]int64{}
+		for _, size := range sizes {
+			sids[size], history[size] = r.fixture(size, fixtureShare[size])
+		}
 		r.startAll()
 		driver := r.proc(r.driverRole())
-
 		c := r.dial()
 		read := map[int]int64{}
-		history := map[int]int64{}
-		for _, size := range []int{20, 50, 200} {
-			sid, bytes := r.fixture(size, fixtureShare[size])
-			history[size] = bytes
-			s := r.measure(fmt.Sprintf("a turn on the %d MiB history", size), 0.1)
-			if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
+		s := r.measure("a turn on each history", 0.5)
+		for _, size := range sizes {
+			if loaded := c.load(t, sids[size], r.workDir); !loaded.FromCheckpoint {
 				t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
 			}
 			before := r.dbRead.Load()
-			end := c.prompt(sid, "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
+			end := c.prompt(sids[size], "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
 			read[size] = r.dbRead.Load() - before
 			if end.Code != string(event.CodeDone) {
 				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
 			}
 			after := r.idleMemory(driver)
-			s.end()
-			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
+			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(history[size]), mib(read[size]), mib(after))
 		}
+		s.end()
 		if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
 			t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
 		}
@@ -616,7 +622,7 @@ func (r *rig) measureReadSteps(c *client) {
 // executor-cost-grows-with-history fails the executor's.
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
-	r := newRig(t, m)
+	r := newConfiguredRig(t, m, rigOptions{stepTest: true})
 	// Seed before the driver subscribes to avoid waking it for every fixture
 	// commit. Compress only the history the checkpoint already covered. --copy
 	// stores the history before its last turn with COPY in one transaction, as
@@ -638,7 +644,9 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
 	pairBarrier(t, "deep")
 	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
 	t.Logf("%s: 50 steps on 200 MiB of history: %s", r.mode, deep)
-	testwait.Eventually(t, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
+	// The rig's own bound, not testwait's 30 s margin before the binary's deadline (stepTest).
+	testwait.WithinPolling(t, testwait.Bounded(t, 5*time.Minute, memoryTeardown), testwait.Poll,
+		"the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
 	// Measure the fresh session next, on the same database and processes.
 	// Overlapping the turns would mix their read counters.
 	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
