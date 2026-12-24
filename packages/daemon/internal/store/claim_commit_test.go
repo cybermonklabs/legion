@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A claim write that queues its issue's role-holder publication wakes the issue's lane once its
-// transaction has committed (PublishRoleHolders), even when the reply to its commit comes after
-// the caller's cancel: the row the lane runs is in the store, so the wake is owed.
 func TestAClaimWriteWhoseCommitReplyIsLostWakesItsRoleHolders(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

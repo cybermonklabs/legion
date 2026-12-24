@@ -11,12 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The operator claim view of a claim that holds a look's task writes the task's text with
-// `<look id withheld>` where the text gives the look id, keeps the rest of the text as it is, and
-// has no field that carries the id, before the task is sent and after. The listing is read:
-// every operator route renders a
-// claim through operatorView. A task that gives the id more than once has each of them withheld.
 func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
+	t.Parallel()
 	for _, sent := range []bool{false, true} {
 		name := "before the send"
 		if sent {
@@ -62,8 +58,6 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 		})
 	}
 
-	// Each claim below holds the look's task it was given and is idle on it, as a stored claim is in
-	// one of the states a claim can be in (the view serves its word, ClaimWordOf).
 	t.Run("a task that gives the look id twice", func(t *testing.T) {
 		task := "Look id: `" + hiddenLookID + "`. Report with look_id `" + hiddenLookID + "`."
 		view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", State: supervise.StateIdle,
@@ -81,9 +75,6 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 		}
 	})
 
-	// A look's task whose delivery holds no look id, or another look's — one the release before
-	// wrote after a rollback (withheldTask) — still gives the look's id on its look-id line
-	// (intake.LookIDLine), and that id is withheld by the line's form.
 	for _, tc := range []struct{ name, lookID string }{
 		{name: "a look's task whose delivery holds no look id"},
 		{name: "a look's task whose delivery holds another look's id", lookID: "ANOTHERLOOKIDOFLOOKONEABCD"},

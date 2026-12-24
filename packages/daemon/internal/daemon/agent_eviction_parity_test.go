@@ -100,10 +100,6 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	return result
 }
 
-// Each of the controller's agent actions on an over claim (queued, its issue done) answers the
-// same, logs the same and leaves the same stored claim whether the daemon still holds the claim's
-// machine or has evicted it. The controller's suspend and resume are not asked: this daemon
-// answers them 410 ROUTE_REMOVED without reading the body or the claim (removedSuspensionRoute).
 func TestControllerAgentActionsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{
@@ -173,9 +169,6 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	return agentEvictionResult{status: response.Code, body: response.Body.String(), log: logs.String()}
 }
 
-// The operator's list of claims shows an over claim of a shown tree (its root's status is done and
-// its phase is not, storetext.ShownRoots) the same, unfiltered, by page, by issue and by token,
-// whether the daemon still holds the claim's machine or has evicted it.
 func TestOperatorClaimListsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, query string }{
@@ -194,9 +187,6 @@ func TestOperatorClaimListsMatchBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// overWorkerGrantOutcome mints a worker grant for the tester's claim while it is ready, then stores
-// the claim over (its session ended, the capability and the locator gone, its issue done), loads
-// its machine kept or evicted, and asks the controller's stop with the worker's grant.
 func overWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -235,8 +225,6 @@ func overWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 	return response.Code, response.Body.String()
 }
 
-// A worker grant minted before its claim's session ended is revoked once the claim is over, the
-// same whether the daemon still holds the claim's machine or has evicted it.
 func TestAnOverClaimsWorkerGrantIsRevokedWhetherItsMachineIsEvicted(t *testing.T) {
 	t.Parallel()
 	retainedStatus, retainedBody := overWorkerGrantOutcome(t, true)
@@ -249,10 +237,6 @@ func TestAnOverClaimsWorkerGrantIsRevokedWhetherItsMachineIsEvicted(t *testing.T
 	}
 }
 
-// overRegistrationOutcome stores the tester's claim over (queued, session ses-fixed kept, its last
-// launch at generation 1 on a boot token, its issue done), loads its machine kept or evicted, and
-// registers on that boot token as session. An evicted run makes one token-scoped read of the claim
-// and builds no machine.
 func overRegistrationOutcome(t *testing.T, keep bool, session string) (int, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -300,10 +284,6 @@ func overRegistrationOutcome(t *testing.T, keep bool, session string) (int, stri
 	return response.Code, response.Body.String()
 }
 
-// A registration on the boot token of an over claim's last launch is refused the same whether the
-// daemon still holds the claim's machine or has evicted it: as another session than the claim
-// records, by the same-agent rule, and as that session, by the transition table's refusal of a
-// queued claim's registration (supervise.RetiredRegistrationRefusal once evicted).
 func TestAnOverClaimsRegistrationMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -325,10 +305,6 @@ func TestAnOverClaimsRegistrationMatchesBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// overTurnOutcome stores the tester's claim over (queued, session ses-fixed kept, its last launch
-// at generation 1 on a boot token, its issue done), loads its machine kept or evicted, and reports
-// a clean turn on that boot token for generation. An evicted run makes one token-scoped read of
-// the claim and builds no machine.
 func overTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -375,10 +351,6 @@ func overTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string) {
 	return response.Code, response.Body.String()
 }
 
-// A turn outcome reported on the boot token of an over claim's last launch is refused the same
-// whether the daemon still holds the claim's machine or has evicted it: for that launch's
-// generation 409 CLAIM_RETIRED, its session having ended, and for another generation as stale
-// (claimByBootToken).
 func TestAnOverClaimsTurnOutcomeMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

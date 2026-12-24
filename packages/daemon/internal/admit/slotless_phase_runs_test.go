@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// slotlessRoot records key as a root of a live tree of its own, standing in stands with the
-// Dispatch status that phase shows: its record, its mirror row and its tree lifecycle, open
-// under the workflow. It writes no row of the cap's, which is what every reading below is about.
 func slotlessRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, status, rank string) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: key, Tree: key, Repo: "acme/widgets", DefaultBranch: "main",
@@ -34,15 +31,6 @@ func slotlessRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Pha
 	seedLifecycle(t, pool, key)
 }
 
-// runStart finishes the oldest supervise start row of issue, as that row's lifecycle lane does
-// once it has delivered the task, and tells the workflow core the start reached its claim where the
-// row carries the core's owed effect, as the lane's delivery does (the daemon's owedDelivered): every
-// start of a step is the core's to owe, and an owe nothing reports delivered stays
-// owed, so the core answers a later start of the task at that place "already owed". A lane runs one
-// row of an issue at a time, oldest first (record.Store's outboxInOrder), so a reading of what the
-// next start may do runs the start before it first. The delivery's core event takes the project
-// barrier (workflowcore's LockComposition), so its transaction is one the runner opens
-// (store.TransactScoped), as the daemon's owed delivery's is.
 func runStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -62,8 +50,6 @@ func runStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
-// theOneStart is the one supervise start row issue holds, which every reading of a start below
-// is written over: a phase worker's start is one row that carries its task (workflow.StartOrOwe).
 func theOneStart(t *testing.T, pool *pgxpool.Pool, issue string) midPhaseStart {
 	t.Helper()
 	starts := startsOf(t, pool, issue)
@@ -73,10 +59,6 @@ func theOneStart(t *testing.T, pool *pgxpool.Pool, issue string) midPhaseStart {
 	return starts[0]
 }
 
-// startSlotless writes one start of key's worker in the phase it stands in, through the path
-// every phase worker's start is written by (workflow.StartOrOwe). It is oweMemberStart with a
-// task and a role of the caller's, which is what tells the row a second start wrote from the
-// row it was written over.
 func startSlotless(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, role claim.Role, task string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -87,8 +69,6 @@ func startSlotless(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Ph
 	})
 }
 
-// leaseStart puts a live lease on the one start row issue holds, as the lifecycle lane does when
-// it takes that row to deliver the task on it.
 func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -103,39 +83,16 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	})
 }
 
-// This test seeds no review bindings. Its issues in accepting, retro and merging hold no row
-// of the cap's (record.SlotRule.InSlotlessPhase). Each start in those phases waits for no row
-// (workflow.StartOrOwe reads record.SlotRule.KeepsSlotAt) and is claimable the moment it is
-// written.
-//
-// The cap is full throughout, which is what tells the two kinds of start apart: in the same
-// reading, the start of an issue at work that holds no row stays unclaimable, and so does the
-// start of the issue whose architect sends its work back from accepting to implementing. That
-// one is delivered when a row frees and the pass grants it one, which is the mark reading the
-// phase the start is for.
-//
-// The subtests that close it read what such a start is written as. An issue holds one pending
-// start however many starts a worker in accepting, retro or merging is written — an operator's
-// retry of a held retro goes over the queued row rather than beside it — because two rows would
-// start that worker twice for one assignment and no fence of the outbox's would end the second.
-// The control beside it is the row a lane already holds, which is left alone with the task it is
-// delivering. The last reads where the rule stops: a start that waits for a row is written over
-// no queued start that waits for none, since the place in the line belongs to the row that
-// waits, and the two never name one phase, so the outbox's phase fence ends the stale one.
 func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
-	// The cap's two rows, held by two trees already at work.
 	seedSlotted(t, pool, "LEGION-100", "A")
 	seedSlotted(t, pool, "LEGION-110", "B")
 
-	// The issue the architect accepts. Its design gate stands open, so the READY its merger
-	// builds is held by nobody.
 	const accepted = "LEGION-200"
 	slotlessRoot(t, pool, accepted, phase.Accepting, "needs_review", "C")
 	seedGate(t, pool, record.DesignGate{Issue: accepted, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
-	// An issue at work that holds no row, whose start waits for one throughout.
 	const atWork = "LEGION-300"
 	slotlessRoot(t, pool, atWork, phase.Implementing, "in_progress", "D")
 	oweMemberStart(t, pool, atWork, atWork, phase.Implementing)
@@ -157,7 +114,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 			atWork, startsOf(t, pool, atWork))
 	}
 
-	// The retro's own worker reports it finished, which starts the merger.
 	runStart(t, pool, accepted)
 	applyFact(t, pool, admission, "retro-complete", intake.HandoffComplete{Issue: accepted, Role: claim.RoleImplementer,
 		Generation: 1, Claim: roleToken(t, accepted, claim.RoleImplementer), Commit: "retro-head"})
@@ -172,12 +128,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 		t.Fatalf("the merging start of %s = %+v, want the merger's, marked for no row and claimable at once", accepted, start)
 	}
 
-	// Merging is the last phase of the work past the review: its merger merges the head it read
-	// and that merge closes the issue, so there is no further phase for a row to be asked for.
-
-	// An issue whose architect sends the work back from accepting to implementing writes the
-	// change again, so its start waits for a row, as the start of a worker in any phase that
-	// keeps one does (record.SlotRule.PhaseKeepsSlot).
 	const sentBack = "LEGION-400"
 	slotlessRoot(t, pool, sentBack, phase.Accepting, "needs_review", "E")
 
@@ -194,7 +144,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	}
 	assertWaiting(t, pool, []string{atWork, sentBack})
 
-	// Each row the cap frees goes to the head of the line, and the start it was holding runs.
 	closeTree(t, pool, admission, "first-closed", "LEGION-100", "A")
 
 	if !claimableStart(t, pool, atWork) {
@@ -212,14 +161,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 			sentBack, startsOf(t, pool, sentBack), slots(t, pool))
 	}
 
-	// An operator's retry of a worker held past its review writes a second start while the first
-	// is still queued and no lane holds it, and the two are one row: the retry takes the place of
-	// the row the issue already holds, which waits for what it waits for — nothing
-	// (record.Store.EnqueueStart). Two rows would start the worker twice for one piece of work,
-	// and no fence of the outbox's would end the second — the phase, generation and entry fences
-	// end a row that serves a phase the issue has left, an older generation or an entry a later
-	// one has passed, and both of these serve the phase the issue stands in, at its own
-	// generation, and the retry sends the entry the row already names.
 	t.Run("a retry past the review is written over the queued start", func(t *testing.T) {
 		const retried = "LEGION-500"
 		slotlessRoot(t, pool, retried, phase.Retro, "in_progress", "F")
@@ -237,10 +178,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 		}
 	})
 
-	// The control the rule has always had, which this must leave standing: a row a live lease
-	// holds is left alone, because its lane is delivering the task under it, so the second start
-	// is a row of its own, behind the lane's while that lease is live (the outbox's own lane
-	// rule, store.go's outboxLaneFree).
 	t.Run("a row a live lease holds is not written over", func(t *testing.T) {
 		const leased = "LEGION-510"
 		slotlessRoot(t, pool, leased, phase.Merging, "in_progress", "G")
@@ -257,12 +194,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 		}
 	})
 
-	// Where the rule stops: a start that waits for a row is written over no queued start of
-	// accepting, retro or merging, and none over it. The two never name one phase, so the outbox's
-	// phase fence ends the one the issue has left; what writing over it would cost is the
-	// waiting line, whose place belongs to the row that waits, and the issue would stand in it
-	// from the moment a row it never waited on was queued, ahead of one that came to wait
-	// before it (record.Store.EnqueueStart).
 	t.Run("a start that waits for a row is written over no queued one that waits for none", func(t *testing.T) {
 		const ahead, behind = "LEGION-520", "LEGION-530"
 		slotlessRoot(t, pool, behind, phase.Retro, "in_progress", "H")
@@ -270,7 +201,6 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 		slotlessRoot(t, pool, ahead, phase.Implementing, "in_progress", "I")
 		oweMemberStart(t, pool, ahead, ahead, phase.Implementing)
 
-		// The architect sends the retro's work back to implementing, whose start waits for a row.
 		sentBack := issue(t, pool, behind)
 		sentBack.Phase, sentBack.Status, sentBack.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
 		putIssue(t, pool, sentBack)
@@ -286,16 +216,10 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	})
 }
 
-// A return from accepting to reviewing is work in a phase that keeps a row (record.PhaseKeepsSlot):
-// the review's outcome can send the change back to be written again. So the architect's move back
-// of an issue that holds no row in accepting writes the reviewer's start marked for a row, and
-// with the cap full that start stays unclaimable and the issue waits in the line. The row the cap
-// frees next goes to it, and the reviewer's start is claimable on that row.
 func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	// The cap's one row, held by a tree already at work.
 	seedSlotted(t, pool, "LEGION-100", "A")
 
 	const sentBack = "LEGION-400"
@@ -323,28 +247,16 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 	}
 }
 
-// The repair of a worker that has lost its task reaches an issue standing in accepting, retro or
-// merging with no live binding (record.SlotRule.InSlotlessPhase), even though the issue holds
-// no row for the repair to find (admit's resumeSlottedWorkers).
-// The retro's implementer and the merger are started again, exactly as a row holder's worker is,
-// and nothing else would ever start them: the start their transition wrote has been finished
-// without acting, so the entry their runs stand on is one their claim was never given
-// (workflow.OwedEntry), which is what a worker that lost its task is on the entry model.
-//
-// What the repair does not reach is an issue at work that holds no row, because it waits in the
-// line for one and starting it would put a worker to work on an issue the cap has not admitted.
 func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	rows := []struct {
-		name string
-		// root and key are the tree's root and the member whose worker lost its task.
+		name      string
 		root, key string
 		stands    phase.Phase
 		role      claim.Role
-		// started is whether the pass starts that worker again.
-		started bool
-		why     string
+		started   bool
+		why       string
 	}{
 		{name: "retro", root: "LEGION-710", key: "LEGION-711", stands: phase.Retro, role: claim.RoleImplementer, started: true,
 			why: "the retro has a worker with work and holds no row, so the repair is the only thing that would ever start it again"},
@@ -355,8 +267,6 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 	}
 	for _, row := range rows {
 		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
-		// A worker the daemon suspended holds no task it still works, and its claim was queued no
-		// task of the entry its run stands on, which is the state this repair exists for.
 		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateQueued)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: row.role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 		if starts := startsOf(t, pool, row.key); len(starts) != 0 {

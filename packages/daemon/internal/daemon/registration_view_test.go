@@ -1,10 +1,5 @@
 package daemon
 
-// These checks read the state and the issue record through the daemon's own routes, as raw
-// response bytes, so they compile and run on a build without the claim-registration-view entry: the
-// entry's number is read from its slug (registrationEntry), and a build without it reads the
-// number above its own contract, so the same test is the negative control on such a build.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -24,19 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A booted daemon serves, on the claim view of a claim whose machine watches its process for
-// registration, the deadline that machine arms (supervise's armRegistration), the stored claim's
-// count of failed launches and the launch-failure limit of the deployment, on the state and on the
-// issue record alike, and a caller below the claim-registration-view entry is served none of the
-// three. The deadline is the machine's: from the launch, the base bound with the runtime's
-// provisioning bound beside it; from the shim's first hello, the base bound alone; and after the
-// deadline retired the process that never registered, the new process's, beside the one failed
-// launch it charged. The count is the stored claim's, and a watch of another incarnation than the
-// one the stored claim records adds nothing. A launch that waits in the wake pacing, or at its
-// issue pod's gate behind another role's start, has no deadline armed and shows none.
-//
-// The control: serve the count from anything but the stored claim, or drop the watch from the
-// machine's published view, and its subtest fails.
 func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testing.T) {
 	t.Parallel()
 
@@ -66,7 +48,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 			wantNoRegistration(t, route+" below the entry", view)
 			readOlderRegistrationClaim(t, view)
 		}
-		// The observed view carries each claim's state alone, so it carries none of the three.
 		status, observed := registrationRequest(t, r, "/legion/v1/state?view=observed", api.DaemonAPIVersion())
 		if status != http.StatusOK {
 			t.Fatalf("observed state = %d: %s", status, observed)
@@ -116,10 +97,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		if _, err := r.st.PutClaim(r.ctx, supervise.StoredClaim(other)); err != nil {
 			t.Fatalf("write another stored incarnation: %v", err)
 		}
-		// The machine still watches the process it launched: it is launching over that process,
-		// with no wake waiting and no decision in flight, which is the state whose deadline the
-		// stored-count read above showed. So the absence below is the fence's alone: the stored
-		// claim now records another process than the one the deadline watches.
 		if m := r.machine(c.Token); m.Deciding() != nil {
 			t.Fatalf("%s's machine is deciding at the read", c.Token)
 		} else if view := m.View(); view.Claim.State != supervise.StateLaunching || view.WakeWaiting != nil ||
@@ -132,12 +109,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		}
 	})
 
-	// A launch that waits in the pacing has started no process, so no deadline watches one and its
-	// claim records none: the absence here is that of a claim with no process (the publish and the
-	// fence both require one). The park of a relaunch over a recorded process is the next subtest's.
-	// The other issue's architect, which the burst let out, carries all three keys in the same
-	// state body, so the absence is the paced claim's own and not a body that shows no deadline at
-	// all.
 	t.Run("a launch waiting in the pacing has no deadline", func(t *testing.T) {
 		r := registrationRig(t, func(cfg *config.Config) { cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1 })
 		for i := 1; i <= 2; i++ {
@@ -170,7 +141,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		for route, body := range registrationBodies(t, r, waiting.Issue, api.DaemonAPIVersion()) {
 			view := registrationClaim(t, body, route == "state", waiting.Issue, waiting.Role)
 			wantNoRegistration(t, route+" pacing wait", view)
-			// The body names the wake beside the claim it will wake, so it was read during the wait.
 			if _, waits := view["wake"]; !waits {
 				t.Errorf("%s: the paced %s names no wake: the body was not read during its wait", route, waiting.Claim)
 			}
@@ -190,7 +160,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		c := r.unfinished(issue, claim.RoleArchitect)
 		r.seed(r.root(issue, phase.Implementing), c)
 		r.boot()
-		// The burst lets the boot's launch straight out, and the deadline watches its process.
 		testwait.Eventually(t, "the boot's launch, which the burst lets out", func() bool {
 			launched := r.claim(c.Token)
 			return len(r.rt.launchesOf(c.Token)) == 1 && launched.State == supervise.StateLaunching && launched.Locator != nil
@@ -205,10 +174,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 				}
 			}
 		}
-		// The runtime's sweep reports the process gone, and the daemon posts that to the claim's
-		// machine: a death, whose relaunch the pacing parks for the interval after the burst, since
-		// the test clock stands still. Until that relaunch's turn the claim records the process it
-		// will replace, here and in the store.
 		r.rt.Emit(runtime.Observation{Locator: old, Kind: runtime.Gone, At: r.clock.Now()})
 		testwait.Eventually(t, "the death's relaunch to wait in the pacing over the old process", func() bool {
 			return registrationPacedOverProcess(r, c.Token, old.Incarnation)
@@ -217,8 +182,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
 			view := registrationClaim(t, body, route == "state", issue, claim.RoleArchitect)
 			wantNoRegistration(t, route+" paced relaunch over its recorded process", view)
-			// The same body shows the process the stored claim still records and the wake that
-			// waits to replace it, so it was read during the paced wait over that process.
 			if locator, _ := view["locator"].(map[string]any); locator == nil || locator["incarnation"] != old.Incarnation {
 				t.Errorf("%s: the paced architect records the process %v, want the old one %s", route, view["locator"], old.Incarnation)
 			}
@@ -254,8 +217,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		waitingRole, startedRole := r.claim(waiting).Role, r.claim(started).Role
 		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
 			wantNoRegistration(t, route+" pod-start wait", registrationClaim(t, body, route == "state", issue, waitingRole))
-			// The role whose start holds the gate is watched in the same body, so the absence above
-			// is the wait's and not a body that shows no deadline at all.
 			startedView := registrationClaim(t, body, route == "state", issue, startedRole)
 			for _, key := range registrationViewKeys {
 				if _, carried := startedView[key]; !carried {
@@ -263,9 +224,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 				}
 			}
 		}
-		// The park ends only by its grant, which starts a process, or by a decision that drops its
-		// wake; the same try's generation with still no launch says the bodies were read while it
-		// waited at the gate.
 		if generation, parked := registrationPodParked(r, waiting, started, seeded[waiting]); !parked || generation != parkedAt {
 			t.Fatalf("%s left its pod's gate while the bodies were read (generation %d, then %d): they prove nothing of the wait",
 				waiting, parkedAt, generation)
@@ -273,8 +231,6 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 	})
 }
 
-// registrationRig is a pause rig whose daemon paces nothing unless tune sets the pacing, never
-// re-probes a process within a test, and gives an agent two minutes a boot interval.
 func registrationRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
 	t.Helper()
 	return newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -287,8 +243,6 @@ func registrationRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
 	})
 }
 
-// registrationEntry is the number this build gives the claim-registration-view entry, and on a
-// build without that entry the number above its own contract, which no reader below it reaches.
 func registrationEntry() int {
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == "claim-registration-view" {
@@ -298,20 +252,8 @@ func registrationEntry() int {
 	return api.DaemonAPIVersion() + 1
 }
 
-// registrationViewKeys is the three keys the claim-registration-view entry adds to a claim view.
 var registrationViewKeys = []string{"registrationDeadline", "launchFailures", "launchFailureLimit"}
 
-// registrationPodParked answers the generation of waiter's launch try, and whether that try waits
-// at its issue pod's gate behind starter's start, as both machines last published themselves. The
-// view of waiter is read with no decision of its machine in flight before or after the read
-// (Machine.Deciding), so it is what a finished decision left. A try writes its claim launching at
-// the next generation before it asks the gate, so a generation above seeded says the boot has
-// processed waiter's launch; a try the gate does not park starts its process in that same
-// decision, so once no decision is in flight it records a process and the runtime saw its launch.
-// starter records its process and the runtime saw its one launch, and as no agent of it registers,
-// its session load holds the gate. waiter is launching with no process, waits on no pod's update
-// round (AwaitsPod), holds no wake of the pacing's (a park at the pod's gate is published as no
-// waiting wake), and the runtime saw no launch of it.
 func registrationPodParked(r *pauseDaemonRig, waiter, starter claim.Token, seeded uint64) (uint64, bool) {
 	r.t.Helper()
 	machine := r.machine(waiter)
@@ -328,10 +270,6 @@ func registrationPodParked(r *pauseDaemonRig, waiter, starter claim.Token, seede
 		parked.Claim.AwaitsPod == nil && parked.WakeWaiting == nil && len(r.rt.launchesOf(waiter)) == 0
 }
 
-// registrationPacedOverProcess is whether token's relaunch waits in the wake pacing over the process
-// incarnation names, as its machine last published itself with no decision in flight before or
-// after the read (Machine.Deciding): the view names a waiting launch (WakeWaiting), the claim still
-// records that process and the death it recorded, and the runtime saw only the boot's one launch.
 func registrationPacedOverProcess(r *pauseDaemonRig, token claim.Token, incarnation string) bool {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -347,9 +285,6 @@ func registrationPacedOverProcess(r *pauseDaemonRig, token claim.Token, incarnat
 		!view.Claim.LastDeathAt.IsZero() && len(r.rt.launchesOf(token)) == 1
 }
 
-// registrationRequest is GET path of r's daemon from a caller stating contract, with the
-// operator's bearer, a credential the daemon admits to a read of the state and an issue's record
-// (api's stateReader): the status and the body as the daemon wrote it.
 func registrationRequest(t *testing.T, r *pauseDaemonRig, path string, contract int) (int, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(r.ctx, http.MethodGet, r.d.base+path, nil)
@@ -370,7 +305,6 @@ func registrationRequest(t *testing.T, r *pauseDaemonRig, path string, contract 
 	return response.StatusCode, answered
 }
 
-// registrationBodies is the state and issue's record as a caller stating contract is served them.
 func registrationBodies(t *testing.T, r *pauseDaemonRig, issue string, contract int) map[string][]byte {
 	t.Helper()
 	bodies := map[string][]byte{}
@@ -384,8 +318,6 @@ func registrationBodies(t *testing.T, r *pauseDaemonRig, issue string, contract 
 	return bodies
 }
 
-// registrationClaim is the claim view of role in issue's entry of body, a state when state is set
-// and an issue record otherwise.
 func registrationClaim(t *testing.T, body []byte, state bool, issue string, role claim.Role) map[string]any {
 	t.Helper()
 	var object map[string]any
@@ -424,7 +356,6 @@ func registrationClaim(t *testing.T, body []byte, state bool, issue string, role
 	return view
 }
 
-// wantRegistration fails unless view carries the deadline due, the count failures and the limit.
 func wantRegistration(t *testing.T, where string, view map[string]any, due time.Time, failures, limit int) {
 	t.Helper()
 	if at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(view["registrationDeadline"])); err != nil || !at.Equal(due) {
@@ -435,7 +366,6 @@ func wantRegistration(t *testing.T, where string, view map[string]any, due time.
 	}
 }
 
-// wantNoRegistration fails if view carries any of the three keys.
 func wantNoRegistration(t *testing.T, where string, view map[string]any) {
 	t.Helper()
 	for _, key := range registrationViewKeys {
@@ -445,9 +375,6 @@ func wantNoRegistration(t *testing.T, where string, view map[string]any) {
 	}
 }
 
-// olderRegistrationClaimReader is the claim reader of a caller just below the
-// claim-registration-view entry: the claim view's keys at that contract, which a strict decode
-// holds a body to, so a key the entry adds fails it.
 type olderRegistrationClaimReader struct {
 	Session            string                    `json:"session"`
 	State              string                    `json:"state"`
@@ -476,7 +403,6 @@ type olderRegistrationClaimReader struct {
 	LaunchProfile      string                    `json:"launchProfile,omitempty"`
 }
 
-// readOlderRegistrationClaim fails unless the older reader takes view whole.
 func readOlderRegistrationClaim(t *testing.T, view map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(view)

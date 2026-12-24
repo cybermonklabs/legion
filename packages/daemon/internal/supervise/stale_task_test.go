@@ -453,22 +453,12 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.reach(StateIdle)
 				sent := len(h.prompts())
 				stale(h)
-				var read context.Context
-				h.m.deps.NoPluginInstall = func(ctx context.Context, _ Claim) (bool, error) {
-					read = ctx
-					if _, bounded := ctx.Deadline(); !bounded {
-						t.Error("the task's database-backed install read has no deadline")
-					}
-					return true, nil
-				}
+				h.m.deps.NoPluginInstall = func(Claim) bool { return true }
 
 				err := h.handle(RequestDeliver{Claim: h.token, Task: next, MinPluginContract: refreshContract, ID: "outbox:42", Row: 42, Generation: 7})
 				var blocked *PluginContractUnavailable
 				if !errors.As(err, &blocked) || blocked.Required != refreshContract || blocked.Delivery != "outbox:42" {
 					t.Fatalf("the marked task's refusal = %+v (%v), want required floor %d naming delivery outbox:42", blocked, err, refreshContract)
-				}
-				if read == nil || read.Err() != context.Canceled {
-					t.Fatalf("the task's install read kept its bound after returning: %v", read)
 				}
 
 				h.wantPrompts(sent)

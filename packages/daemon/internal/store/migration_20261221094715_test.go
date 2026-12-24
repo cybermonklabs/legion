@@ -6,19 +6,8 @@ import (
 	"testing"
 )
 
-// projectReleaseVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const projectReleaseVersion = 20261221094715
 
-// The project release's migration adds its record (project_releases) and the source its stops
-// write (claims.suspended_by `project_release`), on a database holding the rows a deployment has
-// today: a claim of every source the check took before, the controller's own among them, an idle
-// release in flight with its rows, and a queued delivery.
-// Before it, a claim suspended by the project release is refused and the record has no table,
-// which is the negative control read first. After it, every row it found stands as it was, the new
-// source is taken and a source that is none is still refused, and a record written with its three
-// required columns reads back unfinished, unended and with an empty result; a boot is the one
-// thing its end may name.
 func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,8 +28,6 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 		{"LEGION-208", "tester", "suspended", "daemon"},
 		{"LEGION-208", "reviewer", "suspended", "exit"},
 		{"LEGION-208", "merger", "suspended", "released"},
-		// The controller's own suspension, which 20261115060739 took before this migration: a list
-		// here that left it out would refuse this row and the upgrade with it.
 		{"LEGION-210", "architect", "suspended", "controller"},
 	}
 	for _, c := range today {
@@ -70,8 +57,6 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 	}
 	t.Logf("before the migration there is no record and the check refuses the source: %v", err)
 
-	// Through its own version only: the release after it takes claim suspension and the idle
-	// release out (20261222232922 and after), which this test does not read.
 	migrateThrough(t, store, projectReleaseVersion)
 
 	for _, c := range today {

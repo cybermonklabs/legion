@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import type { DeliveryPR } from "../../../api/types";
 import { buildPRListRows, compareIssueSort, leadTimeMinutes } from "./prList";
 
-/** A delivery row as the server answers it: `priority` is already the resolved label. */
 function pr(number: number, priority: DeliveryPR["priority"], priority_from: string | null = null) {
   return {
     additions: 1,
@@ -54,9 +53,6 @@ test("the PR list sorts an inherited P0 with P0 and names its source", () => {
   );
 });
 
-// A pull request merged before its repository's first recorded deploy reads deployed, but the
-// server sends `lead_timed: false`: Dispatch has no record of the deploy that shipped it first.
-// A Dispatch of the release before sends no `lead_timed`, which reads as lead-timed.
 test("a pull request that is not lead-timed has no lead time", () => {
   const deployed = {
     ...pr(1, null),

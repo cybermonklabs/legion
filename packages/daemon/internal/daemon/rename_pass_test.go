@@ -22,29 +22,30 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// renameFrom and renameTo are INFRA's pair, the one every test of the rename pass configures.
 const renameFrom, renameTo = "sjawhar/legion", "cybermonklabs/legion"
 
-// renameSeed is one issue a test of the rename pass records, a done root on repo, with a merged
-// pull request on branch (none where branch is ""), a closed production check and a repository
-// note, each on repo, where check and note say.
 type renameSeed struct {
 	key, repo, branch string
 	check, note       bool
@@ -64,10 +65,6 @@ func seedRenameRecords(t *testing.T, pool *store.Pool, project string, seeds ...
 				return err
 			}
 			if seed.branch != "" {
-				// The record keys a pull request by its repository and number, so two issues' rows
-				// collide under one name where they share a number: the rows of release/shared are
-				// the one pull request #7 of both names, and every other row is a pull request of its
-				// own.
 				number := 700 + at
 				if seed.branch == "release/shared" {
 					number = 7
@@ -96,8 +93,6 @@ func seedRenameRecords(t *testing.T, pool *store.Pool, project string, seeds ...
 	}
 }
 
-// storedRepositoryNames is every stored column of key's rows that holds a repository name, by
-// table and column, a row the issue has none of left out.
 func storedRepositoryNames(t *testing.T, pool *store.Pool, key string) map[string]string {
 	t.Helper()
 	names := map[string]string{}
@@ -121,7 +116,6 @@ func storedRepositoryNames(t *testing.T, pool *store.Pool, key string) map[strin
 	return names
 }
 
-// namedAll answers whether every name of names is repo, and that there is at least one.
 func namedAll(names map[string]string, repo string) bool {
 	for _, name := range names {
 		if name != repo {
@@ -131,7 +125,6 @@ func namedAll(names map[string]string, repo string) bool {
 	return len(names) > 0
 }
 
-// renameLine is one line the rename pass logs, as the daemon's JSON log writes it.
 type renameLine struct {
 	Level   string         `json:"level"`
 	Msg     string         `json:"msg"`
@@ -148,7 +141,6 @@ type renameLine struct {
 	Error   string         `json:"error"`
 }
 
-// renameLines is each line of logged whose message is msg.
 func renameLines(t *testing.T, logged, msg string) []renameLine {
 	t.Helper()
 	var lines []renameLine
@@ -167,13 +159,10 @@ func renameLines(t *testing.T, logged, msg string) []renameLine {
 	return lines
 }
 
-// renameTableTally is one table's line: what the pass wrote, what failed and what is left on the
-// old name.
 type renameTableTally struct {
 	written, failed, left int
 }
 
-// renameTables is each table's line in logged, by table, the old name's count left.
 func renameTables(t *testing.T, logged string) map[string]renameTableTally {
 	t.Helper()
 	tables := map[string]renameTableTally{}
@@ -183,11 +172,6 @@ func renameTables(t *testing.T, logged string) map[string]renameTableTally {
 	return tables
 }
 
-// renameBoot boots the workflow daemon of cfg logging to logged over a GitHub after the transfer of
-// INFRA's pair: both role Apps answer not installed on sjawhar/legion and installed on every other
-// repository, and GitHub spells the pair's `to` cybermonklabs/legion, at main. It returns once the
-// daemon answers /healthz, which it does only after the boot's rename pass has run (run's
-// renameAtBoot), so its table lines are logged by then.
 func renameBoot(t *testing.T, cfg config.Config, logged *syncBuffer) *daemon {
 	t.Helper()
 	o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -200,11 +184,6 @@ func renameBoot(t *testing.T, cfg config.Config, logged *syncBuffer) *daemon {
 	return d
 }
 
-// transferredRepositories is the repository state of a daemon that configures INFRA's pair
-// (transferredLegion) once GitHub has answered for its transfer, as the refresher's read of the
-// pairs (readPairs) and a preparation of the pair's `to` leave it: both role Apps installed on the
-// `to`, read as GitHub spells it, and neither on the `from`. A rename pass over it writes the pair
-// from the state alone, with no read of GitHub.
 func transferredRepositories() *repositories {
 	repos := newRepositories("LEGION", transferredLegion)
 	repos.fill(ghrepo.MustParse(renameTo))
@@ -212,19 +191,6 @@ func transferredRepositories() *repositories {
 	return repos
 }
 
-// A boot of a daemon that configures a rename, over a GitHub that shows the transfer — both role
-// Apps installed on the pair's `to` and neither on its `from` — writes the pair's new name, as
-// GitHub spells it and not as legion.yaml does (CyberMonkLabs/Legion), on every stored column that
-// held the old one, in any spelling: the record's repository and GitHub's spelling, the pull
-// request, the production check, the repository note and the pull request a new generation
-// cleared, the note of an issue the project never recorded among them. Where the new name would
-// give the pull requests' unique key one repository and branch twice, the row under the new name
-// stays and the other issue's is deleted, one line naming both issues. Each table's line counts
-// the rows written, the rows failed and the rows left on the old name, which is none; an issue on
-// another repository is left alone. A second boot writes nothing. Controls: with the pass deleted
-// from the boot (run's renameAtBoot), every row is left on the old name; with the configured
-// spelling written (renameTransfer answering the pair's own `to`), every row written holds
-// CyberMonkLabs/Legion, a spelling nothing publishes under.
 func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -272,11 +238,10 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	if left := renameLines(t, logged.String(), renameLeftLine); len(left) != 0 {
 		t.Errorf("lines of a pair left = %+v, want none: GitHub shows the transfer", left)
 	}
-	// LEGION-2's deleted row was merged: the deletion keeps its clock and saves its merge, and the
-	// write moves both to the new name (record.RenameIssueRepository).
 	want := map[string]renameTableTally{"issues": {written: 3}, "pull_requests": {written: 1}, "cleared_pull_requests": {written: 2},
 		"production_checks": {written: 1}, "repo_notes": {written: 2}, "merge_snapshot": {written: 1}, "pull_request_links": {}, "outbox": {}, "review_assignments": {},
 		"close_comments": {}}
+	addEmptyFlowRenameTallies(want)
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
 	}
@@ -287,6 +252,7 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	renameBoot(t, cfg, &again)
 	want = map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
 		"merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}, "close_comments": {}}
+	addEmptyFlowRenameTallies(want)
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the second boot = %+v, want nothing written and nothing left", got)
 	}
@@ -295,12 +261,6 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	}
 }
 
-// A write the database refuses is logged with its error, naming the issue, and changes nothing
-// else: the issue's rows stay on the old name and count as failed, the pass goes on to the next
-// issue and writes it, and the boot comes up. The next boot writes the rows. The refusal is a
-// trigger on the issue's pull request row, so the issue's whole write, its record's columns
-// included, is undone with it. Control: with the pass deleted from the boot, the next boot writes
-// nothing either; with a failed write stopping the boot, the first boot never answers /healthz.
 func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -338,6 +298,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	want := map[string]renameTableTally{"issues": {written: 1, failed: 1, left: 1}, "pull_requests": {failed: 1, left: 1},
 		"cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {},
 		"close_comments": {}}
+	addEmptyFlowRenameTallies(want)
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
 	}
@@ -354,13 +315,12 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	}
 	want = map[string]renameTableTally{"issues": {written: 1}, "pull_requests": {written: 1}, "cleared_pull_requests": {}, "production_checks": {},
 		"repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}, "close_comments": {}}
+	addEmptyFlowRenameTallies(want)
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the next boot = %+v, want %+v", got, want)
 	}
 }
 
-// renamePodRuntime is the idle rig's runtime answering which pod the issue's Sandbox holds, as the
-// Kubernetes runtime's IssuePod does: the released pod while the runtime holds the Sandbox.
 type renamePodRuntime struct{ *releaseRuntime }
 
 func (r renamePodRuntime) IssuePod(issue string) (string, bool) {
@@ -370,19 +330,10 @@ func (r renamePodRuntime) IssuePod(issue string) (string, bool) {
 	return "", true
 }
 
-// podBuiltFrom scripts the repository the issue's pod was built from, as the Kubernetes runtime
-// answers it from the pod's own workspace fetch (runtime.Runtime.PodRepository).
 func (r *idleRig) podBuiltFrom(repo string) {
 	r.rt.ScriptPodRepository(r.token, repo)
 }
 
-// An issue whose pod is live at boot is left on the old name — a role launched into that pod keeps
-// the workspace the pod made — and the line says why; the end of its pod, here the release of the
-// pod no claim owns, writes the new name and drops the repository kept for it. At the end of the
-// pod the pass reads no Sandbox: the teardown's return is the proof the pod is gone, though this
-// runtime still answers the Sandbox present. Control: with the live-pod rule taken out (bootKeep
-// keeping nothing), the boot writes the new name under the live pod; with the release's pod end removed
-// (releaseIssue's endPods), the issue stays on the old name after its pod is gone.
 func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	t.Parallel()
 	rig, _ := noRoleRig(t, false)
@@ -390,7 +341,6 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", rig.issue.Key, renameFrom); err != nil {
 		t.Fatal(err)
 	}
-	// The pod was built from the repository the record names, as a Sandbox pod is.
 	rig.podBuiltFrom(renameFrom)
 	var logged syncBuffer
 	rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
@@ -424,16 +374,6 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	}
 }
 
-// The next pod after a rename works the new name. The release of an issue's pod no claim owns
-// reads its workspace while its record names the pair's `from`, finds nothing origin does
-// not hold, and the end of that release's pod (outbox.releaseIssue, after its teardown) writes the
-// pair's `to` over it. The read of the live records the pass wakes (wakeLive,
-// refreshCacheRepositories) then caches the `to`, and the issue's next launch's spec
-// (specs.repository, workflowRuntime.issueLaunchRepository) names the `to` at the record's default
-// branch, which is where the next pod's workspace is made from: the release took the pod only
-// because no working copy or bookmark of its workspace held a commit origin does not hold, so no
-// such work is left to carry across the rename. Control: with the pass at that hook deleted (releaseIssue's endPods), the next launch's
-// spec names the `from`.
 func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	t.Parallel()
 	rig, _ := noRoleRig(t, false)
@@ -442,13 +382,10 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
 		t.Fatal(err)
 	}
-	// The pod was built from the repository the record names, as a Sandbox pod is.
 	rig.podBuiltFrom(renameFrom)
 	rig.w.repositories = transferredRepositories()
 	rig.w.liveWake = make(chan struct{}, 1)
 	rig.runner.podEnded = rig.w.podEndsOn(renamePodRuntime{rig.rt})
-	// Inside the teardown, before the pod end: the release has read the workspace by then, and
-	// the record still names the `from`.
 	var atTeardown struct {
 		repo string
 		err  error
@@ -473,8 +410,6 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	default:
 		t.Errorf("the pod end woke no read of the live records, want one: its pass wrote %s's rows", key)
 	}
-	// The refresher's read of the live records, which that wake runs (refreshLive), over the
-	// workflow's own records.
 	rig.w.records = rig.issues
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.w.refreshCacheRepositories(ctx, tx) }); err != nil {
 		t.Fatalf("read the live records again: %v", err)
@@ -498,21 +433,6 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	}
 }
 
-// A release under keep_volume keeps the issue's Sandbox, Suspended, with its kept volume, for
-// the issue's next pod (sandbox.Runtime.ReleaseIssue), and that pod mounts the volume with the
-// workspace directory under the name the record holds (workspace.Location). So the end of that
-// release's pod leaves the issue's stored names on the old name and logs one kept line that names
-// the issue and says the runtime keeps its volume. With the new name written, the next pod would
-// make a fresh workspace under the new name, and the workspace on the kept volume, with its
-// session's files and caches, would stay under the old name. A later pass writes such an issue
-// once no kept volume is left: here, once the runtime
-// keeps no volume of the issue, as after the teardown of its close (SuspendIssue), the next pod end
-// writes the new name, and its issues line counts one row written and none left. Control: the same
-// release with no kept volume writes the new name at the pod end and logs no kept line, as an
-// ordinary release does (TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds); with podEndKeep
-// keeping nothing under a runtime that runs a pod per issue, the release that keeps the volume
-// writes the new name too; with podEndKeep keeping the issue whatever IssueKeepsVolume answers,
-// that later pod end leaves it on the old name.
 func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -531,14 +451,12 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 			if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
 				t.Fatal(err)
 			}
-			// The pod was built from the repository the record names, as a Sandbox pod is.
 			rig.podBuiltFrom(renameFrom)
 			var logged syncBuffer
 			rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
 			rig.w.repositories = transferredRepositories()
 			rig.runner.podEnded = rig.w.podEndsOn(renamePodRuntime{rig.rt})
 			if tc.kept {
-				// The Sandbox and its volume were made an hour ago, at the issue's first pod.
 				rig.rt.ScriptKeptVolume(key, time.Now().Add(-time.Hour))
 			}
 
@@ -561,8 +479,6 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 				t.Errorf("the pod end's issues line = %+v, want %+v", got, tc.issues)
 			}
 			if tc.kept {
-				// The runtime keeps no volume of the issue now, as after its close's teardown, which
-				// deletes the Sandbox and its volume: the pass at the next pod end writes the issue.
 				rig.rt.ScriptKeptVolume(key, time.Time{})
 				rig.w.podEndsOn(renamePodRuntime{rig.rt})(ctx, []string{key})
 				if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, renameTo) {
@@ -576,9 +492,6 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 	}
 }
 
-// presenceRuntime answers, by issue, the pod a Kubernetes runtime holds, with no Sandbox of any,
-// each on the configured image, and, through the embedded fake, whether the runtime keeps an
-// issue's volume for its next pod (fake.Runtime.ScriptKeptVolume).
 type presenceRuntime struct {
 	*fake.Runtime
 	pods   map[string]string
@@ -594,15 +507,6 @@ func (r presenceRuntime) IssuePod(issue string) (string, bool) {
 	return r.pods[issue], true
 }
 
-// At boot the pass keeps each issue the runtime answers no Sandbox of but may still hold the
-// workspace of: one it cannot say it holds no pod of (its Sandbox store cannot be read for it),
-// one whose pod it holds with no Sandbox left, and one whose volume it keeps for the issue's next
-// pod though it holds no pod of it. That last is how the Kubernetes runtime answers the Sandbox an
-// idle release kept under keep_volume (sandbox.Runtime.IssueSandbox), and the next pod mounts
-// that volume with the workspace directory under the old name. Each kept line says why. Control:
-// the issue the runtime holds nothing of is written; with the live-pod rule taken out, the three
-// kept issues are written too; with bootKeep not asking the runtime about the volume, LEGION-4 is
-// written.
 func TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -614,7 +518,6 @@ func TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold(t *testing.T) {
 		log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	rt := presenceRuntime{Runtime: fake.NewRuntime(), unread: map[string]bool{"LEGION-1": true},
 		pods: map[string]string{"LEGION-2": "pod-of-legion-2"}}
-	// LEGION-4's Sandbox and its volume were made an hour ago, at its first pod.
 	rt.ScriptKeptVolume("LEGION-4", time.Now().Add(-time.Hour))
 	w.renameAtBoot(context.Background(), rt)
 
@@ -636,13 +539,6 @@ func TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold(t *testing.T) {
 	}
 }
 
-// Under tmux, which runs no pod, an issue is kept while a workspace directory of it is on the host
-// under the old name, in the spelling its record holds, at every hook: here a workflow tree's
-// close, which writes the new name on each issue of the tree but the child whose workspace is
-// still there, and a later boot, which writes the child once the directory is gone (INFRA-4401
-// P2). Control: with the directory rule taken out (workspaceKeep keeping nothing), the tree's
-// close writes the child under its workspace too; with the tree close's pod end removed
-// (endTreePods), the root stays on the old name.
 func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -707,9 +603,6 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 	}
 }
 
-// closingRuntime is a Kubernetes runtime's issue close: it asks the store under its pod lock and
-// stops the pod when the store authorizes it. Its informer still holds the issue's Sandbox, as a
-// Kubernetes runtime's may for a moment after the close, its pod on the configured image.
 type closingRuntime struct {
 	*fake.Runtime
 	stopped int
@@ -730,8 +623,6 @@ func (r *closingRuntime) IssueSandbox(issue string) (string, bool) {
 
 func (r *closingRuntime) IssuePod(string) (string, bool) { return "", true }
 
-// closeAuthority is the store's answer to an issue close's suspension, and nothing else of the
-// outbox's trees.
 type closeAuthority struct {
 	outboxTrees
 	authorized bool
@@ -741,12 +632,6 @@ func (c closeAuthority) IssueSuspension(context.Context, string, store.IssueClos
 	return c.authorized, nil
 }
 
-// An issue close the store authorizes ends the issue's pod, and its end writes the new name and
-// drops the repository kept for the issue without reading the Sandbox the runtime may still hold;
-// a close the store refuses finishes without acting, may leave the pod standing, and ends
-// nothing. Control: with the close's pod end removed (suspendIssue's endPods), the authorized
-// close leaves the old name; with it run whatever the store answered, the refused one writes the
-// new name under the pod it left standing.
 func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -787,9 +672,6 @@ func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 	}
 }
 
-// renameRuntime is a workflow runtime over pool for the rename pass of INFRA's pair, as a process
-// of its own boots it: its repository state holds no answer yet, its installation reads are
-// installs, and its GitHub, for the pass's read of the pair's `to`, answers at githubAPI.
 func renameRuntime(t *testing.T, pool *store.Pool, installs appauth.Installations, githubAPI string, logged *syncBuffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("LEGION", transferredLegion)
@@ -797,14 +679,6 @@ func renameRuntime(t *testing.T, pool *store.Pool, installs appauth.Installation
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, githubAPI, defaultBranchTTL, time.Now), log: slog.New(slog.NewJSONHandler(logged, nil))}
 }
 
-// A pair configured before its transfer is left as it is: GitHub answers both role Apps still
-// installed on the pair's `from`, as on its `to` (a repository made there before the transfer), so
-// the boot's pass writes no row, and one WARN line names the pair and why. Once GitHub's answers
-// change, the transfer done, a later pass writes it: the refresher's read of the pairs (readPairs)
-// keeps GitHub's new answers, so the end of LEGION-1's pod writes LEGION-1, and the next boot,
-// whose process reads the pair again, writes LEGION-2 (dispatch://INFRA-4401 check a-go, item
-// 10). Control: with the gate taken out (run writing every configured pair, as though
-// renameTransfer left none), the boot writes both issues while the `from` still answers installed.
 func TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -849,12 +723,6 @@ func TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt(t *testing.T) 
 	}
 }
 
-// A pair whose reads GitHub does not answer is left as it is, and one WARN line names the read:
-// both role Apps' installation reads of the pair's `to`, of which the implement App's fails, or,
-// once both Apps answer installed there and neither on the `from`, the read of the `to`'s name and
-// default branch, which GitHub answers with a 502. The next boot reads them again
-// (TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt). Control: with the gate taken out
-// (run writing every configured pair), the boot writes the pair in each case.
 func TestAPairWhoseReadsDoNotAnswerIsLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -893,13 +761,6 @@ func TestAPairWhoseReadsDoNotAnswerIsLeft(t *testing.T) {
 	}
 }
 
-// A pair whose `to` a role App is not installed on is left as it is, and one WARN line names the
-// App: GitHub answers neither role App installed on the pair's `from`, the transfer done, and the
-// implement App installed on its `to` but not the review App, so a record written under the `to`
-// would work a repository its reviewer cannot reach. The boot's pass writes no row, and each
-// table's line counts the rows left on the `from` (dispatch://INFRA-4401 check a-go, item 10).
-// Control: with the gate taken out (run writing every configured pair, as though renameTransfer
-// left none), the boot writes the pair.
 func TestAPairWhoseNewNameARoleAppIsNotInstalledOnIsLeft(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -921,15 +782,6 @@ func TestAPairWhoseNewNameARoleAppIsNotInstalledOnIsLeft(t *testing.T) {
 	}
 }
 
-// A GitHub that answers the installation read of the pair's old name as it answers a moved
-// repository's — GET /repos/sjawhar/legion/installation with a 301 to where the repository is now,
-// which answers installed under the App's JWT — and installed for the new name shows the transfer:
-// a pair's names are read under their own names, following no redirect (readInstallations,
-// appauth's InstalledUnder), so neither role App answers installed on the `from`, the rename rule
-// serves a record on the `from` under the `to`, and the boot's pass writes the pair. GitHub is never
-// asked for the installation the redirect names. Control: with a pair's names read following the
-// redirect (readInstallations reading every name by InstalledOn), both Apps answer installed on
-// the `from`, the rule serves it as itself, and the pass leaves the pair.
 func TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -982,13 +834,6 @@ func TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer(t *testing.T) {
 	}
 }
 
-// transferredGitHub is a GitHub after the transfer of INFRA's pair, read through real App
-// credentials (the implement App id 1 and the review App id 2), so that every request a reader of
-// the pair makes reaches it and is kept, as "<method> <path>": neither App is installed under the
-// pair's `from` (404) and both are under its `to` (installation 77); the implement App's token for
-// the `to` owner is minted through the installations' discovery, the installation's permissions
-// read, its exchange and the reads of the App's bot identity (GET /app, GET /users/<bot>); and GET
-// /repos/cybermonklabs/legion names the repository, at main.
 type transferredGitHub struct {
 	apps  *appauth.Manager
 	url   string
@@ -1042,7 +887,6 @@ func newTransferredGitHub(t *testing.T) *transferredGitHub {
 	return github
 }
 
-// take is each request g was sent since the last take, in the order they came.
 func (g *transferredGitHub) take() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1051,20 +895,6 @@ func (g *transferredGitHub) take() []string {
 	return asked
 }
 
-// The rename pass sends GitHub no request for a pair that no stored row names (dispatch://INFRA-4401
-// A2 and A10, check a-go, item 10): it reads each pair's rows first, and asks GitHub whether the
-// pair's transfer has happened only where a row still names its `from`. Each pass here runs on a
-// workflow runtime of its own, as a process boots it, with no background loop running and a
-// repository state that holds no answer (renameRuntime), and every request it could make for the
-// pair — both role Apps' installation reads of both names, the mint of the implement App's token
-// for the `to` owner and the read of the `to`'s name and default branch — reaches one stand-in
-// GitHub, which counts it (transferredGitHub). Where the project's rows name the pair's `to` and
-// another repository, but not its `from`, the boot's pass (renameAtBoot) and the end of both
-// issues' pods (podEndsOn) send it nothing and log no line of a pair left, and the boot still logs
-// each table's line, nothing left on the `from`. Once a row names the `from`, the boot's pass reads
-// the pair, and writes it. Control: with the pair decided before its rows are read (run asking
-// transferred before candidates), the boot's pass and the pod end each send GitHub the pair's
-// reads.
 func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1089,6 +919,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	}
 	want := map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
 		"merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}, "close_comments": {}}
+	addEmptyFlowRenameTallies(want)
 	if got := renameTables(t, boot.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("the boot's table lines = %+v, want each table's, nothing written and nothing left", got)
 	}
@@ -1117,4 +948,192 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	if names := storedRepositoryNames(t, pool, "LEGION-3"); !namedAll(names, renameTo) {
 		t.Errorf("LEGION-3's stored names after the next boot = %v, want each on %s", names, renameTo)
 	}
+}
+
+func TestFlowRenameRunsWhenOnlyRepositoryHistoryNamesTheOldRepo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, seed, read string
+	}{
+		{"legacy-window", `insert into flow_boots (project, first_boot_at) values ('LEGION', now());
+			insert into flow_legacy_repos (project, repo) values ('LEGION', 'sjawhar/legion')`,
+			`select repo from flow_legacy_repos where project='LEGION'`},
+		{"merge-observation", `insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+			values ('LEGION', 'sjawhar/legion', 91, 'LEGION-999', now())`,
+			`select repo from flow_merge_observations where project='LEGION'`},
+		{"delivery", `insert into flow_runs (project, issue, began_at, began_by, ended_at, ended_by,
+			delivered_at, delivery_repo, delivery_pr_repo, delivery_pr_number)
+			values ('LEGION', 'LEGION-999', now(), 'admission', now(), 'done', now(), 'sjawhar/legion', 'sjawhar/legion', 91)`,
+			`select delivery_repo from flow_runs where project='LEGION' and delivery_pr_repo='cybermonklabs/legion'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			if _, err := pool.Exec(ctx, tc.seed); err != nil {
+				t.Fatal(err)
+			}
+			github := newTransferredGitHub(t)
+			var logged syncBuffer
+			w := renameRuntime(t, pool, github.apps, github.url, &logged)
+			w.defaultBranches = newDefaultBranches(github.apps, w.repositories, github.url, defaultBranchTTL, time.Now)
+			w.renameAtBoot(ctx, fake.NewRuntime())
+			var got string
+			if err := pool.QueryRow(ctx, tc.read).Scan(&got); err != nil || got != renameTo {
+				t.Fatalf("rename with only %s: got %q (%v), want %q\n%s", tc.name, got, err, renameTo, logged.String())
+			}
+		})
+	}
+}
+
+func addEmptyFlowRenameTallies(want map[string]renameTableTally) {
+	want["flow_runs"] = renameTableTally{}
+	want["flow_merge_observations"] = renameTableTally{}
+	want["flow_legacy_repos"] = renameTableTally{}
+}
+
+func TestFlowRenameKeepsHistoryWhileALiveWorkspaceKeepsTheOldName(t *testing.T) {
+	t.Parallel()
+	for _, replayRepo := range []string{renameFrom, renameTo} {
+		t.Run(replayRepo, func(t *testing.T) {
+			t.Parallel()
+			idle := newIdleRig(t)
+			r := &flowDeliveryRig{t: t, pool: idle.pool, records: record.NewStore(), issue: idle.issue, number: 91,
+				now: time.Now().UTC().Truncate(time.Microsecond)}
+			r.issue.Repo, r.issue.GitHubRepo = renameFrom, renameFrom
+			renames := transferredRepositories().renames
+			r.engine = workflow.New(r.records, workflow.Config{Project: r.issue.Project, Repositories: testRepositories,
+				RepositoryRenames: renames, Clock: func() time.Time { return r.now }}, slog.New(slog.NewJSONHandler(&r.log, nil)), workflowtest.Core)
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `update issues set repo=$2, github_repo=$2 where key=$1`, r.issue.Key, renameFrom); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1,$2)`, r.issue.Project, r.now); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `insert into flow_legacy_repos (project,repo) values ($1,$2)`, r.issue.Project, renameFrom); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+					values ($1,$2,$3,$4,'-infinity')`, r.issue.Project, renameFrom, r.number, r.issue.Key); err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by)
+					values ($1,$2,$3,'admission') returning id`, r.issue.Project, r.issue.Key, r.now).Scan(&r.run)
+			})
+			idle.podBuiltFrom(renameFrom)
+			idle.w.repositories = transferredRepositories()
+			idle.w.launched = map[string]ghbranch.Repository{strings.ToLower(r.issue.Key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
+			idle.w.renameAtBoot(t.Context(), renamePodRuntime{idle.rt})
+			if names := storedRepositoryNames(t, r.pool, r.issue.Key); !namedAll(names, renameFrom) {
+				t.Fatalf("live workspace: got stored names %v, want names on %s", names, renameFrom)
+			}
+			if reasons := r.readFlowReasons(); !slices.Contains(reasons[renameFrom], "merges-before-record") {
+				t.Errorf("old repository still in use: got reasons %v, want merges-before-record for %s", reasons, renameFrom)
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.ReplacePullRequestLinks(ctx, tx, r.issue.Key, []record.PullRequestLink{{Repo: replayRepo, Number: r.number}})
+			})
+			r.now = r.now.Add(time.Minute)
+			r.fact("replay-merge", intake.PullRequestLinkReadDone{Issue: r.issue.Key, Repo: replayRepo, Number: r.number,
+				Branch: claim.IssueBranch(r.issue.Key), HeadRepo: replayRepo, BaseRepo: replayRepo, Base: "main",
+				HeadSHA: "head", MergeSHA: "merge", State: record.PullRequestMerged})
+			r.wantDelivery(r.run, time.Time{})
+			if !strings.Contains(r.log.String(), `"reason":"merge-before-record"`) {
+				t.Fatalf("undated replay on %s reached no legacy delivery judgment\n%s", replayRepo, &r.log)
+			}
+			idle.w.renamePass(func(string, []string) string { return "" }).run(t.Context(), nil)
+			if names := storedRepositoryNames(t, r.pool, r.issue.Key); !namedAll(names, renameTo) {
+				t.Fatalf("after workspace release: got stored names %v, want names on %s", names, renameTo)
+			}
+			var oldRows int
+			if err := r.pool.QueryRow(t.Context(), `select
+				(select count(*) from flow_merge_observations where project=$1 and repo=$2) +
+				(select count(*) from flow_legacy_repos where project=$1 and repo=$2) +
+				(select count(*) from flow_repo_renames where project=$1 and old_repo=$2)`,
+				r.issue.Project, renameFrom).Scan(&oldRows); err != nil || oldRows != 0 {
+				t.Fatalf("old-spelling history after release: got %d (%v), want zero", oldRows, err)
+			}
+			if reasons := r.readFlowReasons(); !slices.Contains(reasons[renameTo], "merges-before-record") {
+				t.Fatalf("after workspace release: got reasons %v, want merges-before-record for %s", reasons, renameTo)
+			}
+		})
+	}
+}
+
+func TestFlowReadingCountsKeptRunsUnderConfirmedRepositoryName(t *testing.T) {
+	t.Parallel()
+	idle := newIdleRig(t)
+	r := &flowDeliveryRig{t: t, pool: idle.pool, records: record.NewStore(), issue: idle.issue,
+		now: time.Now().UTC().Truncate(time.Microsecond)}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set repo=$2, github_repo=$2 where key=$1`, r.issue.Key, renameFrom); err != nil {
+			return err
+		}
+		waiting := runningRoot("LEGION-209", phase.Admitted)
+		waiting.Status, waiting.DispatchStatus = "todo", "todo"
+		waiting.Repo, waiting.GitHubRepo = renameTo, renameTo
+		if err := recordtest.WriteIssue(ctx, tx, r.records, waiting); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into flow_runs (project, issue, began_at, began_by, delivered_at, delivery_repo, delivery_pr_repo, delivery_pr_number)
+			values ($1,$2,$3,'admission',$3,$4,$4,91)`, r.issue.Project, r.issue.Key, r.now, renameFrom)
+		return err
+	})
+	read := func() []record.FlowReading {
+		t.Helper()
+		var readings []record.FlowReading
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			_, result, err := r.records.FlowReadingsTx(ctx, tx, r.issue.Project, r.now, map[string][]string{
+				renameFrom: {"merges-before-record", "reconcile-owed"},
+				renameTo:   {"reconcile-owed", "repository-change-pending"},
+			})
+			readings = result
+			return err
+		})
+		return readings
+	}
+	wantOld := record.FlowReading{Repo: renameFrom, InFlight: 1, Delivered: 1, Reasons: []string{"merges-before-record", "reconcile-owed"}}
+	wantCurrent := record.FlowReading{Repo: renameTo, Reasons: []string{"reconcile-owed", "repository-change-pending"}}
+	if got := read(); !reflect.DeepEqual(got, []record.FlowReading{wantCurrent, wantOld}) {
+		t.Fatalf("before confirmation: got readings %+v, want separate readings on both spellings", got)
+	}
+	idle.podBuiltFrom(renameFrom)
+	idle.w.repositories = transferredRepositories()
+	idle.w.launched = map[string]ghbranch.Repository{strings.ToLower(r.issue.Key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
+	idle.w.renameAtBoot(t.Context(), renamePodRuntime{idle.rt})
+	if names := storedRepositoryNames(t, r.pool, r.issue.Key); !namedAll(names, renameFrom) {
+		t.Fatalf("live workspace: got stored names %v, want names on %s", names, renameFrom)
+	}
+	wantCurrent.InFlight, wantCurrent.Delivered = 1, 1
+	wantCurrent.Reasons = []string{"merges-before-record", "reconcile-owed", "repository-change-pending"}
+	if got := read(); !reflect.DeepEqual(got, []record.FlowReading{wantCurrent}) {
+		t.Fatalf("after confirmation: got readings %+v, want %+v only", got, wantCurrent)
+	}
+	src := source{records: r.records, project: r.issue.Project, flowReasons: func(context.Context, pgx.Tx, time.Time) (map[string][]string, error) {
+		return map[string][]string{}, nil
+	}}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		flow, err := src.flowState(ctx, tx, r.now)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(flow)
+		if err != nil {
+			return err
+		}
+		var served api.FlowAdmission
+		if err := json.Unmarshal(data, &served); err != nil {
+			return err
+		}
+		if len(served.Repositories) != 1 || len(served.Runs) != 1 {
+			t.Fatalf("state after confirmation: want one reading and one run: %s", data)
+		}
+		reading, run := served.Repositories[0], served.Runs[0]
+		if reading.InFlight != 1 || reading.Delivered != 1 || run.Repo != reading.Repo ||
+			run.DeliveryRepo == nil || *run.DeliveryRepo != reading.Repo || run.DeliveredAt == nil || !run.DeliveredAt.Equal(r.now) {
+			t.Fatalf("canonical counts cannot be reproduced from the serialized run: %s", data)
+		}
+		return nil
+	})
 }

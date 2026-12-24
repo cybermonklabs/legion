@@ -18,21 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// overReportBootToken is the boot token of the over claim's last launch, at generation 1.
 const overReportBootToken = "over-report-boot-token"
 
-// overReportAnswer is what one agent report route answered an over claim: the status, the body,
-// and how many reads of GitHub it made.
 type overReportAnswer struct {
 	status      int
 	body        string
 	githubReads int
 }
 
-// overReportOutcome stores one over claim (queued, session ses-fixed kept from its last launch at
-// generation 1 on overReportBootToken, its issue done), builds its machine from the row as a lookup
-// does, keeps the machine in memory where keep holds and evicts it otherwise, and sends body to
-// route.
 func overReportOutcome(t *testing.T, keep bool, route string, body any) overReportAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -70,15 +63,6 @@ func overReportOutcome(t *testing.T, keep bool, route string, body any) overRepo
 	return answer
 }
 
-// Every report route an agent of an over claim can still call — a pane left running from its last
-// launch, by that launch's boot token, or its session, by the secret the end of its session
-// cleared — answers the same whether the daemon still holds the claim's machine or has evicted it:
-// the same status, the same body, and the same reads of GitHub. The boot-token routes are asked for
-// the launch's own generation and another, registration for the recorded session and another, and
-// the owed read for the recorded session and another. An over claim's current boot token is
-// refused the repository's visibility 409 CLAIM_RETIRED with no read of GitHub, held or evicted
-// (claimByBootToken). The release-records route is not asked: this daemon answers it 410
-// ROUTE_REMOVED without reading the body or the claim (removedReleaseRecordsRoute).
 func TestEveryOverClaimsReportMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
@@ -128,9 +112,6 @@ func TestEveryOverClaimsReportMatchesBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// An over claim's current boot token is refused the repository's visibility for its own launch's
-// generation, 409 CLAIM_RETIRED naming the refused read, with no read of GitHub, while the daemon
-// still holds the claim's machine as after it evicted the machine.
 func TestAnOverClaimsVisibilityReadIsRefusedHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	request := api.RepositoryVisibilityRequest{BootToken: overReportBootToken, Generation: 1, Repository: "acme/widgets"}

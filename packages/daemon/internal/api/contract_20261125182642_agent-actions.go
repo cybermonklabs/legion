@@ -20,7 +20,7 @@ import (
 // carry, since no plugin below this contract calls them (the state still names no suspender,
 // StrandedClaim); a suspension held for the agent's turn, and a retry whose start the issue's phase
 // queued, answer 202. The actions are the controller's alone. The controller's suspension is
-// recorded as its own, `controller`, a new suspension source that `claims.suspended_by`
+// recorded as its own, `controller`, a new supervise.SuspendSource that `claims.suspended_by`
 // admits from migration 20261115060739: it holds against the daemon's rules as the operator's does,
 // its own resume lifts it, and the operator's suspension outranks it. So the operator claim routes'
 // `suspendedBy` and `suspensionHeldBy` gain the value `controller`, which only the operator's
@@ -115,26 +115,16 @@ func init() {
 	registerEntry(contractEntry{
 		id: agentActionsContract, slug: "agent-actions",
 		answers: []Answer{
-			// The claim's state after one of the controller's four agent actions on the `agents/`
-			// routes (`api.AgentActionResponse`). The routes arrive with the answer, so no contract
-			// below this entry records either.
 			{ID: AnswerAgentAction, Routes: []string{
 				"POST /legion/v1/agents/stop",
 				"POST /legion/v1/agents/retry",
 				"POST /legion/v1/agents/suspend",
 				"POST /legion/v1/agents/resume",
 			}, Since: agentActionsContract},
-			// The update round the controller's pod update opened or found open over the issue's
-			// pod (`api.PodUpdateResponse`), arrived with its route as the agent actions' answer
-			// did.
 			{ID: AnswerPodUpdate, Routes: []string{"POST /legion/v1/issues/pod-update"}, Since: agentActionsContract},
 		},
 		identityAnswers: []AnswerID{AnswerPodUpdate},
 		enumeratedFields: []EnumeratedField{
-			// `state`, `suspendedBy` and `suspensionHeldBy` of what four of the six agent actions
-			// answer (AgentActionResponse). All three arrived with that answer at
-			// agentActionsContract, so no value of any of them is served down. `suspensionHeld` is
-			// a `z.literal` and no row.
 			{Answer: AnswerAgentAction, KeyPath: "state", Values: agentActionStates},
 			{Answer: AnswerAgentAction, KeyPath: "suspendedBy", Values: suspendSources},
 			{Answer: AnswerAgentAction, KeyPath: "suspensionHeldBy", Values: suspendSources},
@@ -142,22 +132,12 @@ func init() {
 	})
 }
 
-// agentActionStates is every value of the agent actions' `state` (AgentActionResponse,
-// AnswerAgentAction): the claim view's states, recorded at agentActionsContract, the
-// contract the answer arrived at with its four routes, since no reader below it parses that
-// answer at all. `launch_uncertain`, `suspended` and `retired` are literal: no claim is in any of
-// them any more, and its readers still admit the words.
 var agentActionStates = valuesFrom(agentActionsContract,
 	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
 	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
 	supervise.ClaimState("retired"))
 
-// suspendSources is every source a suspension could be recorded under, which the agent actions'
-// `suspendedBy` and `suspensionHeldBy` shared. Both arrived with that answer at
-// agentActionsContract, so the list is recorded there whole. Every value is literal: the
-// claim-suspension-removed entry took both keys off the answer and no claim is suspended any
-// more, and the readers of the contracts below it still admit the six words.
 var suspendSources = valuesFrom(agentActionsContract,
 	"unknown", "operator", "controller", "daemon", "exit", "released")
 

@@ -1,15 +1,11 @@
 package daemon
 
-// The daemon's checks of a project pause, k1 to k4 of dispatch://INFRA-3759's Verification
-// document, each over the whole daemon of pause_rig_test.go. Each test does what its check's run
-// says, asserts what the check names, and logs the counts the check records in a line of its own
-// (`k1: …`), failing when a count it reads is 0.
-
 import (
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,29 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// k1: an operator's pause holds every start of the project, the controller's too (design row 32
-// of dispatch://INFRA-3570: a person stops the controller by pausing its project; the
-// controller's own pause, which leaves the controller running, is supervise's
-// TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot), and stops every role it
-// holds the right way. Project P has role A of issue X in a turn whose session reports background
-// work, role B of X idle, role C of Y suspended by the daemon, which the boot's resume by rule
-// starts again and whose launch waits in the pacing when the pause stops it, role D of W in a turn
-// a provider will refuse, role E of V whose relaunch the wake pacing has parked, the controller
-// idle, and, once the pause stands, issue Z admissible in the admission line; the same database
-// holds a queued row of project Q. The test pauses P, then delivers a listener report for B, which
-// marks its claim and holds no row, a CI settlement for C, a notice for A, a handoff of A that
-// moves X to implementing and a task for the controller, which waits for the resume, ends A's turn
-// and D's turn, and advances the clock thirty minutes.
-//
-// The negative control is the pause's check taken out of the admission pass
-// (admit.operation.promoteHolds): Z is then admitted while P is paused, and the test fails at that
-// admission.
 func TestPauseHoldsEveryStart(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -57,26 +37,21 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	controller := r.controller()
 	stopped := []claim.Token{A, B, C, D, E, controller}
 
-	// A plans X, in a turn of its confirmed planning task; B, X's architect, is idle in the same pod.
 	now := r.clock.Now().UTC()
 	planning := supervise.Delivery{ID: "outbox:101", Task: "Plan " + X + ".", Phase: phase.Planning, Generation: 1, Entry: 1,
 		QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
 	a := r.running(X, claim.RolePlanner, supervise.StateWorking)
 	a.Pending = &planning
 	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
-	// C's session the daemon ended earlier, and its pull request's head is still running its checks.
-	// The boot starts it again as a queued owner of its open step (workflow's booted).
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
 	head := strings.Repeat("c", 40)
 	r.pullRequest(Y, 4201, head)
-	// D is ready, and the daemon's boot hands it its phase's task once its shim says hello.
 	r.seed(r.root(W, phase.Implementing), r.running(W, claim.RoleImplementer, supervise.StateReady))
-	// E's last launch was cut off by the daemon's stop, so the boot launches it again.
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
-	// Q's row: another project's start on the same database.
 	q := "Q" + randomSuffix(t)
 	qRow := r.enqueue(q+"-1", record.SuperviseRequest{Op: "start", Tree: q + "-1", Role: claim.RoleImplementer, Generation: 1,
 		Task: "Q's own start.", WakeKind: pods.WakeRoleMessage})
+	trace := r.traced()
 	r.boot()
 	if known, err := r.st.PutClaimActivity(r.ctx, A, 1, claim.SessionActivity{At: now,
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}); err != nil || !known {
@@ -84,8 +59,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 	controllerShim := r.controllerUp()
 
-	// D takes its task in a turn; E's boot launch is let straight out by the burst, its process
-	// dies, and its relaunch waits in the pacing for the interval after it.
 	dShim := r.dialShim(pauseRigBootToken(D))
 	dPrompt := r.startTurn(dShim, "Resume the existing phase work.")
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
@@ -98,8 +71,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	paused := r.mark()
 	pause := r.pauseProject()
 
-	// B stops at once, its session kept; the parked launches of C and E are stopped with the launch
-	// owed; A and D stay in their turns.
 	b := r.awaitState(B, supervise.StateQueued, "the pause stops an idle role at once")
 	if b.Session != "ses-"+string(B) || b.SessionFile != "/sessions/"+string(B)+".jsonl" {
 		t.Fatalf("B after its stop = %s, session %q file %q; want it queued with its conversation kept",
@@ -108,7 +79,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if got := r.rt.suspendedOf(B); got != 1 {
 		t.Fatalf("B's process was stopped %d times, want once", got)
 	}
-	// The controller is stopped as B is: an operator's pause holds it too.
 	r.awaitState(controller, supervise.StateQueued, "an operator's pause stops the idle controller")
 	for _, token := range []claim.Token{C, E} {
 		r.awaitState(token, supervise.StateQueued, "the pause stops a launch the pacing parked")
@@ -119,7 +89,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
-	// What reaches the project while it is paused.
 	r.applyFact("listener", "wake-b", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(B), At: r.clock.Now(), Report: "report-b"})
 	r.applyFact("github", "checks-c", intake.PullRequestChecks{Repo: liveRepo, Number: 4201, HeadSHA: head, Failing: []string{"build"}})
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
@@ -132,8 +101,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.deliver(controller, "Read the state and report.")
 	r.noPrompt(controllerShim, "the controller is sent nothing while an operator's pause holds it")
 
-	// Ten minutes in, no deadline has cut A's or D's turn off.
-	r.advance(10 * time.Minute)
+	r.advanceTicked(trace, 10*time.Minute)
 	for _, token := range []claim.Token{A, D} {
 		if c := r.claim(token); c.State != supervise.StateWorking {
 			t.Fatalf("%s is %s ten minutes into the pause, want its turn still running: no deadline cuts it off", token, c.State)
@@ -143,11 +111,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
-	// A's turn ends, and its process stops although its session reported background work. The
-	// pause's stop of A answered that A was in a turn, and the end of that turn asks it again at once
-	// (projectPause.turnOver). The boot found A's planning task confirmed with no result recorded, so
-	// its confirmation is in doubt, and the turn is over only once the task's own result comes
-	// (supervise's resultPending): A stops then, not at the turn's end itself.
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
 	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
 		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding %s until its result comes",
@@ -161,33 +124,22 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
-	// D's turn ends in the provider's refusal of its prompt. D stops once that result comes, and its
-	// stop, the daemon's end, retires the phase task the provider refused (supervise's endRetires,
-	// settled in the end's own decision): the next launch is handed the task its own start brings.
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
-	// The prompt's request id carries its delivery's id (the worker stream's promptDelivery), which
-	// is what the stream hands the machine.
-	dDelivery, _, _ := strings.Cut(dPrompt.ID, ".")
+	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
-	// The end's write of the queued claim publishes it before the same decision retires the task
-	// (supervise's putClaim, then settle), so the wait is for both: a read of the state alone can
-	// land between the two.
 	r.eventually(fmt.Sprintf("%s to be queued with its phase task %s retired: D stops when its turn ends", D, dDelivery), func() bool {
 		d := r.claim(D)
 		return d.State == supervise.StateQueued && d.Pending == nil &&
 			r.count(`select count(*) from claims where token = $1 and state = $2`, string(D), string(supervise.StateQueued)) == 1
 	})
 
-	// Twenty minutes more: every timer the turns' ends armed fires.
-	r.advance(20 * time.Minute)
+	r.advanceTicked(trace, 20*time.Minute)
 
-	// D holds no task, and the supervisor sends it nothing.
 	if later := r.claim(D); later.Pending != nil {
 		t.Fatalf("D holds %+v thirty minutes into the pause, want no task", later.Pending)
 	}
 	r.noPrompt(dShim, "D is sent nothing while the project is paused")
 
-	// No role launched since the pause, E's parked launch included.
 	if launched := r.rt.launches()[launchesBefore:]; len(launched) != 0 {
 		t.Fatalf("%d launches since the pause (%+v), want none: the pause holds every start", len(launched), launched)
 	}
@@ -195,7 +147,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("E was launched %d times, want only its boot launch: its parked relaunch does not run", len(launched))
 	}
 
-	// The pods of X and W stay, and no rule deletes them or reads their workspace.
 	deleted, read := r.rt.podReads()
 	if len(deleted) != 0 || len(read) != 0 {
 		t.Fatalf("the runtime deleted the pods of %v and read the workspaces of %v while the project is paused, want none", deleted, read)
@@ -204,7 +155,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("%d releases declined while the project is paused, want none: the pause marks no release", declined)
 	}
 
-	// Z is not admitted.
 	state := r.state()
 	if slices.Contains(state.Admission.Active, Z) || r.count(`select count(*) from slots where issue = $1`, Z) != 0 {
 		t.Fatalf("Z (%s) was admitted while the project is paused: the admission slots are %v", Z, state.Admission.Active)
@@ -213,7 +163,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("Z (%s) is not in the admission line %v, want it waiting there for the resume", Z, state.Admission.Waiting)
 	}
 
-	// Each start the pause holds, held and listed under the pause.
 	if state.Paused == nil || state.Paused.ID != pause.ID {
 		t.Fatalf("the state's pause = %+v, want pause %d", state.Paused, pause.ID)
 	}
@@ -236,10 +185,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("C's starts = %v, want none: its CI settlement is a role message the pause holds", starts)
 	}
 
-	// Q's row is claimed as before.
 	r.claimsRowOf(q, qRow)
 
-	// One line for the pause, and one for each role it stopped, naming its claim.
 	if lines := r.linesAfter(paused, pausePausedLine); len(lines) != 1 {
 		t.Fatalf("%d `%s` lines, want one", len(lines), pausePausedLine)
 	}
@@ -252,7 +199,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("%d `%s` lines, want one for each of the %d roles the pause stopped", len(lines), pauseStoppedLine, len(stopped))
 	}
 
-	// No turn started after the pause, the controller's included.
 	started := r.linesAfter(paused, turnStartedLine())
 	if len(started) != 0 {
 		t.Fatalf("%d turns started after the pause (%v), want none: an operator's pause holds the controller too", len(started), started)
@@ -266,19 +212,94 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 }
 
-// k2: a resume starts every role the pause stopped, and releases the held work, at the wake
-// pacing, eight a minute in bursts of one. The project has 101 roles, each the worker of its own
-// issue's open phase. While it is paused, roles 1 to 90 are each reported a message by the
-// listener, which marks the claim and holds no row (workflow's listenerWake), roles 1 to 3 are
-// given a held notice and role 91 a held notice only (a hook's prompt, as k1's), role 92 stops with
-// a task it did not finish (its phase's task, which no shim's hello let it read), role 93 had a
-// relaunch the pacing parked when the pause began, and roles 94 to 101 are given nothing; issue 102
-// is queued in the admission line. The test resumes, and moves the clock through each launch's
-// turn and on to twenty minutes after the resume.
-//
-// The negative control is the resume's launches made exempt from the pacing (supervise's
-// reserveWake), where every launch runs in the same second and the test fails at the second
-// launch.
+// A pause can hold a full wave even when wake pacing is off. Resume may let
+// each start reach its issue's runtime without waiting for a pacing turn.
+func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, setting string
+		started, held int
+	}{
+		{"no rate", "", 40, 0},
+		{"zero rate", "worker_wakes_per_minute: 0\n", 40, 0},
+		{"eight per minute", "worker_wakes_per_minute: 8\n", 1, 39},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "legion.yaml")
+			yaml := "project: DEMO\nstate_dir: .\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
+			if err := os.WriteFile(path, []byte(yaml+tc.setting), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := config.Load(path, func(string) string { return "" })
+			if err != nil {
+				t.Fatalf("load legion.yaml: %v", err)
+			}
+			r := newPauseDaemonRig(t, func(cfg *config.Config) {
+				cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = loaded.WorkerWakesPerMinute, loaded.WorkerWakeBurst
+				cfg.ControllerLaunch = config.ControllerLaunchOperator
+				cfg.AdmissionCap = waveSize
+			})
+			tokens := make(map[claim.Token]int, waveSize)
+			for n := 1; n <= waveSize; n++ {
+				issue := r.issue(n)
+				c := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+				r.seed(r.root(issue, phase.Implementing), c)
+				tokens[c.Token] = 0
+			}
+			r.boot()
+			r.pauseProject()
+			testwait.Eventually(t, "the pause to stop every role", func() bool {
+				return r.count(`select count(*) from claims where project = $1 and role = $2 and state = 'queued' and locator is null`,
+					r.project, string(claim.RoleImplementer)) == waveSize
+			})
+			for n := 1; n <= waveSize; n++ {
+				token := r.token(r.issue(n), claim.RoleImplementer)
+				report := fmt.Sprintf("wake-%d", n)
+				r.applyFact("listener", report, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token),
+					At: r.clock.Now(), Report: report})
+			}
+			held := r.state().Paused.Held
+			before, now := len(r.rt.launches()), r.clock.Now()
+			if got := r.resumeProject().Released; got != len(held) {
+				t.Fatalf("resume released %d rows, want the %d the pause held", got, len(held))
+			}
+			var waiting []api.WakeWaiting
+			var launches []waveLaunch
+			testwait.Eventually(t, "all 40 held starts to launch or wait in the pacer", func() bool {
+				waiting, launches = r.state().WakesWaiting, r.rt.launches()[before:]
+				return len(waiting)+len(launches) >= waveSize
+			})
+			if len(launches) != tc.started || len(waiting) != tc.held {
+				t.Fatalf("before advancing the clock: %d starts launched, %d waiting in the pacer; want %d launched, %d waiting",
+					len(launches), len(waiting), tc.started, tc.held)
+			}
+			count := func(token claim.Token) {
+				if _, ok := tokens[token]; !ok {
+					t.Fatalf("unexpected claim %s in the released wave", token)
+				}
+				tokens[token]++
+			}
+			for _, launch := range launches {
+				if !launch.at.Equal(now) {
+					t.Fatalf("%s launched at %s, want the resume's instant %s", launch.claim, launch.at, now)
+				}
+				count(launch.claim)
+			}
+			for _, wake := range waiting {
+				if wake.Kind != "launch" || !wake.DueAt.After(now) {
+					t.Fatalf("wake %+v did not wait for a launch turn after the resume", wake)
+				}
+				count(wake.Claim)
+			}
+			for token, seen := range tokens {
+				if seen != 1 {
+					t.Fatalf("%s appears %d times among starts launched or held, want once", token, seen)
+				}
+			}
+		})
+	}
+}
+
 func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	t.Parallel()
 	const (
@@ -287,11 +308,12 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		noticeOnly = 91
 		unfinished = 92
 		parked     = 93
-		// launches is every launch the resume owes: one for each role the pause stopped, and the
-		// first launch of the admitted issue, its architect's.
-		launches = roles + 1
+		launches   = roles + 1
 	)
-	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = roles + 10 })
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.AdmissionCap = roles + 10
+		cfg.ControllerWakeInterval = time.Hour
+	})
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
@@ -306,13 +328,13 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 	queued := r.issue(roles + 1)
 	queuedArchitect := r.token(queued, claim.RoleArchitect)
+	trace := r.traced()
 	r.boot()
 
 	testwait.Eventually(t, "the boot to hand role 92 its phase's task", func() bool { return r.claim(worker(unfinished)).Pending != nil })
 	r.parkRelaunch(worker(parked))
 
 	r.pauseProject()
-	// The operator's pause stops the controller too, so the count is of the roles' claims alone.
 	testwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop all 101 roles", func() bool {
 		return r.count(`select count(*) from claims where project = $1 and role = $2 and state = 'queued' and locator is null`,
 			r.project, string(claim.RoleImplementer)) == roles
@@ -333,7 +355,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		t.Fatalf("issue %s is not waiting in the admission line while the project is paused: %+v", queued, state.Admission)
 	}
 	held := state.Paused.Held
-	// The 4 held notices; a listener's report holds no row.
 	if want := len(noticed); len(held) != want {
 		t.Fatalf("the pause holds %d rows, want %d: %+v", len(held), want, held)
 	}
@@ -344,13 +365,9 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		t.Fatalf("the resume released %d held rows, want the %d the pause held", resumed.Released, len(held))
 	}
 
-	// Every held row runs, and the pacing gives each launch its turn: the burst lets one out, and
-	// the state names every other.
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
-	// Each launch runs at its own turn. A role with a held notice is brought up at its launch, so
-	// its session holds its role topic for the notice to be delivered to.
 	r.runPacing(before, launches, func(launch waveLaunch) {
 		for _, n := range noticed {
 			if launch.claim == worker(n) {
@@ -381,9 +398,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		t.Fatalf("issue %s is not admitted after the resume: %+v", queued, r.state().Admission)
 	}
 
-	// The pace: the second launch waits its turn after the first, at most nine launches fall in the
-	// first minute and eight in each minute after it, and the last leaves more than ten minutes
-	// after the resume.
 	if !made[1].at.After(made[0].at) {
 		t.Fatalf("the second launch after the resume, %s's, is at %s, the moment of the first: want it held to its turn in the pacing",
 			made[1].claim, made[1].at)
@@ -410,8 +424,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		t.Fatalf("the last launch leaves %s after the resume, want more than ten minutes", last)
 	}
 
-	// One wake line for each launch, each paced, and one line for each held row released, naming
-	// its claim.
 	wakes := r.linesAfter(mark, supervise.WakeRanMessage)
 	if len(wakes) != launches {
 		t.Fatalf("%d `%s` lines after the resume, want one for each of the %d launches", len(wakes), supervise.WakeRanMessage, launches)
@@ -433,19 +445,11 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
-	// On to twenty minutes after the resume, half a minute at a time.
 	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
 		r.clock.advance(30 * time.Second)
-		time.Sleep(3 * pauseRigTick)
+		r.awaitPodPass(trace, r.clock.Now())
 	}
 
-	// Each held notice is delivered after its role's one launch. A hook's prompt whose role's
-	// launch the pacing held waits for that launch (outbox.parkedWait): it is due at the launch's
-	// turn, or parkedWakeBound on, whichever comes first. The machines read the test clock and the
-	// outbox the wall clock, so here the turn is a moment of the test clock and the bound is five
-	// minutes of wall time, either of which can be minutes of wall time away although the test
-	// clock has passed every launch. Every launch is made by now, so the test makes each such row
-	// due now on both clocks (makeDue), as the bound would, and the outbox's sweep runs it.
 	keys := []string{}
 	for _, n := range noticed {
 		keys = append(keys, r.issue(n))
@@ -472,17 +476,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 }
 
-// runPacing moves the test clock to the turn of each launch the wake pacing holds, earliest first,
-// until want launches have been made since launch number since, and hands each launch to made as
-// it is read. Each turn runs one launch, at its own moment: the clock moves to the wake's due time
-// and no further until that launch has reached the runtime.
-//
-// A caller that checks the state at each turn passes read, which is handed each state the turn is
-// read from. A caller that checks nothing of it passes nil, and each turn is read from the wakes
-// the daemon's machines hold (pacedLaunches), the list the state route names its launches from,
-// without a read of the whole state through the API, a snapshot of every claim and issue.
-// The first turn of such a run is still read from the state too, and the two must name the same
-// wakes at the same moments, so the run fails if the memory it reads is not the state's.
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
 	r.t.Helper()
 	deadline := time.Now().Add(10 * time.Minute)
@@ -499,23 +492,25 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		if time.Now().After(deadline) {
 			r.t.Fatalf("%d of %d launches made in ten minutes of the wall clock", len(launched), want)
 		}
-		var waiting []api.WakeWaiting
-		if read != nil {
-			state := r.d.state()
-			read(state)
-			waiting = state.WakesWaiting
-		} else {
-			waiting = r.pacedLaunches()
-			if !compared {
-				r.sameWakesAsTheState(waiting)
-				compared = true
+		waiting := testwait.Until(r.t, fmt.Sprintf("a launch the wake pacing holds, or %d launches since launch %d", want, since), func() ([]api.WakeWaiting, bool) {
+			var waiting []api.WakeWaiting
+			if read != nil {
+				state := r.d.state()
+				read(state)
+				waiting = state.WakesWaiting
+			} else {
+				waiting = r.pacedLaunches()
+				if !compared {
+					r.sameWakesAsTheState(waiting)
+					compared = true
+				}
 			}
-		}
-		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
+			return waiting, len(waiting) != 0 || len(r.rt.launches())-since >= want
+		})
 		if len(waiting) == 0 {
-			time.Sleep(100 * time.Millisecond)
 			continue
 		}
+		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 		before := len(r.rt.launches())
 		r.clock.advanceTo(waiting[0].DueAt)
 		testwait.Eventually(r.t, fmt.Sprintf("the launch of %s at its turn, %s", waiting[0].Claim, waiting[0].DueAt), func() bool {
@@ -524,17 +519,10 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 	}
 }
 
-// pacedLaunches is every launch the wake pacing holds, each at the moment the pacer names for it,
-// as the daemon's machines last published them: what the state route names in `wakesWaiting` of
-// the machines (the daemon's waitingWakes, through api.WakesWaitingOf and api.PacedWakes), read
-// from memory alone.
 func (r *pauseDaemonRig) pacedLaunches() []api.WakeWaiting {
 	return api.PacedWakes(api.WakesWaitingOf((&supervision{supervisor: r.supervisor()}).waitingWakes(), nil))
 }
 
-// sameWakesAsTheState fails the test unless the state's `wakesWaiting`, read now, names the wakes
-// of waiting (pacedLaunches) and each at the same moment: a test that takes its turns from the
-// machines' wakes reads what the state would have named.
 func (r *pauseDaemonRig) sameWakesAsTheState(waiting []api.WakeWaiting) {
 	r.t.Helper()
 	state := r.d.state().WakesWaiting
@@ -547,16 +535,6 @@ func (r *pauseDaemonRig) sameWakesAsTheState(waiting []api.WakeWaiting) {
 	}
 }
 
-// k3: a pause holds across a restart. The project has role G in a turn, role H, a root's architect
-// that the listener reports a message to while the project is paused (a mark of its claim, and the
-// start a message to a root architect whose session ended queues, which the pause holds),
-// the worker S of an open phase that the pause stopped with nothing held for it, role T that
-// stopped with a task it did not finish (the phase's task the boot handed it, which no shim's
-// hello has let it read yet), and role R whose relaunch the pacing had parked at the pause. The
-// test pauses, stops the daemon and boots it again on the same store, ends G's turn, and resumes:
-// the restarted daemon launches no role while the pause stands, its resume by rule of the phase
-// owners the daemon suspended queues the starts of S, T and R, which the pause holds (workflow's
-// booted), and the resume starts each role the pause stopped once (resumeStoppedClaims).
 func TestPauseHoldsAcrossRestart(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -573,6 +551,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.seed(r.root(issues[2], phase.Implementing), r.running(issues[2], claim.RoleImplementer, supervise.StateIdle))
 	r.seed(r.root(issues[3], phase.Implementing), r.running(issues[3], claim.RoleImplementer, supervise.StateReady))
 	r.seed(r.root(issues[4], phase.Implementing), r.unfinished(issues[4], claim.RoleImplementer))
+	trace := r.traced()
 	r.boot()
 
 	testwait.Eventually(t, "the boot to hand T its phase's task", func() bool { return r.claim(T).Pending != nil })
@@ -588,16 +567,22 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.applyFact("listener", "wake-h", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(H), At: r.clock.Now(), Report: "report-h"})
 
 	restarted := len(r.rt.launches())
-	r.restart()
+	stored := r.restart()
+	deaths := recordedDeaths(stored)
+	for _, c := range stored {
+		relaunched := c.UnfinishedLaunch() || slices.Contains(deaths, c.Token)
+		if relaunched && c.Token != controller {
+			t.Fatalf("the restart relaunches %s, stored %s, want each role stored queued or with its process recorded", c.Token, c.State)
+		}
+	}
 	testwait.Eventually(t, "the second boot to apply its boot fact", func() bool {
 		return r.count(`select count(*) from processed_events where source = 'daemon' and event_id like 'boot:%'`) == 2
 	})
-	// A second of the wall clock, for a relaunch the boot raised to reach the runtime.
-	time.Sleep(time.Second)
+	for _, token := range []claim.Token{G, H, S, T, R, controller} {
+		r.settled(token)
+	}
 	bootLaunches := r.rt.launches()[restarted:]
 
-	// The same pause stands, the boot launched nothing but the controller, and the starts it queued
-	// for the workers the pause stopped are held.
 	state := r.state()
 	if p := state.Paused; p == nil || p.ID != pause.ID || !p.Since.Equal(pause.Since) || p.By != pause.By || p.Reason != pause.Reason {
 		t.Fatalf("the state's pause after the restart = %+v, want pause %+v", p, pause)
@@ -619,10 +604,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		}
 	}
 
-	// G, in its turn across the restart, stops when that turn ends: the boot asked G's stop again,
-	// G answered that it was in a turn, and the end of the turn asks it again at once. The restarted
-	// daemon found G's task confirmed with no result recorded, so its confirmation is in doubt, and
-	// the turn is over only once the task's own result comes.
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
 	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
 		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding outbox:201 until its result comes",
@@ -631,7 +612,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
 	r.awaitState(G, supervise.StateQueued, "G stops when its turn ends after the restart")
 
-	// After the resume, H, S, T and R each launch once through the pacing.
 	before := map[claim.Token]int{}
 	for _, token := range []claim.Token{H, S, T, R} {
 		before[token] = len(r.rt.launchesOf(token))
@@ -640,7 +620,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{H, S, T, R} {
 		r.awaitLaunch(token, before[token]+1)
 	}
-	r.advance(time.Minute)
+	r.advanceTicked(trace, time.Minute)
 	launched := 0
 	for _, token := range []claim.Token{H, S, T, R} {
 		got := len(r.rt.launchesOf(token)) - before[token]
@@ -660,7 +640,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	}
 }
 
-// replacedPods counts replacements through a claim or directly by issue.
 func (r *pauseDaemonRig) replacedPods(issue string) int {
 	count := 0
 	for _, call := range r.rt.CallsOf("ReplacePod") {
@@ -676,8 +655,6 @@ func (r *pauseDaemonRig) replacedPods(issue string) int {
 	return count
 }
 
-// awaitLaunch waits until token has been launched want times, moving the test clock to the turn
-// the wake pacing gave its launch where the pacing holds it.
 func (r *pauseDaemonRig) awaitLaunch(token claim.Token, want int) {
 	r.t.Helper()
 	r.eventually(fmt.Sprintf("launch %d of %s", want, token), func() bool {
@@ -693,8 +670,6 @@ func (r *pauseDaemonRig) awaitLaunch(token claim.Token, want int) {
 	})
 }
 
-// ready walks token's launched claim through its shim's hello, its agent's registration and its
-// ready, at the claim's generation, on the session the claim keeps, as readyClaimOf does.
 func (r *pauseDaemonRig) ready(token claim.Token) {
 	r.t.Helper()
 	c := r.claim(token)
@@ -705,12 +680,8 @@ func (r *pauseDaemonRig) ready(token claim.Token) {
 	r.awaitState(token, supervise.StateReady, "the woken role is ready")
 }
 
-// turnStartedLine is the line a machine writes when its claim's turn starts (supervise's
-// turnStarted), which k1 counts after the pause and a turn of a step claimant's own waits for
-// (stepClaimant.turnAlone).
 func turnStartedLine() string { return "supervise: a turn started" }
 
-// pullRequest records issue's open pull request number, its head at head.
 func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -721,10 +692,6 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	}
 }
 
-// noPrompt is sh reading no prompt from the daemon within a second: whatever else the daemon
-// sends on the connection, it sends the agent no prompt. The read ends at its deadline; a
-// connection that ends any other way fails the check, since a closed one would read no prompt
-// whatever the daemon meant to send.
 func (r *pauseDaemonRig) noPrompt(sh *shim, why string) {
 	r.t.Helper()
 	deadline := time.Now().Add(time.Second)
@@ -749,9 +716,6 @@ func (r *pauseDaemonRig) noPrompt(sh *shim, why string) {
 	}
 }
 
-// noneDue is no row of held claimable by the project's own outbox lanes: the outbox's claim query
-// (record.Postgres.DueRows) leaves each out while the pause stands, read at the later of the test
-// clock, which the engine stamps its rows with, and the wall clock, which the outbox reads.
 func (r *pauseDaemonRig) noneDue(held []api.PauseHeldView) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -770,8 +734,6 @@ func (r *pauseDaemonRig) noneDue(held []api.PauseHeldView) {
 	}
 }
 
-// claimsRowOf is row of project, a project no pause names, read by the outbox's claim query and
-// claimed by it on the same database, as before any pause.
 func (r *pauseDaemonRig) claimsRowOf(project string, id int64) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

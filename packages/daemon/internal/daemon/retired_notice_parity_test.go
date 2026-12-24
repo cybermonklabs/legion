@@ -29,12 +29,6 @@ type overNoticeResult struct {
 	log       string
 }
 
-// overNoticeOutcome is what a notice to the root architect of LEGION-1 comes to once its tree
-// lingers, LEGION-1 done, and the architect's claim is over (queued, its issue out of the workflow
-// for good), with the claim's machine kept in memory where keep holds and evicted otherwise: the
-// listener's report that it could not forward the notice re-holds nothing, and a copy of it the
-// outbox already holds is drained. It answers the notices the report queued, the rows left, the
-// listener's deliveries and the outbox's log.
 func overNoticeOutcome(t *testing.T, keep bool) overNoticeResult {
 	t.Helper()
 	ctx := context.Background()
@@ -75,10 +69,6 @@ func overNoticeOutcome(t *testing.T, keep bool) overNoticeResult {
 	return overNoticeResult{queued: queued, remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
 }
 
-// A notice to a root architect whose claim is over, in a tree that lingers, is neither re-held
-// nor delivered: its architect stopped with its finished tree (stoppedWithTree). The re-hold and
-// the drain read the architect's claim from its machine where the daemon keeps it and from the
-// store where it evicted it, and both come to the same rows, deliveries and log.
 func TestEvictedArchitectNoticesMatchRetained(t *testing.T) {
 	t.Parallel()
 	retained := overNoticeOutcome(t, true)
@@ -91,9 +81,6 @@ func TestEvictedArchitectNoticesMatchRetained(t *testing.T) {
 	}
 }
 
-// overUpdateAskOutcome is the log and the publishes of an update round's ask, of round-new, to a
-// tester's over claim of LEGION-209 that records round-old, with the claim's machine kept in memory
-// where keep holds and evicted otherwise.
 func overUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	t.Helper()
 	ctx := context.Background()
@@ -125,9 +112,6 @@ func overUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	return logged.String(), attempts
 }
 
-// An update round's ask to an over claim that records another round finishes with nothing
-// published, on the line that names the round the claim records, which it reads from the claim's
-// machine where the daemon keeps it and from the store where it evicted it.
 func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	t.Parallel()
 	retained, retainedAttempts := overUpdateAskOutcome(t, true)
@@ -147,10 +131,6 @@ type overMergeForwardResult struct {
 	why        string
 }
 
-// overMergeForwardOutcome is what the merge-forward ask to the implementer of LEGION-208 comes to
-// once the implementer's claim, at generation 2, is over (queued, LEGION-208 done), with the
-// claim's machine kept in memory where keep holds and evicted otherwise: the publishes, the rows
-// left, the launch the record's ask credits, and why the row's end line says it ended.
 func overMergeForwardOutcome(t *testing.T, keep bool) overMergeForwardResult {
 	t.Helper()
 	ctx := context.Background()
@@ -191,11 +171,6 @@ func overMergeForwardOutcome(t *testing.T, keep bool) overMergeForwardResult {
 	return overMergeForwardResult{attempts: attempts, remaining: outboxRows(t, pool), sentLaunch: sent, why: why}
 }
 
-// A merge-forward ask to an over implementer ends undelivered with nothing published and no launch
-// credited. A claim is over only once its issue left the workflow for good, so the workflow's own
-// rule for these rows ends it (workflow.MergeForwardAt) before the delivery reads the claim, and
-// the end then reads the claim in its own transaction (endMergeForwardAsk): from its machine where
-// the daemon keeps it, and from the store where it evicted it. Both come to the same end.
 func TestEvictedMergeForwardMatchesRetained(t *testing.T) {
 	t.Parallel()
 	retained := overMergeForwardOutcome(t, true)
@@ -215,12 +190,6 @@ type overConflictResult struct {
 	role      string
 }
 
-// overConflictOutcome is what the conflict notice to the tester of LEGION-208 comes to once the
-// tester's claim, at generation 2, is over (queued, LEGION-208 done), with the claim's machine kept
-// in memory where keep holds and evicted otherwise. The conflict is confirmed while LEGION-208 is
-// still in testing, which queues the notice, and the claim is over before the notice runs. It
-// answers the publishes, the rows left, the record's conflict notice and the role the row's end
-// line names.
 func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
 	t.Helper()
 	ctx := context.Background()
@@ -264,11 +233,6 @@ func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
 	return overConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, role: role}
 }
 
-// A conflict notice to an over tester ends undelivered with nothing published and no launch
-// credited. A claim is over only once its issue left the workflow for good, so the workflow no
-// longer owes the notice (workflow.ConflictNoticeAt), and the row's end names the role the
-// recipient's claim records (recipientRole): read from its machine where the daemon keeps it, and
-// from the store where it evicted it. Both come to the same end.
 func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 	t.Parallel()
 	retained := overConflictOutcome(t, true)
@@ -281,11 +245,6 @@ func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 	}
 }
 
-// overNumberedConflictRole is the role the conflict notice's row executor names for an over claim
-// of a numbered agent, reviewer-2, whose slot names no role, with the claim's machine kept in
-// memory where keep holds and evicted otherwise. The row's notice is one the workflow no longer
-// owes (no record holds its pull request, and its issue is done), so the executor ends it at once,
-// naming the recipient's role.
 func overNumberedConflictRole(t *testing.T, keep bool) string {
 	t.Helper()
 	ctx := context.Background()
@@ -315,10 +274,6 @@ func overNumberedConflictRole(t *testing.T, keep bool) string {
 	return role
 }
 
-// A conflict notice's recipient is judged by its claim's role (recipientRole), whether the daemon
-// holds the claim's machine or evicted it and reads the stored claim. A numbered agent's slot
-// (reviewer-2) names no role, so a reader that fell back to the slot's name once the machine left
-// memory would name the role reviewer-2.
 func TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	held := overNumberedConflictRole(t, true)

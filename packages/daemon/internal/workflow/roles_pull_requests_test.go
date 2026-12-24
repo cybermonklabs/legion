@@ -57,8 +57,6 @@ func namesBoth(t *testing.T, who, text string) {
 	}
 }
 
-// Every worker's task names each open pull request of the issue as owner/name#number, its own
-// first, and the architect's acceptance notice names each, in that order, with its head after it.
 func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine, record.Issue) {
@@ -183,8 +181,6 @@ func decisionOf(t *testing.T, pool *pgxpool.Pool, repo string, number int, state
 	}
 }
 
-// Each open pull request of a review round is reviewed at its own head, and the merger is asked to
-// merge each whose review allows it (dispatch://INFRA-5910 D6, Verification v16 c-roles).
 func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	t.Parallel()
 	approveOwn := reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)
@@ -383,21 +379,6 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 	}
 }
 
-// Each merge of the issue's set, a linked one of a second repository included, opens its own
-// production check, which names its pull request's repository, its number and its merge commit,
-// and a later check replaces no earlier one. In one row the linked merge follows the task's own,
-// so GitHub made it last and it is the merge snapshot; in the other the task's own follows the
-// linked one and is the snapshot. Each merge here is made by GitHub at the moment the daemon hears
-// it. A merge that leaves the issue in merging opens no check, since no look runs while the issue
-// is in the workflow (record.WhyLookDoesNotHold), and the read of the checks after the close's
-// move into verifying opens both checks and queues the first look of each, one the outbox runs. A
-// person's done on such a root after both merges, before any read of its checks, is the root's
-// leave at done (leave), and that leave opens both checks as well.
-//
-// The faults it catches: an opening of the snapshot's check alone (openCheckAtRead on Issue.Merge),
-// under which the merge GitHub made first, the task's own in one row and the linked one in the
-// other, is never checked; and a root's leave at done that opens the check of one merge of its run
-// alone, under which the other merge is never checked (the last row).
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}

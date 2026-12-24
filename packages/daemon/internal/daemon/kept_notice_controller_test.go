@@ -14,25 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A pod no role runs in, kept for its disk, is told to someone (the Legion reviewer's point 1 on
-// R6 of #5285). The daemon counts the pod told when it queues the issue's
-// architect's workspace-kept notice (store's recordDecline), so the notice must not finish with
-// nobody told: where the owning architect will not hold its role again (its claim failed, as the
-// root of a production issue's round did on a provider's 429), the notice goes to the project's controller
-// instead, once, however often its row runs, and the controller's row publishes it on the
-// controller's role topic, once the registered controller session holds that role live, with the
-// notice's own words. The same holds where the notice's row runs after
-// the architect stopped with its tree, which lingers now (stoppedWithTree, the Legion reviewer's
-// point 3 on R6's review fixes): a row that waited on its backoff while the tree finished ends
-// there before any publish, and its notice goes to the controller as well. Control: an architect
-// that holds its role gets the notice, and nothing goes to the controller.
 func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		// released is whether the project release stopped the architect: its claim is queued with
-		// the release's mark (supervise.Claim.ProjectReleaseStopped), its session kept.
+		name          string
+		state         supervise.ClaimState
 		released      bool
 		lingers       bool
 		absent        bool
@@ -74,7 +60,6 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 				Reason: "The daemon did not delete the pod of LEGION-1 (pod pod-a)."}
 			if tc.failedForward {
-				// The failed forward is reported after the old publish's row finished.
 				report := laneReport{"evt-released", "delivery_failed", architectTopic(t, "LEGION-1"),
 					"workspace-kept on LEGION-1", kept, record.OutboxKey(78), oldSession}
 				for range 2 {
@@ -87,7 +72,6 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 				}
 			} else {
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
-				// The row runs twice, as a run whose finish was lost runs again.
 				for range 2 {
 					if err := runner.notice(ctx, row, kept); err != nil {
 						t.Fatalf("run the workspace-kept notice: %v", err)

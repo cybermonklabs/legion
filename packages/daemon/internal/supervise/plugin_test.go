@@ -1,14 +1,5 @@
 package supervise
 
-// A claim whose recorded plugin contract differs from the daemon's — re-adopted at boot with an
-// earlier daemon's contract (or none at all), or registering again still stale after its first
-// relaunch — is relaunched onto the current plugin the way one holding a moved address is
-// (repoint): these tests pin that it is relaunched at once through the launch path a death uses,
-// charged nothing the first time, charged as any launch failure the next time the relaunch was
-// already made for this daemon's contract and still did not land on it, ignored while a claim is
-// still launching (its own registration decides it), and that a current registration clears the
-// mark the relaunch left.
-
 import (
 	"context"
 	"errors"
@@ -20,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A stale process with work can resume the recorded session without charging
-// a launch failure. The old process must stop before the new one starts.
 func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateIdle} {
@@ -61,16 +50,11 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 	}
 }
 
-// A claim found stale while the daemon's own comparison has already been settled by a registration
-// that landed between the boot's post and this decision is left alone: the recheck inside
-// refreshPlugin is exactly what makes that safe.
 func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.queueRefreshWork()
-	// m.deps.PluginContract stays at the harness default, which register() above already recorded
-	// for the claim: it is current from the start.
 
 	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 		t.Fatalf("StalePlugin while current = %v, want nil", err)
@@ -82,8 +66,6 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	h.wantCalls("Spawn", 1)
 }
 
-// A release does not interrupt a controller's turn or replace the process
-// after the turn completes its only task.
 func TestAReleaseDoesNotInterruptTheControllersTaskTurn(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -114,8 +96,6 @@ func TestAReleaseDoesNotInterruptTheControllersTaskTurn(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// refusableCheckLaunchStore wraps memStore's CheckLaunch so a test can make the launch path's
-// lifecycle recheck refuse on demand, the same way a reserved tree cleanup refuses a live launch.
 type refusableCheckLaunchStore struct {
 	*memStore
 	refuse bool
@@ -128,8 +108,6 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 	return s.memStore.CheckLaunch(ctx, c)
 }
 
-// If tree cleanup refuses a refresh at the end of a turn, the claim keeps
-// the work waiting behind the turn. A later sweep can use that same work.
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -182,9 +160,6 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	}
 }
 
-// A claim still launching, or otherwise with no process registered to compare, is left to its own
-// registration: the boot never posts it this event (the daemon package's own test covers that), and
-// the table row ignores it outright for every other state besides the four live states above.
 func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{
@@ -211,11 +186,6 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	}
 }
 
-// A direct launch whose work names a minimum plugin contract can register below it (R43): the
-// registration stands on the contract it declared, none included, on the process that registered.
-// Nothing is failed, charged, stopped or launched, by the registration, by the same process
-// registering again or by its ready. The work's delivery decides a restart
-// (TestARegistrationBelowItsPendingWorkTakesOneRestartForThatWork).
 func TestAMarkedLaunchRegisteringBelowItsFloorIsAccepted(t *testing.T) {
 	t.Parallel()
 	for _, declared := range []int{1, 0} {
@@ -254,12 +224,6 @@ func TestAMarkedLaunchRegisteringBelowItsFloorIsAccepted(t *testing.T) {
 	}
 }
 
-// A launch whose pending work names a minimum plugin contract can register below it (R43). Where
-// that work still stands, its ready sends it to no process: the process on the older plugin is
-// restarted once onto this daemon's plugin, holding the same delivery, and a replacement that
-// still registers below the minimum is accepted, ready and restarted no more, by its ready or by
-// a repeated registration; the work stays owed. Where the work no longer stands, the
-// registration and the ready restart nothing.
 func TestARegistrationBelowItsPendingWorkTakesOneRestartForThatWork(t *testing.T) {
 	t.Parallel()
 	for _, stands := range []bool{false, true} {
@@ -321,7 +285,6 @@ func TestARegistrationBelowItsPendingWorkTakesOneRestartForThatWork(t *testing.T
 	}
 }
 
-// The refresh mark describes the new attempt until it reaches ready.
 func TestACompletedRefreshClearsItsLaunchMark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -344,16 +307,11 @@ func TestACompletedRefreshClearsItsLaunchMark(t *testing.T) {
 	}
 }
 
-// A daemon that knows no plugin source to relaunch a stale process onto (PluginRelaunchable false:
-// a Kubernetes daemon with no runtime.kubernetes.plugins and no linked pair) records the
-// registration and accepts it, relaunching and refusing nothing — the degraded mode LEGION-164's
-// boot would otherwise burn every live claim's launch budget on at the first boot on the release.
 func TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.m.deps.PluginContract = 24
-	// PluginRelaunchable is left at its zero value, false: the daemon knows no plugin source.
 
 	if err := h.handle(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,

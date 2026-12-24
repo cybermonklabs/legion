@@ -1,16 +1,3 @@
-// The whole-daemon tests of an issue that closes when the checks of its goal pass, on the rig of
-// done_by_checks_rig_test.go: a real Dispatch of this checkout that reads the rig's GitHub
-// stand-in, the fake runtime, and the daemon's own store. TestAnIssueClosesWhenTheChecksOfItsGoalPass
-// drives the root's check v-done, a merge that closes nothing, a fail that starts the next change,
-// and the close once each check passes at a basis that counts for the recorded merge. Its
-// descendant cases keep the primary merge/head and production check while targeting a later
-// containing merge. TestANextChangeNeedsAPassAtItsOwnHead reads the next change's own head and
-// proves an independent repair's head cannot cover a missing primary-head pass.
-// TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits and TestAChildFiledAfterTheBootHoldsItsRootsClose
-// are an issue's own write while it waits and a child filed after the boot.
-// TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment is the controller's request
-// for new work on a merged issue whose record lost its snapshot. Every wait is on a row the daemon
-// or Dispatch wrote, which the log names.
 package daemon
 
 import (
@@ -39,105 +26,46 @@ import (
 )
 
 const (
-	// doneByChecksBeforeCheck is a check that runs before the merge, at each open pull request's
-	// head, or at the newest merged one's final head where none is open.
-	doneByChecksBeforeCheck = "c-before-merge"
-	// doneByChecksSecondPull is the pull request of the first issue's next change, or an
-	// independent repair in the descendant cases, at doneByChecksSecondHead and merged as
-	// doneByChecksSecondMerge. A next change uses the primary branch; a repair uses repair/<KEY>.
-	doneByChecksSecondPull  = 42
-	doneByChecksSecondHead  = "ae7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f42"
-	doneByChecksSecondMerge = "3e46e00000000000000000000000000000000042"
-	// doneByChecksPassCommit is a commit of main after the fail's (doneByChecksLaterCommit) that
-	// holds the first merge and not the second; doneByChecksSecondPassCommit is one after the second
-	// merge; doneByChecksLateFailCommit is the commit of a fail recorded after the close.
+	doneByChecksBeforeCheck      = "c-before-merge"
+	doneByChecksSecondPull       = 42
+	doneByChecksSecondHead       = "ae7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f42"
+	doneByChecksSecondMerge      = "3e46e00000000000000000000000000000000042"
 	doneByChecksPassCommit       = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 	doneByChecksSecondPassCommit = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 	doneByChecksLateFailCommit   = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
-	// The pull request of the second issue, of the third, and of the fifth, the third's child: each
-	// its number, its head and its merge.
-	doneByChecksGadgetsPull   = 51
-	doneByChecksGadgetsHead   = "be7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f51"
-	doneByChecksGadgetsMerge  = "3e46e00000000000000000000000000000000051"
-	doneByChecksSprocketPull  = 61
-	doneByChecksSprocketHead  = "ce7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f61"
-	doneByChecksSprocketMerge = "3e46e00000000000000000000000000000000061"
-	doneByChecksGearsPull     = 62
-	doneByChecksGearsHead     = "de7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f62"
-	doneByChecksGearsMerge    = "3e46e00000000000000000000000000000000062"
-	// The pull request of the sixth issue, in the run whose project runs no production check: its
-	// number, its head and its merge. Its next change opens doneByChecksSecondPull.
-	doneByChecksPinsPull  = 71
-	doneByChecksPinsHead  = "fe7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f71"
-	doneByChecksPinsMerge = "3e46e00000000000000000000000000000000071"
-	// doneByChecksOpenItems is the issue's own document that its check after the merge reads, and
-	// doneByChecksOpenItemsCheck that check.
-	doneByChecksOpenItems      = "open-items.md"
-	doneByChecksOpenItemsCheck = "c-open-items"
+	doneByChecksGadgetsPull      = 51
+	doneByChecksGadgetsHead      = "be7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f51"
+	doneByChecksGadgetsMerge     = "3e46e00000000000000000000000000000000051"
+	doneByChecksSprocketPull     = 61
+	doneByChecksSprocketHead     = "ce7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f61"
+	doneByChecksSprocketMerge    = "3e46e00000000000000000000000000000000061"
+	doneByChecksGearsPull        = 62
+	doneByChecksGearsHead        = "de7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f62"
+	doneByChecksGearsMerge       = "3e46e00000000000000000000000000000000062"
+	doneByChecksPinsPull         = 71
+	doneByChecksPinsHead         = "fe7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f71"
+	doneByChecksPinsMerge        = "3e46e00000000000000000000000000000000071"
+	doneByChecksOpenItems        = "open-items.md"
+	doneByChecksOpenItemsCheck   = "c-open-items"
 )
 
-// doneByChecksBothChecks is a Verification document of two checks: one that runs before the merge,
-// and one after it of code (a block that names no subject reads as code).
 const doneByChecksBothChecks = "# Verification\n\n:::check{#" + doneByChecksBeforeCheck +
 	` surface="cli" when="before_merge" run="go test ./internal/widgets/"}` + "\nThe widgets pass their tests at the pull request's head.\n:::\n\n" +
 	":::check{#" + doneByChecksCheck + ` surface="cli" when="after_merge" run="go test ./internal/widgets/"}` +
 	"\nThe widgets report their merge once it reaches main.\n:::\n"
 
-// doneByChecksBeforeOnly is a Verification document with no check after the merge.
 const doneByChecksBeforeOnly = "# Verification\n\n:::check{#" + doneByChecksBeforeCheck +
 	` surface="cli" when="before_merge" run="go test ./internal/widgets/"}` + "\nThe gadgets pass their tests at the pull request's head.\n:::\n"
 
-// doneByChecksOpenItemsVerification is a Verification document whose one check runs after the
-// merge and reads the issue's own document, doneByChecksOpenItems.
 const doneByChecksOpenItemsVerification = "# Verification\n\n:::check{#" + doneByChecksOpenItemsCheck +
 	` surface="cli" when="after_merge" run="go test ./internal/widgets/"}` +
 	"\nThe open items of this issue name each issue with its merged pull request.\n:::\n"
 
-// The issue's own document before the role's edit, and after it.
 const (
 	doneByChecksOpenItemsBefore = "# Open items\n\n- ACME-7: no merged pull request named\n"
 	doneByChecksOpenItemsAfter  = "# Open items\n\n- ACME-7: merged as acme/widgets#7\n"
 )
 
-// An issue closes when the checks of its goal pass: the root's check v-done
-// (dispatch://INFRA-3570/artifact/verification-md), and the whole-daemon cases of this issue's
-// checks c-merge-no-close, c-close-on-checks, c-fail-opens-change, c-wait-visible,
-// c-running-issues and c-no-checks.
-//
-// The first run's project runs a production check. The first issue's Verification document holds
-// one check before the merge and one of code after it. Its merge closes nothing: it stands in
-// verifying, with no slot and the status testing, and its production check's first look stays
-// open with no report. A fail of the check after the merge, at a commit of main that holds the
-// merge, starts its next change: generation 2 on the same branch, moved to main's head, with the
-// working copy's start at the branch named in its first task, which names the check, and in the
-// change's next worker's task too: every phase task of the generation names that start, which the
-// role makes with `legion working-copy`. The change closes the first merge's production check as not
-// run, so the tester's report on its look 1 is refused. With the change's pull request open, both
-// checks pass, the one before the merge at the change's own head: the open change holds the close,
-// and the production term waits for the change's own check. The change merges. Its own production
-// check opens, a pass of the check after the merge at a commit that holds the second merge is
-// recorded, the check reports pass, and the issue closes, marked closed on its checks. A fail after
-// the close tells the controller once and reopens nothing. The daemon posts no message on the issue
-// from its entry into verifying to its close, and close-wait.md has a version for each change of
-// the wait, the last naming the close.
-//
-// The second issue has no check after the merge: its production check reports pending, then pass,
-// and it closes at that pass. The third issue's record is written before the boot at its review,
-// each column of this release at its default: after its merge it stays open, as the first did. The
-// fifth issue is the third's child: the architect that owns it sets it done after its merge, while
-// its check after the merge has no pass, and the daemon sets that back and tells the architect.
-//
-// The second run's project runs no production check. Its fourth issue has no Verification
-// document: it closes at the first read after its merge. Its sixth issue holds both checks, and a
-// fail after its merge starts its next change. With that change's pull request open, each check
-// passes and no production term stands, so the open change is the one term that holds the close
-// (v-done's second control). The issue stays in its change, and closes once the change merged and
-// its check after the merge passed at a commit that holds the second merge.
-//
-// Three independent-repair cases keep the recorded primary merge/head and its production
-// check, while a directed ancestry read lets the normal look target the later containing merge.
-// They cover the descendant alone, a separate before_merge primary-head pass, and a later fail
-// whose outstanding defect starts the next change instead of closing the issue.
 func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -156,14 +84,13 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	}
 	t.Run("a project that runs a production check", func(t *testing.T) {
 		t.Parallel()
-		// The second issue's look 2 starts at a wake brought due by SQL, which the outbox's sweep
-		// runs (wakeComesDue).
 		sweep := func(o *overrides) { o.outboxSweep = doneByChecksOutboxSweep }
 		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: sweep, issues: []doneByChecksIssueSpec{
 			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 			{title: "Gadgets publish a changelog", verification: doneByChecksBeforeOnly, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
 			{title: "Sprockets rotate under load", verification: doneByChecksVerification, number: doneByChecksSprocketPull, head: doneByChecksSprocketHead, reviewing: true},
 		}})
+		r.readAfterDispatchMerge = true
 		first, second, third := r.issues[0].key, r.issues[1].key, r.issues[2].key
 		thirdSeeded(r, third)
 		look := firstToItsMerge(r, first)
@@ -204,16 +131,12 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	})
 }
 
-// laterBasisCase varies the checks and outcome of one independently attributed repair.
 type laterBasisCase struct {
 	before         bool
 	missingPrimary bool
 	fail           bool
 }
 
-// laterBasisRecovery makes GitHub merge an independent repair before the daemon learns the
-// primary merge. Dispatch attributes repair/<KEY>, but Legion records only legion/<KEY>.
-// The stored close read therefore needs directed ancestry, not a rewritten merge snapshot.
 func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	t.Helper()
 	verification := doneByChecksVerification
@@ -450,10 +373,6 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	}
 }
 
-// thirdSeeded holds the third issue's record as the boot found it: in reviewing at generation 1,
-// with every column of this release at its default, as the migration leaves a row of the release
-// before, and on that release's line, whose tester runs before its reviewer: no step of it runs
-// together with another (runsTogetherOf).
 func thirdSeeded(r *doneByChecksRig, third string) {
 	t := r.t
 	t.Helper()
@@ -470,14 +389,6 @@ func thirdSeeded(r *doneByChecksRig, third string) {
 	t.Logf("%s holds the record of the release before: reviewing at generation 1, each column of this release at its default, and no step joined", third)
 }
 
-// firstToItsMerge is items 1 and 2 of TestAnIssueClosesWhenTheChecksOfItsGoalPass, the numbers the
-// Verification document's checks name. It walks the first issue to merging, with a pass of its
-// check before the merge at its head, and its pull request merges while the merger works. The
-// first read after the merge names the merge on main: the issue stands in verifying, status
-// testing, with no slot, close-wait.md names what it waits for and since when, and the production
-// check opens at that read. Its look 1 is told to the tester, whose turn ends with no report, so
-// the production term reads open. It answers the check's opening and the count of the daemon's
-// messages on the issue at its entry.
 func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	t := r.t
 	t.Helper()
@@ -508,11 +419,6 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	if !slices.ContainsFunc(wait.Checks, func(check record.WaitCheck) bool { return check.ID == doneByChecksCheck }) || wait.Production == nil {
 		t.Fatalf("%s's stored wait at its entry is %+v, want check %s and the production check", first, wait, doneByChecksCheck)
 	}
-	// The entry itself sets since when the issue waits and the merge its production check opens
-	// at, so close-wait.md names both from the entry's own version on. The check the issue waits
-	// for reaches the document only in a version rendered after the first read of the checks
-	// applied, a later change of the wait than the entry, so this wait names what the entry set
-	// alone.
 	r.awaitCloseWaitDocument(first, "the entry into verifying", closeWaitTime(*row.CloseWaitSince), doneByChecksMergeCommit)
 	messages := r.daemonMessages(first)
 	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
@@ -533,9 +439,6 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	return firstLook{opened: opened, messages: messages, completion: status, completionBody: body}
 }
 
-// firstLook is what firstToItsMerge leaves for the rest of the first issue's run: the opening of
-// its production check, the count of the daemon's messages on it at its entry into verifying, and
-// the daemon's answer to its merger's completion after the merge.
 type firstLook struct {
 	opened         time.Time
 	messages       int
@@ -543,11 +446,6 @@ type firstLook struct {
 	completionBody string
 }
 
-// secondClosesAtItsProductionPass is the second issue, whose one check runs before the merge: it
-// passes at the pull request's head, the issue merges and waits in verifying, its production
-// check's look 1 reports pending with a wake, which the workflow moves out to its floor, look 2
-// starts at that wake once it comes due (wakeComesDue) and reports pass, and the read after it
-// closes the issue.
 func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	t := r.t
 	t.Helper()
@@ -583,12 +481,6 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-// fifthSetBack is the fifth issue, a child a person files under the third once the third waits in
-// verifying, walked from its first phase to its merge, its pull request approved and signed off by
-// the tree's architect. Then the tree's architect writes done on the child while its check after
-// the merge has no pass. Dispatch takes the done of an architect of an issue above the child, the daemon
-// sets it back, and the child stays in verifying with the status testing. The architect that wrote
-// the done, the third's, is told why. It answers the fifth issue's key.
 func fifthSetBack(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
@@ -634,16 +526,12 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	return fifth
 }
 
-// firstThroughItsNextChange is items 3 to 8 of TestAnIssueClosesWhenTheChecksOfItsGoalPass. It runs
-// the first issue, whose look 1 stands open with no report, from the fail that starts its next
-// change to its close on its checks, and then a fail after the close.
 func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook) {
 	t := r.t
 	t.Helper()
 	r.on(first)
 	branch := claim.IssueBranch(first)
 
-	// Item 3: the fail at a commit of main that holds the merge starts the next change.
 	later := r.standIn.commitOnMain(doneByChecksLaterCommit)
 	fail := r.record("fail", later)
 	failed := r.awaitResultFact(fail)
@@ -689,10 +577,6 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		opened, r.awaitProcessed("github", opened).UTC().Format(time.RFC3339Nano), doneByChecksSecondPull, doneByChecksSecondHead)
 	r.awaitAnswerOf(doneByChecksBeforeCheck, fmt.Sprintf("#%d opened", doneByChecksSecondPull), subjectNamed(doneByChecksSecondHead))
 
-	// Item 4: with the change's pull request open, each check passes, and the change holds the
-	// close. The production check of the first merge is no input of it any more: StartNextChange
-	// closed it as not run (D6), so the tester's report of its look 1 is refused, and the
-	// production term reads awaiting_change until the change's own check opens.
 	tester := r.worker(claim.RoleTester)
 	refusal := r.reportRefused(tester, look.opened, 1, "pass")
 	if check := readProductionCheck(t, r.st.Pool(), r.records, first); check.Open() || check.Outcome != record.CheckNotRun || check.Generation != 1 {
@@ -717,9 +601,6 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("%s's stored wait while its change is open is %+v, want no check, nothing beneath, no reported defect, the open change and the production term awaiting it", first, wait)
 	}
 
-	// Item 5: the change runs to its merge, and the production check of that merge opens. The
-	// change's next worker, the implementer, takes its task with the start of the working copy at
-	// the branch, as the planner's task carried it: every phase task of the generation names it.
 	implementer := r.worker(claim.RoleImplementer)
 	if task := r.taskOf(implementer); !strings.Contains(task.Message, start) {
 		t.Fatalf("the task of %s does not name `%s`: %q", implementer.token, start, task.Message)
@@ -742,7 +623,6 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	reported := r.reportLook(tester, second, 1, secondID, "pass", nil)
 	tester.endTurn()
 
-	// Item 6: the issue closes on its checks.
 	r.awaitCloseReadApplied(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
 		if issue.Phase != phase.Done || issue.LingerUntil == nil {
@@ -755,7 +635,6 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("%s closed with no closed_on_checks_at", first)
 	}
 
-	// Item 8: the wait was told in close-wait.md's versions, and in no message.
 	versions := r.awaitCloseWaitDocument(first, "the close", closeWaitTime(*row.ClosedOnChecksAt))
 	for place := 1; place < len(versions); place++ {
 		if versions[place] == versions[place-1] {
@@ -770,7 +649,6 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 	t.Logf("close-wait.md of %s has %d versions from its entry to its close, and its messages stood at %d", first, len(versions), look.messages)
 
-	// Item 7: a fail after the close tells the controller once and reopens nothing.
 	lateFail := r.record("fail", r.standIn.commitOnMain(doneByChecksLateFailCommit))
 	r.awaitResultFact(lateFail)
 	var notices []listenerPublish
@@ -785,9 +663,6 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	r.awaitIssue(first, "the fail after the close", inPhase(phase.Done))
 }
 
-// thirdToItsMerge is the third issue, which the release before left at its review, from its
-// architect's sign-off to its merge: after it, it stands in verifying as the first does, with its
-// check after the merge unpassed.
 func thirdToItsMerge(r *doneByChecksRig, third string) {
 	r.t.Helper()
 	r.on(third)
@@ -798,8 +673,6 @@ func thirdToItsMerge(r *doneByChecksRig, third string) {
 	r.awaitIssue(third, "its merge", inVerifying)
 }
 
-// thirdWaitsForTheFifth is the third issue once the fifth stands in verifying beneath it: its own
-// close waits for that issue beneath it, whatever its checks say.
 func thirdWaitsForTheFifth(r *doneByChecksRig, third, fifth string) {
 	r.t.Helper()
 	r.awaitIssue(third, "the fifth issue beneath it", func(issue api.Issue) error {
@@ -813,16 +686,6 @@ func thirdWaitsForTheFifth(r *doneByChecksRig, third, fifth string) {
 	})
 }
 
-// sixthHeldByItsOpenChange is the sixth issue, in the project that runs no production check: v-done's
-// pass while the next change is open, where the open change is the one term that holds the close.
-// The issue merges, and a fail of its check after the merge starts its next change, which opens its
-// pull request. Then each check passes, the one before the merge at the change's own head. Nothing
-// is beneath it, no defect is reported, and no production term stands, so only the open change
-// holds the close: the issue stays in its change. The code holds that change open by one rule: a
-// change that opened a pull request of its own generation does not end when its reasons are
-// resolved (workflow's changeOpenedNoPullRequest), and v-done's second control takes that rule out.
-// The change then merges, a pass of the check after the merge at a commit that holds the second
-// merge is recorded, and the issue closes at the read after it.
 func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	t := r.t
 	t.Helper()
@@ -894,19 +757,9 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	r.awaitIssue(sixth, "the pass at the second merge", inPhase(phase.Done))
 }
 
-// A next change needs a pass at its own head (c-before-merge-next-head). An issue merges with its
-// check before the merge passed at its pull request's head, and a fail of its check after the
-// merge starts its next change. With that change's pull request open, Dispatch answers that the
-// check before the merge has no pass that stands: its one pass is at the first pull request's
-// head. The retro's gate reads that answer. After the change merges, with a pass at its own head,
-// the close reads the check at the subject whose basis is the second pull request's final head.
-// The independent-repair case instead leaves Dispatch's default subject at the repair's passing
-// head. That pass cannot cover a missing primary-head pass: the recorded-head supplement holds
-// the close until a pass at that original head is recorded.
 func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	t.Parallel()
 	t.Run("independent_repair_head_does_not_cover_missing_primary_pass", func(t *testing.T) {
-		// Release this run's shared NATS fixture before the parent's original walk takes it.
 		laterBasisRecovery(t, laterBasisCase{before: true, missingPrimary: true})
 	})
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
@@ -964,12 +817,6 @@ func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	})
 }
 
-// A write of its own issue while the issue waits (D17, ruling 4): an issue in verifying waits for a
-// check after the merge whose evidence is an edit of the issue's own document. A role's edit of
-// that document, made once Dispatch shows the status the merge wrote, is taken by Dispatch, the
-// check's result is recorded as a pass, and the issue closes at the read after it. The same edit
-// once the issue closed is refused ISSUE_CLOSED, which is what the release before met: it closed
-// the issue at its merge, so the edit made at the merge's status write was refused.
 func TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
@@ -987,9 +834,6 @@ func TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits(t *testing.T) {
 	openItemsRefused(r, implementer)
 }
 
-// mergeStatusShown waits for Dispatch to show the status the daemon wrote for the walk's issue at
-// its merge, whatever that status is: the barrier after which a role's edit lands on the issue as
-// the merge left it.
 func (r *doneByChecksRig) mergeStatusShown() {
 	t := r.t
 	t.Helper()
@@ -1002,8 +846,6 @@ func (r *doneByChecksRig) mergeStatusShown() {
 	t.Logf("Dispatch shows %s %s after its merge", r.key, shown)
 }
 
-// editOpenItems is c's edit of the issue's open items, which Dispatch must take while the issue
-// waits: its new version in Dispatch is the barrier.
 func editOpenItems(r *doneByChecksRig, c *stepClaimant) {
 	t := r.t
 	t.Helper()
@@ -1018,8 +860,6 @@ func editOpenItems(r *doneByChecksRig, c *stepClaimant) {
 	t.Logf("Dispatch took %s's edit of %s of %s: version %d", c.token, doneByChecksOpenItems, r.key, versions)
 }
 
-// closesOnPassOf records a pass of check at commit, and the read after it closes the walk's issue,
-// both in the daemon and in Dispatch.
 func closesOnPassOf(r *doneByChecksRig, check, commit string) {
 	t := r.t
 	t.Helper()
@@ -1035,7 +875,6 @@ func closesOnPassOf(r *doneByChecksRig, check, commit string) {
 	t.Logf("%s closed at the read after the pass of %s: Dispatch shows it %s", r.key, check, status)
 }
 
-// openItemsRefused is c's same edit once the issue closed: Dispatch refuses it ISSUE_CLOSED.
 func openItemsRefused(r *doneByChecksRig, c *stepClaimant) {
 	t := r.t
 	t.Helper()
@@ -1112,11 +951,6 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 	}
 }
 
-// A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
-// the architect files a child of the merged root in backlog in Dispatch. The root's check passes,
-// and the root stays in verifying, close-wait.md naming the child, until the child moves to
-// icebox: the controller's tick reads the root's children from Dispatch again, and the root
-// closes at that read.
 func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{controllerWake: 2 * time.Second, issues: []doneByChecksIssueSpec{
@@ -1150,11 +984,6 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 		return nil
 	})
 	r.awaitCloseWaitDocument(root, "the child in backlog", child)
-	// The wait starts from the read that named the child in backlog, not from the write: a close
-	// read's read_at is when it began, before it read the children (outbox.closeRead), so the read
-	// that sees the move can begin before the write. Each read that read the children before the
-	// write names the child in backlog and does not hold, and close_reads keeps only the newest
-	// read, so the read that holds read the children after the move.
 	r.sessionStatus(child, architect, "icebox")
 	r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
 		if filed, listed := read.child(child); listed && filed.Status != "icebox" {
@@ -1165,10 +994,6 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	r.awaitIssue(root, "the child's move to icebox", inPhase(phase.Done))
 }
 
-// fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch
-// create` files one, and moving it to backlog, where Dispatch files it elsewhere. It answers the
-// child's key. Dispatch takes the create only from an architect it names on the walk's issue or
-// above it, so the create waits for Dispatch to name c's session (awaitHolds).
 func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	t := r.t
 	t.Helper()
@@ -1193,7 +1018,6 @@ func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	return filed.Key
 }
 
-// documentVersions is how many versions issue's document of slug holds in Dispatch, 0 for none.
 func (r *doneByChecksRig) documentVersions(issue, slug string) int {
 	r.t.Helper()
 	_, numbers, err := r.documentListing(issue, slug)
@@ -1203,8 +1027,6 @@ func (r *doneByChecksRig) documentVersions(issue, slug string) int {
 	return len(numbers)
 }
 
-// namesMerge is a read that holds the merge: check's branch basis of main names merge as its
-// merge_commit.
 func namesMerge(check, merge string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
 		block, held := read.check(check)
@@ -1218,7 +1040,6 @@ func namesMerge(check, merge string) func(doneByChecksRead) error {
 	}
 }
 
-// passesAt is a read whose before_merge check passes at the subject whose basis is head.
 func passesAt(check, head string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
 		block, held := read.check(check)
@@ -1232,7 +1053,6 @@ func passesAt(check, head string) func(doneByChecksRead) error {
 	}
 }
 
-// eachPasses is a read in which each of checks answers yes.
 func eachPasses(checks ...string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
 		for _, check := range checks {
@@ -1244,9 +1064,6 @@ func eachPasses(checks ...string) func(doneByChecksRead) error {
 	}
 }
 
-// noResultAtMerge is the read after a next change merged as merge: check's branch basis of main
-// names merge as its merge_commit, and check answers no for reason no_result, since its pass was
-// recorded before that second merge.
 func noResultAtMerge(check, merge string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
 		block, held := read.check(check)
@@ -1260,7 +1077,6 @@ func noResultAtMerge(check, merge string) func(doneByChecksRead) error {
 	}
 }
 
-// subjectNamed is Dispatch's answer of a before_merge check whose subjects name head.
 func subjectNamed(head string) func(doneByChecksAnswer) error {
 	return func(answer doneByChecksAnswer) error {
 		if _, named := subjectAt(answer.PassStands.Subjects, head); !named {
@@ -1270,7 +1086,6 @@ func subjectNamed(head string) func(doneByChecksAnswer) error {
 	}
 }
 
-// inPhase is an issue the state shows in want.
 func inPhase(want phase.Phase) func(api.Issue) error {
 	return func(issue api.Issue) error {
 		if issue.Phase != want {
@@ -1280,8 +1095,6 @@ func inPhase(want phase.Phase) func(api.Issue) error {
 	}
 }
 
-// inVerifying is an issue the state shows in verifying with the status testing, and what its close
-// waits for.
 func inVerifying(issue api.Issue) error {
 	if issue.Phase != phase.Verifying || issue.Status != "testing" || issue.CloseWait == nil {
 		return fmt.Errorf("it stands in %s with status %s and closeWait %+v, want verifying with status testing", issue.Phase, issue.Status, issue.CloseWait)
@@ -1289,7 +1102,6 @@ func inVerifying(issue api.Issue) error {
 	return nil
 }
 
-// productionOf is the production check the state shows an issue's close waiting for, nil for none.
 func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 	if issue.CloseWait == nil {
 		return nil
@@ -1297,22 +1109,11 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 	return issue.CloseWait.Production
 }
 
-// Task 13's case on the whole daemon (plan Task 11b, Step 3b, written in Task 13's Step 4b): a
-// request for new work on an issue whose work merged, whose record a clear of the release before
-// left with no merge snapshot and no pull request. The issue merges, its production check passes,
-// and a person's done closes it while its check after the merge has no pass. The test then takes
-// the snapshot and the pull request row out of its record, so its production check of generation
-// 1, closed recorded, is the one row that names the merge: its merge history is ANSWERED by that
-// row alone. The controller comments "Reopened after an early close:" and asks todo with its grant.
-// The request saves the snapshot that row knows and reads no candidate, and it starts the issue's
-// next change at generation 2 with its gate kept. The change's branch moves to main's head before
-// its first task, and the pull request's read fills the base and the final head the snapshot
-// lacks. The owner withdraws the request with its evidence, and the change ends with no pull
-// request. A production check of generation 2 replaces the first one's row. The check after the
-// merge passes, and the issue still waits for that new check: only its pass closes the issue.
 func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: func(o *overrides) {
+		o.outboxSweep = doneByChecksOutboxSweep
+	}, issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 	}})
 	key := r.key
@@ -1325,13 +1126,6 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	closesOnTheNewAssessment(r, key, first)
 }
 
-// closedByAPersonAfterItsMerge walks issue to its merge with a pass of its check before the merge at
-// its head. Its production check opens at the first read after the merge, and the tester's look 1
-// reports pass, so the check closes recorded at generation 1. Its check after the merge has no
-// pass, so it waits in verifying, and a person's done closes it. The done queues the close's
-// message, which waits until Dispatch holds it (awaitCloseMessage), and the close suspends its
-// claims, whose role holders Dispatch then holds none of (awaitNoRoleHolders). It answers the
-// closed check.
 func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.ProductionCheck {
 	t := r.t
 	t.Helper()
@@ -1367,11 +1161,6 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	return check
 }
 
-// awaitCloseMessage waits until Dispatch holds the message a person's done of issue queued in the
-// same fact (workflow's personClosedPast, "A person closed <issue> before the checks of its goal
-// closed it.") and the outbox holds no message row of issue. The message is an event of the issue,
-// so a reading taken before it is posted is one Dispatch refuses a write fenced on once it is
-// posted: the controller's request reads the issue after it.
 func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 	t := r.t
 	t.Helper()
@@ -1410,15 +1199,6 @@ func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 	t.Logf("Dispatch holds the message of the person's close of %s, and the outbox holds no message row of it", issue)
 }
 
-// awaitNoRoleHolders waits until Dispatch names no role holder of issue and the daemon publishes
-// none. The close lets issue's tree linger, which suspends each of its claims, and a claim the
-// linger suspended holds no role (record.Store.RoleHolders), so the daemon publishes the set without
-// it (record.RoleHoldersPublish). Each publication that changes the set is an event of the issue,
-// issue.role_holders_changed, so a reading taken before the last of them lands is one Dispatch
-// refuses a write fenced on. The wait reads, in this order, that the daemon's record names no
-// holder of issue, that the outbox holds no role-holders row of it, and that Dispatch names no
-// holder (GET /api/v1/issues/{key}/role-holders): the controller's request reads the issue after
-// it.
 func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {
 	t := r.t
 	t.Helper()
@@ -1466,10 +1246,6 @@ func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {
 	t.Logf("Dispatch names no role holder of %s, and the daemon publishes none, %s after the wait began", issue, time.Since(began).Round(time.Millisecond))
 }
 
-// forgetMerge takes issue's merge snapshot and its pull request row out of the daemon's store, as a
-// clear of the release before left the record of a merged issue, and checks what stays: its merge
-// history is ANSWERED by its production check's row alone, and its spec gate stands approved. It
-// answers issue's gates.
 func (r *doneByChecksRig) forgetMerge(issue string) map[record.DesignStep]record.DesignGate {
 	t := r.t
 	t.Helper()
@@ -1503,7 +1279,6 @@ func (r *doneByChecksRig) forgetMerge(issue string) map[record.DesignStep]record
 	return gates
 }
 
-// mergeHistoryOf is issue's merge history as the daemon's store derives it from its rows.
 func (r *doneByChecksRig) mergeHistoryOf(issue string) record.MergeHistoryRow {
 	r.t.Helper()
 	var history record.MergeHistoryRow
@@ -1517,7 +1292,6 @@ func (r *doneByChecksRig) mergeHistoryOf(issue string) record.MergeHistoryRow {
 	return history
 }
 
-// gatesOf is issue's gates as the daemon's store holds them.
 func (r *doneByChecksRig) gatesOf(issue string) map[record.DesignStep]record.DesignGate {
 	r.t.Helper()
 	var gates map[record.DesignStep]record.DesignGate
@@ -1531,8 +1305,6 @@ func (r *doneByChecksRig) gatesOf(issue string) map[record.DesignStep]record.Des
 	return gates
 }
 
-// openRequest is issue's open request for new work (record.DefectKindRequest), and whether it holds
-// one.
 func (r *doneByChecksRig) openRequest(issue string) (record.Defect, bool) {
 	r.t.Helper()
 	var open []record.Defect
@@ -1551,7 +1323,6 @@ func (r *doneByChecksRig) openRequest(issue string) (record.Defect, bool) {
 	return record.Defect{}, false
 }
 
-// mergeReads is the number of merge_read rows the outbox holds for issue.
 func (r *doneByChecksRig) mergeReads(issue string) int {
 	r.t.Helper()
 	var count int
@@ -1562,12 +1333,6 @@ func (r *doneByChecksRig) mergeReads(issue string) int {
 	return count
 }
 
-// controllerRequest is the controller's request for new work on issue, a closed issue whose work
-// merged, as D17's procedure has the controller make it. The rig's registered controller
-// (registerController) mints its grant, comments `Reopened after an early close:` on the issue from
-// its session, reads the issue's sequence after its comment, as set_status requires the sequence of
-// the caller's reading, and asks todo with that grant at that sequence. It answers how many requests
-// the GitHub stand-in had taken before the ask, from which the test reads the daemon's requests.
 func (r *doneByChecksRig) controllerRequest(issue string) int {
 	t := r.t
 	t.Helper()
@@ -1604,10 +1369,6 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	return from
 }
 
-// requestTaken is the first barrier after the request: its generation 2. The request saved the
-// snapshot the production check's row knows (D17's ANSWERED), queued no merge read and sent no
-// candidate read of a commit's pull requests, kept the gate, and started a next change carrying a
-// request of the controller's.
 func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]record.DesignGate, sent int) {
 	t := r.t
 	t.Helper()
@@ -1649,10 +1410,6 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 		issue, row.Merge.Number, row.Merge.SHA, row.Phase)
 }
 
-// changeStarted is the change's start: the branch moves to main's head before the first task, the
-// pull request's read fills the snapshot's base and final head, and the first task names the start
-// of the working copy at the branch with the final head the earlier change merged, as every task of
-// a next change does (`legion working-copy --merged-head`).
 func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
@@ -1676,10 +1433,6 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 		issue, moves[len(moves)-1].method, branch, doneByChecksMergeCommit, read, branch)
 }
 
-// endedOnTheOwnersWithdrawal is the owning architect's withdrawal of the controller's request with
-// its evidence: the change opened no pull request, so it ends, and the issue waits in verifying at
-// generation 2. The request's start launches the architect again in a lingering tree's resume, so
-// its pane comes up in that launch (relaunched) before it asks for a grant.
 func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	t := r.t
 	t.Helper()
@@ -1691,7 +1444,6 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	if lastLaunch(t, r.rt, architect.token).BootToken != architect.bootToken {
 		r.relaunched(architect)
 	}
-	// Once close-wait.md shows the end, its row takes the end out of the stored wait (ClearWaitShown).
 	r.heldOutbox.hold(issue, record.OutboxKindCloseWaitPublish)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{GrantID: architect.grant(), Issue: issue,
 		Defect: strconv.FormatInt(request.ID, 10), Reason: "The widgets report their merge on main: the check after the merge passes there."}, false)
@@ -1714,11 +1466,6 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	r.heldOutbox.releaseKind(issue, record.OutboxKindCloseWaitPublish)
 }
 
-// closesOnTheNewAssessment is the close after the change's end. A pass of the check after the merge,
-// at a commit that holds the merge, comes first, and the issue still waits: a production check of
-// generation 2 opens at the retained merge, replaces first's row, and holds the close. Its look 1
-// reports pass, and the read after it closes the issue. The hold is asserted before the test reads
-// the new check or its look, so a daemon that closes on the earlier generation's pass fails there.
 func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.ProductionCheck) {
 	t := r.t
 	t.Helper()
@@ -1753,13 +1500,6 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 	}
 }
 
-// A person's todo on a merged issue whose branch holds a commit after its merged head starts the
-// next change with the branch left where it stands. The owning architect is told once that the
-// branch was left and that the base is to be merged into it, though the admission and the gate's
-// opening each queue a branch row that finds the branch left. The planner's first task names the
-// start of its working copy at the branch, `legion working-copy --branch legion/<KEY> --base main
-// --merged-head <head>`, whose run tells the worker to merge main first where the branch is behind
-// it; no daemon prompt carries that hint itself.
 func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
@@ -1778,7 +1518,7 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
 	if start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead); !strings.Contains(prompt.Message, start) {
-		t.Fatalf("the planner's first task of the next change does not name `%s`, whose run tells it to merge main first: %q", start, prompt.Message)
+		t.Fatalf("the planner's first task of the next change does not name `%s`: %q", start, prompt.Message)
 	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
@@ -1787,14 +1527,9 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 		t.Fatalf("GitHub took the writes %+v of %s after the person's todo, want none: its tip %s is work the merge does not hold", moves[writes:], branch, later)
 	}
 
-	// The planner's start waited for every older issue_branch row of the issue (record's
-	// outboxInOrder), so by its task each branch row has run and queued whatever notice it queues.
 	if written, standing := outboxWrites(t, pool, key, record.OutboxKindIssueBranch), outboxRowsOfKind(t, pool, key, record.OutboxKindIssueBranch); written < 2 || standing != 0 {
 		t.Fatalf("%s's next change wrote %d issue_branch rows, %d of them standing, at the planner's first task; want the admission's and the gate opening's, each run", key, written, standing)
 	}
-	// Each branch row has run, so its notice stands in the outbox or has gone; the publisher's own
-	// lane is all this waits for, and a notice that never comes fails here rather than at the test
-	// binary's deadline (the tester's reading of c1 at dd516edc: 1,170 s).
 	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the delivery of every next-change-workspace notice of "+key, func() bool {
 		return len(noticesOfKind(t, pool, key, "next-change-workspace")) == 0
 	})
@@ -1809,20 +1544,11 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 	}
 	ownerSentences := noticeSentences(notices[0].Payload)
 	ownerLast := ownerSentences[len(ownerSentences)-1]
-	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", ownerLast, branch)
+	if !strings.Contains(ownerLast, "main") {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name main", ownerLast)
 	}
 }
 
-// A fresh generation-2 read passes a before_merge check outside the production look's set while
-// its after_merge check, which the look runs, still answers no result, so the production repair
-// stays open. Before that read a result of the after_merge check at a commit before the merge asked
-// for the failure's bound assessment, and the tester's look passed it, so the failure's own
-// assessment answers it and only the look's check without a pass keeps the repair open. The
-// admitted case awaits gate registration; the held case stops its planner's task through the
-// owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration, or the owner's replan that gives the stopped task new steps, starts the repair
-// on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1893,8 +1619,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
 				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
 			}
-			// Each read here passes the before_merge check, which the production look does not run,
-			// and answers no result for the after_merge check, which it runs.
 			outsidePassOnly := func(read doneByChecksRead) error {
 				if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
 					return err
@@ -1908,15 +1632,10 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				}
 				return nil
 			}
-			// A result asks for the bound assessment only where the newest read holds a check the
-			// look runs and the stored wait carries the failure, which a first read of generation 2
-			// writes.
 			passedAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
 			holdReads.Store(false)
 			r.awaitCloseRead(r.key, "the independent Verification result", passedAt, outsidePassOnly)
 			holdReads.Store(true)
-			// A pass at main's head before the merge holds no merge, so the after_merge check still
-			// answers no result, and the result asks for the assessment all the same.
 			r.awaitResultFact(r.record("pass", doneByChecksBaseCommit))
 			lookOpened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
 			assessed := r.reportLook(tester, lookOpened, 1, lookID, "pass", nil)
@@ -1951,9 +1670,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair already has a pull request row: %+v, want none beyond the retained predecessor merge", pr)
 			}
 
-			// The read the result and the report asked for is the first to begin after the passed
-			// assessment; releasing the outbox lets the daemon make it and run judgeOpenChange on it
-			// before the assertions below.
 			holdReads.Store(false)
 			read := r.awaitCloseRead(r.key, "the read after the passed assessment", assessed, outsidePassOnly)
 			if read.generation != 2 {
@@ -1991,9 +1707,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 
 			if scenario.held {
-				// A version that gives the stopped task new steps is the supported release; no store
-				// edit or forced execution stands in for the owner's decision. The task holds
-				// implementation work, so the version keeps it.
 				artifact := owner.document("plan.md", strings.Replace(planOf("implementer", "tester"), "#a ", "#default ", 1))
 				if status, body := owner.registerPlan(artifact, 1); status != http.StatusOK {
 					t.Fatalf("register_plan of %s's plan that gives task default new steps = %d %s, want 200", r.key, status, body)

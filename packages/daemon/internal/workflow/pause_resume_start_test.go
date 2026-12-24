@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A project's resume starts each queued claim that owns its issue's phase through a start row
-// carrying the phase's work, as the boot starts a queued owner: the pause's end of the claim's
-// session retires the phase task the claim held, so a bare relaunch would bring the agent back
-// with nothing to do. A claim behind its run's entry is sent that entry's work, one level with it
-// the phase's resume task. Whether the pause recorded a stop of the claim decides nothing: the
-// desired state does. A claim of an issue in backlog is started by nothing.
 func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

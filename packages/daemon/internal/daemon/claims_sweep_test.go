@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A claim missing from the sweep's live read can owe work by the time the
-// refresh runs. The sweep must inspect the restored machine's current state.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,8 +50,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Fatalf("the sweep's list %v holds no entry of the retired claim's machine", claims)
 	}
 
-	// The retry the operator makes while the sweep's reconciliation runs: the claim's machine
-	// launches it again, and its agent registers on a stale contract.
 	machine, _ := sup.Machine(token)
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("retry: %v", err)
@@ -107,8 +103,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	})
 }
 
-// After a restart, a start of a role whose session ended loads its queued claim from the store on
-// demand and resumes its recorded session, with no read of every claim of the project.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// hotUpdates is the HOT updates of claims this transaction made so far
-// (pg_stat_xact_user_tables.n_tup_hot_upd), and all its updates of claims beside it.
 func hotUpdates(t *testing.T, ctx context.Context, tx pgx.Tx) (hot, all int64) {
 	t.Helper()
 	if err := tx.QueryRow(ctx, `select n_tup_hot_upd, n_tup_upd from pg_stat_xact_user_tables where relname = 'claims'`).Scan(&hot, &all); err != nil {
@@ -23,8 +21,6 @@ func hotUpdates(t *testing.T, ctx context.Context, tx pgx.Tx) (hot, all int64) {
 	return hot, all
 }
 
-// requireHOT runs write in tx and holds it to one update of claims that is HOT, or not HOT where
-// hot is false.
 func requireHOT(t *testing.T, ctx context.Context, tx pgx.Tx, what string, hot bool, write func() error) {
 	t.Helper()
 	hotBefore, allBefore := hotUpdates(t, ctx, tx)
@@ -40,11 +36,6 @@ func requireHOT(t *testing.T, ctx context.Context, tx pgx.Tx, what string, hot b
 	}
 }
 
-// A turn's, a step's and a suspension's write of a claim, and the registration of the session it
-// already records, change no column an index of claims reads, so each stays a HOT update on a page
-// with room: n_tup_hot_upd grows by one at each, for an architect's claim, which claims_architect
-// holds, as for an implementer's. An index whose key reads state, or one whose predicate reads it,
-// added in the same transaction, makes both state writes lose HOT, so the test can fail.
 func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -100,19 +91,13 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 	}
 }
 
-// A whole-row write of a claim whose session, or whose issue and tree, are long enough to be stored
-// out of line sends the same text again, which is a datum other than the stored toast pointer; the
-// write keeps the stored datum of each column an index reads, so it stays HOT. The same text
-// written as a new datum, as `session = excluded.session` wrote it, loses HOT, so the test can
-// fail; a write that changes the value writes the new one.
 func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 	t.Parallel()
 	long := func(prefix string, n int) string { return prefix + incompressible(n) }
 	for _, c := range []struct {
-		name    string
-		claim   func(supervise.Claim) supervise.Claim
-		control string
-		// controlArgs is the values control is sent with: the claim's token and the long text again.
+		name        string
+		claim       func(supervise.Claim) supervise.Claim
+		control     string
 		controlArgs func(supervise.Claim) []any
 	}{
 		{
@@ -183,8 +168,6 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 	}
 }
 
-// indexColumnsSQL lists each index of claims with every column it reads: its key and INCLUDE
-// columns (indkey), and the columns its expressions and its predicate read (indexprs, indpred).
 const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.indexrelid),
 	array(select a.attname::text from pg_attribute a where a.attrelid = i.indrelid and a.attnum > 0 and (
 		a.attnum = any(i.indkey::int2[])
@@ -193,17 +176,8 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 	) order by a.attnum)
 	from pg_index i where i.indrelid = 'claims'::regclass order by 1`
 
-// claimIndexColumns are the columns an index of claims may read: none that a turn's, a step's or a
-// suspension's write changes. No write changes a claim's role once the claim is made: the
-// supervisor writes a role only when it makes a claim, and an agent that works a step of another
-// role runs it on that role's own claim (record.PlanStep.RunsAsAgent). release_stopped moves only
-// with the project release's stop of a claim and that claim's next launch or end.
 var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "over", "release_stopped"}
 
-// plannedClaimIndexes are the indexes of the claims reads, by name and definition: those
-// 20261205105245_claims_reads adds, with deduplication off on claims_issue and claims_live
-// (20261212194018_claims_without_deduplication), and claims_architect and claims_release_stopped,
-// which the daemon builds while it serves (claimIndexes).
 var plannedClaimIndexes = map[string]string{
 	"claims_issue":           "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
 	"claims_live":            "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT over)",
@@ -213,8 +187,6 @@ var plannedClaimIndexes = map[string]string{
 	"claims_release_stopped": "CREATE INDEX claims_release_stopped ON public.claims USING btree (project) WITH (deduplicate_items=off) WHERE release_stopped",
 }
 
-// indexFailures is each index of claims that reads a column outside claimIndexColumns, and each
-// planned index that is missing or defined otherwise, as the catalog reached through q gives them.
 func indexFailures(t *testing.T, ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) []string {
@@ -253,9 +225,6 @@ func indexFailures(t *testing.T, ctx context.Context, q interface {
 	return failures
 }
 
-// Every index of claims reads only columns a turn's, a step's or a suspension's write leaves alone,
-// and the planned indexes stand, each as it is written. An index whose key, INCLUDE column or
-// predicate reads such a column, planted in a transaction that rolls back, fails it.
 func TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

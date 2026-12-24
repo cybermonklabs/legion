@@ -50,7 +50,7 @@ What the daemon's own messages do:
   That message is held for one hour from the first such end, and every prompt to the same role on the same issue that ends in that hour is added to it; the held message is the outbox row itself, so a restart of the daemon inside the hour adds to the same message.
   The prompt that opens such a message also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the message posts.
   A daemon of an earlier release ends the row at the `404` of a listener that refuses the keep, so the prompt is lost (`scripts/e2e/hook-prompt-two-builds.sh` proves both outcomes).
-  Before a listener pin moves to such a listener, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>` with the commit that carries the waiting daemon, and move the pin only when it prints `GATE OPEN`: it reads each project's running daemon image and opens only when every one holds that commit;
+  Before a listener pin moves to such a listener, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>` with the commit that carries the waiting daemon, and move the pin only when it prints `GATE OPEN`: it reads each project's pinned daemon image in the deployment's stack and opens only when every one holds that commit;
 
 - a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with the log line `outbox phase-ended message finished undelivered: no live session holds the role` and a reason, and with no message on the issue, since the role's next task from the daemon names its phase anyway;
 

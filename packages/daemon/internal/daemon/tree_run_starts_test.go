@@ -14,13 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fenceDropLine is the supervise fence's line for a row it finishes without acting because the row
-// serves a generation other than the one the issue's record holds for it (the outbox's supervise).
 const fenceDropLine = "outbox supervise row serves an earlier generation; finished without acting"
 
-// nextChange raises the root's own generation as its next change does, and leaves its tree's run,
-// which its architect runs on (record.Issue.ArchitectGeneration). It returns the root as the store
-// reads it back.
 func (r *newsReconcileRig) nextChange(root record.Issue) record.Issue {
 	r.t.Helper()
 	run := root.ArchitectGeneration()
@@ -38,10 +33,6 @@ func (r *newsReconcileRig) nextChange(root record.Issue) record.Issue {
 	return *got
 }
 
-// rootArchitectOwedItsSummary records the root's architect as the record holds it once it took
-// version 4 of the spec, which stands approved at 5: an idle claim given entry 2, the entry its
-// phases row names, so a news-only start reaches it (the reconcile's recordedClaimTakesNews). The
-// root's phase holder took version 5 and is owed nothing.
 func (r *newsReconcileRig) rootArchitectOwedItsSummary() {
 	r.t.Helper()
 	r.told(reconcileRoot, record.AudienceHolder, 5)
@@ -53,7 +44,6 @@ func (r *newsReconcileRig) rootArchitectOwedItsSummary() {
 	})
 }
 
-// startsAt names each news-only start by who it goes to and the generation it serves.
 func startsAt(starts []entryStartRow) []string {
 	named := make([]string, len(starts))
 	for i, start := range starts {
@@ -62,11 +52,6 @@ func startsAt(starts []entryStartRow) []string {
 	return named
 }
 
-// The reconcile of a tree's news tells the root's architect its summary by a news-only start
-// (the outbox's settleNews). After the root's next change that start serves the tree's run, which
-// the architect runs on, so the fence lets it through and it gives the architect its summary. A
-// start of the root's own generation is finished without acting, and the summary stays owed while
-// a later reconcile queues the same start again.
 func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -97,11 +82,6 @@ func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChan
 	}
 }
 
-// The reconcile queues a claim's news-only start only where none is queued for it already
-// (newsStartQueued), and it reads that from the claim's run (readOwedHolders, record.Store.RoleRuns).
-// The run of a root's architect is the tree's run, which the root's next change leaves. So a
-// news-only start the architect was queued on that run, still waiting, is the architect's one start
-// after the change, and the reconcile queues no second one beside it.
 func TestAQueuedNewsOnlyStartOfTheTreesRunIsTheRootArchitectsOnlyOneAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

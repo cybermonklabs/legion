@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// issueRowPhase is the phase an issues row a test writes at status stands at: done for a status
-// that takes the issue out of the workflow for good (record.LeftWorkflowForGood), implementing for
-// any other.
 func issueRowPhase(status string) string {
 	if record.LeftWorkflowForGood(status) {
 		return "done"
@@ -23,10 +20,6 @@ func issueRowPhase(status string) string {
 	return "implementing"
 }
 
-// putIssueRow writes the issues row of key, an issue of tree under the Dispatch project project,
-// at status: in the workflow ("in_progress"), or out of it for good (done, triage or icebox), which
-// marks each queued claim of key over (the store's issues_status_moves_claims_over). A claim of an
-// issue the store holds no row of is never over.
 func putIssueRow(t testing.TB, pool *store.Pool, project, tree, key, status string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -35,10 +28,6 @@ func putIssueRow(t testing.TB, pool *store.Pool, project, tree, key, status stri
 	}
 }
 
-// moveIssueRow moves the issues row of key to status, as putIssueRow writes one. The store's
-// trigger moves the over mark of each queued claim of key in the same statement, and a machine of
-// such a claim learns the mark from the answer of its own next claim write (supervise.Store):
-// nothing here tells it.
 func moveIssueRow(t testing.TB, pool *store.Pool, key, status string) {
 	t.Helper()
 	tag, err := pool.Exec(context.Background(), `update issues set status = $2, phase = $3 where key = $1`, key, status, issueRowPhase(status))
@@ -47,11 +36,6 @@ func moveIssueRow(t testing.TB, pool *store.Pool, key, status string) {
 	}
 }
 
-// A claim the operator stops after its issue is done is queued and over, and its machine leaves
-// the supervisor as its last pin is released: 100 times over, a claim created queued on an issue
-// in the workflow, its issue then done, stopped while its creation's pin is held and then released
-// leaves no machine and no inbox, and the machine the creation returned answers ErrEvicted. The
-// stop's own write answers the over mark its row was left with (supervise.Store.PutClaim).
 func TestSupervisorEvictsEachCleanOverClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

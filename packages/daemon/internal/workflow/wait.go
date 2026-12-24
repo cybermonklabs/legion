@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Every deployment takes a wake time at most this far after the daemon's declaration stamp, the
-// bound inclusive. A wake time under a minute ahead is taken, and so is one at or before the
-// declaration: its timer is due at the declaration, so its time comes at once (waitDeclared).
 const MaxWaitAhead = 24 * time.Hour
 
-// StandingWait reads the declaration of the claim's current stored run. Session replacement,
-// task holds and run ends take effect immediately, before a reconciler records their cause.
 func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
 	if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
@@ -96,8 +91,6 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if err := e.store.PutRunWait(ctx, tx, run.Ref, fact.Claim, wait); err != nil {
 		return intake.Result{}, err
 	}
-	// A wake time that has passed by the declaration keeps the time the worker named, and its
-	// timer is due at the declaration: the time came already, so it ends the wait at once.
 	due := wait.WakeAt
 	if due.Before(fact.At) {
 		due = fact.At
@@ -111,8 +104,6 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	return intake.Result{Wait: &run}, nil
 }
 
-// waitNews reads the wait the news names by the reporting claim and the whole id together, so the
-// news of one claim never reads another claim's wait, whatever either id holds.
 func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) (intake.Result, error) {
 	run, found, err := e.store.RunOfClaimWait(ctx, tx, fact.Issue, fact.Claim, fact.ID)
 	if err != nil || !found {
@@ -158,17 +149,11 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The start names the run's branch only where it is a task's own: the issue's own branch is the
-	// one a start that names none works on, and a row naming it is refused (nameStartBranch names a
-	// start's branch by the same rule).
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}
-	// The time of a wait of the retro of no phase is a task of that retro, fenced on its open
-	// retro as the retro's own start is (the outbox's retroHolds), so it reaches the retro's agent
-	// after the merge and the close too.
 	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, run); err != nil {
 		return intake.Result{}, err
 	} else if retro {
@@ -177,12 +162,8 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
 }
 
-// WaitReconciler runs after workflow and admission in the same fact transaction.
-// A daemon restart, same-session relaunch, release or update round changes none of these terms.
 type WaitReconciler struct{ Engine *Engine }
 
-// Apply leaves reconciliation to settlement, after the engine has ended runs and admission
-// has completed its deferred writes. A handler pass alone cannot observe that final state.
 func (r WaitReconciler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
 	return intake.Result{}, nil
 }
@@ -215,15 +196,10 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// HandsNoNewWork identifies repeats of work taken before the declaration. A resume without
-// an entry and an interrupted delivery also repeat old work; an operator's new task does not.
 func HandsNoNewWork(wait record.RunWait, entry int64, resume, interrupted bool) bool {
 	return resume && entry == 0 || interrupted || entry != 0 && entry <= wait.TakenEntry
 }
 
-// WaitHoldsSend is asked only after the machine's other send guards permit delivery. The task the
-// declaration took is no new work when it is sent again, whatever entry it carries: a task of no
-// entry has no entry the declaration could compare.
 func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (string, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, c.Issue)
 	if err != nil || issue == nil {
@@ -237,7 +213,6 @@ func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 	return run.Wait.ID, d.Relaunch() || taken || HandsNoNewWork(*run.Wait, d.Entry, false, d.Interrupted), nil
 }
 
-// EndWaitAtSend compares the declaration id observed by the send guard before it ends new work.
 func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, id string) error {
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
 	if err != nil || !found || run.Claim != c.Token {
@@ -247,7 +222,6 @@ func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 	return err
 }
 
-// WaitTaskCurrent refuses a delayed timer task after its run, session or declaration changed.
 func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim, id string) (bool, error) {
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
 	if err != nil || !found || run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || run.Wait.EndCause != "its time came" {
@@ -261,7 +235,6 @@ func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Cla
 	return cause == "" && err == nil, err
 }
 
-// endWaitForStart runs only when a start is actually queued, not while its row is composed.
 func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, start record.SuperviseRequest, at time.Time) error {
 	if start.Op != "start" || start.Task == "" || start.Role == claim.RoleArchitect || start.WaitID != "" {
 		return nil

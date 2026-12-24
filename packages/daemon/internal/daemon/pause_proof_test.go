@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A launcher reads the disk of a particular pod. Its decline records the pod the launcher
-// actually read, not the pod from the queued check, and addresses a workspace-kept notice to
-// the architect. A read that did not identify its pod supplies no identity to the decline.
 func TestALauncherDeclineNamesThePodActuallyRead(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

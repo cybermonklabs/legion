@@ -24,20 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The upgrade past 20261222232922_idle_release_removed gives each claim an uncommitted idle
-// release stopped one bare start: the role's own claim, the issue's tree and its generation, no
-// phase and no task. 20261222232925_claim_suspension_removed leaves that claim queued with its
-// session kept. The boot's fact then starts every queued claim that owns an open step of its issue
-// (workflow's startQueuedOwners), and the bare start does not hold that start back: StartFor counts
-// only a queued start of the step's own phase, and the bare start names none. So the claim has two
-// start rows when the outbox first runs them, and a project's resume starts the queued owners the
-// same way (workflow's projectResumed). The outbox runs one lifecycle row of an issue at a time
-// (record's outboxLaneFree), so the two run one after the other, in either order.
-//
-// Both run, and the runtime is asked for one launch of the claim: the first row brings the queued
-// claim back, and the second finds it launching, a state no start's decision brings back again (the
-// outbox's start executor), so it starts nothing. The control is the first row alone, which
-// launches the claim once.
 func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -63,7 +49,6 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 				supervise.Claim{Token: implementer, Project: "legion", Tree: key, Issue: key, Role: claim.RoleImplementer, Generation: 1,
 					State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(),
 					Session: "ses_implementer", SessionFile: filepath.Join(t.TempDir(), "implementer.jsonl")})
-			// The upgrade's start of the role's own claim, as 20261222232922 writes it.
 			records := record.NewStore()
 			bare, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleImplementer, Generation: 1}, time.Now().UTC())
 			if err != nil {
@@ -122,8 +107,6 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 					t.Fatalf("after start row %d the supervisor holds no machine of %s", start.row.ID, implementer)
 				}
 				machine.Wait()
-				// After the first row this is the control: the instrument sees the one launch the
-				// first row asks for. After the second, a launch of its own would make it two.
 				if got := len(launchesOf(rt, implementer)); got != 1 {
 					t.Fatalf("after %d of the two start rows the runtime was asked for %d launches of %s, want one: %v",
 						i+1, got, implementer, launchesOf(rt, implementer))
@@ -136,15 +119,12 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 	}
 }
 
-// bareOrBootStart is one supervise start row of an issue, with the phase it names and whether it
-// is a resume by rule, the boot's mark (record.SuperviseRequest.RuleResume).
 type bareOrBootStart struct {
 	row        record.OutboxRow
 	Phase      phase.Phase
 	RuleResume bool
 }
 
-// startRowsInOrder is every supervise start row of issue, oldest first.
 func startRowsInOrder(t *testing.T, pool *store.Pool, issue string) []bareOrBootStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, payload from outbox

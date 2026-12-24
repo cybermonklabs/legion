@@ -13,25 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A claim write answers the over mark it left on the claim's row (putClaim, upsertClaim's
-// returning clause), which the store's trigger computes from the state the write gives the claim
-// and its issue's status (claims_over_follows_state), and each read of the claim reads that mark
-// (claimColumns, scanClaim). A queued claim of an issue done, in triage or in the icebox is over:
-// ReadClaim and ClaimOfProject read it over, and the live read (LiveClaims) leaves it out. A claim
-// in any other state of such an issue, a queued claim of an issue in backlog, to do or in
-// progress, of an issue the store records no row of, and the project's controller are not over,
-// and are live. The mark is the store's alone: a claim that says it is over is written not over
-// where its row is not.
-//
-// The answer is the mark the write left, not the one the row held before it: the write of a
-// claim whose session ended after its issue left the workflow, queued, answers over, a launch's
-// write of the same claim clears it, and a write of a claim as it stands answers the mark a move
-// of its issue's status left on the row (issues_status_moves_claims_over). The admission
-// (AdmitClaim) answers on the claim it answers the mark its write left.
-//
-// The fault each half catches: a write that answers no mark, or the mark the claim carried
-// (the mark not read back from the statement), fails the over and the not-over cases; a read that
-// leaves claims.over out reads every claim not over and fails the reads of the over ones.
 func TestAClaimWriteAnswersTheOverMarkItLeft(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,8 +93,6 @@ func TestAClaimWriteAnswersTheOverMarkItLeft(t *testing.T) {
 		}
 	}
 
-	// The tester of the closed issue, launching above, ends its session: queued, it is over; its
-	// next launch clears the mark.
 	ended := claimOf("LEGION-2", claim.RoleTester, supervise.StateQueued)
 	if !write(ended) {
 		t.Error("the end of a session of a claim of a done issue answered not over")
@@ -123,9 +102,6 @@ func TestAClaimWriteAnswersTheOverMarkItLeft(t *testing.T) {
 		t.Error("a launch of a claim of a done issue answered over")
 	}
 
-	// The queued claim of the issue to do, written above not over, is written again as it stands
-	// after its issue is done, and again after the issue is back to do: each answers the mark the
-	// move of the status left on the row.
 	todo := claimOf("LEGION-6", claim.RoleImplementer, supervise.StateQueued)
 	execAll(t, st, `update issues set status = 'done' where key = 'LEGION-6'`)
 	if !write(todo) {
@@ -166,18 +142,6 @@ func TestAClaimWriteAnswersTheOverMarkItLeft(t *testing.T) {
 	}
 }
 
-// Each claim write a machine makes answers the over mark its own statement left on the claim's row
-// (supervise.Store): PutClaim, PutClaimAndDelivery, RetireDelivery and ReleaseHolds alike. The
-// implementer of the done LEGION-2 written working answers not over, written queued answers over,
-// and written launching answers not over again, since the launch's write clears the mark. A write
-// the store refuses answers not over with its error, whatever the statement inside its rolled-back
-// transaction left: the retirement of a delivery the row does not hold
-// (supervise.ErrNoSuchDelivery), of the queued claim whose row stays over.
-//
-// The fault each case catches: a method that answers no mark, or the mark the claim carried (none
-// here), fails its queued case; one that answers the mark the row held before the write fails its
-// working and launching cases; one that answers the mark of a write that rolled back fails the
-// refused retirement.
 func TestEachClaimWriteOfAMachineAnswersTheOverMarkItLeft(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

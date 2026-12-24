@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// liveTrees is a Sandbox runtime's store in which every tree's lifecycle is open, so the sweep
-// keeps every issue Sandbox it consults one for, and in which live names the one claim stored
-// live, if any: the controller's Sandbox, when the sweep deletes it, is deleted on its claim's
-// account alone, never for want of a live tree.
 type liveTrees struct{ live claim.Token }
 
 func (liveTrees) TreeLive(context.Context, string, string) (bool, error) { return true, nil }
@@ -61,14 +57,6 @@ func (liveTrees) RaiseGatewayClass(context.Context, string, string, int64, bool)
 	return runtime.GatewayClass{}, nil
 }
 
-// The orphan sweep is told what knownClaims makes of the daemon's claims, and the Sandbox runtime
-// keeps the controller's Sandbox while a known claim is the controller's or the store holds that
-// claim. So the controller's Sandbox, which holds its saved session, survives a sweep while the
-// controller's claim is queued — its session ended, kept, and the claim still holding its role
-// (known, with no locator) — and goes once the claim is released, which deletes its row, so the
-// sweep's list holds no claim of the controller (unknown). This runs the daemon's own knownClaims
-// over the claims the sweep lists in each case, and hands its answer to a real Sandbox runtime
-// (sandbox.New) over an API that holds the controller's Sandbox, at the periodic sweep's grace.
 func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *testing.T) {
 	t.Parallel()
 	controller := claim.ControllerToken("legion")
@@ -77,8 +65,7 @@ func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *
 		Session: "ses_controller", SessionFile: "/home/legion/.omp/agent/sessions/--legion--/controller.jsonl",
 	}
 	for _, tc := range []struct {
-		name string
-		// claims is what the sweep lists of the controller, and stored whether the store holds its row.
+		name   string
 		claims []supervise.Claim
 		stored bool
 		known  []runtime.Known
@@ -101,7 +88,6 @@ func TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes(t *
 			})
 			server := httptest.NewServer(api)
 			t.Cleanup(func() { cancel(); server.Close() })
-			// The store holds the claim's row while it is queued, and none once it is released.
 			trees := liveTrees{}
 			if tc.stored {
 				trees.live = controller

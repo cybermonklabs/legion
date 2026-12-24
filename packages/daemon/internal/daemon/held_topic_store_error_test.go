@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A publish to the role topic of an over claim whose machine the supervisor evicted first reads
-// the stored claim to hold the session it records (holdsTopicSession). A read that fails stops the
-// publish, with the read's error: nothing reaches the listener.
 func TestEvictedHeldTopicDoesNotPublishWhenClaimReadFails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,7 +29,7 @@ func TestEvictedHeldTopicDoesNotPublishWhenClaimReadFails(t *testing.T) {
 	runner := &outbox{supervisor: sup, project: "legion", log: quietLogger(), notices: publisher}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err := runner.publishTo(cancelled, notify.RoleTopicPrefix+string(token), "message", "payload", "dedupe")
+	_, err := runner.publishTo(cancelled, record.OutboxRow{}, notify.RoleTopicPrefix+string(token), "message", "payload", "dedupe")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("publication after the claim read failed = %v, want context cancellation", err)
 	}

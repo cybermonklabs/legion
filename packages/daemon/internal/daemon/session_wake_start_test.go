@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The start a message queues for a tree root's architect whose session ended (workflow's
-// sessionWake) starts that claim again from where it stands, queued with its session kept. When
-// another start brought the claim back first, the wake's start finishes without acting
-// (sessionWakeStale): its task says the session ended and this start is for a message, which a
-// running session would read as untrue, so no task reaches it and nothing is launched. The control
-// is the same start of the queued claim, which launches it.
 func TestASessionWakeStartOfARootArchitectThatRunsAgainFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// wantWatch fails unless the machine publishes the registration deadline of the claim's current
-// process due at due, with the launch-failure limit of the harness's own policy.
 func wantWatch(t *testing.T, h *harness, due time.Time) {
 	t.Helper()
 	watch, watching := h.m.RegistrationWatch()
@@ -19,7 +17,6 @@ func wantWatch(t *testing.T, h *harness, due time.Time) {
 	}
 }
 
-// wantNoWatch fails unless the machine publishes no registration deadline at all.
 func wantNoWatch(t *testing.T, h *harness, why string) {
 	t.Helper()
 	if watch, watching := h.m.RegistrationWatch(); watching {
@@ -27,14 +24,6 @@ func wantNoWatch(t *testing.T, h *harness, why string) {
 	}
 }
 
-// The registration deadline a machine publishes is the one it fires: from the launch, the base
-// bound with the runtime's provisioning bound beside it while the claim is launching; from the
-// shim's first hello, the base bound alone; from the agent's registration, the base bound again,
-// which its ready must beat; and none once the agent is ready. Each names the process the deadline
-// watches by its incarnation, and the launch-failure limit of the machine's own policy.
-//
-// The control: publish without the watch, and each of this file's tests fails at its first read
-// of an armed watch (here the one after the launch).
 func TestTheRegistrationWatchFollowsTheDeadlineFromTheLaunchToTheReady(t *testing.T) {
 	h := newBareHarness(t)
 	h.rt.ProvisionGrace = 10 * testBoot
@@ -61,9 +50,6 @@ func TestTheRegistrationWatchFollowsTheDeadlineFromTheLaunchToTheReady(t *testin
 	wantNoWatch(t, h, "once the agent said it is ready")
 }
 
-// The deadline that retires a process that never registered relaunches the claim, and the watch
-// the machine publishes then is the new process's: its incarnation, and a deadline counted from
-// the relaunch. The relaunch charged one launch failure, which the claim records.
 func TestTheRegistrationWatchOfARelaunchNamesTheNewProcess(t *testing.T) {
 	h := newBareHarness(t)
 	h.start(queuedClaim())
@@ -80,9 +66,6 @@ func TestTheRegistrationWatchOfARelaunchNamesTheNewProcess(t *testing.T) {
 	wantWatch(t, h, h.clock.Now().Add(deadline))
 }
 
-// A relaunch that waits in the wake pacing replaces a process whose registration deadline the
-// park took off (waitOnMachine), so no watch is published while it waits, though the claim still
-// records the process it will replace.
 func TestNoRegistrationWatchIsPublishedWhileTheRelaunchWaitsInThePacing(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateRegistered)

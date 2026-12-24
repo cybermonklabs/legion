@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A run of provider errors of a phase worker's claim tells the issue's architect through one outbox
-// row, a notice, whose lane is woken only once the row has committed; the controller is told
-// nothing. The notice is written on a goroutine of its own, outside any fact
-// (providerErrorRunReached), so its transaction has to open the commit scope itself. Without that
-// scope the records' wake runs at the write, inside the transaction (projectRecords.wakeOnCommit):
-// the lane looks before the row is there, finds nothing, and the notice waits for the outbox's
-// sweep, which runs every outboxLease. The controller is registered, so a notice queued for it
-// would be a second row.
 func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -37,8 +29,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A controller that is registered, since an unregistered one is told nothing (admit's
-	// wakeController).
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +53,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	var seenAtWake []int
 	log := slog.New(slog.DiscardHandler)
 	records := projectRecords{Store: record.NewStore(), project: "CAPTURE", log: log, wake: func(string, record.OutboxKind) {
-		// What the woken lane would find: the notices committed by the moment of the wake.
 		visible := notices()
 		mu.Lock()
 		seenAtWake = append(seenAtWake, visible)
@@ -94,14 +83,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	}
 }
 
-// A run of provider errors of a phase worker reaches the issue's architect on its own role topic,
-// as every notice of the issue does (deliverNotice), as `provider-errors on <issue>`: the
-// architect is who narrows the work the provider keeps refusing. A run of the tree's architect's
-// own claim reaches nobody: the notice would wake the very session the provider keeps refusing,
-// for one more failing turn. A run of a child's own architect's claim reaches the architect above
-// that child, here the root's, and never the child's own architect. No run reaches the project's
-// controller, whose registered session holds its role here, so a notice to it would be published
-// (TestARunOfProviderErrorsSendsTheControllerNoNotice).
 func TestAProviderErrorsNoticeReachesTheIssuesArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
@@ -109,7 +90,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAlone(t *testing.T) {
 		name      string
 		issue     string
 		role      claim.Role
-		architect string // whose architect topic hears it; "" for none
+		architect string
 	}{
 		{name: "a phase worker's run", issue: "LEGION-1", role: claim.RoleImplementer, architect: "LEGION-1"},
 		{name: "the tree architect's own run", issue: "LEGION-1", role: claim.RoleArchitect},
@@ -125,8 +106,6 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAlone(t *testing.T) {
 					return len(providerErrorsRows(t, pool, record.OutboxKindNotice)) == 1
 				})
 			} else if queued := providerErrorsRows(t, pool, ""); len(queued) != 0 {
-				// The tree architect's own run returns before it starts the goroutine that writes a
-				// notice (providerErrorRunReached), so nothing it queued can land later.
 				t.Fatalf("the tree architect's own run queued %+v, want nothing", queued)
 			}
 

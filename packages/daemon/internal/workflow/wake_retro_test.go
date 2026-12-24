@@ -12,35 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A finding the agent of a retro after a close publishes to the role topic of its tree's root
-// architect, while no live session holds that role, reaches the daemon as the Envoy listener's
-// role_message wake (P6). The tree's close ended that architect's session and left its claim
-// queued, and a wake of an issue out of the workflow starts nothing; while a retro after a close
-// of the tree is open the daemon wakes that claim all the same: one start of the root's architect,
-// marked as that wake (record.SuperviseRequest.RetroWake), of the wake's kind, naming no phase and
-// no run, whose task names the topic the message was published to. Once no retro of the tree is
-// open the same message wakes nothing, as before. A root a person moved to backlog, which
-// leaves the workflow and lingers as a close does but does not close, is woken the same way, and
-// the wake's task does not say that its tree closed. The project release stops that architect as
-// it stops every live claim, one a retro's finding woke while the tree still takes such a wake
-// (queued with the release's mark), and a message to its role topic wakes it the same way; the
-// release holds that start until the daemon's next boot, whose own start of the architect it
-// covers.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// started runs the child into implementing before its close, so the close owes its retro;
-		// a child closed before its first phase owes none, and its tree has no retro open.
-		started bool
-		// rootTo is the status a person moves the root to once the child closed: done, which closes
-		// the tree, or backlog, which stops it with no close.
-		rootTo string
-		// releaseStopped marks the root's architect as the project release leaves a claim it
-		// stopped; the tree's close left it queued where it is false.
+		name           string
+		started        bool
+		rootTo         string
 		releaseStopped bool
-		// wakes is whether the message starts the root's architect.
-		wakes bool
+		wakes          bool
 	}{
 		{name: "a retro after a close of the tree is open", started: true, rootTo: "done", wakes: true},
 		{name: "no retro of the tree is open", rootTo: "done"},
@@ -92,18 +71,10 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 	}
 }
 
-// A retro's agent publishes its finding and reports a moment later, so the listener's report of
-// the message can reach the daemon after that report ended the tree's last open retro. Envoy keeps
-// the message for an hour (pods.RetroWakeWindow), and for that hour after the tree's last retro
-// after a close ended, the root architect the tree's close suspended is woken for it as while a
-// retro is open: one start of the architect marked as a retro's wake. Here the root's own retro is
-// the tree's only one. A message more than that hour after the end wakes nothing. A tree past its
-// linger is woken within that hour as well: its close waits that hour out (closeTreeAfterRetros).
 func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// linger is the root's linger, and after how long after the retro's end the message comes.
+		name          string
 		linger, after time.Duration
 		wakes         bool
 	}{

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A level resume sends its own text, even when an entry start would carry owed design news.
 func TestALevelResumeDoesNotCarryDesignNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

@@ -21,24 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A previous daemon began a planner's launch and stopped before the launch finished, so the claim
-// is stored launching with no process. The restarted daemon's boot restores that launch as
-// unfinished, releases it to queued once its reconciliation proves no predecessor runs
-// (releaseUnfinishedClaim), and relaunches it itself (launchUnfinished). The boot's fact, which
-// starts each queued claim that owns its issue's phase (workflow's startQueuedOwners), can read the
-// claim between that release and the relaunch's launch: it must write no start row for it. Such a
-// row is a second start of the one launch: it waits on the relaunch's decision under the claim's
-// lock while it holds a lane of the outbox, and until it runs it covers the role, so the planner's
-// ready gives it no phase task (catch_up.go's queuedRowCovers). In the role-holders proof of
-// pull request #10680 the relaunches of the other seeded claims, held in the runtime, held both of
-// the outbox's lanes with such rows, and the ready planner waited for its task until the step
-// timed out.
-//
-// The control is a planner a stop left queued with its session kept: no relaunch of the boot's
-// takes it up, and the boot's fact writes its start, as a stop keeps nothing off.
-//
-// The negative control is the engine reading no relaunch (workflow.Config.BootRelaunches nil):
-// the boot's fact then writes a start row for the released launch too.
 func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 	t.Parallel()
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
@@ -73,7 +55,6 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	t.Cleanup(sup.stop)
-	// The restore is handed what the boot reads: the project's live claims (openSupervision).
 	stored, err := sup.LiveClaims(ctx)
 	if err != nil {
 		t.Fatalf("read the live claims: %v", err)
@@ -91,8 +72,6 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 		t.Fatalf("the store holds the released claim %s, want it queued as the boot's fact reads it before the relaunch", state)
 	}
 
-	// The engine is configured as the daemon configures it (openWorkflow): it reads the boot's
-	// relaunches through the outbox attach stored.
 	w := &workflowRuntime{}
 	w.outboxWake.Store(&outbox{supervisor: sup})
 	records := record.NewStore()
@@ -109,12 +88,6 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 	}
 }
 
-// relaunchUnanswered is a claim store whose database does not answer, while the call's flag
-// holds, one of the two calls a relaunch makes of it before its launch is written: the admission
-// (Store.AdmitClaim, admission), which fails as a write that ran out its deadline fails, which the
-// claim-write policy owes rather than refuses (fault.ClaimWrite), and the tree lifecycle check
-// after it (Store.CheckLaunch, lifecycle), which fails the same way. Every other call goes to the
-// store it wraps.
 type relaunchUnanswered struct {
 	supervise.Store
 	admission, lifecycle atomic.Bool
@@ -154,9 +127,7 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 	for _, tc := range []struct {
 		name       string
 		unanswered func(*relaunchUnanswered) *atomic.Bool
-		// factAfter is whether the boot's fact applies after the relaunch's failed decision
-		// rather than before the relaunch.
-		factAfter bool
+		factAfter  bool
 	}{
 		{"its admission", func(s *relaunchUnanswered) *atomic.Bool { return &s.admission }, false},
 		{"its tree lifecycle check", func(s *relaunchUnanswered) *atomic.Bool { return &s.lifecycle }, false},
@@ -166,7 +137,7 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 			t.Parallel()
 			ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -221,8 +192,6 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 				bootFact()
 			}
 
-			// The relaunch launchUnfinished posts for the released launch, over a database that
-			// does not answer the call.
 			unanswered.Store(true)
 			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: relaunched, Unfinished: true}); err == nil {
 				t.Fatal("the boot's relaunch the database did not answer answered nil; want the call's failure, which the boot logs")
@@ -254,7 +223,6 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 	}
 }
 
-// storedState is token's claim state and session as the store holds them.
 func storedState(t *testing.T, pool *store.Pool, token claim.Token) (string, string) {
 	t.Helper()
 	var state, session string

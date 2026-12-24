@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// idleRigCheckWatch is the close's runtime with one thing added: it reads the state of the claim
-// whose shim is being asked, at the moment it is asked. Only a shim can read the workspace through
-// a role — it runs the `jj` of the workspace it already works in — and a shim dies with its role's
-// process, so the one thing the check's place in the close has to hold is that the process is
-// still there when the check runs.
 type idleRigCheckWatch struct {
 	runtime.Runtime
 	reader    runtime.WorkspaceWorkReader
@@ -40,8 +35,6 @@ func (w *idleRigCheckWatch) SuspendIssue(ctx context.Context, issue, tree string
 	return w.suspender.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 
-// The outbox reaches the watch's teardowns by a type assertion that answers no teardown, not an
-// error, for a runtime that does not implement them.
 var (
 	_ runtime.IssueSuspender = (*idleRigCheckWatch)(nil)
 	_ runtime.IssueReleaser  = (*idleRigCheckWatch)(nil)
@@ -59,13 +52,6 @@ func (w *idleRigCheckWatch) IssueKeepsVolume(issue string, since time.Time) bool
 	return w.pods.IssueKeepsVolume(issue, since)
 }
 
-// The close of a left pod with a live role reads the workspace for work origin does not hold while
-// the role whose shim reads it is still running, and only then stops it. The check is a row of its
-// own (record.IssueWorkspaceCheck), queued alone, and the close's stops follow a clean read,
-// because the runtime asks the role's shim and refuses a claim with no process — "holds no role
-// process to read it" (sandbox.Runtime.WorkspaceWork). With the check behind those stops, every
-// check would fail, every close would be declined workspace_unread, and no such pod would ever be
-// closed.
 func TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, false)

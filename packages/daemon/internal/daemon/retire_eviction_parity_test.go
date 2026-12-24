@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// overTaskOutcome runs the sequence the review reproduced, on an over claim kept in memory or
-// evicted: the implementer is started on implementing with its task held, the operator stops it
-// (its session ends, the claim queued holding the task), the parent's move to awaiting_children
-// queues its `retire_task` row, a person sets the parent to icebox before the row runs, so that the
-// queued claim is over, the row runs, the parent comes back to implementing at the same run, and the
-// operator retries the claim, which comes up. It returns the task the store holds after the row,
-// and the prompts the worker was sent once it came up.
 func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Prompt) {
 	t.Helper()
 	ctx := context.Background()
@@ -70,10 +63,6 @@ func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Promp
 	waiting.Phase = phase.AwaitingChildren
 	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: stopped, Reason: "a child is open", Since: time.Now()}
 	putOutboxIssue(t, pool, records, waiting)
-	// The parent leaves the workflow for good before its row runs: the status write marks its queued
-	// claim over (issues_status_moves_claims_over). A status written in SQL sends no reload word, so
-	// the test hands the machine the one the reload sends each machine of the issue the supervisor
-	// holds (supervisor.overMoved).
 	if _, err := pool.Exec(ctx, `update issues set status = 'icebox' where key = $1`, issue.Key); err != nil {
 		t.Fatalf("keep=%t: set %s to icebox: %v", keep, issue.Key, err)
 	}
@@ -97,8 +86,6 @@ func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Promp
 			keep, held.State, held.Over, found, err)
 	}
 
-	// The parent's return writes its status back into the workflow, which clears the claim's over
-	// mark, and the reload's word reaches a machine the supervisor still holds.
 	putOutboxIssue(t, pool, records, issue)
 	if kept, ok := sup.Machine(token); ok {
 		if err := kept.Handle(ctx, supervise.OverMoved{Claim: token}); err != nil {
@@ -129,12 +116,6 @@ func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Promp
 	return held.Pending, conn.Prompts()
 }
 
-// A `retire_task` row retires the stopped phase's task of an over claim the supervisor no longer
-// holds in memory as it does one it holds: the row rebuilds the evicted machine (MachineOf), so
-// the store keeps no task of the stopped phase, and the worker the operator's retry brings back
-// after the parent's return to that phase is sent nothing of it. The evicted arm is the sequence
-// that sent "Continue Parent. Issue: LEGION-208. Phase: implementing." while the row looked the
-// claim up in memory alone.
 func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {
@@ -145,9 +126,6 @@ func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// overLookOutcome runs a reported `retire_look` row of look 1 on an over tester claim (queued, its
-// lingering root done) that spent prompt budgets, kept in memory or evicted, and returns the claim
-// the store holds after it.
 func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	t.Helper()
 	r := newLookRetirement(t)
@@ -170,9 +148,6 @@ func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	return held
 }
 
-// A reported `retire_look` row counts the look served by an over claim the supervisor no longer
-// holds in memory, and starts its prompt budgets again, as it does for one it holds: the row
-// rebuilds the evicted machine (MachineOf) rather than finishing without acting.
 func TestARetireLookRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {

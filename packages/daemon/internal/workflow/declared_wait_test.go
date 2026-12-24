@@ -72,10 +72,6 @@ func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.
 	return *result.Wait
 }
 
-// inFactTx runs write in a transaction with the commit scope a fact's own has (store.Transact),
-// where every end of a wait runs in the daemon: the fact's settlement (WaitReconciler.SettleFact),
-// the send guard's transaction (internal/daemon's waitHolds) and a start's enqueue, each of which
-// logs the end at the commit (endRunWait).
 func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), write); err != nil {
@@ -83,7 +79,6 @@ func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, 
 	}
 }
 
-// seedSilence and applySilence drive the same stored run and sweep fact as the ordinary repair.
 func TestADeclaredWaitStopsSilenceRepairUntilSessionNewsEndsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -104,7 +99,6 @@ func TestADeclaredWaitStopsSilenceRepairUntilSessionNewsEndsIt(t *testing.T) {
 	applyWaitFacts(t, pool, engine, "session-news", intake.WaitNews{
 		Issue: silenceIssue, Claim: run.Claim, Session: "ses", ID: run.Wait.ID,
 	})
-	// The held fact is unspent: the same sweep identity must work once its wait ends.
 	if err := applySilence(t, pool, engine, fact); err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +132,6 @@ func TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing(t *testing.T
 	}
 }
 
-// A declared wait of a claim that was never released or suspended, its session live in the turn
-// that declared the wait or idle after it, gets its time task (Engine.waitDue) as the suspended
-// claim of TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing does: one start of the
-// claim's role, fenced on the wait and naming it, and the wait ended because its time came. With
-// idle pod release and its backstop gone (plan p-agents), this task is what reaches a live worker
-// whose wait heard no news; the daemon's delivery of the start to the running session is
-// TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession (internal/daemon).
 func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
 	t.Parallel()
 	for _, state := range []supervise.ClaimState{supervise.StateWorking, supervise.StateIdle} {
@@ -327,8 +314,6 @@ func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) 
 			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
 			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", silenceClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-				// A tester's start of its testing phase, as the daemon's starts of a phase worker
-				// name the phase they start (startOrOwe refuses one that names none).
 				start := record.SuperviseRequest{Op: "start", Tree: silenceIssue, Role: claim.RoleTester,
 					Generation: 1, Phase: phase.Testing, Task: "the new task", ResumeTask: resume}
 				if !resume {

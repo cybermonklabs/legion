@@ -1,6 +1,6 @@
 # Pinning a release that drops what a running pod still uses
 
-A pod is built whole from the image pinned when it was launched, and it keeps that image until it is replaced: no launch and no update round replaces a live issue pod for its image alone, since the image is drift that drains ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)); the daemon replaces such a pod at a quiet moment instead (below).
+A pod is built whole from the image pinned when it was launched, and it keeps that image for its whole life: no launch and no update round replaces a live issue pod for its image alone, however old the pod is, since the image is drift that drains ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 So a release whose daemon stops serving a route, or stops setting a variable, that the previous image's agents call or read leaves every pod still on the earlier image calling this daemon as the older release, until that pod is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)) or until the floor rises above the contract the pod was made under ([Contract discipline](contract-discipline.md#contract-discipline)).
 LEGION-631 is one: it deletes the `/legion/v1/gh-token` and `/legion/v1/git-credential` routes, which a pod's `legion gh` and `legion credential` from the earlier image still call.
 The daemon's boot log, and every orphan sweep after it, names each pod still on another image, with the image it runs and the configured image (`warnPodDrift` in `internal/runtime/sandbox/sandbox.go`).
@@ -19,18 +19,11 @@ The daemon-launched controller's pod is in scope for both warnings, and for the 
 An unset `service_account` is read as the namespace's `default` on both sides, so a pod running as `default` under a deployment that names none has not drifted at all.
 The boot action is the log line alone: refusing to adopt a drifted pod would stop observing a live pod and trigger nothing.
 
-An issue pod on another image opens no update round for it, whatever the pod's age and however many daemon restarts pass.
-The daemon replaces it at a quiet moment instead: the daemon's own start writes one quiet replacement row for each issue with a live claim, and once no turn of the issue runs, every role with a process in the pod reports nothing of its own running since its last turn, no claim of the issue is in a decision and none records an update round, the daemon reads the workspace and replaces the pod; the roles start again in their own sessions on the configured image.
-The daemon waits on the events of the pod's claims for that moment — the end of a turn, a session's report — and not on a sweep, and anything that refuses the replacement for a reason time ends has the row judged again one minute on.
-Such a replacement asks no role anything, records no round and takes one of the openings `pod_update_rounds_per_minute` allows, which it shares with the update rounds the walk opens.
-Each runs on a goroutine of its own, so a quiet replacement that waits its pod out holds back no other issue's, and while it runs the walk decides nothing of its issue.
-It saves nothing, since each role pushes its own work at the end of its turn: a read that finds work no branch or tag on origin holds keeps the pod and asks the worker of its open step to push it, and the keep holds the next read until a role of the issue starts or runs a turn, or, after a read that could not be made, until an hour has passed.
-Only the image has this replacement: every other kind of drift that drains keeps the pod until it is next made, after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, by an update round that drift of a kind that breaks opens, or by the image's own quiet replacement ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+An issue pod on another image is not replaced for it: the image opens no update round, whatever the pod's age and however many daemon restarts pass, and the pod's roles keep working on that image until the pod is next made, which builds it on the configured image ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A release that a pod made by an older daemon can no longer run a role under raises the floor instead ([Contract discipline](contract-discipline.md#contract-discipline)), and each issue pod below the floor is replaced by its own update round (INFRA-484, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)):
-the independent pod-update walk reads the floor kind, which breaks, and publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
+the orphan sweep reads the floor kind, which breaks, and publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
 The round asks no role that failed and no role whose session the daemon ended, and it does not wait for either ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) says which roles it asks).
-The daemon decides replacement once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's effective bound, whatever the roles answered.
-The unheld decision is due within two minutes of that bound; the workspace read, runtime call and completion follow separately and have no two-minute completion limit.
+The daemon ends the pod once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound, `pod_update_grace_minutes` after the round opened, whatever the roles answered.
 So a release that raises the floor reaches every running issue pod below it by itself, without stopping a tree, as fast as `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` let rounds open.
 A turn that still runs at the bound ends with the pod.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
@@ -66,12 +59,12 @@ A pod running as a ServiceAccount other than the configured one is replaced by a
 Everything else a running pod cannot be changed to carry
 — its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
 — is drift, which no launch replaces the pod for:
-drift of a kind that breaks opens an update round, which replaces the pod whatever the ordinary read of the issue's workspace finds (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), by its quiet replacement where its image drifted (above), unless a start or claim waits on it or the issue's plan names a slot it lacks (below).
+drift of a kind that breaks opens an update round, which replaces the pod whatever the ordinary read of the issue's workspace finds (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), unless a start or claim waits on it or the issue's plan names a slot it lacks (below).
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
-every role the pod was built with keeps working in it, so a role the deployment defines later is no drift of a pod whose issue runs no start or claim of that role, and the pod keeps working until it ends.
+every role the pod was built with keeps working in it, and the pod keeps working until it ends.
 The drift breaks nothing, but a start waits on it:
 only where a claim of the issue is on a role the pod was built without, or a start of such a role waits on its row (`roleWaitsForItsPod`), does the round open at once (`waitingStartDrift`, `rolesDrift`).
-A launch of such a claim with no start row, an operator's spawn, a resume, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
+A launch of such a claim with no start row, an operator's spawn, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
 it is charged nothing and tried again every minute, the claim keeps the pod it waits on, and the round reads the pod's drift through that claim for its own role.
 That pod is kept in memory only, so after a restart the first sweep can end such a round as one over drift that drains before the claim's next try records the pod again;
 the sweep after that try opens the round again.
@@ -316,7 +309,7 @@ The commits already stamped keep their line: it is in their messages, which noth
 A release at contract 94 holds the work a role is owed as numbers of the record rather than as one token carried on one outbox row.
 `phases` carries `entry`, `entry_task` and `entry_raised_at` — the entry the role of the issue's current phase stands on, the work of that entry, and when the transition raised it — and `claims` carries `given_entry` and `served_entry`, the entry of the last task the claim was queued and the entry its worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
 An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`).
-At `step`, that is the selected running step's role, including a role the deployment defines.
+At `step`, that is the selected running step's role, a role the issue's plan defines.
 The daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and on a sweep of its own each minute.
 Both keys are absent together for an issue in a phase no role works — `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0 (`internal/api/state.go`), so an issue whose role the daemon holds no claim row of carries `phaseEntry` alone.
 A root at `admitted` carried neither key at contract 94, when that phase had no working role.
@@ -355,8 +348,9 @@ The daemon wakes the project's controller with `architect-stalled on <KEY>`, onc
   A root waiting on a person raises it as any root does, and its reason says the root waits, because the daemon queues the next start of its architect only when that wait is answered.
 
 - the root is slow before its gate: it still stands at `admitted` with no design-gate step registered 90 minutes after its admission or its architect's last raised entry, whichever is later.
-  After a pause, it counts from no earlier than the architect's last ready after the pause's end (`claims.last_ready`), so it counts nothing while the architect's launch still waits in the wake pacing's queue.
-  Once a turn of the architect has confirmed a task of that entry, it counts from no earlier than that first confirmation (`claims.handshake_confirmed_at`), which comes after the pacing let the architect's launch out.
+  After a pause, it counts from no earlier than the architect's last ready after the pause's end (`claims.last_ready`).
+  If pacing delays the launch, it counts nothing while it waits.
+  Once a turn of the architect has confirmed a task of that entry, it counts from no earlier than that first confirmation (`claims.handshake_confirmed_at`), which comes after the launch was released.
   So the time an architect waits for its launch in the pacing counts only while no turn has confirmed its entry's task, and an architect that has confirmed none in 90 minutes has something other than the queue wrong with it, such as a start that never ran.
 
 The daemon reads the three arms on every admission pass, and its sweep of each minute runs while an arm holds that no wake has told yet, so in a project where no other fact arrives the controller is woken within a minute of the arm holding.
@@ -498,7 +492,7 @@ The reminder keys each instruction on what the answer means, not on its words, a
 A worker whose only task is of the check that a later merge replaced holds no task of the open check until the daemon sends it.
 A check report refused `CHECK_LOOK_NOT_OPEN` gave a look id that is not the id of the current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`), so the reminder tells that worker to report again with `check_opened_at` and `look_id` from its newest task of the current look that the answer names when that task gives a `look_id` other than the one it gave, and otherwise to do nothing more for that report, since the daemon sends any next task of the check itself.
 A `HANDOFF_ALREADY_RECORDED` answer while the reminder still comes means the daemon keeps the refusal of an earlier completion at the same commit and took none.
-A completion's key holds no handoff record, so a new report makes no new key (another report under the same key is refused `HANDOFF_RETRY_CHANGED`), and the reminder tells that worker to read its record with `read_record` and the refusal its first completion got, and to tell its architect.
+A completion's key holds no handoff record, so a new report makes no new key (another report under the same key is refused `HANDOFF_RETRY_CHANGED`, or answered `HANDOFF_ALREADY_RECORDED` where the daemon refused the first completion and recorded that refusal), and the reminder tells that worker to read its record with `read_record` and the refusal its first completion got, and to tell its architect.
 A plugin below that entry's number calls no such route, and nothing else of the claim wire changes.
 `packages/contracts/src/legion-api.ts` holds the two bodies as `LegionOwedRequest` and `LegionOwedResponse`.
 

@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// runsStep gives issue, at generation 1, a plan of one task whose steps are line, each named for
-// its agent as a plan's write names it (record.NameAgents), the task running at the step place,
-// and starts the run of that step under token as the daemon's start writes it (workflow's
-// startStep), raising entry (0 for none): so the record names token the claim of the open run of
-// the role the plan names at place (record.Run.Role).
 func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -54,10 +49,6 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 	}
 }
 
-// keyedTester records a child of a root, testing, and the open run of its tester's
-// step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`,
-// on the tester's entry 2: the plan's rows and the run first, and the issue seeded over them
-// (recordtest.SeedAt).
 func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -73,11 +64,8 @@ func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	}
 }
 
-// While the tester's step of `implementer:a tester:a reviewer` runs, an operator's spawn of
-// (LEGION-209, tester) acts on the claim that works that step, key a's `…-implementer`, which is
-// launching, so the spawn is refused as one of a launched claim and launches nothing. A route that
-// derived the role's own token would create and launch `…-tester`, a claim that runs no step.
 func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the tree's architect = %d; body %s", recorder.Code, recorder.Body)
@@ -108,11 +96,8 @@ func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
 	}
 }
 
-// While the tester's step of `implementer:a tester:a reviewer` runs, the controller's fresh
-// session of (LEGION-209, tester) names the claim that works that step, key a's `…-implementer`:
-// it is launching, so the fresh session is refused naming it. A route that derived the role's own
-// token would answer that it supervises no claim `…-tester`.
 func TestTheControllersFreshSessionOfARoleNamesTheClaimOfItsStepsAgent(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	keyed, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	keyedTester(t, h, keyed)
@@ -124,14 +109,8 @@ func TestTheControllersFreshSessionOfARoleNamesTheClaimOfItsStepsAgent(t *testin
 		unsettledRefusal(keyed, supervise.StateLaunching, wantFreshSessionReaches))
 }
 
-// acmeImplementer is the claim ACME's daemon runs on ACME-7, an issue of project ACME, idle in its
-// own session.
 const acmeImplementer claim.Token = "legion-acme-acme-7-implementer"
 
-// otherProjectsStep records ACME-7 and the open run of its implementer's step as ACME's daemon
-// writes them on the database the two projects share: the run of step 2 of task default, under
-// ACME's claim, which the claims table holds idle, and the issue over its plan's rows (recordtest.SeedAt). It
-// returns that claim as the store holds it.
 func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	t.Helper()
 	runsStep(t, h, "ACME-7", plan.DefaultTask, []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer, 0)
@@ -150,8 +129,6 @@ func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	return h.stored(acmeImplementer)
 }
 
-// wantUntouched holds ACME's claim to what ACME's daemon wrote of it: its project, its session and
-// its state.
 func wantUntouched(t *testing.T, h *harness, want supervise.Claim) {
 	t.Helper()
 	if got := h.stored(acmeImplementer); got.Project != want.Project || got.Session != want.Session || got.State != want.State {
@@ -160,14 +137,8 @@ func wantUntouched(t *testing.T, h *harness, want supervise.Claim) {
 	}
 }
 
-// Two projects' daemons share one database, and the phases table keys a row by issue alone. While
-// ACME's implementer works step 2 of ACME-7 in ACME's claim, this daemon's (project legion) reads
-// of (ACME-7, implementer) reach its own claim, `legion-legion-acme-7-implementer`: the operator's
-// spawn in this daemon's tree LEGION-208 creates and launches it, and the controller's fresh
-// session names it, launching. ACME's claim stays as ACME's daemon wrote it. A route that took the
-// row's claim would spawn ACME's claim, rewriting its project, session and state (store's
-// AdmitClaim), and would tell the controller this daemon supervises no such claim.
 func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
+	t.Parallel()
 	local, err := claim.NewToken(testProject, "ACME-7", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -207,9 +178,6 @@ func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
 	})
 }
 
-// movesTheTesterStep starts the tester's next run of the child's task a under another agent,
-// `…-reviewer`, at entry 3: the fact that overtakes a route between its read of the step's claim
-// and its act on that claim.
 func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	later, err := claim.NewToken(testProject, "LEGION-209", claim.RoleReviewer)
@@ -242,10 +210,6 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	return later
 }
 
-// runsReadTwice is the record a spawn reads the step's claim from, which answers the issue's open
-// runs twice, to the route's read and to the judgment under the machine's lock
-// (supervise.Standing), and fails every read after them: a spawn that names no planTask reads the
-// claim of the role's open run from them (workerToken).
 type runsReadTwice struct {
 	record.Store
 	reads *int
@@ -258,16 +222,8 @@ func (p runsReadTwice) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string)
 	return p.Store.OpenRuns(ctx, tx, issues)
 }
 
-// An operator's spawn of (LEGION-209, tester) acts on the claim that works the tester's step, and
-// a later entry of that step that commits for another agent after the route read the claim and
-// before it launched it moves the step from under the request: the spawn is refused 409, launches
-// nothing and gives the operator's task to no one, and the claim it had just created is released
-// and stays queued, running nothing, so no tree waits on it; the refusal says so. The route reads
-// the step's claim again once it holds the claim's machine (supervise.Standing), and the refusal
-// is that judgment's: the record here answers no read after it, and a route that read the step
-// again to word its answer would answer 500. The control is the same spawn with nothing moving: it
-// launches key a's agent as the tester.
 func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		moves bool
@@ -321,8 +277,6 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 	}
 }
 
-// afterCreatingClaim lets another request use the machine after Create stores it but before
-// the creating request can ask it to launch.
 type afterCreatingClaim struct {
 	*testSupervisor
 	hook func()
@@ -337,6 +291,7 @@ func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim, promp
 }
 
 func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const route = "/legion/v1/operator/claims"
 	if got := h.operator(http.MethodPost, route, spawnBody()); got.Code != http.StatusCreated {
@@ -371,14 +326,8 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 	}
 }
 
-// A completion from a claim that does not work its role's step is refused before the route reads
-// GitHub (intake.StepWorkerFence). The implementer's run of the issue names `…-planner`.
-// The implementer's own claim, of an earlier plan version, completes while its branch has an open
-// pull request the daemon has not recorded: the
-// completion is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request
-// is recorded. Refused by the workflow alone, after the route's read of GitHub, the completion
-// would leave that pull request recorded behind an answer that it changed nothing.
 func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	worker, err := claim.NewToken(testProject, "LEGION-208", claim.RolePlanner)
@@ -399,13 +348,8 @@ func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *test
 	refused(t, recorder, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
 }
 
-// A completion from a numbered agent of a role whose phases row names no claim is refused before
-// the route reads GitHub (intake.StepWorkerFence). The implementer's run of the issue names the
-// role's own claim, while its phases row has Claim "". The numbered agent `…-implementer-2`
-// completes while the branch has an open pull request the daemon has not recorded: the completion
-// is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request is recorded.
-// A route that read the row's raw Claim would find no worker and record the pull request.
 func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)

@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A machine whose claim is over leaves the supervisor (Evict) only once no decision is in flight:
-// an eviction asked while one is deciding answers false at once, without waiting for the lock,
-// and is tried again when that decision ends. An evicted machine decides nothing more: every event
-// and every locked call answers ErrEvicted, a process read gives no answer, and nothing is written.
-// A machine of a claim that is not over is never evicted.
-//
-// The claim is queued and its issue has left the workflow for good (overHarness), and the stop
-// writes it queued again, which the store answers is over (Store.PutClaim). Without the port no
-// claim is over, so the idle machine is never evicted and the test fails there.
 func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 	t.Run("a decision in flight keeps its machine", func(t *testing.T) {
 		h := overHarness(t)
@@ -86,9 +77,6 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 	})
 }
 
-// An eviction asked while a read holds the machine's lock, which ends without unlock, answers false
-// and is tried again once that read lets the lock go, where the machine of a claim that is over
-// leaves. Without the port no claim is over, so the retry never evicts and the test fails there.
 func TestOverEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	h := overHarness(t)
 	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
@@ -99,7 +87,6 @@ func TestOverEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 			retry <- struct{}{}
 		}
 	})
-	// Claim and other read-only operations hold this lock without calling unlock.
 	h.m.mu.Lock()
 	evicted := h.m.Evict()
 	h.m.mu.Unlock()
@@ -109,12 +96,6 @@ func TestOverEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	testwait.Receive(t, "the eviction retried after the reader released the lock", retry)
 }
 
-// A late registration of a claim that is over is refused as its machine would refuse it
-// (RetiredRegistrationRefusal), through the request's own fence first: a stale generation and
-// another session are the fence's refusals, and the claim's own session meets the table's refusal
-// of a registration in its state. A claim that is not over is refused nothing here: a queued claim
-// whose row is not marked over, and a claim in another state whose memory still holds a mark from
-// before its launch. Without the port no claim is over, so the refusals never come.
 func TestOverRegistrationRefusalUsesTheRequestFence(t *testing.T) {
 	t.Parallel()
 	c := Claim{Token: testToken, State: StateQueued, Over: true, Generation: 2, Session: "ses-fixed"}

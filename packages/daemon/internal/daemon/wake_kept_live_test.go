@@ -1,9 +1,5 @@
 package daemon
 
-// Controller actions use the daemon's routes under a registered controller's grant,
-// and process deaths enter through the runtime's observation stream. Actual ordering
-// is checked before bounds or log fields, so a lost place fails at an overtaking wake.
-
 import (
 	"context"
 	"fmt"
@@ -18,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A claim the controller stops while its launch waits keeps that launch's place, also once its
-// machine has left the supervisor. Its issue is done when the stop lands, so the stop's own write
-// leaves the claim over (queued, its issue out of the workflow for good: supervise.ClaimOver) and
-// the supervisor lets its machine go; a machine built again from its row, twice, leaves the same
-// way. Once the issue is back in the workflow, the claim's retry puts the launch back ahead of the
-// later one from the place the row kept, and the launch, once it goes, clears the saved place.
 func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	t.Parallel()
 	r := newPacingLive(t, time.Now())
@@ -75,10 +65,6 @@ func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	})
 }
 
-// A claim the controller stops while its launch waits keeps that launch's place across a restart
-// of the daemon. Its issue is done when the stop lands, so the claim is over and its machine leaves
-// the supervisor before the daemon stops; the issue is back in the workflow before the next boot,
-// which builds the claim's machine from its row with the place the row kept.
 func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T) {
 	t.Parallel()
 	r := newPacingLive(t, time.Now())
@@ -113,9 +99,6 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.mu.Unlock()
 	r.boot()
 	r.lineOf(r.burstOut(restartBurst))
-	// The stop left the claim queued with its session kept and stored nothing else, so the
-	// restarted daemon's boot starts it again as the queued owner of its issue's phase (workflow's
-	// booted), and its launch comes back at the place the stop kept for it.
 	stopped.waiting, stopped.kept = true, true
 	due = r.checkpoint("stopped launch back at its place after daemon restart")
 	if !due[stopped.key].Before(due[later.key]) {
@@ -162,7 +145,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 
 	heldTurn := r.staleInATurn(305, ordinary, "plugin refresh raised by the held turn's end")
 
-	// Only actual process deaths charge a relaunch. Displaced processes instead join Second.
 	live := map[int]supervise.Claim{}
 	for i, n := range []int{401, 402, 403, 404, 405, 406, 501, 502} {
 		issue := r.key(n)
@@ -188,8 +170,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	bootEstimates := r.checkpoint("the full line before controller actions")
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
-	// Use the served order to choose the refresh whose old place fresh-session must retain.
-	// At least two other Second refreshes then remain to test ordering against later refreshes.
 	fresh := refreshes[0]
 	for _, w := range refreshes[1:] {
 		if bootEstimates[w.key].Before(bootEstimates[fresh.key]) {
@@ -206,8 +186,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		t.Fatal("the same First queue must contain P2 followed by own and inherited P0 launches")
 	}
 
-	// The target joins while three older First places are absent. Their return must put all
-	// three back ahead of it and move its estimate by the turns they restored.
 	for _, w := range older {
 		r.stoppedByController(controller, w)
 	}
@@ -226,8 +204,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	h2 := r.deathWake("First join after charged relaunch H2", live[404], false)
 	h3 := r.deathWake("First join after charged relaunch H3", live[405], false)
 
-	// A running child's todo opens its next run. Its architect's real start raises a new held
-	// catch-up after the boot, unlike seeded held rows, which boot restores before any launch.
 	laterCatch := r.laterCatchUp(catchChild, r.key(601))
 	laterRefresh := r.laterPluginRefresh(heldTurn)
 	var afterStopped, afterFresh, afterOperator []*pacingWake
@@ -242,7 +218,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 			afterOperator = append(afterOperator, w)
 		}
 	}
-	// The refresh itself will be replaced by freshRestart, not let out under its old kind.
 	afterStopped = slices.DeleteFunc(afterStopped, func(w *pacingWake) bool { return w == fresh })
 	afterOperator = slices.DeleteFunc(afterOperator, func(w *pacingWake) bool { return w == fresh })
 	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
@@ -253,7 +228,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
 
-	// Fresh-session needs an idle process whose refresh waits, not a processless launch.
 	r.clock.advanceTo(r.origin.Add(4 * testWakeInterval / 6))
 	r.controllerAction(controller, "/legion/v1/claims/fresh-session", fresh)
 	fresh.waiting = false
@@ -271,8 +245,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	afterFresh = append(afterFresh, laterSecond, laterCatch, laterRefresh)
 	afterOperator = append(afterOperator, laterSecond, laterCatch, laterRefresh)
 
-	// The operator restarts a stopped phase worker at its old place. Retrying a launch that
-	// still waits instead runs it immediately, without moving the clock or consuming a turn.
 	r.operatorAction(operatorStopped, "stop")
 	r.awaitClaimState(operatorStopped.key.claim, supervise.StateQueued)
 	operatorStopped.waiting = false
@@ -282,8 +254,6 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	r.checkpoint("the operator's stop/retry returned at its old place")
 	r.immediateRetry(operatorWaiting)
 
-	// Leave the charged relaunch absent past its old exact turn. H1 takes that turn, while
-	// H2/H3 still wait. Marks after the first turn append behind those existing First wakes.
 	r.clock.advanceTo(r.origin.Add(5 * testWakeInterval / 6))
 	oldTurn := r.checkpoint("before stopping the charged-death relaunch")[charged.key]
 	r.stoppedByController(controller, charged)
@@ -394,8 +364,6 @@ func (r *pacingLive) controllerAction(controller *p0StartLive, path string, w *p
 	}
 }
 
-// awaitClaimState waits for the operator's view to serve token's claim in state. Its callers wait
-// for queued and working, which the view's word and turn name alone, so it reads no store.
 func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimState) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("the served claim %s to be %s", token, state), func() bool {
@@ -403,10 +371,6 @@ func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimSta
 	})
 }
 
-// setIssueStatus writes issue's status in SQL alone, which moves the over mark of its queued claims
-// (the store's issues_status_changes_move_claims_over) and tells the daemon nothing: a claim written
-// queued after the issue left the workflow for good is over by its own write, and one the daemon
-// next reads is read as the store holds it.
 func (r *pacingLive) setIssueStatus(issue, status string) {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `update issues set status = $2 where key = $1`, issue, status); err != nil {
@@ -414,7 +378,6 @@ func (r *pacingLive) setIssueStatus(issue, status string) {
 	}
 }
 
-// wantOver fails unless the store holds token's claim over (supervise.ClaimOver).
 func (r *pacingLive) wantOver(token claim.Token) {
 	r.t.Helper()
 	c, found, err := r.st.ClaimOfProject(context.Background(), r.project, token)
@@ -423,7 +386,6 @@ func (r *pacingLive) wantOver(token claim.Token) {
 	}
 }
 
-// awaitEvicted waits for the booted daemon's supervisor to hold no machine of token's claim.
 func (r *pacingLive) awaitEvicted(token claim.Token, what string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, what, func() bool {
@@ -432,8 +394,6 @@ func (r *pacingLive) awaitEvicted(token claim.Token, what string) {
 	})
 }
 
-// stoppedByController is the controller's stop of w's claim, which ends its session, leaving it
-// queued, and takes its wake out of the line until its retry.
 func (r *pacingLive) stoppedByController(controller *p0StartLive, w *pacingWake) {
 	r.t.Helper()
 	r.controllerAction(controller, "/legion/v1/agents/stop", w)
@@ -455,9 +415,6 @@ func (r *pacingLive) immediateRetry(w *pacingWake) {
 	before := r.rt.launchesOf(w.key.claim)
 	turn, pacedLines := r.turn, len(r.linesOf(w.key, true))
 	r.operatorAction(w, "retry")
-	// A drain fence waits for the API's posted start without moving the pacing clock. A mutant
-	// that parks it instead finishes that decision too, so it fails the following state/order
-	// assertion rather than waiting for a pacing timer forever.
 	fence := make(chan struct{})
 	r.supervisor().drained(w.key.claim, fence)
 	testwait.Receive(r.t, "the operator retry decision's inbox fence", fence)
@@ -478,7 +435,5 @@ func (r *pacingLive) immediateRetry(w *pacingWake) {
 	if !r.clock.Now().Equal(now) || r.turn != turn || len(r.linesOf(w.key, true)) != pacedLines {
 		r.t.Fatalf("the operator's immediate retry moved the clock or took a paced turn for %s", w.name)
 	}
-	// Removal changes later estimates, but the retry itself consumes no turn or token. Re-read
-	// the new order, and letOut will check every remaining estimate against its actual turn.
 	r.checkpoint("after the operator's immediate retry of " + w.name)
 }

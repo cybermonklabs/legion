@@ -42,9 +42,8 @@ func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testin
 // state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
 // that list's order (planner before implementer, which no sort by name gives) and the rest after
 // them by name. A claim written `null`, the intake's word for a claim gone, and a claim whose
-// value is no string are no claim. These claims are a daemon's before the claim-words entry, which
-// serves no inTurn: Working is the roles whose claim is `working`, by name, which is the board
-// card's order, and each of them is in a turn in Roles too.
+// value is no string are no claim. Working is the roles whose claim is `working`, by name, which
+// is the board card's order.
 func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T) {
 	t.Parallel()
 	var empty IssueState
@@ -80,12 +79,6 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 	}
 }
 
-// TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking: from the daemon API's claim-words entry
-// a claim's word says where it is in its life, `running` for an agent in a turn and for one between
-// turns alike, and `in_turn.<role>` whether it is in a turn. A role is in a turn where its newest
-// in_turn observation is true, and in none where it is false, `null` (the intake's word for a field
-// gone) or no boolean. A daemon before the entry serves no inTurn, and a role whose claim it serves
-// as `working` is in a turn as before. Working and Roles answer the same roles.
 func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
 	t.Parallel()
 	var state IssueState

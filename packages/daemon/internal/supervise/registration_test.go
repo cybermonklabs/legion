@@ -45,11 +45,6 @@ func TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess(t *testing.T) {
 	}
 }
 
-// The daemon's line for a registration deadline's retirement names the claim, what its agent never
-// did, and the launch the retirement counts with its limit, so an agent that registers and never
-// reports ready - a controller whose role claim waits on a listener that answers 503 - shows in the
-// daemon's log attempt by attempt, without reading code. The control is that line without the
-// count, which this row refuses.
 func TestTheRegistrationDeadlineLogsTheClaimTheReasonAndTheAttempt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -70,14 +65,6 @@ func TestTheRegistrationDeadlineLogsTheClaimTheReasonAndTheAttempt(t *testing.T)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
 
-// A daemon stopping mid-relaunch leaves a claim with no Locator at all, in StateLaunching: the
-// registration deadline retires the live process (letGo clears Locator) and starts its relaunch,
-// but the relaunch's own backoff wait (launchAfter's backOff, machine.go) returns the context's
-// own cancellation before ever reaching a new Spawn, since the daemon's shutdown context is what
-// every internally-armed timer's Handle call carries (arm, machine.go). The retired process's own
-// connection then closing (onClosed is valid in StateLaunching, table.go) must not crash: probe
-// has nothing to probe and nothing to arm, since the claim's own relaunch path, not this stream
-// event, decides what happens to it next.
 func TestAStreamClosedAfterAShutdownInterruptedRelaunchDoesNotCrash(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -109,20 +96,10 @@ func TestAStreamClosedAfterAShutdownInterruptedRelaunchDoesNotCrash(t *testing.T
 	}
 }
 
-// A hello or a registration at the generation of a launch that records no process moves the claim
-// nowhere. Two launches record none: one the daemon's stop cut short while the process it started
-// was already saying hello and registering, and a retired process's relaunch waiting for the store
-// to answer its lifecycle check (relaunchRefused), whose generation is still the retired process's
-// own. Neither process is the claim's: the next boot reaps the first, and the relaunch waits out the
-// second. So the hello is dropped and the registration refused, and the claim stays launching with
-// no process, records no new session and holds no capability, in memory as in the store, rather
-// than promoted to shim_connected or registered with no process for anything to watch or relaunch.
 func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// leave brings a harness to a launch that records no process and hands the hello and the
-		// registration of that launch's generation to the machine, returning what each answered.
+		name  string
 		leave func(t *testing.T) (h *harness, hello, register error)
 	}{
 		{
@@ -143,8 +120,6 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 				case <-time.After(5 * time.Second):
 					t.Fatal("the launch never reached the runtime")
 				}
-				// The process the launch started says hello and registers while the launch still holds
-				// the claim, waiting on the runtime's answer; then the daemon stops.
 				helloed, registered := make(chan error, 1), make(chan error, 1)
 				go func() { helloed <- h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: 1}) }()
 				go func() { registered <- h.m.Handle(h.ctx, registration(1)) }()
@@ -196,8 +171,6 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 	}
 }
 
-// registration is the late agent's registration at generation: the claim's own session, which a
-// relaunch resumes, with a session file of its own.
 func registration(generation uint64) RequestRegister {
 	return RequestRegister{
 		Claim: testToken, Generation: generation, Session: session, SessionFile: "/sessions/late.jsonl",
@@ -205,12 +178,6 @@ func registration(generation uint64) RequestRegister {
 	}
 }
 
-// The runtime's ProvisionBound adds onto the base Boot×RegistrationIntervals deadline while a
-// claim is still StateLaunching (armRegistration, machine.go): a live, unregistered process is
-// left alone through the base deadline and the bound both, but once the whole extended deadline
-// passes it is retired exactly as TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess
-// expects with no bound at all (the registration deadline still fires — it is only sized wider,
-// never disabled).
 func TestTheRegistrationDeadlineWaitsOutProvisioningThenStillRetires(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -234,11 +201,6 @@ func TestTheRegistrationDeadlineWaitsOutProvisioningThenStillRetires(t *testing.
 	h.wantState(StateLaunching)
 }
 
-// The shim's first hello (helloed, table.go) re-arms the registration deadline at the base
-// Boot×RegistrationIntervals alone: armRegistration adds the runtime's ProvisionBound only while
-// the claim is still StateLaunching, and helloed sets StateShimConnected before it re-arms, so a
-// claim that hellos and never registers is retired counted from the hello, not from launch + base
-// + the provisioning bound.
 func TestTheRegistrationDeadlineReArmsAtTheBaseBoundFromTheFirstHello(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -247,21 +209,14 @@ func TestTheRegistrationDeadlineReArmsAtTheBaseBoundFromTheFirstHello(t *testing
 	h.launch()
 	alive := h.locator()
 
-	// Well inside the bound (launch + base + bound is 13×testBoot here): the hello arrives, and
-	// the deadline re-arms from it rather than continuing to count toward the wider bound.
 	h.advance(2 * testBoot)
 	h.connect()
 	h.wantState(StateShimConnected)
 	h.wantCalls("Stop", 0)
 
-	// Just short of hello + base: not yet retired — a too-short re-arm (Boot alone, or one Probe
-	// interval) would already have fired by here.
 	h.advance(deadline - time.Nanosecond)
 	h.wantCalls("Stop", 0)
 
-	// hello + base exactly (2×testBoot + deadline = 5×testBoot total), nowhere near launch + base
-	// + bound (13×testBoot): still retired, since the re-arm dropped the bound rather than adding
-	// to it.
 	h.advance(time.Nanosecond)
 	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the live process", suspends[0].Locator)
@@ -304,11 +259,6 @@ func TestASuspendThatFailsAtTheDeadlineIsRetriedAtTheNextProbe(t *testing.T) {
 	h.wantCalls("Spawn", 2)
 }
 
-// A registration deadline whose count spends the launch budget fails the claim over its live
-// process, the failure written before the process is stopped. The deadline's own check of the tree
-// lifecycle passes, and a check after it would refuse (an operator's close reserved the tree's
-// cleanup in between): the claim fails all the same, since a failure launches nothing, and it is
-// never left live over its process past its deadline with no deadline armed.
 func TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -337,8 +287,6 @@ func TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays(t 
 	h.wantCalls("Spawn", 1)
 }
 
-// A daemon that restarts while a claim is booting watches it again from its own start: the
-// in-memory timers did not survive, and a process that never registers must still be retired.
 func TestABootingClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -355,10 +303,6 @@ func TestABootingClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	h.wantState(StateLaunching)
 }
 
-// A daemon restart must not bring the provisioning bound back for a claim already past its hello:
-// NewMachine's restore path arms StateLaunching and StateShimConnected alike through armBoot,
-// which derives the bound from the claim's own state (armRegistration) — StateShimConnected never
-// gets one, restored or not, so a restart cannot re-grant it to a claim that no longer needs it.
 func TestARestartDoesNotReArmTheProvisioningBoundForAClaimAlreadyPastItsHello(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -369,11 +313,9 @@ func TestARestartDoesNotReArmTheProvisioningBoundForAClaimAlreadyPastItsHello(t 
 
 	h.restart()
 
-	// Just short of the base deadline alone: not yet retired.
 	h.advance(deadline - time.Nanosecond)
 	h.wantCalls("Stop", 0)
 
-	// At the base deadline alone, nowhere near base+bound (11×testBoot here): retired.
 	h.advance(time.Nanosecond)
 	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
@@ -381,14 +323,6 @@ func TestARestartDoesNotReArmTheProvisioningBoundForAClaimAlreadyPastItsHello(t 
 	h.wantState(StateLaunching)
 }
 
-// A claim restored in StateLaunching — a daemon restart caught it between the launch and the
-// first probe, or its pod never reached its own container at all — keeps the full base+bound
-// deadline from the restart, not the base alone: NewMachine's restore path arms StateLaunching
-// through armBoot exactly as a fresh launch does, and armRegistration adds the bound only for
-// that state. Deliberate, not yet ideal (a daemon that keeps restarting can keep re-granting the
-// bound to a claim whose pod never progresses at all; recorded separately, dispatch://LEGION-585)
-// — but today nothing in this package catches that StateLaunching case being changed to the base
-// alone, so this pins it.
 func TestARestartOfAClaimStillLaunchingKeepsTheFullProvisioningBound(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -399,11 +333,9 @@ func TestARestartOfAClaimStillLaunchingKeepsTheFullProvisioningBound(t *testing.
 
 	h.restart()
 
-	// Just short of base+bound: not yet retired.
 	h.advance(deadline + 10*testBoot - time.Nanosecond)
 	h.wantCalls("Stop", 0)
 
-	// At base+bound exactly: retired.
 	h.advance(time.Nanosecond)
 	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
@@ -411,10 +343,6 @@ func TestARestartOfAClaimStillLaunchingKeepsTheFullProvisioningBound(t *testing.
 	h.wantState(StateLaunching)
 }
 
-// An agent that registers and never says it is ready never became a working agent. The deadline
-// runs again from the registration, and at it the live process is retired, one launch failure is
-// charged, and the same session is resumed one generation later. Whether its shim said hello first
-// changes nothing. The relaunched agent that says it is ready is sent the task the claim held.
 func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -437,8 +365,6 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			alive := h.locator()
 
-			// Just short of the registration plus the deadline, and past any deadline armed before
-			// the registration: left alone.
 			h.advance(deadline - time.Nanosecond)
 			h.wantCalls("Stop", 0)
 			h.wantState(StateRegistered)
@@ -467,8 +393,6 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 	}
 }
 
-// A daemon restart does not end the wait: a claim restored registered is watched again from the
-// restart, as a booting claim is, and relaunched at the deadline.
 func TestARegisteredClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -489,8 +413,6 @@ func TestARegisteredClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	h.wantState(StateLaunching)
 }
 
-// The same session registering again is issued a new secret and leaves the deadline where its first
-// registration set it: an agent that keeps registering and never says ready is still relaunched.
 func TestARepeatedRegistrationDoesNotPutTheDeadlineOff(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -503,8 +425,6 @@ func TestARepeatedRegistrationDoesNotPutTheDeadlineOff(t *testing.T) {
 	h.wantState(StateLaunching)
 }
 
-// A registered agent whose process is already gone at the deadline is counted once and relaunched,
-// with nothing to suspend.
 func TestARegisteredAgentWhoseProcessIsGoneAtTheDeadlineCountsOneFailureWithoutASuspension(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -519,8 +439,6 @@ func TestARegisteredAgentWhoseProcessIsGoneAtTheDeadlineCountsOneFailureWithoutA
 	h.wantState(StateLaunching)
 }
 
-// Relaunches whose agents keep registering and never say ready spend the launch failure budget: the
-// claim fails at launch_failure_limit instead of relaunching for ever.
 func TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -537,7 +455,6 @@ func TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit(t *testing.T
 	h.wantCalls("Stop", testLimits().LaunchFailures)
 }
 
-// Ready ends the boot watch: from it the claim is prompted, and no deadline remains.
 func TestReadyEndsTheBootWatch(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -551,9 +468,6 @@ func TestReadyEndsTheBootWatch(t *testing.T) {
 	h.wantState(StateReady)
 }
 
-// A ready whose first claim write fails stays ready in memory. Its retry must persist that ready
-// state before it returns, so a restart restores ready rather than registered and never charges a
-// launch failure for an agent that was ready.
 func TestARetriedReadyAfterAClaimWriteFailureStaysReadyAcrossARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

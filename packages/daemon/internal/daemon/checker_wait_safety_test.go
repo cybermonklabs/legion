@@ -27,10 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A waiting production check shares its pod with an active role. The unowned-pod pass must not
-// take that pod while the role runs, or after it stops if the workspace contains unpushed work.
-// Once a later start has made the decline stale and a clean read succeeds, the same pass can
-// release the pod without changing the waiting check.
 func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,7 +51,6 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 
-	// The live implementer is the independent role, not the checker.
 	rig.passes(t, 1)
 	if asked := rig.rt.teardownsAsked(); len(asked) != 0 || rig.marked(t) {
 		t.Fatalf("a live role's pod was marked or taken: marked=%t teardowns=%v", rig.marked(t), asked)
@@ -64,7 +59,6 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 		t.Fatalf("the independent role is %s at %+v, want it live in its pod", c.State, c.Locator)
 	}
 
-	// With both roles stopped, the actual unowned release path reads and declines the workspace.
 	if err := rig.machine.Handle(ctx, supervise.StreamTurnEnd{Claim: rig.token}); err != nil {
 		t.Fatalf("end the independent role's turn: %v", err)
 	}
@@ -89,7 +83,6 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 		t.Fatalf("the pass changed the waiting check: %+v -> %+v", before, got)
 	}
 
-	// A later start makes the old decline stale; a clean read is the positive release control.
 	if _, err := rig.pool.Exec(ctx, `update claims set last_start_row = $2, updated_at = now() - interval '30 minutes' where token = $1`, string(rig.token), started+1); err != nil {
 		t.Fatalf("record a later start: %v", err)
 	}
@@ -103,21 +96,12 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 	}
 }
 
-// The checker reports pending on a real daemon and shares its pod with an architect in a turn.
-// Once both roles stop, the launcher's real workspace read must keep their unpushed work. The
-// separate clean pod proves that the daemon's unowned-pod pass and teardown actually ran. Once the
-// work is gone and a turn has run, the pod goes only after the launcher reads it clean and once
-// nothing waits for a role of it. The decline's notice to the root architect, whose session ended,
-// is taken by the standing: done, the root out of the workflow, the notice waits for the architect
-// and holds the pod until the operator's start brings the architect back; in a lingering tree the
-// notice goes to the controller. A verifying issue keeps its pod whatever its roles do (main's
-// #11615, workflow.IdleHoldVerifying): the release of a pod no claim owns keeps it before any read
-// of its disk, so nothing reads, declines or releases it while the issue verifies.
 func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) {
 	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, standing := range []string{"verifying", "done", "lingering"} {
-		t.Run(standing, func(t *testing.T) {
-			rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
+		run(standing, func(t *testing.T) {
+			rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, podLoadSettle: tasksRigLoadSettle, BeforeBoot: func(r *idleWakeRig) {
 				r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 				r.cfg.ProductionCheckBound = 2 * time.Hour
 			}}, nil, "safety", "control")
@@ -162,7 +146,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			beforeIssue := *readIssue(t, rig.pool, issue.key)
 			checkerSafetySuspend(t, rig, issue)
 
-			// A separate clean unowned pod is actually deleted while the architect's turn runs.
 			starts := rig.pods.starts(issue.pod)
 			rig.stopRole(control)
 			rig.awaitUnownedReleased(control)
@@ -173,8 +156,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				t.Fatal("the waiting checker's pod, Sandbox or disk did not survive the unowned-pod pass")
 			}
 
-			// The launcher's read uses the issue's own real jj workspace, not the role's scripted shim
-			// reply.
 			path := filepath.Join(rig.pods.issueWorkspace(issue.key), "checker-safety-unpushed.txt")
 			const work = "unpublished work of the waiting checker's pod\n"
 			if err := os.WriteFile(path, []byte(work), 0o600); err != nil {
@@ -184,10 +165,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			idleRigEventually(t, "the independent architect's turn to finish", func() bool {
 				return claimHeldIn(rig.api.claim(rig.token(architect)), supervise.StateIdle, nil)
 			})
-			// The runtime's first controller tick, a minute after the daemon started, can write the
-			// architect a notice: in verifying, each term that holds the close (close-wait-standing,
-			// once a UTC day). The architect is live here, so each such notice reaches it now, and
-			// none starts it again in the middle of what follows.
 			idleRigEventually(t, "the first controller tick and each notice it wrote the architect", func() bool {
 				if rig.logged("admission: pass", map[string]string{"fact": "intake.ControllerTick"}) == 0 {
 					return false
@@ -202,9 +179,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			relayed := len(rig.agents.messages(issue.key, string(architect.role)))
 			checkerSafetySuspend(t, rig, architect)
 			if standing == "verifying" {
-				// The verifying hold keeps the pod at every pass before any read of its disk: the
-				// launcher reads nothing, no decline is recorded, and the unpushed work stays on the
-				// disk the original pod still mounts.
 				kept, marks := checkerSafetyKept(rig, issue, workflow.IdleHoldVerifying), rig.logged(checkerSafetyMark, map[string]string{"issue": issue.key})
 				reads := rig.logged(checkerSafetyCleanRead, map[string]string{"issue": issue.key})
 				idleRigEventually(t, "two passes to keep the verifying issue's pod as "+workflow.IdleHoldVerifying.String(), func() bool {
@@ -248,16 +222,10 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				}
 				return true
 			})
-			// What keeps the pod after the decline turns on whether a session of the architect takes
-			// the decline's workspace-kept notice. Done, the root is out of the workflow and nothing
-			// starts the architect, so the notice waits for it, and a delivery that waits for a role
-			// of the pod holds the pod before its disk is weighed. In a lingering tree the notice goes
-			// to the controller, and the decline holds the pod.
 			hold := workflow.IdleHoldUnownedUnpushedWork
 			if standing == "done" {
 				hold = workflow.IdleHoldUnownedDelivery
 			}
-			// Every pass from here on keeps the pod for that hold and marks no release of it.
 			kept, marks := checkerSafetyKept(rig, issue, hold), rig.logged(checkerSafetyMark, map[string]string{"issue": issue.key})
 			idleRigEventually(t, "two more passes to keep the unpushed pod as "+hold.String(), func() bool {
 				rig.quietIssues(issue)
@@ -281,11 +249,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				(got.LingerUntil != nil && !got.LingerUntil.Equal(*beforeIssue.LingerUntil)) {
 				t.Fatalf("the pod pass changed the issue's standing: %+v -> %+v", beforeIssue, *got)
 			}
-			// Remove the work, then make a real turn after the decline. The decline then holds the pod
-			// no longer (pods.IdleDecline.HoldsUnpushedWork), so the release that takes it must have the
-			// launcher read the workspace again first. The checker's session ended, so the operator's
-			// task waits on its claim, and the operator's retry is the start that brings the claim back
-			// and sends it the task.
 			if err := os.Remove(path); err != nil {
 				t.Fatalf("clear the test's workspace work: %v", err)
 			}
@@ -307,8 +270,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			reads := rig.logged(checkerSafetyCleanRead, map[string]string{"issue": issue.key})
 			switch standing {
 			case "done":
-				// The decline's workspace-kept notice still waits for the architect, and the delivery
-				// holds the pod with no read of its workspace.
 				want := []string{string(record.WorkspaceKeptNotice)}
 				var waiting []string
 				kept, marks = checkerSafetyKept(rig, issue, workflow.IdleHoldUnownedDelivery), rig.logged(checkerSafetyMark, map[string]string{"issue": issue.key})
@@ -324,8 +285,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				if got := rig.logged(checkerSafetyCleanRead, map[string]string{"issue": issue.key}); got != reads {
 					t.Fatalf("the launcher read the pod %d times while the architect's notices %v waited, want none", got-reads, waiting)
 				}
-				// The operator's start brings the architect back; it is told the notice that waited for
-				// it, and once it stops again nothing waits for a role of the pod.
 				rig.retry(architect, false)
 				idleRigEventually(t, "the architect to come back and be told its notice", func() bool {
 					return slices.Contains(checkerSafetyTold(rig, issue, architect.role, relayed), string(record.WorkspaceKeptNotice))
@@ -342,23 +301,18 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			rig.kube.requireServed(t)
 		})
 	}
+	wait()
 }
 
-// checkerSafetyMark is the line of a pass that marks the release of a pod no claim owns
-// (workflowRuntime.releaseUnownedPod), and checkerSafetyCleanRead the line of that release's read
-// that found nothing origin lacks, after which the teardown goes on (outbox.checkIssueWorkspace).
 const (
 	checkerSafetyMark      = "unowned release: releasing an issue's pod, which no claim of it can use"
 	checkerSafetyCleanRead = "outbox: the release read the issue's workspace and found nothing that no branch or tag on origin holds; the release goes on"
 )
 
-// checkerSafetyKept is how many passes have kept the issue's pod for hold.
 func checkerSafetyKept(rig *idleWakeRig, issue idleRigIssue, hold workflow.IdleHold) int {
 	return rig.logged("unowned release: the pod is kept", map[string]string{"issue": issue.key, "hold": hold.String()})
 }
 
-// checkerSafetyStands fails the test unless the issue's pod, Sandbox and disk stand, its launchers
-// started starts times, and no pass marked a release of it beyond the marks counted.
 func checkerSafetyStands(t *testing.T, rig *idleWakeRig, issue idleRigIssue, starts, marks int) {
 	t.Helper()
 	if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil || !rig.kube.disk(issue.pod) || rig.pods.starts(issue.pod) != starts {
@@ -369,7 +323,6 @@ func checkerSafetyStands(t *testing.T, rig *idleWakeRig, issue idleRigIssue, sta
 	}
 }
 
-// checkerSafetyNotices is the kind of each notice row of the issue the outbox still holds, sorted.
 func checkerSafetyNotices(t *testing.T, rig *idleWakeRig, issue idleRigIssue) []string {
 	t.Helper()
 	rows, err := rig.pool.Query(t.Context(), `select payload->>'kind' from outbox where issue = $1 and kind = 'notice' order by 1`, issue.key)
@@ -383,8 +336,6 @@ func checkerSafetyNotices(t *testing.T, rig *idleWakeRig, issue idleRigIssue) []
 	return kinds
 }
 
-// checkerSafetyTold is the kind of each notice the role's session was relayed after its first from
-// messages, in the order it was relayed.
 func checkerSafetyTold(rig *idleWakeRig, issue idleRigIssue, role claim.Role, from int) []string {
 	var kinds []string
 	for _, message := range rig.agents.messages(issue.key, string(role))[from:] {
@@ -398,7 +349,6 @@ func checkerSafetyTold(rig *idleWakeRig, issue idleRigIssue, role claim.Role, fr
 	return kinds
 }
 
-// checkerSafetySuspend sends the same daemon suspension row as a workflow stop.
 func checkerSafetySuspend(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
 	t.Helper()
 	token := rig.token(issue)
@@ -410,12 +360,6 @@ func checkerSafetySuspend(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
 	})
 }
 
-// checkerSafetyArchitectTakesItsNotices waits until no notice of the issue waits and the root
-// architect stands queued with no process: a held notice starts the architect, whose session
-// ended, again (the outbox's wakeRootForNotice), and each launch can queue it a catch-up notice, so
-// it is stopped only once it runs holding nothing — ready after a start that gave it no turn, or
-// idle after one — with no notice waiting, since a stop before a notice reached it would start it
-// again.
 func checkerSafetyArchitectTakesItsNotices(t *testing.T, rig *idleWakeRig, issue, architect idleRigIssue) {
 	t.Helper()
 	idleRigEventually(t, "every notice of "+issue.key+" to reach its architect and the architect to stop again", func() bool {
@@ -423,7 +367,6 @@ func checkerSafetyArchitectTakesItsNotices(t *testing.T, rig *idleWakeRig, issue
 		if len(checkerSafetyNotices(t, rig, issue)) != 0 || c.Pending != nil {
 			return false
 		}
-		// The view serves ready and idle as one word out of a turn.
 		switch {
 		case claimHeldIn(c, supervise.StateQueued, nil):
 			return c.Locator == nil
@@ -434,7 +377,6 @@ func checkerSafetyArchitectTakesItsNotices(t *testing.T, rig *idleWakeRig, issue
 	})
 }
 
-// checkerSafetyPending starts a named look and reports it pending through the checker session.
 func checkerSafetyPending(t *testing.T, rig *idleWakeRig, issue idleRigIssue) record.ProductionCheck {
 	t.Helper()
 	before := len(rig.agents.prompts(issue.key, string(issue.role)))

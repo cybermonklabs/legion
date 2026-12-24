@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// refuseWrites makes every update of table for which the SQL expression when holds fail at the
-// database, on the daemon's own path, until the returned open is called. It is a trigger over a
-// one-row gate table, so a write the daemon makes again lands once the gate opens.
 func refuseWrites(t *testing.T, pool *store.Pool, table, when string) (open func()) {
 	t.Helper()
 	ctx := context.Background()

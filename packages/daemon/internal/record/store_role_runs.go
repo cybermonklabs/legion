@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// RoleRun reads one claim's run of issue as the store holds it (RunKey): the claim with token, and
-// the queued supervise rows of that claim of role (rows that name it, or name none where it is the
-// role's own claim). RoleRuns owns the query shape, so the one-claim caller and a state-report batch
-// share it.
 func (s *Postgres) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error) {
 	runs, err := s.RoleRuns(ctx, tx, []RoleRunKey{RunKey(token, issue, role)})
 	if err != nil {
@@ -23,12 +19,6 @@ func (s *Postgres) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, is
 	return runs[token], nil
 }
 
-// roleRunIdentity is a candidate role run as an outbox supervise row names it: its issue, the
-// payload's role and generation exactly as Postgres renders them (`payload->>'role'`,
-// `payload->>'generation'`), whether the row is a start, and the claim the payload names, "" for a
-// row that names none and so stands for the role's own claim, so a row is matched before it is
-// decoded. A key names two: its starts at the generation a start of the role serves, and its other
-// rows at the issue's own generation (RoleRunKey).
 type roleRunIdentity struct {
 	issue      string
 	role       string
@@ -37,39 +27,6 @@ type roleRunIdentity struct {
 	named      claim.Token
 }
 
-// RoleRuns reads the queued supervise rows and the claims of keys in two bounded queries. The
-// outbox query reads the selected issues' supervise rows by the outbox_issue index with each
-// payload's role and generation as text, whether it is a start and the claim it names, each row's
-// age in the store's own clock (QueuedSupervise.Age) and whether a live lease holds the row at that
-// same now() (QueuedSupervise.Running), and decodes only the rows of keys' runs: a start at the
-// generation its key gives starts, every other row at the issue's own generation (RoleRunKey). A
-// row is a key's when it names the claim SuperviseClaimNamed names for the key's token: none where
-// that token is the role's own, else the token. A key it refuses fails the read. The project of
-// that rule is the project token of the issue's key (claim.ProjectToken of keyProject), which is
-// the project of every row a daemon runs (claim.KeyOfProject, dueRowsSQL), and the spelling
-// internal/store takes for a row's own claim (heldMessageForNoClaimThisPodAnswers in
-// store/idle.go, QueuedUpdateAsks in store/update_asks.go). Only matching rows are decoded, so a
-// row that does not decode fails only a read of its own run. A token read under two roles, the
-// claim of an agent whose key names steps of two roles that run at one time, has one run holding
-// the queued rows of each of its keys, and a rule over one role's entry reads that role's rows of
-// it alone (workflow.OwedEntry): each key's rows are matched, where reading the token's first key
-// alone left the other role's rows unread.
-//
-// The rows are read first and the claims second, and that order is what makes the two answers
-// safe to judge together under a READ COMMITTED transaction, which every fact handler's is
-// (intake.ApplyFact opens it with the default options): there the two statements share no
-// snapshot, each takes one of its own, and a writer may commit between them. A caller that reads
-// under REPEATABLE READ has one snapshot for both statements and no such gap at all. Every writer
-// that turns a queued start into claim state commits the claim
-// before it deletes the row — the outbox runs the row through the claim's machine, which
-// persists the claim's new state, and finishes the row in a transaction after that
-// (internal/daemon's outbox: supervise, then settle, then finish) — so a row the first statement
-// misses was deleted before the second one ran, and the second one reads the claim state that
-// delete stands for. Reading the rows first is therefore what keeps a caller from ever seeing a
-// queued start gone beside a claim that has not yet moved, which is the one pair a rule that
-// weighs a claim against rows it has read would take for a worker nothing is starting again
-// (workflow.StartFor, for admit's resumeSlottedWorkers and startMidPhaseMembers; RoleClaims
-// says what the same order means for a caller that reads the claims alone).
 func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (map[claim.Token]RoleRun, error) {
 	runs := make(map[claim.Token]RoleRun, len(keys))
 	if len(keys) == 0 {
@@ -154,17 +111,6 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	return runs, nil
 }
 
-// RoleClaims reads the claims of tokens and nothing else, keyed by token: RoleRuns' second
-// statement alone, for a caller that judges a role run by its claim and never reads the queued
-// starts beside it (admit's finishFencedStarts, through stopOutlivedStart; the outbox's
-// check_look row after a project's pause, internal/daemon's lookBoundAfterPause; the workflow's
-// move into merging, which reads the merger's launch, workflow's askMergerAtEntry; the owner
-// walk's read of the architect claims of a tree's issues, ArchitectRuns; the boot's pass over
-// the open production checks, workflow's RepairOpenChecks; and a close's read of the claims it
-// keeps, workflow's tellKeptTurns). A token the store holds no claim for is absent from the
-// answer, which is the nil claim RoleRuns reports for it. It saves admit's caller RoleRuns' first
-// statement, which selects and strictly decodes every supervise row of every issue that owes a
-// start, once per admission pass.
 func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*RoleClaim, error) {
 	held := make(map[claim.Token]*RoleClaim, len(tokens))
 	if len(tokens) == 0 {
@@ -182,36 +128,6 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 	return held, nil
 }
 
-// readRoleClaims hands each claim of tokens to found, in no order: the one statement RoleRuns and
-// RoleClaims share, with the task pending on each claim read beside it (the two tables are
-// written apart and read together, as claimSelect reads them). The task's id is read with it,
-// since the id is what says a delivery is the daemon's own delivery of a relaunch's record, which
-// a reader of a role run reads as no work (supervise.Delivery.Relaunch; workflow's owed and
-// readyWorkerTask). So is whether the task is one of news alone (supervise.Delivery.NewsOnly),
-// read from the delivery's own column (pending_task_deliveries.news_only), which is no task of its
-// phase to any reader of a role run (supervise.Delivery.StillWorked, supervise.HoldsWork) and no
-// task of an entry, so it holds no sweep's start back (workflow.ArchitectStartPending). So is the
-// production check look the task was queued for and that look's id (check_look, check_opened_at,
-// look_id; zero and "" for a task of no look, and "" for a look task an older daemon queued): a
-// look's task whose look no longer holds (LookHolds) is no work to the ready of a phase worker
-// (workflow's readyWorkerTask), and the boot reads it to judge whether an open look gets a new
-// look id and a new task (workflow.Engine.RepairOpenChecks). The id is read for those two tests
-// alone, and nothing logs it. So are the retro run the task is of (retro_run, 0 for a task of no
-// retro) and the retro run and production check look the claim was left serving
-// (serving_retro_run, serving_check_look, serving_check_opened_at): their one reader is the
-// close's notice to a kept turn, which tells no turn of a retro or of an open look that its phase
-// work stops (workflow's phaseTurn).
-//
-// The task is read as the entry it is of, the two moments of its handshake — queued when the
-// delivery was written, confirmed when a turn of the claim's worker took it — and whether a let-go
-// took it back from a turn (interrupted), with the moment the claim's agent last said it was ready
-// (last_ready) and the claim's own handshake of the last entry it was queued a task of
-// (handshake_*), whose queued moment is when that entry's task was first queued, however many
-// times it was queued again, and whose confirmed moment is when a turn first confirmed one. Those
-// are what say an architect took nothing — the task of the entry its row names, standing
-// unconfirmed, counted while the claim's agent is up from the later of that entry's first
-// queueing and the agent's ready — and when the bound of a root slow before its gate starts,
-// which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
 		c.tree, c.last_start_row, c.role, c.given_entry, c.role_entries,
@@ -237,26 +153,10 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var pending bool
 		var task supervise.Delivery
 		var queued, confirmed, lookOpened *time.Time
-		// last_ready is nullable (migration 20261029121000_claim_death_and_start_causes): a claim
-		// whose agent has never said it was ready has none, and the zero time is what says so.
 		var ready *time.Time
-		// Both handshake moments are nullable (migration 20261114020537_claim_entry_handshake): a
-		// claim queued no task of an entry has neither, and one no turn confirmed such a task of
-		// has no confirmed moment. The zero time left in each is what says so.
 		var handshakeQueued, handshakeConfirmed *time.Time
-		// Both step columns are nullable (migration 20261107052815_claim_step_record): a claim
-		// whose agent has neither stepped nor begun a turn has neither, and the zero time left
-		// in the step record is what says so to its reader (supervise.StepRecord.LastStep).
 		var stepped, turnStarted *time.Time
-		// The three activity moments are nullable (migrations 20261101214123_claim_session_activity
-		// and 20261220044941_claim_background_since): a session that has reported nothing has no
-		// activity_at, one that armed no reminder has no activity_next_reminder_at, and one whose
-		// newest report says nothing runs has no activity_background_since. The zero time left in
-		// each is what says so to the rule that reads them (workflow.SilentPhaseWorker,
-		// workflow.BackgroundStalledWorker).
 		var reported, reminder, backgroundSince *time.Time
-		// serving_check_opened_at is nullable (migration 20261105231916_production_check_role_and_wake):
-		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
 		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow,

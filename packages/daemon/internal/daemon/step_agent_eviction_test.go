@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stepAgentIn is what a fact's transaction over st reads of token's step agent (stepAgent), with
-// sup the supervisor the daemon's outbox reaches.
 func stepAgentIn(t *testing.T, st *store.Store, sup *supervisor, token claim.Token) workflow.StepAgent {
 	t.Helper()
 	w := &workflowRuntime{log: quietLogger()}
@@ -33,14 +31,6 @@ func stepAgentIn(t *testing.T, st *store.Store, sup *supervisor, token claim.Tok
 	return agent
 }
 
-// overStepAgent runs a tester's claim the way an operator's stop leaves a step's agent once its
-// issue left the workflow for good: the claim works at generation 3 in session ses-fixed, which it
-// holds, and its model answers; LEGION-209 is done; and the operator stops the tester, which leaves
-// the claim queued with its session kept, without ending its step's run. The stop's write is the
-// one that marks the claim over (claims.over), and the machine takes the mark from that write. It
-// returns what the engine reads of that run's agent where it writes the step's end, with the over
-// claim's machine kept in memory where keep holds and evicted otherwise, and the store the claim
-// is on.
 func overStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -81,12 +71,6 @@ func overStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, c
 	return stepAgentIn(t, st, sup, token), st, token
 }
 
-// The record of a step names the session and the model of its agent where the engine writes the
-// step's end (Engine.endRun, Config.StepAgent), and a run can end after its claim is over: an
-// operator's stop of a worker whose issue is done leaves the claim queued and over without ending
-// its step's run. The end names the same session and the same model whether the daemon still
-// holds the over claim's machine or has evicted it, and a machine the daemon builds again from that
-// stored claim, as a later lookup of it does, names them too.
 func TestAnOverClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	want := workflow.StepAgent{Session: "ses-fixed", Model: "second/tester-model"}
@@ -95,7 +79,6 @@ func TestAnOverClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	if held != want || evicted != want {
 		t.Fatalf("the over tester's step agent: held %+v, evicted %+v; want %+v both", held, evicted, want)
 	}
-	// The evicted claim's machine built again from its row, and kept.
 	rebuilt, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(rebuilt, st, true)
 	loadOverMachine(t, rebuilt, token)
@@ -105,15 +88,8 @@ func TestAnOverClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// errEndTheFact ends the test's fact transaction with a rollback, so the claims table the test
-// hides comes back.
 var errEndTheFact = errors.New("end the fact")
 
-// A step's end is written in the fact's transaction after the read of its agent, so a read of an
-// evicted over claim that fails names no agent and leaves that transaction usable: the read runs
-// under a savepoint (storedClaimIn), which a failed read rolls back. The claims table is hidden
-// inside the transaction, so the read fails there; the statement after it must still run. The
-// same read with the table in place names the claim's session and kept model, which is the control.
 func TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

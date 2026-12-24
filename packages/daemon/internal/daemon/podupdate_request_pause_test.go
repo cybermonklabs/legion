@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A pause can begin after the route reads the project as running. The round's opening must still
-// refuse the request without posting or charging it. Once the pause ends the same request opens.
 func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing(t *testing.T) {
 	t.Parallel()
 	var paused atomic.Bool
@@ -41,8 +39,6 @@ func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothin
 	route.answered(podUpdateIssue, requestedRound)
 }
 
-// A role message kept by a pause does not make a pod eligible for a requested round. A queued
-// claim with no process records no pod, even when its Sandbox still exists.
 func TestAQueuedClaimWithAPauseHeldDeliveryHasNoPodForARequestedRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, queuedRole(claim.RoleArchitect))

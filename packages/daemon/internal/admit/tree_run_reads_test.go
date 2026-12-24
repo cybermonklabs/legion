@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rootsNextChange raises root's own generation as its next change does, and leaves its tree's run
-// where it stands: PutStanding writes a record of the same tree with the tree_generation the store
-// holds. It returns the root as the store reads it back, its architect still on the tree's run
-// (record.Issue.ArchitectGeneration).
 func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
 	t.Helper()
 	before := readRoot(t, pool, root)
@@ -30,7 +26,6 @@ func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue
 	return after
 }
 
-// readRoot is root's record as the store holds it.
 func readRoot(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
 	t.Helper()
 	var issue *record.Issue
@@ -46,7 +41,6 @@ func readRoot(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
 	return *issue
 }
 
-// queueRootArchitect queues request, a supervise row of root's architect, on root.
 func queueRootArchitect(t *testing.T, pool *pgxpool.Pool, root string, request record.SuperviseRequest) {
 	t.Helper()
 	request.Tree, request.Role = root, claim.RoleArchitect
@@ -61,13 +55,10 @@ func queueRootArchitect(t *testing.T, pool *pgxpool.Pool, root string, request r
 	})
 }
 
-// treeRunStart is the start of a root's architect of the entry its phases row names, on run, as
-// the sweep's send writes it (workflow.Engine.SendArchitectStart).
 func treeRunStart(root string, run uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Generation: run, Task: seededArchitectTask(root), Entry: seededEntry}
 }
 
-// startsAt names each architect start by the generation it serves and the entry it carries.
 func startsAt(starts []record.SuperviseRequest) []string {
 	named := make([]string, len(starts))
 	for i, start := range starts {
@@ -76,12 +67,6 @@ func startsAt(starts []record.SuperviseRequest) []string {
 	return named
 }
 
-// A root's next change raises the root's own generation and leaves its tree's run, which its
-// architect runs on, so the sweep owes that architect no start for it. The sweep sends a root's
-// architect the entry its phases row names only where no start of the role is queued
-// (workflow.OwedEntry, ArchitectStartPending), and it reads the queued starts from the architect's
-// run (readSlotHolders, record.Store.RoleRuns). A start of the tree's run queued before the change
-// and not yet run is such a start, and the sweep writes none beside it.
 func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

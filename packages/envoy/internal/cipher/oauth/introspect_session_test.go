@@ -14,13 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// sessionTestReader is the reader this file's test reads a token back as. The library's check
-// below answers a session that records no binding, so any reader reads it.
 var sessionTestReader = identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-reader"}
 
-// checkedIntrospection supplies the library's successful token check with a session shape the
-// database hydrator normally repairs. The provider's HMAC check still verifies a real token.
-// This exercises the early active return without changing production storage or its validation.
 type checkedIntrospection struct {
 	oauth2.Provider
 	request oauth2.AccessRequester

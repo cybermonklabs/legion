@@ -106,10 +106,6 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	return result
 }
 
-// withoutMintedPending is result with the id and the queue time of the task the request queued,
-// pending, left out of its stored task, its body and its log. Each run mints both afresh (a
-// deliver's queued task), so the runs compare every other field of the task, and the body and the
-// log with the id read as one placeholder and the body's queue time of the task as another.
 func withoutMintedPending(t *testing.T, result operatorParityResult, pending supervise.Delivery) operatorParityResult {
 	t.Helper()
 	const mintedID, mintedAt = "<the pending task's id>", "<the pending task's queue time>"
@@ -132,8 +128,6 @@ func withoutMintedPending(t *testing.T, result operatorParityResult, pending sup
 	return result
 }
 
-// withoutMintedPendingFields sets the id and queuedAt of every object named pending within value,
-// where it holds them, to mintedID and mintedAt.
 func withoutMintedPendingFields(value any, mintedID, mintedAt string) {
 	switch v := value.(type) {
 	case map[string]any:
@@ -155,13 +149,6 @@ func withoutMintedPendingFields(value any, mintedID, mintedAt string) {
 	}
 }
 
-// Each of the operator's requests on one claim answers an over claim (queued, its issue done) the
-// same, logs the same and leaves the same stored claim whether the daemon still holds the claim's
-// machine or has evicted it. The operator's suspend, resume and forget-session are not asked: this
-// daemon answers them 410 ROUTE_REMOVED without reading the body or the claim
-// (removedSuspensionRoute). A deliver queues the task on the claim in both runs, each under an id
-// and a queue time of its own, which the runs do not compare (withoutMintedPending): each run holds
-// the pending task "fixed task", and every other field of it is compared.
 func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []operatorParityCase{

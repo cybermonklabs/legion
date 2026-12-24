@@ -1,11 +1,3 @@
-/** Dashboard draws what the server decides about an issue, so its rows need the real stack: which
- *  open asks wait on the person and whose turn each is, which decisions wait for a review, which
- *  approvals a later version made stale and which one a request covers, which threads hold a
- *  write the person has not read, how each check stands at the pull request's head, how many
- *  handoffs each phase recorded, and the issue's Legion state as the sampler's rows give it. This
- *  module writes those records through the routes an agent and a person write through, and the
- *  Legion state as the sampler writes it, and answers what the rows read back. */
-
 import { randomUUID } from "node:crypto";
 import {
   LEGION_CLAIM_STATES,
@@ -47,21 +39,14 @@ import { LEGION_PROJECT } from "./legion-seed";
 import { seedLegionState as writeLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
-/** The person every Dashboard row signs in as: the assignee of each seeded issue, so every open
- *  question of it waits on her unless it is handed on. */
 export const READER = "alice";
 
-/** The project of every issue Legion runs: the one `e2e/legion-seed.ts` names a daemon for. */
 export const DASHBOARD_PROJECT = LEGION_PROJECT;
 
-/** A project that names no daemon, for the issue Legion does not run. */
 export const QUIET_PROJECT = "QUIET";
 
-/** The session the Legion daemon of the Dashboard project writes as (`legionDaemonSessionOf` in
- *  `packages/envoy/internal/dispatch/api/issue_role_holders.go`). */
 export const DAEMON_SESSION = `legion-daemon:${DASHBOARD_PROJECT}`;
 
-/** The agent that plans the issue, asks its questions, writes its decisions and replies. */
 const PLANNER: Actor = {
   id: "dashboard-planner",
   kind: "session",
@@ -69,7 +54,6 @@ const PLANNER: Actor = {
 };
 const asPlanner = { actor: PLANNER, as: "agent" as const };
 
-/** The agent that records the results. */
 const TESTER: Actor = {
   id: "dashboard-tester",
   kind: "session",
@@ -77,35 +61,19 @@ const TESTER: Actor = {
 };
 const asTester = { actor: TESTER, as: "agent" as const };
 
-/** The Legion daemon, which begins a thread the threads part leaves out. */
 const DAEMON: Actor = { id: DAEMON_SESSION, kind: "session" };
 
-/** The commit the seeded pull request's head is at, so a result recorded there stands. */
 const HEAD_SHA = "d".repeat(40);
 const PULL_NUMBER = 7;
 
-/** The head of a second pull request of the issue, opened before `PULL_NUMBER`'s: a `before_merge`
- *  check compares with every head the issue holds, so a result recorded here stands at its
- *  check's basis too, and its check reads Passed on its own row. Every result here is recorded
- *  before any at `HEAD_SHA`, so `HEAD_SHA` is the commit the page names. */
 const EARLIER_SHA = "e".repeat(40);
 const EARLIER_PULL_NUMBER = 8;
 
-// ---------------------------------------------------------------------------------------------
-// Which main this is (R27)
-// ---------------------------------------------------------------------------------------------
-
-/** What the server this run addresses holds of the parts that change Dashboard's reads. */
 export interface MainHolds {
-  /** Decisions are `decision` blocks of the issue's documents. */
   readonly decisionsAreNodes: boolean;
-  /** The part that adds the tree read is on `main`: `GET /api/v1/issues/{key}/tree` answers,
-   *  and an issue is born converted. */
   readonly treeRead: boolean;
 }
 
-/** Asks the server which `main` it is: reads a scratch issue's tree. Each answer is read from the
- *  route itself, never from a version string. The scratch project is the reset's to remove. */
 export async function mainHolds(): Promise<MainHolds> {
   const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
   await createProject({ key: project, name: "Which main this is" });
@@ -113,52 +81,30 @@ export async function mainHolds(): Promise<MainHolds> {
   const tree = await fetch(new URL(`/api/v1/issues/${probe.key}/tree`, baseUrl), {
     headers: await userHeaders(READER),
   });
-  // A main without the route answers it as no route at all.
   if (tree.status !== 200 && tree.status !== 404) {
     throw new Error(`GET /api/v1/issues/${probe.key}/tree answered ${tree.status}`);
   }
   return { decisionsAreNodes: true, treeRead: tree.status === 200 };
 }
 
-// ---------------------------------------------------------------------------------------------
-// The Legion state, as the sampler writes it
-// ---------------------------------------------------------------------------------------------
-
-/** A phase the daemon's list does not hold, for the row that reads "In another phase", and a
- *  claim state it does not hold, for the role that reads "in another state". */
 export const UNLISTED = "unknown_state";
 
-/** A phase as the sampler stores it: the daemon's own word (`LEGION_PHASES`); `awaiting_merge`,
- *  which a daemon before its contract 86 reports and Dispatch still names
- *  (`legion.PhaseAwaitingMerge`, `packages/envoy/internal/dispatch/legion/state.go`); or
- *  `UNLISTED`. */
 export type SeededPhase = LegionPhase | "awaiting_merge" | typeof UNLISTED;
 
-/** A claim state as the sampler stores it: the daemon's own word (`LEGION_CLAIM_STATES`), or
- *  `UNLISTED`. */
 export type SeededClaimState = LegionClaimState | typeof UNLISTED;
 
-/** One role's claim: its state, and, for a claim a daemon at or above its API's claim-words entry
- *  serves, whether it is in a turn (`in_turn.<role>`); left out, the role carries no such field,
- *  as a daemon before that entry serves none. */
 export interface SeededRole {
   readonly role: string;
   readonly state: SeededClaimState;
   readonly inTurn?: boolean;
 }
 
-/** One issue's Legion state. `phase` null is an issue the daemon records no phase of, so the
- *  issue's read answers `state` null; `configured` false leaves the project's daemon unnamed. */
 export interface LegionStateSeed {
   readonly configured: boolean;
   readonly phase: SeededPhase | null;
   readonly roles: readonly SeededRole[];
 }
 
-/** A role holding each claim state the daemon names (`LEGION_CLAIM_STATES`), in the order the
- *  contract takes from the daemon, a role `running` in a turn beside the one out of a turn, and one
- *  state it does not name: the agents part reads each in its role words, and leaves out
- *  `retired`. A role's name is its state's, each `_` and space a `-`. */
 export const EVERY_CLAIM_STATE: readonly SeededRole[] = [
   ...LEGION_CLAIM_STATES.map((state) => ({
     role: `role-${state.replaceAll(/[_ ]/g, "-")}`,
@@ -168,13 +114,6 @@ export const EVERY_CLAIM_STATE: readonly SeededRole[] = [
   { role: "role-unlisted", state: UNLISTED },
 ];
 
-/**
- * Writes `key`'s Legion state through `e2e/legion-state-seed.ts`, the one function that writes
- * an issue's Legion state as the sampler writes a read of its project's daemon that answered
- * (`legion.RecordRead`): the project's daemon setting, left out where `configured` is false; the
- * phase, and each role of `roles` as that role's claim in its state; and a good read. Where
- * `configured` is true the issue is of `LEGION_PROJECT`, the project `e2e/legion-seed.ts` names.
- */
 export async function seedLegionState(key: string, legion: LegionStateSeed): Promise<void> {
   const project = key.slice(0, key.indexOf("-"));
   if (legion.configured && project !== LEGION_PROJECT) {
@@ -190,15 +129,8 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
   });
 }
 
-// ---------------------------------------------------------------------------------------------
-// Handoffs
-// ---------------------------------------------------------------------------------------------
-
-/** The phases a handoff is recorded under, which the track counts as Planning, Implementing,
- *  Testing and Reviewing. */
 export type HandoffPhase = "plan" | "implement" | "test" | "review";
 
-/** The rounds the seed records: Reviewing has none. */
 export const ROUNDS: Readonly<Record<HandoffPhase, number>> = {
   implement: 3,
   plan: 2,
@@ -206,19 +138,12 @@ export const ROUNDS: Readonly<Record<HandoffPhase, number>> = {
   test: 1,
 };
 
-/** The ids of the handoffs `writeRounds` recorded, by phase, oldest first: the last of a phase is
- *  its newest, and Reviewing's list is empty. */
 export type RoundIds = Readonly<Record<HandoffPhase, readonly string[]>>;
 
-/** The summary each seeded handoff of `phase` on `key` carries. */
 export function roundSummary(key: string, phase: HandoffPhase): string {
   return `A ${phase} round of ${key}.`;
 }
 
-/** Records the next handoff of `phase` on `key` as an agent records one: under `token`, a
- *  personal agent token the reader minted, naming the planner's session, since the route refuses
- *  a cookie caller (`POST /api/v1/issues/{key}/handoffs/{phase}`, 403 HANDOFF_FORBIDDEN). Answers
- *  the id of the handoff recorded, from the route's 201 answer (`HandoffSummary`). */
 export async function writeHandoff(
   key: string,
   phase: HandoffPhase,
@@ -240,9 +165,6 @@ export async function writeHandoff(
   return ((await answer.json()) as Pick<HandoffSummary, "id">).id;
 }
 
-/** The seed's rounds: Planning 2, Implementing 3, Testing 1 and Reviewing none, in that order,
- *  each under the one agent token the reader mints for them. Answers each phase's ids, oldest
- *  first (`RoundIds`). */
 export async function writeRounds(key: string): Promise<RoundIds> {
   const token = await mintAgentToken(`dashboard-rounds-${randomUUID().slice(0, 8)}`, READER);
   const ids: Record<HandoffPhase, string[]> = { implement: [], plan: [], review: [], test: [] };
@@ -254,12 +176,6 @@ export async function writeRounds(key: string): Promise<RoundIds> {
   return ids;
 }
 
-// ---------------------------------------------------------------------------------------------
-// The issues
-// ---------------------------------------------------------------------------------------------
-
-/** One issue of the Dashboard project, assigned to the reader, with its Legion state and no
- *  other record: what the phase rows and the agents row read. */
 export async function seedPhaseIssue(legion: LegionStateSeed): Promise<string> {
   await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
   const issue = await createIssue({ project: DASHBOARD_PROJECT, title: "Draw the phase track" });
@@ -267,8 +183,6 @@ export async function seedPhaseIssue(legion: LegionStateSeed): Promise<string> {
   return issue.key;
 }
 
-/** An issue Legion does not run, where nothing waits on the reader: its project names no daemon,
- *  and nobody wrote on it but the reader, who created it. */
 export async function seedQuietIssue(): Promise<string> {
   await createProject({ key: QUIET_PROJECT, name: "Quiet" });
   const issue = await createIssue({
@@ -279,18 +193,13 @@ export async function seedQuietIssue(): Promise<string> {
   return issue.key;
 }
 
-/** The kinds of what waits on the reader, as Dashboard's items name them. */
 export type ItemKind = "approval" | "decision" | "question" | "stale" | "thread";
 
-/** One item of what waits on the reader: its kind, and the id it is drawn under - an ask's id
- *  for a question and an approval request, a document's id for a stale approval, a decision's
- *  block id, a thread's root id. */
 export interface WaitingItem {
   readonly id: string;
   readonly kind: ItemKind;
 }
 
-/** What one tile counts: the ids it counts, and the whole it counts them of. */
 export interface TileCount {
   readonly ids: readonly string[];
   readonly whole: number;
@@ -299,77 +208,47 @@ export interface TileCount {
 export interface DashboardSeed {
   readonly holds: MainHolds;
   readonly key: string;
-  /** The document the Changes of the issue's decisions are anchored in: the spec. */
   readonly decisionsDocumentId: string;
   readonly specArtifactId: string;
   readonly verificationArtifactId: string;
-  /** Every item that waits on the reader, newest first. Each was written after every write of
-   *  the one before it in this order, so it is newest first by any time of its own records. */
   readonly items: readonly WaitingItem[];
   readonly asks: {
-    /** The open question answered by an option, and that option's label. */
     readonly byOption: { readonly id: string; readonly option: string };
-    /** The open question answered in words. */
     readonly inWords: string;
-    /** The open ask whose thread the reader wrote in and the planner wrote in last. */
     readonly replied: string;
-    /** The open question whose turn is the planner's: the reader replied last. */
     readonly agentsTurn: string;
-    /** The open question handed on to bob. */
     readonly handedOn: string;
-    /** The approval request on the spec, and the version it asks the reader to approve. */
     readonly approval: { readonly id: string; readonly version: number };
-    /** The question the reader answered, which a person's decision names. */
     readonly answered: string;
-    /** The open question asked at urgency `high` (`byOption`), whose item draws that urgency's
-     *  word beside its kind. */
     readonly urgent: string;
   };
   readonly decisions: {
-    /** The two that wait for the reader's review, oldest first: the Keep goes to `first`, the
-     *  Change to `second`. Each by its block id, with its heading and the words a Change
-     *  quotes. */
     readonly first: { readonly id: string; readonly heading: string; readonly words: string };
     readonly second: { readonly id: string; readonly heading: string; readonly words: string };
     readonly kept: string;
     readonly person: string;
     readonly replaced: string;
-    /** The author line each decision card draws on this main: "Author unknown" on the bare
-     *  `decisions` member, the planner's name where the read gives `decided_by`. */
     readonly author: string;
   };
   readonly threads: {
-    /** A comment thread the reader began, which the planner answered. */
     readonly comment: string;
-    /** A message thread the planner began, to which the reader replied and the planner after. */
     readonly message: string;
-    /** A message thread the Legion daemon began, to which the reader replied and the planner
-     *  after: unread, and no item. */
     readonly daemon: string;
   };
-  /** What each tile counts, as the seed made it. */
   readonly tiles: {
     readonly met: TileCount;
     readonly passed: TileCount;
     readonly children: TileCount;
     readonly questions: TileCount;
   };
-  /** The statement whose two checks passed at different commits, each standing at its check's
-   *  basis: `older` at the earlier pull request's head, recorded first, and `newer` at
-   *  `HEAD_SHA`, the commit the page names. The statement counts in no Met tile and `older` in no
-   *  passed tile, while `older` reads Passed on its own row (R6). */
   readonly twoCommits: {
     readonly statement: string;
     readonly older: string;
     readonly newer: string;
   };
-  /** The names a record of this issue carries, which Dashboard may draw: logins, sessions and
-   *  their titles, keys, and the roles of its Legion state. */
   readonly names: readonly string[];
 }
 
-/** The Legion state of the Dashboard seed: the phase and the two claims this issue's own record
- *  read through the `legion` tool answered on 2026-11-25. */
 export const SEEDED_LEGION: LegionStateSeed = {
   configured: true,
   phase: "planning",
@@ -388,8 +267,6 @@ export const REQUIREMENTS = {
 } as const;
 const R4_AGAIN = "The count above the list is the number of its items, and no total.";
 
-/** The spec's requirement `id`, in the full form a Verification document's `serves` writes
- *  (`web/src/features/dashboard/fixtures/serves-forms.txt`). */
 function statement(key: string, id: keyof typeof REQUIREMENTS): string {
   return `dispatch://${key}/spec#b-${id}`;
 }
@@ -400,8 +277,6 @@ function specText(): string {
     .join("\n\n")}\n`;
 }
 
-/** A check of the Verification document: what it serves, how its one result reads, and the
- *  commit that result is recorded at, `HEAD_SHA` where it names none. */
 interface SeededCheck {
   readonly id: string;
   readonly serves: readonly (keyof typeof REQUIREMENTS)[];
@@ -410,9 +285,6 @@ interface SeededCheck {
   readonly words: string;
 }
 
-/** Met: r1 (c1 and c5 passed) and r4 (c3 and c5 passed); not met: r2 (c2 failed); unknown: r3
- *  (c4 has no result) and r5 (c6 passed at `EARLIER_SHA`, which is not the commit the page names,
- *  and c7 at `HEAD_SHA`). Passed at that commit: c1, c3, c5 and c7 of seven. */
 const CHECKS: readonly SeededCheck[] = [
   { id: "c1", serves: ["r1"], verdict: "pass", words: "The list holds each seeded item once." },
   { id: "c2", serves: ["r2"], verdict: "fail", words: "Each item takes its act in place." },
@@ -439,13 +311,11 @@ const CHECKS: readonly SeededCheck[] = [
   },
 ];
 
-/** The commit `check`'s result is recorded at. */
 function commitOf(check: SeededCheck): string {
   return check.commit ?? HEAD_SHA;
 }
 
 const MET = ["r1", "r4"] as const;
-/** The statement of `DashboardSeed.twoCommits` and its two checks. */
 const TWO_COMMITS = { newer: "c7", older: "c6", statement: "r5" } as const;
 const VERIFICATION_LEAD = "How the Dashboard is proved.";
 const VERIFICATION_LEAD_AGAIN = "How the Dashboard is proved, check by check.";
@@ -461,7 +331,6 @@ function verificationText(key: string): string {
   return `${VERIFICATION_LEAD}\n\n${blocks.join("\n\n")}\n`;
 }
 
-/** The statuses of the seven children: three done of seven. */
 const CHILD_STATUSES = [
   "done",
   "in_progress",
@@ -472,14 +341,11 @@ const CHILD_STATUSES = [
   "backlog",
 ] as const;
 
-/** One seeded decision: its heading, and the words of its first paragraph. */
 interface SeededDecision {
   readonly heading: string;
   readonly words: string;
 }
 
-/** The five seeded decisions: two that wait for review, one kept, one of kind `person`, which
- *  names the question `answered`, and one replaced. */
 interface SeededDecisions {
   readonly first: SeededDecision;
   readonly kept: SeededDecision;
@@ -513,13 +379,10 @@ function seededDecisions(key: string, answered: string): SeededDecisions {
   };
 }
 
-/** The words a decision's first paragraph reads as drawn, which is what a Change quotes: each
- *  reference is drawn by its name, so the quote is the words before the first one. */
 function quotedWords(words: string): string {
   return words.slice(0, words.indexOf(" Shapes ")).trim();
 }
 
-/** One decision as the seed reads it back from whichever decisions read this main answers. */
 interface DecisionRead {
   readonly id: string;
   readonly heading: string;
@@ -528,7 +391,6 @@ interface DecisionRead {
   readonly waiting: boolean;
 }
 
-/** The issue's decisions from the `entries` member, read for the fields the seed waits on. */
 async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
   const read = await getIssueDecisions(key);
   return (read.entries ?? []).flatMap((entry) => {
@@ -546,9 +408,6 @@ async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
   });
 }
 
-/** Waits until `ready` holds of the issue's decisions, as the document service indexes their
- *  links a moment after each write answers. A row that writes a decision of its own
- *  (`writeDecision`) waits for it here. */
 export async function awaitDecisions(
   key: string,
   _holds: MainHolds,
@@ -566,8 +425,6 @@ export async function awaitDecisions(
   }
 }
 
-/** Waits until every check reads the state its result seeds, by the page's own reading
- *  (`checkStanding`). */
 async function awaitCheckStates(key: string): Promise<void> {
   const wanted = new Map(
     CHECKS.map((check) => [
@@ -592,7 +449,6 @@ async function awaitCheckStates(key: string): Promise<void> {
   }
 }
 
-/** Waits until the issue read gives the document `artifactId` the approval `state` by `by`. */
 async function awaitApproval(
   key: string,
   artifactId: string,
@@ -612,36 +468,11 @@ async function awaitApproval(
   }
 }
 
-/**
- * The Dashboard seed of the Verification document's "The seed", on the `main` `holds` names: an
- * issue Legion runs, in the Dashboard project, assigned to the reader, with
- *
- * - its Legion state (`SEEDED_LEGION`, or `legion`) and the rounds of `ROUNDS`;
- * - seven children, three of them done;
- * - a Verification document of seven checks, each serving its statements by their full
- *   `dispatch://<KEY>/spec#b-<id>` address, with a result for six: one at the head of a second
- *   pull request of the issue, recorded first, and five at `HEAD_SHA`, the commit the page names;
- * - questions that wait on the reader (one with options, one without, and one whose thread the
- *   reader wrote in and the planner wrote in last), one whose turn is the planner's and one
- *   handed on to bob, and one the reader answered;
- * - decisions: two that wait for the reader's review, one she kept, one replaced and one of kind
- *   `person`;
- * - an approval request on the spec at a version newer than the one she approved;
- * - the Verification document she approved, then a result recorded, then a change of its text,
- *   which makes her approval stale;
- * - a comment thread and a message thread with a write she has not read, and a message thread
- *   the Legion daemon began with one too.
- *
- * The items are written in the order `items` reverses, each after every write of the one before
- * it, so newest first is one order by any time an item's records carry.
- */
 export async function seedDashboard(
   holds: MainHolds,
   legion: LegionStateSeed = SEEDED_LEGION
 ): Promise<DashboardSeed> {
   await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
-  // The server keeps what it last read of a repository for five minutes across rows, so each
-  // seed reads one of its own (`issue-layout-seed-support.ts`, `seedIssueWithDocuments`).
   const repository = `acme/dashboard-${randomUUID().slice(0, 8)}`;
   await putProjectDefaultRepository(DASHBOARD_PROJECT, repository);
   const issue = await createIssue({
@@ -668,8 +499,6 @@ export async function seedDashboard(
     },
   });
   if (holds.treeRead) {
-    // Where `main` holds the tree read, the issue is born converted, and the rows read its
-    // converted path.
     const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
       headers: await userHeaders(READER),
     });
@@ -697,8 +526,6 @@ export async function seedDashboard(
   await writeRounds(key);
   await seedLegionState(key, legion);
 
-  // The questions that are no item: one the reader answered, which a person's decision names;
-  // one whose turn is the planner's, since the reader wrote last; and one handed on to bob.
   const answered = await createAsk(
     key,
     { question: "Where does a person answer a question on this issue?" },
@@ -713,7 +540,6 @@ export async function seedDashboard(
   const handedOn = await createAsk(key, { question: "Who reviews the tile words?" }, asPlanner);
   await handAskOn(handedOn.id, "bob");
 
-  // The questions that wait on the reader, oldest first.
   const byOption = await createAsk(
     key,
     {
@@ -743,7 +569,6 @@ export async function seedDashboard(
     asPlanner
   );
 
-  // The decisions, then the reader's answer that makes one a person's.
   const words = seededDecisions(key, answered.id);
   await answerAsk(answered.id, {
     expected_edited_at: null,
@@ -759,7 +584,6 @@ export async function seedDashboard(
   );
   const second = await writeSecondDecision(key, specArtifactId, written.documentId, holds, words);
 
-  // The approval request on the spec, at a version newer than the one the reader approved.
   await reviewArtifact(specArtifactId, { state: "approved" }, { login: READER });
   await editArtifact(
     specArtifactId,
@@ -770,8 +594,6 @@ export async function seedDashboard(
   const approval = { id: requested.ask.id, version: requested.version };
   await awaitApproval(key, specArtifactId, "awaiting");
 
-  // The Verification document the reader approved, a result recorded after her approval, and a
-  // change of its text, which makes her approval stale.
   const verification = await createIssueArtifact(
     key,
     { content: verificationText(key), name: "verification.md" },
@@ -779,8 +601,6 @@ export async function seedDashboard(
   );
   const verificationArtifactId = verification.artifact.id;
   await reviewArtifact(verificationArtifactId, { state: "approved" }, { login: READER });
-  // The result at the earlier pull request's head first, so the newest result of the issue is at
-  // `HEAD_SHA`, the commit the page names.
   const earlierFirst = [
     ...CHECKS.filter((check) => commitOf(check) !== HEAD_SHA),
     ...CHECKS.filter((check) => commitOf(check) === HEAD_SHA),
@@ -811,7 +631,6 @@ export async function seedDashboard(
   );
   await awaitApproval(key, verificationArtifactId, "stale", READER);
 
-  // The threads, each with a write the reader has not read.
   const comment = await createComment(key, { body: "Does the count drop as soon as I act?" });
   await createComment(
     key,
@@ -910,8 +729,6 @@ export async function seedDashboard(
   };
 }
 
-/** A `decision` block of the spec: the statements it shapes, its heading and its words, and
- *  `replaced` where a later decision took its place. */
 function decisionBlock(
   id: string,
   shaped: string,
@@ -921,8 +738,6 @@ function decisionBlock(
   return `:::decision{#${id} shaped="${shaped}"${replaced ? ' replaced="true"' : ""}}\n### ${decision.heading}\n\n${decision.words}\n:::`;
 }
 
-/** The decisions as first written: `decision` blocks of the spec's `## Decisions` part, with the
- *  person's decision an answered ask block that carries a `shaped` tie. */
 async function writeDecisions(
   key: string,
   specArtifactId: string,
@@ -962,25 +777,15 @@ async function writeDecisions(
   };
 }
 
-/** One decision to write with `writeDecision`. */
 interface DecisionWrite extends SeededDecision {
-  /** The block id of its `decision` block of the spec. */
   readonly id: string;
-  /** The statements it shapes, by address, as a block's `shaped` writes them. */
   readonly shaped: string;
 }
 
-/** The document a decision is written into. */
 interface DecisionDocuments {
-  /** The spec: the decision is a `decision` block at its end. */
   readonly spec: string;
 }
 
-/**
- * One decision, written as `writer` on its own and apart from the first ones that `writeDecisions`
- * writes, and only the write: the caller waits for the read to hold it (`awaitDecisions`). It is
- * written as a `decision` block at the end of the spec (`decisionBlock`).
- */
 export async function writeDecision(
   _key: string,
   documents: DecisionDocuments,
@@ -996,8 +801,6 @@ export async function writeDecision(
   );
 }
 
-/** The second decision that waits for review, written after the first (`writeDecision`): a
- *  `decision` block at the end of the spec. Answers its block id. */
 async function writeSecondDecision(
   key: string,
   specArtifactId: string,
@@ -1018,7 +821,6 @@ async function writeSecondDecision(
   return "d-second";
 }
 
-/** Waits until `me/replies` lists each of `threads` as unread for the reader. */
 async function awaitUnread(key: string, threads: readonly string[]): Promise<void> {
   const deadline = Date.now() + 20_000;
   for (;;) {
@@ -1033,7 +835,6 @@ async function awaitUnread(key: string, threads: readonly string[]): Promise<voi
   }
 }
 
-/** The questions and decisions that the ask body and card rows read on today's pages. */
 export const ASK_TODAY = {
   anchor: "Each item is answered where it is drawn.",
   blockId: "rollout-choice",
@@ -1048,9 +849,7 @@ export const ASK_TODAY = {
   picture: "Rollout map",
   questionShaped: "What should the next batch contain?",
   reply: "Both orders work for the next batch.",
-  /** The reason the second decision's maker is unsure, its node's `uncertainty_reason`. */
   unsure: "We have not measured how frequently the list changes.",
-  /** The paragraph the second decision gains after its tie, so its words changed since. */
   unsureChange: "The count is read again on each load.",
 } as const;
 
@@ -1133,8 +932,6 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
     asPlanner
   );
 
-  // This open ask belongs to another reader. A new reply lists it as a thread, not as an ask
-  // waiting on the signed-in reader.
   const thread = await createAsk(
     key,
     {
@@ -1170,10 +967,6 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
   await declineAsk(declined.id, { note: "The release owner decides this one." });
   const questionShaped = await createAsk(key, { question: ASK_TODAY.questionShaped }, asPlanner);
 
-  // The second decision already shapes r4, which seedDashboard edited after the tie.
-  // Change the decision after that edit, but keep its first paragraph for the Change quote, and
-  // mark it unsure as an agent does: the level and the reason are its node's attributes, which a
-  // retype sets beside the `shaped` tie it keeps as written.
   const words = seededDecisions(key, seed.asks.answered);
   await editArtifact(
     seed.decisionsDocumentId,
@@ -1221,7 +1014,6 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
     }
     await pause(100);
   }
-  // The inserted ask opens a new spec version. Renew the request for that version.
   const approval = withOpenedAsk(await requestApproval(seed.specArtifactId, {}, asPlanner));
   await awaitApproval(key, seed.specArtifactId, "awaiting");
   return {
@@ -1264,8 +1056,6 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
       },
       {
         case: "person",
-        // A person's decision is named by the question of the ask they answered, which
-        // `writeDecisions` writes as the heading's words and a question mark.
         heading: `${words.person.heading}?`,
         section: "Your decisions",
         ties: [REQUIREMENTS.r2],

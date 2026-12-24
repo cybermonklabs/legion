@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// No agent is suspended, resumed or made to forget its session on its own any more: the
-// controller's `agents/suspend` and `agents/resume` and the operator's `claims/{token}/suspend`,
-// `claims/{token}/resume` and `claims/{token}/forget-session` stay registered only to refuse a
-// released caller, 410 ROUTE_REMOVED with what to do instead, as the removed child route does.
-// The refusal reads no body and changes nothing of the claim.
 func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
 	const reason = "This route is removed: stop an agent with stop, start it again in its session with retry, or start it in a new session with fresh_session."
 	h := freshSessionHarness(t, &phaseRestarter{})

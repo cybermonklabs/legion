@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// An older plugin's read_release_records still posts its claim, that claim's secret and a window
-// to the release-records route. The daemon keeps no release records, so the route stays only to
-// refuse the call: 410 ROUTE_REMOVED with a reason the older tool shows its agent. It reads no
-// body, so a call with no body or with one that does not decode gets the same answer, and
-// RemovedRoutes declares the route removed.
 func TestTheReleaseRecordsRouteAnswersRouteRemoved(t *testing.T) {
 	const reason = "This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records, and nothing replaces this read."
 	h := newHarness(t)

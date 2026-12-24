@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A boot builds a machine for each live claim of the project and none for an over one, and reads
-// the live claims in one statement (store.LiveClaims). The previous daemon left 20 testers queued
-// with their sessions kept, on issues the store records no row of, which are never over, and a
-// tester queued on a root that is done, which the store marks over (claims.over), beside the
-// history of 10,000 over claims of other issues and trees. The machines are counted once the boot
-// serves, which is after its restore: the supervisor the boot hands over (bootSupervisor) has
-// restored nothing yet, and the reads it carries are those the boot made up to that hand-over.
 func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))

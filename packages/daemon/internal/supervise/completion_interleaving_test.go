@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// owedCompletedAssignment leaves a successful phase task's retirement owed after its write fails.
 func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	t.Helper()
 	h := newHarness(t)
@@ -32,7 +31,6 @@ func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	return h, h.m.owedWrite.completion
 }
 
-// commitOwedRetirement represents the earlier transaction committing after its answer was lost.
 func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) {
 	t.Helper()
 	h.store.mu.Lock()
@@ -43,7 +41,6 @@ func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) 
 	delete(h.store.deliveries, h.token)
 }
 
-// seedCompletedWork installs a valid stored certificate before the event ordering under test.
 func seedCompletedWork(h *harness, completion PhaseCompletion) {
 	h.t.Helper()
 	h.m.mu.Lock()
@@ -173,9 +170,6 @@ func TestFalseDeathDisproofKeepsIndependentNewWork(t *testing.T) {
 	}
 }
 
-// A pause's end cannot certify a completion whose background work its end kills: the end meets
-// the claim in its turn and changes nothing (ErrInTurn), the turn ends with a background writer
-// still running, and the end asked again then lets the process go with that work.
 func TestAPausesEndCannotCertifyLostBackgroundWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

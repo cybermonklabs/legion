@@ -15,25 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A notice for an architect whose launch the wake pacing parks waits for that launch on the
-// launch's routine wait (parkedWait), held for its architect (errNoticeWaits), and settle logs its
-// attempt at waitWarnAttempts at Debug, as it logs every attempt of a routine wait after the first:
-// the notice's wait is routine exactly when its delivery's launch wait is (deliveryLaunchOf,
-// wait.OnlyRoutine). Over a wave the park can hold the launch for an hour and more, the row tried
-// again at most parkedWakeBound apart all that time, and nobody has to act on it: the launch's
-// turn ends it. The row is due at that bound, the moment the wait names (wait.UntilAt).
-//
-// The negative control is the notice's wait as the plain wrap of errNoticeWaits and the wake's
-// wait, with no mark of its own: the parked launch's attempt is then logged at Warn.
 func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// parked is whether the wake pacing holds the architect's launch, a start of the queued
-		// claim having launched it on the session it kept.
+		name   string
 		parked bool
-		// waited is the wait the row's error names, with %s for the architect's claim token: the
-		// notice's row waits for that claim's launch (deliverNotice).
 		waited string
 		level  string
 	}{
@@ -48,9 +34,6 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 			trees := outboxTreeStore(t, pool, "LEGION-1")
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.parked {
-				// A machine takes its deps where it is built, so the clock and the pacing go in
-				// before the claim is created. The pacing lets the launch out an hour ahead
-				// (parkedFor), and the clock fires no timer the test does not fire (heldClock).
 				clock := &heldClock{}
 				sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Hour)
 			}

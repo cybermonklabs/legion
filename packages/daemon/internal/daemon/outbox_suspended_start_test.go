@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The one row a start is written as (workflow.StartOrOwe), run with the cap full on a queued
-// claim whose session ended and that still holds its phase's task: nothing happens until the
-// issue's slot comes, and then that row does the whole start.
-//
-// A member's start is delivered while its Sandbox launches, and the task is still unconfirmed
-// when the tree stops: a person parks it, or the linger closes the tree, and the claim's session
-// ends. The claim is queued, keeping its session and that generation and phase's task. The person
-// reopens the root — inside the linger, or after the close — and re-admission starts the member
-// again (admit's startMidPhaseMembers). Only the row the cap holds may bring such a claim back:
-// the member works its phase exactly when the cap says it may, and there is no second row behind
-// this one to prompt the same phase again.
-//
-// The ended session ended the claim's phase task, so the first decision of the claim that row
-// brings back retires the task the claim kept (supervise's endRetiresOf and settle), and the start
-// row's own task is the one task the worker gets, with the slot.
 func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.T) {
 	t.Parallel()
 	const kept, owedTask = "Continue. Reason: the start the stop interrupted.", "Continue. Reason: the tree came back."
@@ -43,8 +28,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	// The claim as the daemon holds it when the tree stopped and the re-admission comes: queued,
-	// keeping its session and the unconfirmed task of the phase it was working.
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 		Pending: &supervise.Delivery{ID: "outbox:17", Task: kept, Phase: issue.Phase, Generation: issue.Generation},
@@ -64,9 +47,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 		},
 	}
 
-	// The start as the re-admission writes it, with no slot for the issue: one row, which carries
-	// the phase's task and which the outbox holds unclaimable until the slot comes (record.Store's
-	// outboxInOrder).
 	owed := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: issue.Generation, Phase: issue.Phase, Task: owedTask, ResumeTask: true, NeedsSlot: true}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, owed, clock))
@@ -85,8 +65,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 		t.Fatalf("outbox rows while the issue holds no slot = %d, want the one start waiting for the slot", left)
 	}
 
-	// The slot comes: that row brings the claim back, and exactly one task reaches the worker —
-	// never the kept one and a second prompt of its own.
 	holdSlot(t, pool, issue.Key)
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the start row: %v", err)

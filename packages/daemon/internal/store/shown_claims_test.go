@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// A whole answer includes live claims and over claims only while their tree is open or lingers. A
-// claim is over once it is queued and its issue left the workflow (claims.over), and a claim of an
-// issue the store holds no row of is never over, so the closed operator tree's issue has a done row
-// here. A linger ending at the snapshot's time has already ended.
 func TestShownClaimsKeepsOnlyOpenAndLingeringTrees(t *testing.T) {
 	t.Parallel()
 	const seed = `

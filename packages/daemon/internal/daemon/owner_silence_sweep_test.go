@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The sweep judges each open run of an idle architect's acceptance on its own: task a's
-// acceptance run, silent past the bound, mints the owner's silence although task b's tester run
-// started later and within the bound. The control is the same sweep with b's run never started.
 func TestTheSweepMintsAnOwnersSilenceOverEachOpenAcceptanceBesideABusySibling(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1"
@@ -33,7 +30,6 @@ func TestTheSweepMintsAnOwnersSilenceOverEachOpenAcceptanceBesideABusySibling(t 
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			architect := mustClaimToken(t, key, claim.RoleArchitect)
-			// run starts a run of task's step at place under token at at, as the store keeps it.
 			run := func(tx pgx.Tx, stored *record.StoredPlan, task string, place int, token claim.Token, at time.Time) record.Run {
 				t.Helper()
 				row, found := stored.TaskOf(task)

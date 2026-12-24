@@ -8,18 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A task of news of the approved design alone that a claim holds (supervise.Delivery.NewsOnly)
-// names its member's phase and run, so that it is dropped once the issue has left that phase, but
-// it is no task of the phase (supervise.Delivery.StillWorked, supervise.HoldsWork). So each rule
-// that asks whether a claim still holds its phase's work reads a claim holding only such a task as
-// one holding none, and a claim holding the phase's own task as one holding that work:
-//
-//   - the silence repair sees a worker up and between turns holding only the news task as silent
-//     (SilentPhaseWorker), so it sends the phase's task;
-//   - an architect whose untaken task is news alone owes no work it was given (owed).
-//
-// A claim whose launch was not known was the third reader; that state is gone with the claim
-// words, and StartFor reads a claim's state alone.
 func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 	t.Parallel()
 	silent := aSilentImplementer()
@@ -30,8 +18,7 @@ func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		pending supervise.Delivery
-		// works is whether the pending task is the work of the phase.
-		works bool
+		works   bool
 	}{
 		{name: "a task of news alone", pending: newsTask},
 		{name: "the phase's own task", pending: phaseTask, works: true},

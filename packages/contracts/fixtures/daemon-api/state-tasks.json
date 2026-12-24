@@ -10,6 +10,17 @@
   },
   "admission": {
     "cap": 4,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "acme/widgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": null,

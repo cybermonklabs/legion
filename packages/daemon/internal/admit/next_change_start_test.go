@@ -17,45 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// changeGeneration is the generation the next change of every fixture here runs at: a check that
-// failed after the issue's first generation merged started it (workflow's StartNextChange), which
-// raised the issue's own generation to this one.
 const changeGeneration = 2
 
-// changeBase is the branch the merge the issue's next change starts from went into (the newest
-// merge of the run in the issue's own repository), as that merge records it
-// (record.Issue.NextChangeStart.Base). It is not the issue's default branch, so a start that names
-// it names that merge's base and not the default branch a start merge without one falls back to
-// (workflow's nextChangeStartAt).
 const changeBase = "release"
 
-// firstEntryTask is the task the next change's first start handed key's worker, which that start
-// wrote on the run it started as the work of the entry it raised and as the task given for that
-// entry in the change's generation (record.RunEntry.Task and Given, workflow's enter).
 func firstEntryTask(key string) string { return "Take on the next change of " + key + "." }
 
-// laterEntryTask is the task of the second entry of the same role in key's next change, which the
-// issue's move back into that role's phase raised after the first entry ran (laterEntry).
 func laterEntryTask(key string) string {
 	return "Fix what the review of " + key + "'s next change found."
 }
 
-// branchStart is where the working copy of key's next change starts (record.StartAt): the issue's
-// branch, legion/<KEY>, from changeBase.
 func branchStart(key string) record.StartAt {
 	return record.StartAt{Bookmark: claim.IssueBranch(key), Base: changeBase}
 }
 
-// nextChangeRecord gives key's record the next change it stands on (record.OnNextChange: the next
-// change it names is its own generation, changeGeneration), the merge the change starts its branch
-// from, the issue's own #41 into changeBase with no head recorded, which the change's start keeps
-// on the issue (record.Issue.NextChangeStart, workflow's StartNextChange), and the merge snapshot
-// the change follows, the same merge, writes role's phases row, and stands role on seededEntry, the
-// entry the change's first start raised, on the run of its step (recordtest.SeedEntry), holding
-// that start's task as the work of the entry and as the task given for it, which is what the start
-// writes (workflow's enter). The change's start emptied every other run's given task with the rest
-// of the generation it cleared (record.Store.ClearChangeGeneration), so no other run holds one.
-// token is the claim the row names, "" for none.
 func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token) {
 	t.Helper()
 	recorded := issue(t, pool, key)
@@ -64,8 +39,6 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
 		store := record.NewStore()
-		// PutStanding leaves the start merge of a recorded issue as it stands, so the fixture writes it
-		// as the change's start does (record.Store.PutNextChangeStart).
 		if err := store.PutNextChangeStart(ctx, tx, key, record.Merge{Number: 41, Base: changeBase}); err != nil {
 			t.Fatalf("record the merge %s's next change starts from: %v", key, err)
 		}
@@ -84,11 +57,6 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	}
 }
 
-// nextChangeMember records key as the one member of root's tree, standing in stands on the first
-// worker entry of its next change (nextChangeRecord), with the claim of the role that works it in
-// state. given is the entry the claim was last queued a task of (markGivenEntry), 0 for none: one
-// below seededEntry is a claim the change's first start never reached, since the claim was last
-// given an entry of the generation before. It answers the claim's token.
 func nextChangeMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, state supervise.ClaimState,
 	given int64,
 ) claim.Token {
@@ -103,9 +71,6 @@ func nextChangeMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands
 	return token
 }
 
-// nextChangeParent records key as the root of a running tree, standing in stands on the first
-// worker entry of its next change (nextChangeRecord), which raised the root's own generation and
-// not its tree's, holding the admission slot that phase keeps where slotted.
 func nextChangeParent(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, slotted bool) {
 	t.Helper()
 	spSeedParent(t, pool, key, stands, slotted, func(issue *record.Issue) {
@@ -114,18 +79,12 @@ func nextChangeParent(t *testing.T, pool *pgxpool.Pool, key string, stands phase
 	nextChangeRecord(t, pool, key, recordtest.LineRole(stands), "")
 }
 
-// laterEntry stands role of key on the entry after seededEntry, as the issue's move back into
-// role's phase raises a second entry of the same role on the run it starts: its work and the task
-// given for it are laterEntryTask (workflow's enter).
 func laterEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token) {
 	t.Helper()
 	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token})
 	seedEntryRun(t, pool, key, role, record.RunEntry{Entry: seededEntry + 1, Task: laterEntryTask(key), Given: laterEntryTask(key), MovedBack: true}, fixedNow)
 }
 
-// taskedStarts is every start row of key's issue that carries a task, oldest first, each as the
-// request the outbox holds (record.SuperviseRequest): the row a worker's delivery is made from,
-// and so where its working copy starts (record.SuperviseRequest.StartAt).
 func taskedStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -137,9 +96,6 @@ func taskedStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.Supervi
 	return starts
 }
 
-// endFirstStart takes key's one start row out of the outbox, as the outbox's lane finishes a row
-// it has run (record.Store.FinishOutbox): the start has left the outbox, and what it began is the
-// claim's.
 func endFirstStart(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -155,42 +111,13 @@ func endFirstStart(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// nextChangeRetryRow is one row of the operator's retry of a next change's first worker, stopped
-// before the change's first task reached it. Every row is the same fixture — a member on the first
-// worker entry of its next change, whose first start, written by the change's own writer, names
-// the branch (record.StartAt), with the worker's claim stopped, which keeps it queued, and never
-// given that entry — and each row changes the one thing it is about, which why names.
 type nextChangeRetryRow struct {
-	name string
-	// root and key are the tree's root and the member on its next change.
+	name      string
 	root, key string
-	// waits keeps the change's first start in the outbox, waiting for a slot, when the operator
-	// stops the worker; otherwise the start has left the outbox (endFirstStart) and its launch
-	// was stopped before its task reached the worker.
-	waits bool
-	// why is what this row reads.
-	why string
+	waits     bool
+	why       string
 }
 
-// An operator's `legion claims stop` of a next change's first worker before the change's first
-// task reached it, then an admission pass, then the operator's `legion claims retry`, leaves the
-// worker's start naming the issue's branch for its working copy (record.StartAt), as the start the
-// stop cost it did.
-//
-// The stop releases the claim and keeps it queued (supervise's onStop row), and no rule ends a
-// waiting start because its worker was stopped, so the stop reaches the change's first start in
-// one of two places. Where the start has left the outbox, its launch stopped before its task
-// reached the worker, the issue owes no row when the retry comes, and the retry's start is no
-// replacement of the first one that could carry its place over (record.Store.EnqueueStart): it is
-// a row of its own, which the retry (workflow's restart) built. Built naming no place, it would
-// leave the worker on whatever working copy it held — the generation that merged — with no task
-// telling it to start its working copy at the branch the merge moved. Where the start still waits
-// for a slot, the pass leaves it, and the retry's start is written in its place and still names
-// the branch.
-//
-// Every row is one pool, one capped slot another tree holds, so the pass promotes none of these
-// issues and each start stays in the outbox where this reads it, and one pass, the controller
-// tick, between the fixture and the retries.
 func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T) {
 	t.Parallel()
 	rows := []nextChangeRetryRow{
@@ -201,15 +128,10 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	}
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	// One slot, taken, so the pass promotes none of these issues: each owes a start and would
-	// otherwise take the slot, and its worker's start would leave the outbox.
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range rows {
 		nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateQueued, seededEntry-1)
-		// The change's first start, as the gate's opening wrote it (workflow's started): of the
-		// entry the role's run stands on, carrying the task given for it, held for the slot, and
-		// starting the working copy at the branch.
 		place := branchStart(row.key)
 		first := record.SuperviseRequest{Op: "start", Tree: row.root, Role: role, Generation: changeGeneration, Phase: phase.Implementing,
 			Task: firstEntryTask(row.key), Entry: seededEntry, StartAt: &place}
@@ -244,8 +166,6 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			starts := taskedStarts(t, pool, row.key)
-			// The retry's start is the one start of a phase worker that hands the entry its run
-			// already stands on, at a person's request (workflow's restart): marked a resend.
 			if len(starts) != 1 || !starts[0].ResendEntry ||
 				starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
 				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its run stands on in generation %d",
@@ -258,16 +178,6 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	}
 }
 
-// An admission pass that sends a claim behind its entry the work of the first worker entry of its
-// issue's next change starts the worker's working copy at the issue's branch (record.StartAt), as
-// the change's first start does.
-//
-// The claim the fixture holds was last given an entry of the generation before and holds a task of
-// it alone, and the issue holds its slot with no start queued, so the pass's repair of a slot
-// whose worker has no task sends the role the work of the entry its run stands on (workflow's
-// SendOwedEntry). Every start of the change on the issue's own branch names the branch, and no
-// start that named it ever reached the worker, so the working copy it would work on is the
-// generation that merged.
 func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const root, key = "LEGION-940", "LEGION-941"
@@ -279,8 +189,6 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 		t.Fatalf("the worker starts of %s before the pass = %+v, want none: the fixture's own premise", key, starts)
 	}
 
-	// The cap is the one slot the member holds, so the pass promotes nothing and the start it
-	// writes is the repair's own.
 	tick(t, pool, quiet(t, 1), "tick")
 
 	starts := taskedStarts(t, pool, key)
@@ -293,34 +201,17 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 	}
 }
 
-// A later entry of the same role in a next change names the issue's branch for its worker's
-// working copy (record.StartAt) too, though a task of the change already named it: the role
-// starts its working copy at the branch with `legion working-copy`, which moves nothing in a
-// working copy already there (workspace.StartAtBranch).
-//
-// The fixture is a walk that has given the implementer alone a task in the change's generation:
-// the change's first entry ran — its claim was given that entry and took its task — and the issue
-// then moved back into implementing, which raised a second entry of the same role (laterEntry).
-// The start of that entry, whether an admission pass's send of it to the claim behind it
-// (workflow's SendOwedEntry) or the operator's retry (workflow's restart), names the branch.
-//
-// Both rows are one pool and one admission pass, the controller tick: the send's claim is queued
-// in a slot its issue holds, so the pass's repair sends it the entry; the retry's claim is queued
-// with no slot, as an operator's stop leaves it, so the pass sends it nothing, and the operator's
-// retry follows the pass.
 func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		name      string
 		root, key string
-		// retried is the operator's retry of the entry; the others are the pass's send of it.
-		retried bool
+		retried   bool
 	}{
 		{name: "an admission pass's send of the entry", root: "LEGION-950", key: "LEGION-951"},
 		{name: "the operator's retry of the entry", root: "LEGION-960", key: "LEGION-961", retried: true},
 	}
 	pool := migratedPool(t)
-	// The cap is the one slot the send's issue holds, so the pass promotes nothing.
 	admission := quiet(t, 1)
 	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range rows {
@@ -368,34 +259,15 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 	}
 }
 
-// The return of a parent on its next change out of awaiting_children (workflow's
-// ReturnFromChildren) starts its worker's working copy at the issue's branch (record.StartAt),
-// whichever way the parent came to wait.
-//
-// Each row is a root on the first worker entry of its next change and a Dispatch child of it,
-// filed after the gate opened and open, which takes the parent into awaiting_children in its own
-// way:
-//   - the admission pass finds the change's first start written and waiting for a slot, and ends
-//     it undelivered (workflow's StopForChildren);
-//   - the admission pass finds the worker in the middle of its phase, its task queued to its claim
-//     and held there, and retires that task (StopForChildren's retire_task);
-//   - the operator's retry of the stopped worker meets the open child, and the retry holds the
-//     phase for it (workflow's retryPhase).
-//
-// Then the child closes, and the next pass takes the parent back to implementing, whose start it
-// writes on the entry after the one the wait stopped.
 func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-970", "LEGION-971"
 	role := recordtest.LineRole(phase.Implementing)
 	for _, row := range []struct {
 		name string
-		// wait takes the parent into awaiting_children, after the fixture wrote it and its open
-		// child, and answers the admission pass the case runs under.
 		wait func(t *testing.T, pool *pgxpool.Pool) *Admission
 	}{
 		{name: "the pass ended the change's first start, which waited for a slot", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			// The cap's one slot is another tree's, so the change's first start waits for it.
 			admission := quiet(t, 1)
 			capFiller(t, pool, "LEGION-980", "LEGION-981")
 			nextChangeParent(t, pool, parent, phase.Implementing, false)
@@ -416,8 +288,6 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)
 			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateIdle)
 			markGivenEntry(t, pool, token, seededEntry)
-			// The change's first task, queued to the claim and held there, naming the start of the
-			// working copy at the branch.
 			if _, err := pool.Exec(context.Background(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at,
 				generation, phase, entry, start_at) values ($1, 'outbox:21', $2, $3, $4, $5, $6, $7)`,
 				string(token), firstEntryTask(parent), fixedNow, int64(changeGeneration), string(phase.Implementing), int64(seededEntry),

@@ -47,7 +47,7 @@ import (
 // band holds back all four fields without a separate value strip. The role of each asked claim of
 // a Sandbox line (`projectRelease.result.sandboxes.*.asked.*.role`) and of each stopped claim
 // (`projectRelease.result.claims.*.role`) is no enumerated field: the release asks and stops the
-// claims of every role its pods run, a role the deployment defines among them (claim.IsRole), and
+// claims of every role its pods run, a role of the issue's plan among them (claim.IsRole), and
 // a stopped claim may be the controller's (`controller`). This entry follows
 // deploymentRolesContract's, whose readers read a claim's role by the role grammar, so no reader of
 // `projectRelease` enumerates either field: `packages/contracts/src/legion-api.ts` reads an asked
@@ -80,15 +80,6 @@ import (
 // answer 409 `PROJECT_RELEASING`, the Failure body alone, and pause nothing. This entry's fixture
 // records the key paths of `projectRelease` on the state and `heldPods` on the refusal, and the
 // enumerated domains and additions to agent-action values. The numbered records are unchanged.
-//
-// Agents A's later entries change part of this. A claim the release stops is stored queued, its
-// session kept, with the release's mark of the stop (supervise.Claim.ProjectReleased), and no
-// claim is suspended (claimSuspensionRemovedContract): the agent-action answer and the operator
-// routes carry no `suspendedBy` or `suspensionHeldBy`, and a stopped claim's `ended` is
-// `project_release`, its state or `unrecorded`. The controller's `agents/resume` and the
-// operator's resume are removed routes, so the release refuses neither. No pause holds a pod
-// (idleReleaseRemovedContract), so the release is refused only while the project is paused, its
-// refusal names the pause that stands and carries no `heldPods`.
 const projectReleaseContract = 20261221094715
 
 func init() {
@@ -98,11 +89,6 @@ func init() {
 			{contract: projectReleaseContract, state: withoutProjectRelease, dropped: "projectRelease"},
 		},
 		enumeratedFields: []EnumeratedField{
-			// The project's newest project release (api.ProjectReleaseResponse): who ended it, on
-			// each line of its result a Sandbox's `kind` and `outcome`, and a stopped claim's
-			// `ended`. All four arrived with `projectRelease`, which is served below this entry's
-			// number without that entire object (withoutProjectRelease), so no such body carries
-			// any of those values.
 			{Answer: AnswerState, KeyPath: "projectRelease.endedBy", Values: releaseEnders},
 			{Answer: AnswerState, KeyPath: "projectRelease.result.sandboxes.*.kind", Values: releasedSandboxKinds},
 			{Answer: AnswerState, KeyPath: "projectRelease.result.sandboxes.*.outcome", Values: releaseOutcomes},
@@ -115,20 +101,6 @@ func init() {
 	})
 }
 
-// releaseEnders is every word of `projectRelease.endedBy` (store.ProjectReleaseEnder): the
-// daemon's next boot, and nothing else. releaseOutcomes is every outcome of a Sandbox's line
-// (api.ReleaseOutcome), and releasedSandboxKinds every kind of Sandbox a line names
-// (runtime.ProjectSandboxKind). releaseClaimEnds is every word for how a claim of the stop set
-// ended (api.ReleasedClaimEnd): each claim state but `suspended`, each suspension source, the
-// controller's own (`controller`) among them, and `unrecorded`. All four record the entry
-// id, which the registry resolves to the contract `projectRelease` arrived at. Each names its
-// constants rather than reading api.ReleaseOutcomes or api.ReleasedClaimEnds, as failureCauses
-// names its causes, because a word added to one of those later arrives at its own contract and
-// not at this one; TestProjectReleaseWordsGolden holds the rosters themselves to the plugin's
-// enums. `launch_uncertain`, `retired` and the suspension sources but `project_release` are
-// literal, as projectReleaseSuspender's `project_release` is: no claim is suspended,
-// `launch_uncertain` or `retired` any more (claimSuspensionRemovedContract), the daemon writes
-// none of them, and the readers of this entry still admit the words.
 var (
 	projectReleaseSuspender = valuesFrom(projectReleaseContract, "project_release")
 

@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// holdRows is every hold of the pod, oldest first, with whether its streak is still running.
 func holdRows(t *testing.T, st *Store, issue string) []struct {
 	PodHold
 	Ended bool
@@ -39,10 +38,6 @@ func holdRows(t *testing.T, st *Store, issue string) []struct {
 	return out
 }
 
-// A hold row is a streak and not a tally of a pod's whole life: every pass of the same reason
-// counts into the running streak, and the streak ends when the pod is released, when the rule
-// reads another reason for the pod, or when a pass reads no reason worth a row. A pod held for
-// the same reason after any of those opens a streak of its own, with its own first pass.
 func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -63,8 +58,6 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 		t.Fatalf("after two passes of one reason the holds are %+v, want one running streak of two passes", rows)
 	}
 
-	// The streak ends when the pod is released; a later hold for the same reason is its own
-	// streak, with its own first pass and its own count.
 	if _, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
 		At: at.Add(2 * time.Minute)}); err != nil {
 		t.Fatalf("record the release: %v", err)
@@ -81,15 +74,12 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 		t.Fatalf("the second streak is %+v, want a running streak of one pass from %s", rows[1], at.Add(3*time.Minute))
 	}
 
-	// A pass that reads another reason ends the running streak and opens that reason's own.
 	hold("unreported", 4)
 	rows = holdRows(t, st, rootIssue)
 	if len(rows) != 3 || !rows[1].Ended || rows[2].Reason != "unreported" || rows[2].Ended {
 		t.Fatalf("after a pass under another reason the holds are %+v, want the image streak ended and an unreported one running", rows)
 	}
 
-	// A pass that holds the pod for nothing worth a row ends what is running, so the next hold
-	// of that reason is a streak of its own rather than a continuation days later.
 	if err := st.EndPodHoldStreaks(ctx, "legion", rootIssue); err != nil {
 		t.Fatalf("end the streaks: %v", err)
 	}

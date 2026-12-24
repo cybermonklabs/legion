@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// heldClaim reads a claim whose machine the supervisor evicted, an over claim (queued on an issue
-// that left the workflow for good), from the store, outside a transaction and inside one: the view
-// the machine gave before it left, but for the pods its agents registered in, which only memory
-// holds. The read builds no machine, a read that fails is the caller's error, and a held message to
-// the claim ends undelivered (deliverHeld, claimNotComing).
 func TestHeldClaimReadsAnEvictedOverClaim(t *testing.T) {
 	t.Parallel()
 	db := newObservedRig(t)
@@ -47,7 +42,6 @@ func TestHeldClaimReadsAnEvictedOverClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The machine's registered-pod set is in memory, not in the stored claim.
 	if !want.RegisteredPods.Unknown || got.RegisteredPods.Unknown {
 		t.Fatalf("registered pods: machine=%+v stored=%+v", want.RegisteredPods, got.RegisteredPods)
 	}

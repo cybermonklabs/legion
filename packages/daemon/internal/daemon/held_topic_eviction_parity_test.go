@@ -30,13 +30,6 @@ func (unavailableHolds) HoldSessions(context.Context, string, claim.Token, []sup
 	return nil, errors.New("hold store unavailable")
 }
 
-// overHeldTopicOutcome is what two publishes, or two kept publishes (operation), to the role topic
-// of a tester's over claim of LEGION-209 (queued, LEGION-209 done) come to in scenario, with the
-// claim's machine kept in memory where keep holds and evicted otherwise: whether the gate refused
-// them, the error the publish answered, the listener's attempts, the session names the claim holds
-// after them and the outbox's log. The scenarios: no claim is stored (missing), the claim's session
-// is free, another claim holds it (held elsewhere), the session's name is no name a hold takes
-// (invalid), and the store answers no hold (store failure).
 func overHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
 	t.Helper()
 	ctx := context.Background()
@@ -76,14 +69,17 @@ func overHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) h
 	publisher := &holderPublisher{}
 	publisher.holdBy(func() string { return "ses-listener" })
 	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
+	row := record.OutboxRow{FirstPublish: &record.FirstPublish{
+		Message: "message", Payload: `"payload"`, DedupeKey: "dedupe",
+	}}
 	topic := notify.RoleTopicPrefix + string(token)
 	message := ""
 	var err error
 	for attempt := range 2 {
 		if operation == "publish" {
-			_, err = runner.publishTo(ctx, topic, "message", "payload", "dedupe")
+			_, err = runner.publishTo(ctx, row, topic, "message", "payload", "dedupe")
 		} else {
-			_, err = runner.publishKept(ctx, topic, "message", "payload", "dedupe")
+			_, err = runner.publishKept(ctx, row, topic, "message", "payload", "dedupe")
 		}
 		current := ""
 		if err != nil {
@@ -105,13 +101,6 @@ func overHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) h
 	return heldTopicResult{errors.Is(err, notify.ErrNoHolder), message, attempts, holds, logs.String()}
 }
 
-// A publish to an over claim's role topic, kept or not, is held to the session the claim records
-// (heldBack) as the claim's machine holds it, whether the daemon keeps that machine or evicted it
-// and reads the stored claim (holdsTopicSession): the same refusal, error, publishes, session holds
-// and log in each scenario. A session another claim holds, or one whose name no hold takes, is
-// refused before any publish with one warning; a store that answers no hold stops the publish with
-// its error; and a free session is held to the claim and both publishes go out, as they do where
-// no claim is stored.
 func TestOverHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid", "store failure"} {

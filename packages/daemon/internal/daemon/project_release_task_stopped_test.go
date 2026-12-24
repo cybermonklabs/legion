@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -22,29 +23,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The stop of a task holds its issue and leaves the role of the step it stopped stopped until the
-// task starts again (workflow.StoppedStepRole), whether its architect stopped it (stop_task) or a
-// boot did, for a role the deployment no longer defines (stopLostRoles). A claim of that role the
-// project release stopped is left to the task's restart (workflow.LeftToTaskRestart): the
-// release's line and the dry run's say that the next boot does not start it (bootLeaves), and a
-// role message for it waits for no boot's start, so it meets the rule for a role nobody holds:
-// published once, refused, and finished undelivered. The implementer, whose step the stop did not
-// stop, is still the next boot's to start.
 func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// role works step 2 of task a, `implementer <role>`, where the issue stands at at.
-		role claim.Role
-		at   phase.Phase
-		// stops is the fact that stops task a, applied by an engine whose deployment is Legion's own.
-		stops func(issue record.Issue, architect claim.Token) intake.Fact
+		name      string
+		role      claim.Role
+		at        phase.Phase
+		stops     func(issue record.Issue, architect claim.Token) intake.Fact
+		lostModel string
 	}{
 		{name: "a task its architect stopped", role: claim.RoleTester, at: phase.Testing,
 			stops: func(issue record.Issue, architect claim.Token) intake.Fact {
 				return intake.TaskStopped{Issue: issue.Key, Task: "a", By: architect, Generation: issue.Generation}
 			}},
-		{name: "a task the boot stopped for a role the deployment lost", role: "checker", at: phase.Step,
+		{name: "a task the boot stopped for a role whose model the deployment no longer lists", role: "checker", at: phase.Step, lostModel: "m-b",
 			stops: func(record.Issue, claim.Token) intake.Fact { return intake.DaemonBooted{Boot: 1} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,16 +55,17 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 					{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
 					{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: string(tc.role), Type: "testing"},
 				}
-				// The rig seeded the issue at implementing on the default plan (recordtest.SeedAt),
-				// whose task would stand beside a as a second task with no needs, which holds the
-				// issue for its plan (record.HoldPlanSinks), so that plan goes first. The plan goes
-				// next, its task waiting, and the issue's seed places the task at the step of tc.at,
-				// as a start of that step leaves it (recordtest.SeedAt).
 				if err := rig.records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
 					return err
 				}
 				if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 					return err
+				}
+				if tc.lostModel != "" {
+					if err := rig.records.PutPlanRoles(ctx, tx, issue.Key, 1, 2, []record.PlanRole{{Issue: issue.Key, Generation: 1,
+						Role: string(tc.role), PlanVersion: 2, Type: stepplan.TypeTesting, Model: tc.lostModel}}); err != nil {
+						return err
+					}
 				}
 				if _, err := seedIssueAt(ctx, tx, rig.records, issue, tc.at); err != nil {
 					return err
@@ -100,10 +93,6 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 				t.Fatalf("the premise: %s after the stop is %+v with its stopped step's role %q, %v; want it held for its stopped task, whose step is the %s's",
 					issue.Key, held, stopped, err, tc.role)
 			}
-			// The stop queued its notice and the stop of its step (step_stop). claimToStop refuses
-			// only a failed or retired claim, so that step_stop would reach the suspended claim, and
-			// the daemon's suspension would take the release's over. The test deletes those rows to
-			// keep the claim as the release left it.
 			if _, err := rig.pool.Exec(ctx, "delete from outbox"); err != nil {
 				t.Fatalf("deliver the stop's rows: %v", err)
 			}
@@ -147,13 +136,6 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 	}
 }
 
-// A task stopped at the architect's acceptance stands at no role's step: the architect is the
-// owner itself and runs no process of Legion's for that step (workflow.StoppedStepRole), so the
-// stop leaves no claim to the task's restart. The architect's claim the project release stopped on
-// such an issue is the boot's to start as any other claim is: the release's line and the dry run's
-// say that the next boot starts it (bootLeaves), the boot writes its start (startReleaseStopped),
-// and a role message for it waits while that start brings the architect back, and reaches it once
-// the architect's session holds its role again.
 func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -190,8 +172,6 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		t.Fatalf("the premise: %s after the stop is %+v with its stopped step's role %q, %v; want it held from accepting for its stopped task, at no role's step",
 			issue.Key, held, stopped, err)
 	}
-	// The rows the stop queued are not this test's: the outbox below runs the boot's start and the
-	// role message alone.
 	if _, err := rig.pool.Exec(ctx, "delete from outbox"); err != nil {
 		t.Fatalf("deliver the stop's rows: %v", err)
 	}
@@ -220,7 +200,6 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		startsIt(t, runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) { r.bootLeaves = rig.runner.bootLeaves }).Claims)
 	})
 
-	// The boot reads the claim as the release left it in the store.
 	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
 		t.Fatalf("store the architect's claim as the release left it: %v", err)
 	}

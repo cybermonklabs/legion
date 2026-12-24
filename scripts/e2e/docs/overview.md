@@ -21,6 +21,8 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)
 
+- [`lib/tmux-proof.sh`](./lib/tmux-proof.md#libtmux-proofsh)
+
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)
 
 - [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh)
@@ -64,11 +66,9 @@ a smaller cap on the node lets the kernel kill pod processes below their own lim
 
 No start in these scripts gives a service a secret in its command line, which every user of the machine reads for as long as the process runs (`ps` prints it).
 A database password, a bearer token, a signing key or a model key reaches a service through its environment ([`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_with_settings`, and the `--setting` list of `start_held` and `start_kept`), and a `docker run` takes a generated password through an `--env-file` written under `umask 077`.
-`lib/start-settings.test.ts` reads every command of the scanned scripts and names the secret-named settings it finds in arguments and the forms it refuses.
-What its reader does not see is listed under [the reader's named limits](./lib/source-scan.md#limits-and-the-real-scripts).
 
 Every `legion.yaml` a stage proof writes for a Go daemon explicitly sets `worker_wakes_per_minute: 0`, keeping the daemon's wake pacing off even if the proof adds other settings.
-A proof starts roles and waits on bounded times, which must not be spent queueing for a paced turn.
+A proof starts roles and waits on bounded times, without requiring any wake to wait for a pacing turn.
 The three kind proofs write no such file: the Go live tests they drive write theirs, and each launches through the Sandbox runtime itself, where no wake is paced.
 The `wake-pacing-plugin` proof drives the pacing itself: its Go driver leaves the key out in its ordinary cutovers and sets a rate only in the cases that measure a paced wake (its registration and catch-up cases) and in its first-start case's old start, which stands in for the pre-change daemon; that case's measured first starts take the rate each project's settings copy loads.
 

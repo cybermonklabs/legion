@@ -46,12 +46,6 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 	return pods, others
 }
 
-// classifyReleasePod is how the release takes an issue pod, from its claims: read through its
-// launcher (launcherRead) when no role process of it has said it is ready — none ever started,
-// every claim is queued or failed, or its role is starting again — and read through a role
-// otherwise. A pod where only the reviewer runs takes that class too (releaseReads), since its
-// reviewer runs and can be asked (asks); no shim reads it, so its launcher reads it before its
-// delete (read, stopAndDelete).
 func classifyReleasePod(claims []supervise.ClaimView) podClass {
 	if len(runningClaims(claims)) == 0 {
 		return releaseByLauncher
@@ -59,8 +53,6 @@ func classifyReleasePod(claims []supervise.ClaimView) podClass {
 	return releaseReads
 }
 
-// runningClaims is every claim of claims whose role process runs and has said it is ready, the
-// roles a release asks, and reads through all but the reviewer.
 func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	var running []supervise.ClaimView
 	for _, c := range claims {
@@ -75,8 +67,6 @@ func inTurn(claims []supervise.ClaimView) bool {
 	return slices.ContainsFunc(claims, func(c supervise.ClaimView) bool { return c.State == supervise.StateWorking })
 }
 
-// viewsByIssue is every claim the daemon supervises on an issue, as its machine last published
-// it, by issue and in token order: the inventory's one reading of every pod's claims.
 func (r *projectReleaser) viewsByIssue() map[string][]supervise.ClaimView {
 	byIssue := map[string][]supervise.ClaimView{}
 	for _, m := range r.machines.supervised() {
@@ -91,10 +81,6 @@ func (r *projectReleaser) viewsByIssue() map[string][]supervise.ClaimView {
 	return byIssue
 }
 
-// issueViews is every claim the daemon supervises on issue, as its machine last published it, in
-// token order, read now. It keeps only issue's claims of the machines' lock-free snapshot, as
-// supervisor.claimInTurn does, since it runs at each pod's re-read and inside the runtime's pod
-// lock (stopAndDelete's authorize).
 func (r *projectReleaser) issueViews(issue string) []supervise.ClaimView {
 	if issue == "" {
 		return nil

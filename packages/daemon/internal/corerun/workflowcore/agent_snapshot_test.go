@@ -17,8 +17,6 @@ import (
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The core must see both the plan's logical agent and the actual claim agent.
-// A name reserved for another role cannot make two steps appear unrelated.
 func TestLoadReadsBothRunningAgentIdentities(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
@@ -40,9 +38,6 @@ func TestLoadReadsBothRunningAgentIdentities(t *testing.T) {
 	}
 }
 
-// The older line has a counted retro before its merge. B started its retro before A
-// returned to implementation. A owns the displayed phase and the newest implementer
-// entry, but neither changes the claim named by B's open retro run.
 func TestLoadKeepsTheStartedRetrosAgentBesideAnotherImplementer(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Admitted, nil)
@@ -132,8 +127,6 @@ func TestLoadKeepsTheStartedRetrosAgentBesideAnotherImplementer(t *testing.T) {
 	original := r.load(workflow.Event{})
 	t.Run("original plan", func(t *testing.T) { checkLive(t, original, bStarted) })
 
-	// Keep B's task, role and place, but change the plan's choice for its next start.
-	// PutPlan keeps the existing runtime columns and does not rewrite either StepRef.
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		v.Version, v.GivenAt = 2, epoch
 		tasks[0].PlanVersion, tasks[1].PlanVersion, steps[1].Agent = 2, 2, bPlanned
@@ -142,11 +135,6 @@ func TestLoadKeepsTheStartedRetrosAgentBesideAnotherImplementer(t *testing.T) {
 	replacement := r.load(workflow.Event{})
 	t.Run("replacement plan", func(t *testing.T) { checkLive(t, replacement, bPlanned) })
 
-	// End B by the exact stored reference. Leave both places and the displayed phase
-	// unchanged: B still stands at its retro, running, with no wait and nothing owed, so it
-	// keeps its reservation (freeing it would let a second start take the same agent). With
-	// no open run left, its claim is the one its next start takes, the plan's, because a
-	// relaunch reads the plan in force (the daemon's planRoleReader).
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if ended, ok, err := records.EndRun(ctx, tx, bRun.Ref, ""); err != nil {
 			return err

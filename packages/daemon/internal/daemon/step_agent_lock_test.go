@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The engine reads a step's agent inside a fact's transaction, which holds the fact lock
-// (the project barrier), while the supervisor's Create holds its own lock across the store's
-// AdmitClaim, which waits on that same fact lock. PostgreSQL cannot see the Go lock, so a read of
-// the agent that waited on it would hold the fact's transaction until the store's
-// idle-in-transaction timeout ended it, and every caller of the supervisor's lock would wait with
-// it. The read takes no supervisor lock: with a fact's transaction holding the fact lock and a
-// Create waiting for it inside the supervisor's lock, the read answers at once.
 func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -61,8 +54,6 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 			Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateQueued, Session: "ses-planner"}, "")
 		created <- err
 	}()
-	// Create holds the supervisor's lock from its start to its end, so once a backend of this
-	// database waits on an advisory lock, Create is inside it, waiting on the fact lock.
 	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
 		var waiting int
 		err := pool.QueryRow(ctx, `select count(*) from pg_locks
@@ -95,8 +86,6 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	case <-time.After(10 * time.Second):
 		t.Fatal("Create did not finish once the fact lock was free")
 	}
-	// The claim holds its session as a registration leaves it; this machine has not seen that
-	// answer, so the read asks claim_sessions in the fact's own transaction.
 	if _, err := st.HoldSessions(ctx, "legion", planner, supervise.RecordedHolds("ses-planner", "")); err != nil {
 		t.Fatalf("hold ses-planner for %s: %v", planner, err)
 	}
@@ -110,9 +99,6 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	}
 }
 
-// stepAgentRig is a supervisor on the real store of pool, with LEGION-208's root recorded and the
-// store it reads counting each HoldSessions call, and the workflow runtime that reads a step's
-// agent through it.
 func stepAgentRig(t *testing.T) (*store.Pool, *store.Store, *supervisor, *workflowRuntime, *countingHolds) {
 	t.Helper()
 	ctx := context.Background()
@@ -135,7 +121,6 @@ func stepAgentRig(t *testing.T) (*store.Pool, *store.Store, *supervisor, *workfl
 	return pool, st, sup, w, counted
 }
 
-// countingHolds is a supervise.Store that counts the HoldSessions calls made through it.
 type countingHolds struct {
 	supervise.Store
 	holds atomic.Int64
@@ -146,13 +131,6 @@ func (s *countingHolds) HoldSessions(ctx context.Context, project string, token 
 	return s.Store.HoldSessions(ctx, project, token, holds)
 }
 
-// A step's record never names a session its claim does not hold (stepAgent, plan E's t-e-54): a
-// claim the boot could not suspend, recording a session another claim recorded first, has none
-// named on its step, while a claim holding its own session is named. The read is made inside a
-// fact's transaction holding the fact lock, as the engine makes it, on a machine that has not
-// seen either claim's hold answered, as after a restart.
-//
-// The control (the pull request records the run): stepAgent with no hold check names ses_taken.
 func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -191,13 +169,6 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 	}
 }
 
-// The read of a step's agent writes nothing while the fact lock is held (stepAgent): no
-// HoldSessions, whose write would go through the store's pool, a connection other than the one
-// holding the fact lock, bounded at five seconds, after a restart on every fact that ends a step.
-// It reads claim_sessions in the fact's own transaction instead, at once.
-//
-// The control (the pull request records the run): stepAgent asking Machine.HoldsItsSession, as
-// 5da94fd7fc did: "HoldSessions was called 1 times while the fact lock was held, want none".
 func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

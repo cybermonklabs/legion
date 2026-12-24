@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// settleLine boots a daemon of cfg over rows and holds (seedConflicts), with the tree of each
-// claim in open open, so its relaunch reaches its hold (treelifecycle.CheckWork), and returns it,
-// its runtime, and the settle statement its boot logs for the name held for no claim.
 func settleLine(t *testing.T, cfg config.Config, project, name string, rows []conflictRow, open []claim.Token, holds string, args ...any) (*daemon, *fake.Runtime, string) {
 	t.Helper()
 	seedConflicts(t, cfg.PostgresDSN, project, rows, holds, args...)
@@ -58,8 +55,6 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 	return nil, nil, ""
 }
 
-// operatorSQL runs statement as an operator's session does, with standard_conforming_strings as
-// given ("" leaves the server's default), and answers how many rows it changed.
 func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -88,14 +83,6 @@ func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	return tag.RowsAffected()
 }
 
-// The settle statement the boot prints for a name held for no claim moves that name alone,
-// whatever standard_conforming_strings the operator's session sets (supervise.SQLLiteral, review
-// of round 11 of #4220, F1). A name is an agent's own text, and this one, `\'` before its quote,
-// ends a plain literal with the setting off and comments the statement's guard out after it.
-//
-// The control (the pull request records the run): SQLLiteral writing a plain '…' literal with only
-// its quotes doubled, as before; with the setting off the statement moves every row of the
-// table, the session another claim holds included.
 func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -125,15 +112,6 @@ func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T
 	}
 }
 
-// A first settle run that names the wrong one of the line's claims is undone by these steps, in
-// their order: stop the claim the first run named, move the name to the rightful claim, retry the
-// rightful claim, and retry the wrong claim in a fresh session (retry --fresh-session). The fresh
-// session leaves the wrong claim's recorded session behind and empties its machine of the hold it
-// was answered with: the wrong claim starts fresh, and only the rightful claim resumes the session.
-//
-// The control (the pull request records the run): the undo with a plain retry of the wrong claim;
-// its machine still answers the hold it cached, and it resumes the session the rightful claim
-// resumes too.
 func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -165,9 +143,6 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 		return n
 	}
 
-	// The boot failed both claims for the name they share. The first run names the wrong claim,
-	// whose retry resumes it under the session: its machine is answered that it holds the name,
-	// and keeps that answer.
 	if moved := operatorSQL(t, cfg.PostgresDSN, strings.ReplaceAll(settle, "<token>", string(wrong)), ""); moved != 1 {
 		t.Fatalf("the wrong first run moved %d rows, want 1", moved)
 	}
@@ -175,7 +150,6 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	testwait.Eventually(t, "the wrong claim to resume the session", func() bool { return resumes(wrong) == 1 })
 	readyUnder(t, d, rt, wrong, shared, files[wrong])
 
-	// The undo.
 	operator(wrong, "stop", nil)
 	undo := "update claim_sessions set claim = '" + string(rightful) + "' where project = '" + project +
 		"' and kind = 'session' and name = '" + shared + "' and claim = '" + string(wrong) + "'"
@@ -198,8 +172,6 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}
 }
 
-// readyUnder registers the claim's latest launch under session and file and reports it ready, as
-// its agent would.
 func readyUnder(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token, session, file string) {
 	t.Helper()
 	launch := lastLaunch(t, rt, token)

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// endedSession ends h's idle claim's session with the daemon's end (RequestEnd): the claim is
-// queued with its session kept.
 func endedSession(h *harness) {
 	h.t.Helper()
 	h.reach(StateIdle)
@@ -19,12 +17,6 @@ func endedSession(h *harness) {
 	h.wantState(StateQueued)
 }
 
-// The daemon's end of a running claim stops its process, keeps its session and leaves the claim
-// queued, in memory and in the store; nothing records who ended it. The next start of the queued
-// claim launches it in the session it kept (a Resume, not a Spawn).
-//
-// The fault it catches: an end that leaves the claim in any state but queued (a stored state that
-// keeps the agent stopped), or one that drops the session.
 func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -49,11 +41,6 @@ func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	h.wantCalls("Resume", resumes+1)
 }
 
-// The phase task an end finds the claim holding is retired with the end, so the next start hands
-// over the task its own start brings. A restart between the two does not lose that retirement: the
-// machine built from the stored claim — queued, launched before, with no process — finds the task
-// still there (endRetiresOf) and retires it at its next decision. The control is the same claim
-// stored launching, a launch under way whose task is nobody's to retire.
 func TestARestartRetiresThePhaseTaskTheEndLeftOwed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,9 +74,6 @@ func TestARestartRetiresThePhaseTaskTheEndLeftOwed(t *testing.T) {
 	}
 }
 
-// The daemon's end cuts off no turn: an end that meets a claim in a turn answers ErrInTurn and
-// changes nothing — no stop, no write, nothing held for the turn's end, which then leaves the claim
-// idle and running. The same end asked again once the turn is over ends the session.
 func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -112,11 +96,6 @@ func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
 	h.wantCalls("Stop", stops+1)
 }
 
-// A backlog move freezes every writer of its issue within seconds (row 30 of the 2026-12-15
-// design), so its end cuts a running turn off (RequestEnd.CutsTurn), as an asked stop does: the
-// process is stopped now, the turn's task goes back interrupted and unconfirmed for the next
-// launch, the session is kept and the claim queued, and the record tells the next process its turn
-// was cut off. The control row is the same end without CutsTurn, which keeps the turn (ErrInTurn).
 func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 	t.Parallel()
 	for _, cuts := range []bool{true, false} {
@@ -155,9 +134,6 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 	}
 }
 
-// An end of a launch whose agent is not ready lands at once (85b18d4c): the launched process is
-// stopped and the claim queued, so a backlog's stop returns the issue's slot though the agent
-// never comes up. It waits for no ready, in each state a launch under way passes through.
 func TestAnEndOfALaunchWhoseAgentIsNotReadyLandsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered} {
@@ -179,7 +155,6 @@ func TestAnEndOfALaunchWhoseAgentIsNotReadyLandsAtOnce(t *testing.T) {
 	}
 }
 
-// An end of a claim that runs nothing changes nothing and answers nil.
 func TestTheDaemonsEndOfAClaimThatRunsNothingIsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -190,8 +165,6 @@ func TestTheDaemonsEndOfAClaimThatRunsNothingIsNothing(t *testing.T) {
 	h.wantCalls("Stop", stops)
 }
 
-// The tree root's exit ends its session: the claim is queued with its session kept and its process
-// released once the end is written, as a worker's exit releases its process, and nothing suspended.
 func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -209,15 +182,6 @@ func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 	h.wantCalls("Release", releases+1)
 }
 
-// Every end of a claim's session leaves the claim's message mark in memory as the store's write
-// leaves it in the row (store.PutClaim): the move into queued from another state clears it, since
-// the start that brings the claim back marks afresh, and a claim already queued keeps it. Each row
-// marks the claim for a waiting message, ends its session one way, and reads the claim against its
-// stored row; the mark standing before the end is the control that the row has a mark to lose.
-//
-// The fault it catches: an end that keeps the mark in memory where the store's write clears it, so
-// the claim's next wake waits in the message queue until a restart reads the row, and an end that
-// clears it in memory where the store keeps it.
 func TestEveryEndOfASessionLeavesTheMessageMarkAsTheStoreDoes(t *testing.T) {
 	t.Parallel()
 	daemonsEnd := func(h *harness) { h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"}) }
@@ -225,9 +189,8 @@ func TestEveryEndOfASessionLeavesTheMessageMarkAsTheStoreDoes(t *testing.T) {
 	ownExit := func(h *harness) { h.exit() }
 	issueClose := func(h *harness) { h.must(RequestIssueClose{Claim: h.token}) }
 	for _, row := range []struct {
-		name string
-		root bool
-		// queued is whether an end has already ended the claim's session when the row's end comes.
+		name   string
+		root   bool
 		queued bool
 		end    func(h *harness)
 	}{
@@ -274,13 +237,6 @@ func TestEveryEndOfASessionLeavesTheMessageMarkAsTheStoreDoes(t *testing.T) {
 	}
 }
 
-// A queued claim names no unfinished launch, whatever it records: its session was ended or it never
-// launched, and the desired state's next start launches it. A live claim with no process recorded
-// is the one shape the boot restores and launches again.
-//
-// The fault it catches: a queued claim that once launched read as a launch the boot released and
-// never relaunched, so every ended claim was relaunched at the next boot whatever the desired
-// state wanted.
 func TestAQueuedClaimIsNoUnfinishedLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -300,11 +256,6 @@ func TestAQueuedClaimIsNoUnfinishedLaunch(t *testing.T) {
 	}
 }
 
-// A restart in the middle of a start: a claim the previous daemon left launching with its process
-// recorded is that process's, and its agent's registration and ready record it running; one left
-// with no process recorded is restored launching with no process, released to queued by the boot once its
-// orphan sweep has run, and relaunched; and a queued claim that recorded a session is not released,
-// so nothing of the boot's unfinished launches relaunches it.
 func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {
 	t.Parallel()
 

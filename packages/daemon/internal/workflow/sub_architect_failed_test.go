@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A child's own architect's claim failing holds nothing, even at accepting, its own phase. While
-// that claim no longer holds its role the child's notices go on up to the architect above it,
-// which must hear why: the failure is one worker-died on the child, naming the architect, the
-// child's phase and the failure the fact carries, whose reason names the child and says its
-// notices come to the reader until the daemon starts the child's architect again. The owner walk
-// sends it above the child (record.OwningArchitect). The controller hears nothing of it, since an
-// architect inside the tree is left to act. A done child, a child that left the workflow and a
-// child of a lingering tree tell nobody: a done child's claims were closed (retired, sessions
-// kept), a parked child's had their sessions ended, and a lingering tree holds its members where they stood.
 func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 	t.Parallel()
 	const sentence = "the architect's process died with its catch-up outstanding, and its relaunches ran out"
@@ -34,8 +25,6 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
-	// apply fails the child's architect claim, with every count against its own limit and no two
-	// pairs alike, so a notice that paired a count with another's limit reads differently.
 	apply := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Reason: sentence, Death: "the pod was evicted", Cause: supervise.CauseDied,
@@ -56,7 +45,6 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 		if after := storedIssue(t, pool, child.Key); !reflect.DeepEqual(after, before) || after.Phase != phase.Testing || after.Hold != nil {
 			t.Fatalf("the child after its architect's failure = %#v, want it as it was, in testing and not held", after)
 		}
-		// One row in the whole outbox: the worker-died, and no controller copy beside it.
 		assertOutboxKinds(t, pool, []string{string(record.OutboxKindNotice)})
 		died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Testing,
 			Reason: "LEGION-209's own architect failed; its notices come to you until it runs again, and the daemon starts it again at LEGION-209's next phase start",
@@ -125,11 +113,6 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 	}
 }
 
-// Repeated deaths are told apart from failed launches (design row 32), in the failure cause and in
-// the worker-died notice that carries it: a claim whose process kept dying fails `died`, and its
-// notice names that cause with the deaths it ran out of and what the runtime said of the last
-// death; one whose launches kept being refused fails `launch_refused`, and its notice names that
-// cause with the launch failures it ran out of and what the launcher said of the last refusal.
 func TestTheWorkerDiedNoticeTellsRepeatedDeathsFromFailedLaunches(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"

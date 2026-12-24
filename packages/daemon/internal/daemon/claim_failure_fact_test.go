@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// claimFailures is a workflow handler that keeps every failure fact applied through it, so a test
-// reads the fact the daemon built rather than the notice the engine writes from it.
 type claimFailures struct {
 	mu   sync.Mutex
 	seen []intake.ClaimFailed
@@ -38,16 +36,6 @@ func (h *claimFailures) applied() []intake.ClaimFailed {
 	return append([]intake.ClaimFailed(nil), h.seen...)
 }
 
-// A notice of a failed claim can only name what the fact carries, and the workflow engine holds
-// neither the claim nor the deployment's limits: it reads both off the fact alone. So the fact a
-// real machine's failure applies must carry the cause the site that failed the claim chose, the
-// four counters that failure left on it and the three limits those counters run out against, not
-// the sentence alone.
-//
-// The failure here is a real one: the runtime refuses the planner's launch until its launch
-// failures run out, which fails the claim under launch_refused with its launch failures at the
-// limit and its other counters as they stood. The hook the fact travels is the daemon's own, as
-// the boot's attach wires it (claimDurableState, applyTerminal), limits included.
 func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -99,11 +87,6 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	}
 }
 
-// A failed phase worker's claim does not hold the issue. When the workflow owes the step's entry
-// again (worker_lost), it uses RequestRetry. That retry keeps the claim's one-hour launch failure
-// count. At launch_failure_limit, the supervisor holds the launch (WakeLaunchHeld,
-// launchFailureHoldLine) without failing the claim again, so it sends no second failure to the
-// workflow and the architect gets no second worker-died notice.
 func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -136,7 +119,6 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	}
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
 
-	// The workflow's start of the entry it owes again: its own retry, which no person asked.
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: planner}); err != nil {
 		t.Fatalf("the workflow's retry of the failed planner: %v", err)
 	}

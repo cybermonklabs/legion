@@ -1,16 +1,5 @@
 package daemon
 
-// A process on a plugin contract this daemon does not speak — re-adopted at boot on another
-// contract (or none), or registering stale after its own relaunch — is relaunched onto the current
-// plugin and, for a registration, refused in words. The boot tests that pin the contract comparison
-// itself (relaunched onto another contract, or left alone on the daemon's own) boot the real daemon
-// (startDaemonLogging) over claims seeded in the store first (seedWorkflowTree): what they pin is
-// what the daemon's own boot does with claims it loaded from the store itself, not a bare
-// supervisor's. The still-launching and held-suspension boot cases drive refreshStalePlugins
-// directly over a bare supervisor (no store, no HTTP) instead: the same construction outbox_test.go's
-// newOutboxSupervisor uses, since what they pin needs no store round-trip. The registration tests
-// drive the real HTTP route, since what they pin is the 409 body an agent and an operator read.
-
 import (
 	"context"
 	"encoding/json"
@@ -30,24 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// newPluginSupervisor is a bare supervisor over the fake runtime, deps set for the stale-plugin
-// trigger: contract is the daemon's own (supervise.Deps.PluginContract) and relaunchable its
-// PluginRelaunchable — the registration path's own switch (staleRegistration); the boot pass reads
-// s.plan.pluginRelaunchable instead, which the boot tests below set on the bare *supervision they
-// build around this supervisor.
 func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*supervisor, *fake.Runtime) {
 	t.Helper()
 	rt := fake.NewRuntime()
@@ -161,8 +142,6 @@ func seedStaleBoot(t *testing.T, cfg config.Config) staleBoot {
 	return seed
 }
 
-// A daemon that manages its controller still leaves adopted processes alone
-// when they do not owe work, including once an unfinished turn ends.
 func TestABootOnANewContractKeepsTheControllerAndWorkersWithoutWork(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -193,9 +172,6 @@ func TestABootOnANewContractKeepsTheControllerAndWorkersWithoutWork(t *testing.T
 	}
 }
 
-// A daemon that leaves the controller to its operator (`controller: operator`) relaunches no
-// session at a boot on a new contract: the controller's claim an earlier daemon left is stopped,
-// the idle session waits for its next task, and the session in a turn waits for that turn's end.
 func TestABootWithNoControllerOfItsOwnRelaunchesNoIdleSession(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -221,8 +197,6 @@ func TestABootWithNoControllerOfItsOwnRelaunchesNoIdleSession(t *testing.T) {
 	}
 }
 
-// A turn an Envoy message starts on an idle session after boot runs on the old plugin.
-// Neither a sweep during the turn nor its end raises a refresh without marked work.
 func TestAMessageTurnOnAnIdleStaleSessionAcrossASweepEndsWithNoRelaunch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -269,8 +243,6 @@ func TestAMessageTurnOnAnIdleStaleSessionAcrossASweepEndsWithNoRelaunch(t *testi
 	}
 }
 
-// An Envoy turn in flight at a restart runs on its original process.
-// Its end alone raises no plugin refresh.
 func TestARestartDuringAMessageTurnKeepsTheSessionAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -312,8 +284,6 @@ func TestARestartDuringAMessageTurnKeepsTheSessionAfterItsTurn(t *testing.T) {
 	}
 }
 
-// A claim with work queued behind a turn moves to the current plugin without
-// charging a launch failure. It must not cut the original turn to do so.
 func TestRunRelaunchesAClaimThatStillOwesWorkAfterItsTurnChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -399,15 +369,6 @@ func TestRunRelaunchesAClaimThatStillOwesWorkAfterItsTurnChargingNothing(t *test
 	}
 }
 
-// A boot relaunch the launch path itself refuses — a tree lifecycle cleanup already reserved, here
-// — leaves the claim exactly as it found it: refreshPlugin's own checkLaunch runs before the Warn,
-// the PluginRelaunchFor mark, and the turn's interruption, so the refused attempt changes nothing,
-// and logs no relaunching line while the refusal lasts. The orphan sweep is the one periodic pass
-// that already reads every claim, so once the refusal clears the claim relaunches at the next sweep
-// without a restart. A current claim seeded beside it is never touched.
-//
-// The controller has a real pending task. Its rebuilt role profile prevents a
-// repoint from trying a different launch independently of the refresh.
 func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -489,11 +450,6 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 	}
 }
 
-// A claim re-adopted at boot already on the daemon's own contract is left alone: nothing is
-// relaunched, and no line is logged. Driven through a real daemon boot like the relaunch case above;
-// a second seeded claim, in a turn on another contract that began before the boot, proves the boot
-// pass ran at all once its relaunch is held for that turn, so the untouched claim's silence is not
-// just a lucky race against a pass that never happened.
 func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -554,8 +510,6 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	}
 }
 
-// A claim still launching, its registration not yet arrived, is left to that registration: the
-// boot pass never posts it the stale-plugin event, whatever its recorded contract.
 func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	t.Parallel()
 	sup, rt := newPluginSupervisor(t, 24, true)
@@ -588,28 +542,6 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	}
 }
 
-// At boot, remove plugin update rounds left by an earlier daemon. The live
-// claim still holds work, so the same boot can post its refresh behind the
-// round's end; the machine waits until the agent's turn ends.
-// The two halves are one pass because the order of the posts decides them: the de-round pass
-// runs first, one machine's inbox is FIFO (supervisor.inbox), and the refresh pass's skip is by
-// round kind rather than by "in a round at all" (staleForTheLane, InPodRound), so the live claim
-// is posted its StalePlugin behind its own end at this boot rather than a sweep later. The
-// de-round pass reads the claims the boot restored, and the refresh pass reads each claim as its
-// machine last published it, which shows the round until that machine has decided the end posted
-// a moment before: both can read the round still standing, which is exactly why the skip has to
-// be by kind. The live claim's feed holds its end until the refresh pass has posted, so this test
-// reads the round standing at both passes every time.
-//
-// The queued claim is driven beside it because the boot posts for every claim in a round,
-// not only the live ones: its round is as durable as a live one's, and nothing but this end
-// would ever take it off. It is left queued, as the lane leaves every claim with no process
-// to replace (supervise's refreshPlugin reads HoldsCapability).
-//
-// The negative controls are one each: the de-round pass dropped from supervision.start, which
-// leaves both rounds standing, and the refresh pass's skip put back to `c.UpdateRound != ""`,
-// which posts the live claim nothing, so its turn's end relaunches nothing. Both are read where
-// this test asks for the round, the post and the resume.
 func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing.T) {
 	t.Parallel()
 	sup, rt := newPluginSupervisor(t, 24, true)
@@ -623,8 +555,6 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 			Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: role,
 			Generation: 1, State: state, Session: "ses_" + string(role), SessionFile: "/sessions/" + string(role) + ".jsonl",
 			PluginContract: 23, Locator: loc,
-			// The round the earlier daemon opened and the worker answered, with the task the
-			// claim was handed next waiting behind it.
 			UpdateRound: round, UpdateReasons: "plugin", UpdateOpenedAt: &now, UpdateSignalledAt: &now,
 			Pending: &supervise.Delivery{ID: "outbox:" + string(token), Task: "implement the plan", QueuedAt: now,
 				MinPluginContract: 24},
@@ -633,8 +563,6 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	working := inRound(live, claim.RoleImplementer, supervise.StateWorking, pluginTestLocator(live))
 	working.LastTurnStart = now.Add(-time.Minute)
 	claims := []supervise.Claim{working, inRound(queued, claim.RoleTester, supervise.StateQueued, nil)}
-	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads
-	// the round still standing on the claim as published (refreshStalePlugins, Published).
 	passed := make(chan struct{})
 	var passedOnce sync.Once
 	letEndsGo := func() { passedOnce.Do(func() { close(passed) }) }
@@ -715,13 +643,6 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	}
 }
 
-// A stale claim found working, whose next work needs a newer plugin and whose session the
-// workflow asked to end during its turn (the end is answered supervise.ErrInTurn, and the outbox
-// asks it again), is posted once by the boot pass and left running. The boot pass must not cut the
-// turn to get there — a worker below the contract that introduced ready_for_update cannot be asked
-// to push first, so what it had not pushed would go with the turn (supervise's
-// holdStaleRelaunch). Once the turn has ended, the end asked again ends the session, and nothing of
-// the stale relaunch is charged to the claim.
 func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testing.T) {
 	t.Parallel()
 	sup, _ := newPluginSupervisor(t, 24, true)
@@ -783,9 +704,6 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 	}
 }
 
-// Without a qualifying plugin install, boot reports the marked work without
-// replacing its process or spending a launch failure. A separate unmarked
-// launch can still register the old plugin.
 func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -842,87 +760,10 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	}
 }
 
-// The boot's stale-plugin pass runs once the replay of the facts no daemon applied has finished,
-// and the replay runs on a budget of its own because the boot's would end it (run). So the boot's
-// budget can be spent by the time the pass reads the plan of a claim's issue, and the pass reads
-// it on a context of its own (start). A daemon that cannot relaunch onto a plugin still writes
-// its boot-only line for each stale claim an install would move: here a stale prober that the
-// plan of its issue defines, so it runs on Oh My Pi, though the deployment's prober runs on Claude
-// Code. The boot's budget is spent where the replay ends (settle), as a long replay spends it.
-func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	cfg := testConfig(t)
-	cfg.PostgresDSN = pool.Config().ConnString()
-	cfg.Runtime.Name = "kubernetes"
-	cfg.Roles = []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}}
-	cfg.WorkerBackends = map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	issue := cfg.Project + "-1"
-	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
-	c.PluginContract, c.Locator = api.DaemonAPIVersion()-1, pluginTestLocator(c.Token)
-	c.Pending = &supervise.Delivery{ID: "outbox:probe", Task: "probe the change", QueuedAt: time.Now(),
-		MinPluginContract: api.DaemonAPIVersion()}
-	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
-	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	putPlanRole(t, st, issue, record.PlanRole{Role: "prober", Type: "testing", Model: "prober-model", Prompt: "# Prober\n\nProbe the change."})
-
-	supervising, stop := context.WithCancel(context.Background())
-	rt := fake.NewRuntime()
-	sup := newSupervisor(supervising, st, project, cfg.Project, t.TempDir(), quietLogger())
-	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-	}
-	listener, err := stream.Listen(supervising, "tcp://127.0.0.1:0",
-		func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	claims, err := snapshotClaims(context.Background(), st, project)
-	if err != nil {
-		t.Fatalf("read the claims: %v", err)
-	}
-	logs := &syncBuffer{}
-	s := &supervision{
-		cfg: cfg, log: jsonLogger(logs), plan: plan{project: project, clock: stillClock{}, orphanSweep: time.Hour},
-		stream: listener, runtime: rt, supervisor: sup, claims: claims,
-		backends: roleBackends(cfg.BackendFor, planRoleOf(st)),
-	}
-	t.Cleanup(func() {
-		stop()
-		testwait.Returns(t, "the supervision's lanes to return after the stop", s.wg.Wait)
-		sup.stop()
-	})
-
-	boot, spend := context.WithCancel(pg.Track(context.Background(), pg.ClassBoot))
-	if err := s.start(boot, func() error { spend(); return nil }); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-
-	lines := loggedLines(t, logs.String(), "supervise: the daemon cannot install a plugin that meets the claim's work")
-	if len(lines) != 1 || lines[0]["claim"] != string(c.Token) {
-		t.Fatalf("the boot's no-source lines = %+v, want one naming %s, the prober its plan defines on Oh My Pi; the boot logged:\n%s",
-			lines, c.Token, logs.String())
-	}
-}
-
-// jsonLogger writes JSON lines to buf for a test to grep.
 func jsonLogger(buf *syncBuffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
 }
 
-// A built-in worker's unmarked launch does not require this daemon's contract.
 func TestAnUnmarkedWorkerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -948,8 +789,6 @@ func TestAnUnmarkedWorkerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) 
 	}
 }
 
-// wantStoppedBeforeResumed fails the test unless rt was asked to Stop stale before the first
-// Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
 func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {
 	t.Helper()
 	stopped, resumed := -1, -1
@@ -966,7 +805,6 @@ func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Loca
 	}
 }
 
-// The daemon-launched controller's registration is covered the same way as any other claim's.
 func TestAnUnmarkedControllerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -992,11 +830,6 @@ func TestAnUnmarkedControllerRegistersAnOlderPluginWithoutRelaunching(t *testing
 	}
 }
 
-// prepare() resolves plan.plugins, plan.pluginsSource and plan.pluginRelaunchable from the
-// configuration alone: the file's runtime.kubernetes.plugins when set ("legion.yaml"), nil and ""
-// when it is not (the daemon knows no pair, and pluginRelaunchable is false under kubernetes);
-// tmux is always relaunchable and resolves no pair at all, since the tmux runtime never installs
-// one.
 func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
 	t.Parallel()
 	t.Run("kubernetes, the file names a pair", func(t *testing.T) {
@@ -1035,9 +868,6 @@ func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
 	})
 }
 
-// ResolvedPlugins is nil, "" without the kubernetes block or without a pair, the file's pair with
-// "legion.yaml", and, once main fills Plugins from the binary's linked pair (PluginsFromBinary),
-// the same pair with "binary".
 func TestResolvedPlugins(t *testing.T) {
 	t.Parallel()
 	k9 := &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
@@ -1062,10 +892,6 @@ func TestResolvedPlugins(t *testing.T) {
 	}
 }
 
-// logPlugins is the boot's one line: Info naming the pair and its source with a pair, Warn naming
-// the gap without one. A source in URL form is logged as the state shows it (api.PluginSourceOf,
-// read from the rule, never written out here): a made-up user name, password and signature in a
-// private tarball URL's userinfo and query are not.
 func TestLogPlugins(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer

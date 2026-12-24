@@ -10,25 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// noGateMoves is how many moves back this proof drives: ten times the every of its hook, so a
-// build that stopped the work at any count the daemon keeps would stop it well before the last
-// move.
 const noGateMoves = 30
 
-// No count the daemon keeps gates the work: whatever the counts read, the move back hands the
-// work to the next role and the issue goes on.
-//
-// Thirty moves back are driven here, of five kinds, under a hook that fires every 3 moves back, so
-// the hook's count is past its number from the third move back on. Every move is read as it is
-// made: the issue stands in the phase the move hands the work to, and the row the outbox would
-// deliver is a start of that phase's role, written by this move
-// and runnable at once. A build that stopped or held the work at any count leaves a move whose
-// start is still the one before it, or an issue in held, and fails at the move it stopped at — a
-// proof that read only the last move could not tell a stop at move 7 from no stop at all.
-//
-// The issue holds its admission slot throughout. An issue that holds none owes its start to the
-// waiting line, and the owed row is what the next move's start replaces, so the work would wait
-// for the waiting line rather than for anything this proof is about.
 func TestNoCountGatesTheWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -72,8 +55,6 @@ func TestNoCountGatesTheWork(t *testing.T) {
 			t.Fatalf("after move %d, %s, the issue holds %d start rows, want the one this move wrote: %+v", move, kind, len(starts), starts)
 		}
 		start := starts[0]
-		// A move's start is a row of its own: record.Store.EnqueueStart takes out the start the
-		// issue owes and inserts the move's under that row's created_at, so the row's id is new.
 		if start.id <= mark {
 			t.Fatalf("move %d, %s, wrote no start of its own: the row the outbox would deliver is still the one written before this move (row %d, and the move before it wrote %d), so this move handed the work to nobody",
 				move, kind, start.id, mark)
@@ -86,14 +67,9 @@ func TestNoCountGatesTheWork(t *testing.T) {
 			t.Fatalf("move %d, %s, wrote a start no lane may run: %+v. The issue holds its admission slot, so there is nothing left for its start to wait for",
 				move, kind, start)
 		}
-		// The start reaches its worker before the next move, which this proof makes by hand
-		// (standsIn), past the report that would close the start's obligation: the workflow core
-		// is told the delivery, so it owes no start whose run the hand-made move left.
 		deliveredToCore(t, pool, engine, "LEGION-208")
 	}
 
-	// What the counts did while the work went on: the hook was told on every third move back of
-	// the thirty, and nothing stopped.
 	if pass := implementerPass(t, pool); pass != noGateMoves {
 		t.Fatalf("the implementer's row counts %d passes, want the %d moves back this proof drove: every move back raises the pass, whatever kind it is", pass, noGateMoves)
 	}

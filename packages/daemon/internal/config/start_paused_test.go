@@ -2,8 +2,6 @@ package config
 
 import "testing"
 
-// start_paused is a top-level boolean: the loader takes true and false with no warning, and the
-// daemon reads it at its boot.
 func TestStartPausedIsATopLevelBoolean(t *testing.T) {
 	for _, value := range []string{"true", "false"} {
 		t.Run(value, func(t *testing.T) {
@@ -18,7 +16,6 @@ func TestStartPausedIsATopLevelBoolean(t *testing.T) {
 	}
 }
 
-// A start_paused that is not a boolean is refused, naming the key.
 func TestStartPausedRefusesANonBoolean(t *testing.T) {
 	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"start_paused: soon\n"), noEnv)
 	if err == nil || err.Error() != "start_paused must be true or false" {

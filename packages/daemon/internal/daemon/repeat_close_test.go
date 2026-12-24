@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A second close of a claim the first close ended changes nothing anyone sees (AgentsDeleteFinish's
-// ruling of 2026-12-16 on the repeat close, under R42's three claim states, which leave no state to
-// say a claim was closed already): the issue_close row run again finishes, and the stored claim,
-// the outbox and the notices published are as the first close left them. The control is the first
-// close itself, from a running claim, which changes the stored claim, so each comparison below can
-// fail.
 func TestASecondIssueCloseOfAnEndedClaimChangesNothingAnyoneSees(t *testing.T) {
 	t.Parallel()
 	r := newPodStopRig(t, podIssueRecord(), true)

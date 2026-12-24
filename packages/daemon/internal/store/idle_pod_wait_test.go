@@ -13,24 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// waitText is the last error the outbox writes for a start of role that waits for the root
-// issue's pod (the outbox's roleWaitsForItsPod): the text people read, which no reader decides on.
 func waitText(role claim.Role) string {
-	return pods.StartWaitsForPodPrefix + string(role) + " of LEGION-208, in the pod pod-1: the pod was built before the deployment defined " + string(role)
+	return pods.StartWaitsForPodPrefix + string(role) + " of LEGION-208, in the pod pod-1: the pod was built before the issue's plan named " + string(role)
 }
 
-// queueTriedStart queues a start row of role on the root issue with id, leases it, and returns it
-// to the outbox through record.Store.RetryOutbox with lastError, as a try of the outbox leaves it
-// on its backoff. awaitsPod is whether that try ended in a wait for the issue's pod, which the
-// retry records in the row's awaits_pod_since: a row whose last error reads as such a wait but
-// whose try did not end in one waits for nothing.
 func queueTriedStart(t *testing.T, st *Store, id int64, role claim.Role, lastError string, awaitsPod bool) {
 	t.Helper()
 	queueTriedStartNaming(t, st, id, role, "", lastError, awaitsPod)
 }
 
-// queueTriedStartNaming is queueTriedStart for a start whose row names the claim named, "" for
-// none.
 func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, named claim.Token, lastError string, awaitsPod bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -53,7 +44,6 @@ func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, n
 	}
 }
 
-// endedImplementer stores the root issue's implementer claim queued: its session ended.
 func endedImplementer(t *testing.T, st *Store) {
 	t.Helper()
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: claim.Token("legion-legion-legion-208-implementer"),
@@ -63,12 +53,6 @@ func endedImplementer(t *testing.T, st *Store) {
 	}
 }
 
-// A start that waits because the issue's pod was built before its role is no delivery the pod
-// waits for: the pod cannot run it, and only its round or its release lets it start, so the idle
-// rule for a pod with no live claim must not wait on it. The wait is the row's awaits_pod_since
-// alone (pods.StartWaitsForPodSQL): a start of the tester whose last error reads as the same wait,
-// but whose try did not record one, waits for its delivery as any start does. The control is the
-// readers testing the text again, which reads the tester's row as a wait for the pod.
 func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

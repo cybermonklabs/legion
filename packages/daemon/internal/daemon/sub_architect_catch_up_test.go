@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// subArchitectCatchUp is the catch-up of LEGION-2's own architect as the workflow composes it
-// (workflow.QueueCatchUp): the child and the issue under it, no gate, for generation and launch.
 func subArchitectCatchUp(generation, launch uint64) record.Notice {
 	return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: fmt.Sprintf("the issues under LEGION-2 at generation %d, launch %d", generation, launch),
 		CatchUp: &record.CatchUp{Generation: generation, Launch: launch, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{
@@ -25,7 +23,6 @@ func subArchitectCatchUp(generation, launch uint64) record.Notice {
 		}}}
 }
 
-// subArchitectOn creates LEGION-2's architect claim in state at launch, suspended by by.
 func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, launch uint64) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
@@ -36,23 +33,6 @@ func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, l
 	}
 }
 
-// A child's catch-up states what the child's own architect owns, so it goes to that architect
-// and to no other: it is published on LEGION-2's architect topic, with one line naming the claim
-// it reached, its generation, its launch and how many issues it lists. When that claim has
-// stopped, the catch-up is never published to the root's architect, which would read the child's
-// state as its own: a claim that failed finishes the row undelivered, since the start that brings
-// it back (the child's next phase start) queues a catch-up of its own at its ready, and one whose
-// session ended while its issue is in the workflow (an end, a stop or its own exit, each of which
-// leaves it queued over the session it kept) holds it, as a root's catch-up is held, without
-// holding back the root's own notices behind it. A child parked out of the workflow (backlog) has
-// its architect's session ended with its launch and the child's generation kept, so no newer
-// catch-up supersedes the row and its claim has not ended: its catch-up finishes undelivered at
-// once, with one line, publishing nothing and waiting for nothing, since the child's next launch
-// writes a fresh one. Held, it would wait on its backoff, publish to a role nobody holds and warn,
-// for as long as the child stayed parked. A child closed as done, whose architect's session the
-// close ended, ends its catch-up the same way, before any publish. A newer launch of the child's
-// architect, or the child at a later generation, supersedes an older catch-up, which finishes
-// without publishing; the root's claim and generation decide nothing about it.
 func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("to the child's own architect", func(t *testing.T) {
@@ -90,8 +70,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			state supervise.ClaimState
-			// held is whether the catch-up still waits for the sub-architect after the ticks.
-			held bool
+			held  bool
 		}{
 			{name: "its claim failed", state: supervise.StateFailed},
 			{name: "its session ended, its issue in the workflow", state: supervise.StateQueued, held: true},
@@ -104,8 +83,6 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 				subArchitectOn(t, sup, tc.state, 1)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
-				// A later notice the root owns, written after the catch-up: the catch-up held for
-				// the child's architect holds nothing of the root's back.
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, time.Now()))
 				publisher := &holderPublisher{}
 				publisher.setAbsent(architectTopic(t, "LEGION-2"))
@@ -135,18 +112,13 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			name, status string
 			state        supervise.ClaimState
 		}{
-			// A park ends the child's architect's session and keeps its claim (workflow's leave).
 			{name: "parked to backlog", status: "backlog", state: supervise.StateQueued},
-			// A close as done ends it too, its session kept for a reopen (supervise's issue close).
 			{name: "closed as done", status: "done", state: supervise.StateQueued},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
 				records := record.NewStore()
 				noticeTree(t, pool, records, false)
-				// The child left the workflow (workflow's leave): its phase is done, and its
-				// architect's claim stands at the catch-up's launch, with the child at the
-				// catch-up's generation, so nothing supersedes the row.
 				root := "LEGION-1"
 				putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
 					Parent: &root, Title: "Child", Phase: phase.Done, Generation: 1, Status: tc.status})
@@ -161,8 +133,6 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 					supervisor: sup, project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 
-				// Eight ticks, each past the row's backoff: a row held for a suspended claim would
-				// run on every one and warn from the seventh attempt (settle's waitWarnAttempts).
 				for tick := range 8 {
 					if err := runner.RunOnce(context.Background()); err != nil {
 						t.Fatalf("tick %d: %v", tick, err)
@@ -226,7 +196,6 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 	})
 }
 
-// containsAll is whether line holds every one of parts.
 func containsAll(line string, parts []string) bool {
 	for _, part := range parts {
 		if !strings.Contains(line, part) {

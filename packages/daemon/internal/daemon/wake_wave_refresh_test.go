@@ -1,25 +1,5 @@
 package daemon
 
-// The stale-plugin lane's own wave, over a fleet larger than the gate: the before-merge proof of
-// checks c-bound and c-pace of dispatch://INFRA-2712/artifact/verification-md, driven through the
-// daemon itself on the wave rig beside this file (wake_wave_test.go) and read from what an
-// operator of a running wave reads — the schedule the state serves (api.State.WakesWaiting), the
-// count the state serves beside it (api.State.ClaimsToRefresh), the moments the launches reach
-// the runtime, and the one line each wake writes where it runs (supervise's wakeRan).
-//
-// What the rig next door drives is one admitted wave end to end; what these two drive is a fleet:
-// a hundred and twenty live claims on an earlier plugin contract, which at the shipped rate of
-// eight wakes a minute is fifteen minutes of refresh, with the launches of twelve roots the same
-// boot raises queued in the same pacing. The gate (supervise.RefreshGate) is what holds the lane
-// to one minute of that pacing at a time, and these cases are what say the operator can see it.
-//
-// Three things of the rig are this file's own, because only a fleet needs them: the worker shim
-// that puts a seeded claim in a turn and takes it out of one during the wave (waveTurn), the
-// settled readings the gate's bound is asserted on (settledRefreshes, decision P8 of
-// dispatch://INFRA-2712/artifact/plan-md), and the pairing of each wake's line to the moment its
-// launch ran (pacedWakeMoments), which is how the 60-second windows of check c-pace are counted
-// from the lines the daemon writes rather than from the runtime's record alone.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -39,26 +19,10 @@ import (
 )
 
 const (
-	refreshWaveSweep = 500 * time.Millisecond
-	// refreshWaveRounds is the most rounds of the gate the drain of the fleet may take, a round
-	// being one sweep's worth of admissions run to their turns. The lane's own number is the
-	// claims it has to refresh divided by the rate — 118 at 8 is 15 — and this allows two thirds
-	// again on top of it, for the three things a round can spend on no relaunch: an admission
-	// granted for a claim the pass read idle that has started a turn since, which that claim
-	// gives back after the pass has walked on (refreshPlugin's hold, the one window in which a
-	// claim in a turn holds a credit at all); the killed claim's own re-post; and a correction
-	// that keeps a credit one sweep longer because the claim views it reads lag a decision in
-	// flight (reading 6 and decision P2 of dispatch://INFRA-2712/artifact/plan-md). It is the
-	// drain assertion of check c-bound: a lane that admitted one claim a sweep would need 118
-	// of these rounds.
+	refreshWaveSweep  = 500 * time.Millisecond
 	refreshWaveRounds = 25
 )
 
-// waveStreamAddress is the worker stream this daemon serves, read from the line it writes when it
-// starts: under Kubernetes the stream is a TCP address whose port the kernel chose at bind time
-// (prepareSandbox, worker_stream_port 0 in testConfig), so the daemon's own line is where a test
-// learns it. The daemon answers /healthz only after it has written that line, so a started daemon
-// always has one.
 func waveStreamAddress(t *testing.T, logged *syncBuffer) string {
 	t.Helper()
 	for line := range strings.Lines(logged.String()) {
@@ -79,32 +43,16 @@ func waveStreamAddress(t *testing.T, logged *syncBuffer) string {
 	return ""
 }
 
-// waveTurn is one seeded claim's own agent, on the daemon's worker stream: the turn driver a
-// fleet's wave needs, since the claims of this rig are driven through a whole daemon and a
-// machine of it is not a test's to post to (internal/daemon's podupdate_test.go rig posts
-// straight to the machine, which only a rig that builds its own supervisor can do).
-//
-// It is the shape of the live rigs' own claimants (daemon_test.go's dialShim,
-// handoff_records_live_test.go's handoffClaimant): it dials the stream, says hello with the boot
-// token the claim records, answers the protocol negotiation and the daemon's question about
-// whether the turn an earlier daemon saw begin is still running (askTurnOver), and ends that turn
-// when the test says so. Two frames are the whole of the turn: the daemon asks, this answers
-// "streaming", and the agent_end that follows is the end of the turn (turnEnded).
 type waveTurn struct {
-	t     *testing.T
-	token claim.Token
-	conn  net.Conn
-	lines *bufio.Reader
-	// mu orders the writes of the serving goroutine against the test's own endTurn.
-	mu     sync.Mutex
-	writer *shimwire.Writer
-	// running is whether the agent says it is in a turn, which the daemon's question is answered
-	// from and which the turn's end clears.
+	t       *testing.T
+	token   claim.Token
+	conn    net.Conn
+	lines   *bufio.Reader
+	mu      sync.Mutex
+	writer  *shimwire.Writer
 	running bool
 }
 
-// dialWaveTurn connects an agent to the claim's own process over the daemon's worker stream and
-// returns once the daemon has acknowledged its hello, with the turn running.
 func dialWaveTurn(t *testing.T, address, bootToken string, token claim.Token) *waveTurn {
 	t.Helper()
 	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
@@ -139,9 +87,6 @@ func dialWaveTurn(t *testing.T, address, bootToken string, token claim.Token) *w
 	return w
 }
 
-// serve answers the frames the daemon sends until the connection closes. A write that fails is
-// left to the assertions that follow it — a turn that never ended, or a claim that never came
-// back — since this runs on a goroutine of its own and the test may already be over.
 func (w *waveTurn) serve() {
 	for {
 		line, err := w.lines.ReadBytes('\n')
@@ -168,15 +113,12 @@ func (w *waveTurn) serve() {
 	}
 }
 
-// send writes one frame, from the test's goroutine or the serving one.
 func (w *waveTurn) send(frame shimwire.Frame) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_ = w.writer.WriteFrame(frame)
 }
 
-// endTurn is the agent's turn over: the frame Oh My Pi writes at the end of one, which is what
-// the daemon decides the held relaunch at (turnEnded, afterTurn).
 func (w *waveTurn) endTurn() {
 	w.mu.Lock()
 	w.running = false
@@ -184,11 +126,6 @@ func (w *waveTurn) endTurn() {
 	w.send(shimwire.AgentEnd{})
 }
 
-// awaitLaunchAtItsTurn moves the clock on from timer to timer until the claim's next launch runs
-// (advanceUntil), and requires the launch no earlier than the pace allows from the turn of head,
-// the wake at the head of the same read of the queue (turnSpread). before is how many launches of
-// that claim the runtime had already been asked for, since a claim of a fleet's wave can be
-// launched more than once.
 func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake, head api.WakeWaiting, before int) {
 	t.Helper()
 	clock.advanceUntil(func() bool { return rt.launchesOf(wake.Claim) > before })
@@ -209,24 +146,6 @@ func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake,
 	}
 }
 
-// wakeMomentsOfRun is the moment each wake of a run ran, read from the lines the daemon writes
-// where a wake runs (supervise's wakeRan, wakeLines) and paired with the launch the runtime
-// recorded for it, which is where the moment on the test's own clock is: the line itself carries
-// the kind, the pace and how long the wake was held, and its timestamp is the wall clock's,
-// which a rig that holds the machines' time has moved nowhere. It answers the moments and the
-// claims of the lines that said no pacing could have held them.
-//
-// Every line counts towards the moments, whatever it says of itself, and that is the point:
-// requirement R3 exempts two kinds of wake by name — the project controller's claim, and a wake
-// a request marks exempt — and a wave that holds neither must therefore hold none. A lane that
-// declared itself exempt would otherwise walk out of the 60-second windows it is meant to be
-// counted in, which is exactly the negative control of check c-pace.
-//
-// The pairing is by claim and in order: the nth line of a claim is the nth launch of that claim,
-// because the line is written immediately before the launch it belongs to runs (runWake) and
-// both records are kept in the order they were made. A line with no launch left to pair with is
-// a failure rather than a skip: it would mean a wake wrote its line and launched nothing, and
-// the windows would then be counted over fewer wakes than the daemon says it ran.
 func wakeMomentsOfRun(t *testing.T, logged *syncBuffer, rt *waveRuntime) ([]time.Time, []claim.Token) {
 	t.Helper()
 	launches := rt.launches()
@@ -259,11 +178,6 @@ func wakeMomentsOfRun(t *testing.T, logged *syncBuffer, rt *waveRuntime) ([]time
 	return moments, unpaced
 }
 
-// assertMinutesHoldTheRate is requirement R3 over every wake a run ran, counting each lane
-// together with the rest: no 60-second window of the test clock holds more of them than the
-// rate plus the burst. Every window that begins at a wake is counted, which is every window
-// that can hold the most: one that begins between two wakes holds no more than the window
-// beginning at the wake after it.
 func assertMinutesHoldTheRate(t *testing.T, what string, moments []time.Time) {
 	t.Helper()
 	slices.SortFunc(moments, func(a, b time.Time) int { return a.Compare(b) })
@@ -281,21 +195,6 @@ func assertMinutesHoldTheRate(t *testing.T, what string, moments []time.Time) {
 	}
 }
 
-// The lane's relaunches and the roots' own launches draw on one limiter, and no 60-second window
-// of the run holds more paced wakes than the rate plus the burst, counted from the
-// `supervise: wake ran` lines the daemon writes and recorded as the number of lines read. The
-// wave is three rates' worth of claims with marked work queued behind turns beside four roots.
-// The boot's pass holds each refresh for the turn's end, and the test ends every turn at once.
-// The rate-0 half of a relaunch wave, every process replaced in one tick, is
-// TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick.
-//
-// The drive takes whatever the pacing holds, of whatever lane, and advances to its turns until
-// every claim of the wave has been relaunched: a lane taken out of the pacing would run its
-// wakes where they were raised, which is exactly what the windows then count.
-//
-// The negative control is the lane's relaunch marked exempt from the pacing (supervise's
-// reserveWake): the refreshes then all run in the instant the turns end and the first window
-// holds the whole wave.
 func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -339,13 +238,6 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		}
 		return done
 	}
-	// The boot places the roots before their launches reach the gate (launchUnfinished,
-	// supervise.RequestSpawn.Place), so a root can park after the drive has read the queue while
-	// holding a place ahead of every wake that read held. Advancing the clock past that place's
-	// turn would fire it in the instant of a later wake, a pile-up the daemon never makes on a
-	// clock that moves on its own; every root is therefore parked or launched before the first
-	// advance. The stale claims join their places at their gates, in the order they park, so none
-	// of them can hold a place ahead of a wake the drive has read.
 	testwait.Eventually(t, "every root's relaunch to park at its turn or launch", func() bool {
 		parked := map[claim.Token]bool{}
 		for _, wake := range waitingWakes(t, d) {
@@ -394,9 +286,6 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	assertMinutesHoldTheRate(t, "the fleet's refresh wave and the roots beside it", moments)
 	t.Logf("check c-pace: %d `supervise: wake ran` lines read over %d stale claims and %d roots, every one of them a wake the pacing held",
 		len(moments), paceStale, paceRoots)
-	// No claim of this wave is the project controller's and no request of it is exempt, so every
-	// wake of it is one the pacing held and one the windows above counted. A lane taken out of
-	// the pacing would say so on its own lines, which is what this reads.
 	if len(unpaced) > 0 {
 		t.Fatalf("%d of the run's wakes say no pacing could have held them, want none: this wave holds no controller's claim and no exempt request, so every wake of it is paced; the claims are %v",
 			len(unpaced), unpaced)

@@ -7,18 +7,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// subArchitectClaim is an architect of a child issue of the tree: an architect whose claim a stop
-// may end, since only the tree's root ends with its tree.
 func subArchitectClaim() Claim {
 	c := rootClaim()
 	c.Token, c.Issue, c.Role = "legion-LEGION-209-architect", "LEGION-209", claim.RoleArchitect
 	return c
 }
 
-// `legion claims stop` retires a claim, and until dispatch://INFRA-956 R3 the operator's retry
-// refused that state, so a stopped claim could be started again only by editing the claims store
-// with the daemon stopped. The retry now relaunches it on the session it recorded, with fresh
-// budgets, for a phase worker and for an architect alike.
 func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -50,10 +44,6 @@ func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
 	}
 }
 
-// The operator's retry starts the session the claim records, and nothing else chooses that: a
-// retry that asks for a new session (`legion claims retry --fresh-session`, the controller's
-// fresh_session of a failed agent) spawns a new agent, which is what a claim whose provider
-// refused its session needs, since resuming it would be refused again.
 func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

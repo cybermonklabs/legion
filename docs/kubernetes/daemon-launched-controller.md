@@ -184,7 +184,7 @@ A revert that cannot be avoided goes in this order:
 
 3. Read the row, then delete it.
    `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.
-   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `queued`, or `retired` once the way back of migration `20261222232929_claims_over` has run.
+   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `queued`, or `retired` once the way back of migration `20261223203748_claims_over` has run.
    Then run `delete from claims where token = 'legion-<project>-controller';` and check it answers `DELETE 1`;
    its pending delivery, if any, goes with it (`on delete cascade`).
    Delete by token, never by role: several projects' daemons can share the database.

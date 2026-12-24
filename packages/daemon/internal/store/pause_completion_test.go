@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The pause's upsert waits while a retirement holds the claim row. When the retirement commits,
-// the pause must keep its completion, not the empty value from the machine's older claim.
 func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,7 +56,6 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	if err != nil || !found || got.State != supervise.StateQueued || got.CompletedPhase != want {
 		t.Fatalf("the paused claim is %+v, found %v, error %v; want queued with completion %+v", got, found, err, want)
 	}
-	// An explicit invalidation may clear the completion in the same pause transaction.
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"pause-loss"}}
 	c.WorkRevision = 1
 	if _, err := st.PutClaim(ctx, c); err != nil {
@@ -70,7 +67,6 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	}
 }
 
-// A pause carrying an explicit work invalidation can clear an older completion.
 func TestAWorkInvalidationCanClearACompletionDuringPause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

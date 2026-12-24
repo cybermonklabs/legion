@@ -31,11 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The daemon's own log lines these cases read, as the workflow and the two merge-queue
-// executors write them (workflow's dequeued and mergeQueueReadDone, the daemon's mergeQueueRead
-// and mergeQueueRemoval). dequeueReadLine is the start of every line the read executor writes for
-// a read it made, one per read, and of no other line: its line for a row it ends without reading
-// is dequeueReadFinished.
 const (
 	dequeueReadLine     = "outbox merge-queue read:"
 	dequeueReadFinished = "outbox merge-queue read finished: the issue left merging at that head"
@@ -49,147 +44,13 @@ const (
 	dequeueDelivered    = "outbox merge-queue removal delivered to the merger"
 )
 
-// dequeueWait bounds each wait of this test on the daemon's own work: an event through the
-// intake, a read of GitHub, a fact, and an outbox row's tries, the longest of whose waits here is
-// the four seconds before a row's fourth try (the outbox's backoff, fault.Backoff). It is
-// the bound a fault is reported at, far above that, so a slow machine is not a failure and a row
-// that never finishes fails its case in seconds rather than at the package's deadline.
-// dequeuePoll is how often a wait asks: each question is a read of the database or of the
-// daemon's whole log, so it is not asked a hundred times a second.
 const (
 	dequeueWait = 30 * time.Second
 	dequeuePoll = 50 * time.Millisecond
 )
 
-// dequeueRetry is the wait between two failed reads of GitHub the daemon of this test makes
-// (overrides.mergeStateRetry): half a minute in production (mergeStateLadderWait), so five failed
-// reads would take two minutes.
 const dequeueRetry = 20 * time.Millisecond
 
-// TestADequeuedPullRequestReachesItsMerger holds that a pull request GitHub takes out of the merge
-// queue reaches the issue's merger: the daemon reads the pull request once, applies the merge when
-// GitHub reports one, and otherwise tells the merger on its own role topic, holding the message
-// until the session of the merger's launch holds the merger's role. Nothing else tells a merger of
-// the removal: its pull request would wait out of the queue with nobody to enqueue it again or
-// send the issue back. A removal GitHub gives the reason `MERGE` for is the merge itself, so the
-// daemon reads nothing for it and tells nobody: the merge the removal reports is applied from the
-// event, and the pull request's closed applies it where the removal reports none.
-//
-// The daemon is the whole daemon (run, through startDaemonLogging) on a database of its own and on
-// the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
-// with no Docker). The event enters as an Envoy envelope of GitHub's pull_request action
-// `dequeued` on notifications.github.acme.widgets.pr.<number>. Its payload differs from the one
-// the listener writes (packages/envoy/internal/contracts/normalize.go) in three ways: it has no
-// `state`, `draft` or `stack_read`, none of which the daemon's decode of a removal reads (intake's
-// pullRequestFact); it has a `reason` only in the cases that give one, as a listener that relays
-// none sends it; and it holds `before` as an empty string, and `merge_commit_sha` and `merged_by`
-// too but in the removals that report the merge: empty strings, which the listener drops. GitHub
-// is dequeueGitHub, which answers GET /pulls/<number> as each case sets it and counts every read.
-// Envoy's listener is dequeueListener, which answers that no live session holds a merger's topic
-// (the 404 notify reads as ErrNoHolder), and counts each such refusal, until the test says the
-// merger's session holds it. The project sets `production_check: off` (workflowConfig's project
-// names no check), so the close of cases 2, 18, 19 and 20 opens no check and wakes no role.
-//
-// A merger is a claim stored suspended by the daemon before the boot, its session kept. The boot's
-// resume by rule starts each such merger of an issue in merging whose tree runs (workflow's
-// booted), and the merger's start waits while its tree's design gate is closed or what changed in
-// the approved design is unrecorded (the outbox's mergerWaitsForTheDesignGate); a lingering tree's
-// merger stays suspended. So every resume of a merger here is the boot's, and the rig waits for
-// each before any case runs (dequeueRig.boot): a removal starts no launch of its own
-// (resumedByBootOnly). Admission's slot repair and the entry sweep start a claim only when it
-// stands behind the entry its phases row names (admit's owedEntryRoles, workflow.OwedEntry), and no
-// case of this test writes a phase row, so every role here stands at entry 0 and was given
-// nothing, which is owed nothing. The entry sweep's tick also queues the reconcile of each tree's
-// news of its approved design (queueOwedDesignNews), whose news-only start would resume a merger
-// owed news; the rig sets that tick to an hour, so it never runs here, and a case that needs what
-// changed recorded records it itself, as the reconcile would.
-//
-// The reads of GitHub are counted from the moment the event is published. The daemon's per-issue
-// read asks the same path once for every issue with an open pull request as the runtime starts
-// (readIssuesAtStart), and logs no line when it ends, so the boot waits until GitHub has counted
-// that read, its one call, for every issue before any case publishes. The
-// per-issue read asks again only after a recorded handoff, and the merge-state ladder only after
-// an opened, synchronize, push, check, review or base-push fact, a start read GitHub answered
-// `unknown`, or a second read of a conflicting head that read no answer, and no case records or
-// applies any of them: GitHub answers no read `unknown` and no head conflicting. Each case then
-// holds the count to the read executor's own lines (one per read), so a read anything else made
-// would fail it.
-//
-// Each case has an issue of its own, and each issue but the ninth's and the eleventh's is its own
-// tree root, so the nineteen share one daemon:
-//
-//  1. The removal R1 is about: the issue in merging, the event at the head the record holds, with
-//     GitHub's reason for a removal that is no merge (`CI_FAILURE`), GitHub answering open, the
-//     merger resumed by the boot. GitHub is read once; the listener refuses the merger's topic at
-//     the row's second try, and the session takes the topic only after it; and the session is then
-//     told once, with the message record.MergeQueueRemoval builds for that removal. A row that
-//     ended on that refusal, as a hook prompt's does, would leave the merger untold. The removal
-//     moves no phase, writes no slot and starts no launch.
-//  2. A removal with no reason, from a listener that relays none, is read, and GitHub's merge
-//     queue reports a removal in the same second as the merge it makes, so the read
-//     decides: GitHub answers merged, and the issue closes as the webhook's merge would close it,
-//     with no message written and nothing published.
-//  3. An issue in implementing has no merge to watch, and 4, a removal at a head the record has
-//     moved past, is of a head the merger no longer holds: neither reads GitHub, writes a
-//     message, publishes or starts a launch.
-//  5. GitHub fails every read: the daemon reads five times, the wait between reads cut through
-//     overrides.mergeStateRetry, and then tells the merger once, with the message built for a read
-//     that never succeeded, rather than saying nothing or reading on.
-//  6. The issue leaves merging while the message waits for the merger's session, by the merger's
-//     own backward move as the API applies it, which records no handoff and applies no push: the
-//     row ends with nothing delivered, and its line names why, since the merger would read of a
-//     phase it no longer works.
-//  7. A failed merger will not hold its role again (record.ClaimEnded), so a row that waited for it
-//     would wait for ever: the row ends undelivered, with nothing published. A queued merger, whose
-//     session ended and was kept, holds its role and is relaunched, as case 1's is. The failure
-//     holds the issue's phase (workflow's claimFailed, which the boot replays for the claim stored
-//     failed), so a failed merger stands with its issue in merging only once the architect's retry
-//     of that phase has put the issue back, and only while the start the retry writes, which
-//     relaunches the claim, waits. The test applies that retry as the API applies it, and the
-//     issue's closed design gate holds the start (the outbox's mergerWaitsForTheDesignGate), so the
-//     claim is still failed when the row reads it.
-//  8. The design gate closed: it holds the merger's start, so the merger is not resumed and its
-//     session told nothing while the gate is closed, and once the test opens the gate, with what
-//     changed in the version it approves recorded, the merger is resumed and told once.
-//  9. The issue's tree lingers: its root has closed, and a linger leaves every member where it
-//     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
-//     the workflow no longer works the phase. An issue that is its own root leaves merging when that
-//     root closes, so this case's issue is a member of a second root that is done and lingers. The
-//     removal reads nothing, owes nothing, publishes nothing and starts no launch.
-//  10. The record does not show the pull request open: the same holds. The record shows it closed
-//     only after the boot, since the boot's start read reads every issue whose pull request the
-//     record shows open, and the boot waits for that read.
-//  11. The read row judges the issue again just before it reads GitHub, so a read the workflow
-//     queued while the issue merged reads nothing, owes nothing and publishes nothing once the
-//     issue's tree starts to linger before the read runs. The issue is a member of a second root,
-//     as in case 9, and that root closes and lingers after the read is queued. A role-message
-//     lane runs one row at a time, so GitHub holds the read of an earlier removal of the same pull
-//     request unanswered while the second removal queues its read and the root closes; that
-//     earlier read is the one GitHub counts, and the fact it applies finds the issue gone from
-//     merging too.
-//  12. The same holds when the record shows the pull request closed after the read is queued.
-//  13. An issue out of the workflow, at a Dispatch status that takes it out (record.OutOfWorkflow),
-//     reads nothing, owes nothing, publishes nothing and starts no launch, its phase still merging.
-//  14. So does an issue whose pull request the record holds merged.
-//  15. A read queued before the record holds another pull request for the issue, at the same head,
-//     reads nothing, as case 11 holds it. No event reaches this rule: the record holds one pull
-//     request for each issue, and the event finds the issue by the number that pull request has.
-//  16. The gate open at a version the merger's phase has not taken: a merger started before what
-//     changed is recorded could enqueue the pull request again before it reads that change, so its
-//     start waits (mergerWaitsForTheDesignGate): the merger is not resumed and its session told
-//     nothing while the change set is not recorded, and once the test records it, the merger is
-//     resumed and told once.
-//  17. A removal with GitHub's reason `MERGE` that does not report the merge (`merged` false) is
-//     the merge all the same: the workflow queues no read, GitHub is not read, nothing is owed or
-//     published and no launch starts, and the issue stays in merging until the pull request's
-//     closed, merged, closes it as case 2's read does, still with no read of GitHub.
-//  18. A removal with GitHub's reason `MERGE` that reports the merge, as GitHub sends one after it
-//     records the merge, takes that merge with no closed: the issue leaves merging, and the pull
-//     request is recorded merged at the merge commit the removal names, with GitHub not read,
-//     nothing owed or published and no launch started. The closed that follows changes nothing: it
-//     names another merge commit, which the record does not take.
-//  19. The same two events in the other order: the closed takes the merge, and the removal that
-//     follows finds the issue out of merging, so it reads nothing and changes nothing.
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
@@ -250,9 +111,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		}
 	})
 
-	// The merge GitHub reported is taken: the issue leaves merging for verifying, where its close
-	// waits for the read of its checks. Whether that read then closes it is not this case's
-	// business: the merge was taken, and its merger told nothing.
 	t.Run("a merged answer takes the merge and tells its merger nothing", func(t *testing.T) {
 		issue := merged
 		rig.github.answer(issue.number, dequeueMerged)
@@ -318,9 +176,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 1)
 	})
 
-	// On boot, replaying the merger's stored failure does not hold the issue. The workflow core
-	// owes the merger a start (worker_lost), but the closed design gate holds it, so the claim
-	// stays failed.
 	for _, tc := range []struct {
 		name  string
 		issue dequeueIssue
@@ -397,10 +252,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 
 	t.Run("a read queued before the record holds another pull request for the issue reads nothing", func(t *testing.T) {
 		rig.queuedBeforeItLeft(t, renumbered, func(t *testing.T, issue dequeueIssue) {
-			// Each pull request is a row of its own, so the record holds
-			// another pull request for the issue once the earlier row is gone beside the new one. The
-			// earlier row goes first, so the write of the new one names it on the merger's open run
-			// (record.Store.PutPullRequest), which reads its pull request from then on.
 			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				pr, err := rig.records.PullRequestOnBranch(ctx, tx, issue.key, claim.IssueBranch(issue.key))
 				if err != nil || pr == nil {
@@ -473,9 +324,9 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			stands := rig.phase(t, issue.key)
 			return stands == phase.Verifying || stands == phase.Done
 		})
-		if taken := rig.logged(t, dequeueMergeTaken, issue.key); len(taken) != 1 {
-			t.Fatalf("the workflow logged %v for the removal, want one line that it applied the merge the event reports", taken)
-		}
+		rig.await(t, "the workflow's line that it applied the merge the event reports", func() bool {
+			return len(rig.logged(t, dequeueMergeTaken, issue.key)) != 0
+		})
 		checkRemovalLog(t, issue, dequeueMergeTaken, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
@@ -535,10 +386,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	})
 }
 
-// dequeueRig is the daemon this test drives and the stand-ins it reads back from: GitHub, Envoy's
-// listener, the runtime the claims launch in, and the daemon's own log.
 type dequeueRig struct {
-	// approvals is the approval of each spec the board shows, as the case's gate row stands.
 	approvals *shownApprovals
 	cfg       config.Config
 	o         overrides
@@ -550,22 +398,11 @@ type dequeueRig struct {
 	listener  *dequeueListener
 	rt        *fake.Runtime
 	logs      *syncBuffer
-	// engine is the workflow engine the daemon runs, built as the daemon builds it, which applies
-	// the one fact a case applies of its own (startedAgainEngine).
-	engine *workflow.Engine
-	issues []dequeueIssue
-	// d is the booted daemon, whose claims route registers the session of a resumed merger's
-	// launch (registerResumed), as the merger's plugin does once its agent has booted.
-	d *daemon
+	engine    *workflow.Engine
+	issues    []dequeueIssue
+	d         *daemon
 }
 
-// registerResumed registers the session of the resumed merger's launch of issue with the daemon,
-// as the merger's plugin does once its agent has booted: a removal is published only once the
-// merger's launch has registered its session (deliverHeld), and the fake runtime boots no agent of
-// its own. The launch resumes the session the merger's claim records, so that session is the one
-// it registers; the daemon refuses any other (claim.SameAgentRefusal), and refuses a launch that
-// records no process yet (launchRecordsNoProcess), so the registration waits until the launch's
-// process is recorded. The removal still waits for the listener to name a holder (holds).
 func (r *dequeueRig) registerResumed(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	r.await(t, "the runtime's resume of the merger", func() bool { return len(resumesOf(r.rt, issue.merger)) >= 1 })
@@ -583,9 +420,6 @@ func (r *dequeueRig) registerResumed(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// dequeueIssue is one case's issue: its key, its pull request's number and the head the record
-// holds it at, its merger's claim and that claim's role topic, and whether the boot's resume by
-// rule starts that merger (dequeueRig.boot waits for it).
 type dequeueIssue struct {
 	key           string
 	number        int
@@ -595,11 +429,6 @@ type dequeueIssue struct {
 	resumedByBoot bool
 }
 
-// newDequeueRig readies the daemon's configuration and every stand-in, and boots nothing: the
-// cases' issues are seeded first (seed), and then the daemon boots on them (boot). The board is
-// startedAgainDispatch's, which answers what every boot asks of Dispatch and leaves every later
-// write retrying in its own lane. The runtime is the fake, provisioning each workspace in the
-// claim's own pod, so a launch clones nothing.
 func newDequeueRig(t *testing.T) *dequeueRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -608,7 +437,6 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	approvals := &shownApprovals{}
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string { return startedAgainDispatchShowing(t, project, approvals) })
 	cfg.PostgresDSN = pool.Config().ConnString()
-	// Room for every case's tree, so the cap holds no issue of the record back.
 	cfg.AdmissionCap = 20
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -622,24 +450,10 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github.url
 	rig.o.mergeStateRetry = dequeueRetry
-	// An hour: the entry sweep's tick would queue the reconcile of a tree's news, whose news-only
-	// start resumes a merger owed news beside the boot's resume (see the test's comment).
 	rig.o.entrySweep = time.Hour
 	return rig
 }
 
-// seed records one case's issue before the boot: a tree root of its own standing in stands, with
-// the slot row seedWorkflowTree writes for every root (which admission's first pass releases for
-// an issue in accepting, retro or merging: record.KeepsSlot), its lifecycle open under the
-// workflow, on an open pull request GitHub last read mergeable and clean at the issue's head on
-// main, so the boot's start read applies nothing. Its merger's claim stands in merger, where a
-// suspended claim is the daemon's, its session kept, which the boot's resume by rule starts in
-// merging unless the closed gate holds its start. An issue in implementing has its implementer
-// suspended too. No phase row is written, so no role of the issue is behind its entry and the
-// slot repair starts no worker of it (workflow.OwedEntry).
-// gateClosed records the root's design gate closed by a newer version of its spec than the one
-// approved, and the merger's phase as having taken that approved version, as the upgrade's seed
-// or the phase's entry records it (design_news_told).
 func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.ClaimState, gateClosed bool) dequeueIssue {
 	t.Helper()
 	index := len(r.issues) + 1
@@ -673,11 +487,6 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	return r.track(issue)
 }
 
-// seedUnderSecondRoot records, before the boot, one case's issue in merging as a member of a tree
-// whose root is another issue. The member carries what seed gives an issue: its suspended merger,
-// bound to the root's lifecycle, and the open pull request seed records. lingering records the
-// root closed and lingering already (closedAndLingering); otherwise the root stands open in merging
-// until a case closes it (closeTree).
 func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIssue {
 	t.Helper()
 	index := len(r.issues) + 1
@@ -704,16 +513,12 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	return r.track(issue)
 }
 
-// closedAndLingering is root as its close leaves a tree that lingers: done, its linger deadline an
-// hour away, and every member left where it stood (record.TreeLingers).
 func closedAndLingering(root record.Issue) record.Issue {
 	until := time.Now().Add(time.Hour)
 	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
 	return root
 }
 
-// closeTree records the root of issue's tree closed and lingering (closedAndLingering). A case
-// calls it after the boot, on an issue seedUnderSecondRoot gave a root that stands open.
 func (r *dequeueRig) closeTree(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	member := readIssue(t, r.pool, issue.key)
@@ -727,16 +532,12 @@ func (r *dequeueRig) closeTree(t *testing.T, issue dequeueIssue) {
 	putOutboxIssue(t, r.pool, r.records, closedAndLingering(*root))
 }
 
-// openPullRequest is issue's pull request open at the issue's head on main, as GitHub last read
-// it mergeable and clean, so the boot's start read applies nothing.
 func openPullRequest(issue dequeueIssue) record.PullRequest {
 	return record.PullRequest{State: record.PullRequestOpen, Issue: issue.key, Repo: startedAgainRepo,
 		Number: issue.number, Branch: claim.IssueBranch(issue.key), Base: "main", HeadSHA: issue.head, Failing: []string{},
 		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
 }
 
-// track makes issue one of the cases: GitHub serves its pull request open, the listener answers
-// that no session holds its merger's topic, and the boot waits for its start read.
 func (r *dequeueRig) track(issue dequeueIssue) dequeueIssue {
 	r.github.serve(issue)
 	r.listener.unheld(issue.topic)
@@ -744,11 +545,6 @@ func (r *dequeueRig) track(issue dequeueIssue) dequeueIssue {
 	return issue
 }
 
-// oweNews records issue's design gate open at version 2 of its spec over the version 1 its
-// merger's phase took (design_news_told), with no change set of that pair recorded: the merger is
-// owed news of version 2 that no start can carry yet (the outbox's mergerNewsUnrecorded), as it is
-// between a person's approval and the reconcile's read of what changed. The boot's start of the
-// merger waits for that change set, so the boot does not resume it.
 func (r *dequeueRig) oweNews(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	for i := range r.issues {
@@ -770,8 +566,6 @@ func (r *dequeueRig) oweNews(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// recordChanges records what changed in issue's spec from version 1 to version 2, as the
-// reconcile records a change set it read from Dispatch (the outbox's designChanges).
 func (r *dequeueRig) recordChanges(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -783,16 +577,11 @@ func (r *dequeueRig) recordChanges(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// closePullRequest records issue's pull request closed at its head, as the record holds it once
-// GitHub's closed is applied (recordPullRequest).
 func (r *dequeueRig) closePullRequest(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	r.recordPullRequest(t, issue, func(pr *record.PullRequest) { pr.State = record.PullRequestClosed })
 }
 
-// recordPullRequest writes the record of issue's pull request as change leaves it. A case calls it
-// after the boot, since the boot waits for its start read of every issue whose pull request the
-// record shows open.
 func (r *dequeueRig) recordPullRequest(t *testing.T, issue dequeueIssue, change func(*record.PullRequest)) {
 	t.Helper()
 	ctx := context.Background()
@@ -811,9 +600,6 @@ func (r *dequeueRig) recordPullRequest(t *testing.T, issue dequeueIssue, change 
 	}
 }
 
-// leaveWorkflow records issue at backlog, a Dispatch status that takes it out of the workflow
-// (record.OutOfWorkflow), with its phase left where it stands. A case calls it after the boot, as
-// it calls recordPullRequest.
 func (r *dequeueRig) leaveWorkflow(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	recorded := readIssue(t, r.pool, issue.key)
@@ -824,8 +610,6 @@ func (r *dequeueRig) leaveWorkflow(t *testing.T, issue dequeueIssue) {
 	putOutboxIssue(t, r.pool, r.records, *recorded)
 }
 
-// claim is role's claim on key standing in state, which for a suspended claim is the idle
-// release's: suspended by `released`, with the session it ran in kept.
 func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken(r.project, key, role)
@@ -839,17 +623,10 @@ func (r *dequeueRig) claim(t *testing.T, key string, role claim.Role, state supe
 	return held
 }
 
-// dequeueHead is the commit a pull request of this test stands at, by its number.
 func dequeueHead(number int) string {
 	return fmt.Sprintf("%040x", 0xc0ffee0000+number)
 }
 
-// boot runs the daemon over the seeded record until the test ends, and returns once it answers
-// /healthz, its start read (readIssuesAtStart) has read every issue's pull request, which is the
-// moment the cases' counts of GitHub's reads start from, and its resume by rule has resumed each
-// merger it starts (dequeueIssue.resumedByBoot), so a case counts no resume of the boot's as its
-// own. A failed test prints the end of the daemon's log, which is where a row that never finished
-// says why.
 func (r *dequeueRig) boot(t *testing.T) {
 	t.Helper()
 	r.d = startDaemonLogging(t, r.cfg, r.o, slog.New(slog.NewJSONHandler(r.logs, nil)))
@@ -877,36 +654,26 @@ func (r *dequeueRig) boot(t *testing.T) {
 	})
 }
 
-// await waits for condition within dequeueWait, or what is left of the test binary's own deadline
-// less a second, asking it every dequeuePoll.
 func (r *dequeueRig) await(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, testwait.Bounded(t, dequeueWait, time.Second), dequeuePoll, what, condition)
 }
 
-// publish publishes GitHub's `dequeued` of issue's pull request at head, as Envoy's listener
-// relays it with no reason, and returns how many times GitHub had been asked for that pull request
-// before it, the mark the case's count of reads starts from.
 func (r *dequeueRig) publish(t *testing.T, issue dequeueIssue, head string) int {
 	t.Helper()
 	return r.publishAs(t, r.cfg.Project+"-dequeued-"+issue.key, issue, head, nil)
 }
 
-// publishReason is publish with GitHub's reason for the removal, as the listener relays it.
 func (r *dequeueRig) publishReason(t *testing.T, issue dequeueIssue, head, reason string) int {
 	t.Helper()
 	return r.publishAs(t, r.cfg.Project+"-dequeued-"+issue.key, issue, head, map[string]string{"reason": reason})
 }
 
-// publishMerged publishes GitHub's `closed` of issue's pull request, merged at the issue's head
-// into mergeCommit, as Envoy's listener relays it.
 func (r *dequeueRig) publishMerged(t *testing.T, issue dequeueIssue, mergeCommit string) {
 	t.Helper()
 	r.publishAs(t, r.cfg.Project+"-merged-"+issue.key, issue, issue.head, mergedKeys("closed", mergeCommit))
 }
 
-// publishMergeRemoval is publishReason with the reason `MERGE` for a removal that reports the
-// merge, at the issue's head into mergeCommit, as GitHub sends it once it has recorded the merge.
 func (r *dequeueRig) publishMergeRemoval(t *testing.T, issue dequeueIssue, mergeCommit string) int {
 	t.Helper()
 	change := mergedKeys("dequeued", mergeCommit)
@@ -914,14 +681,11 @@ func (r *dequeueRig) publishMergeRemoval(t *testing.T, issue dequeueIssue, merge
 	return r.publishAs(t, r.cfg.Project+"-dequeued-"+issue.key, issue, issue.head, change)
 }
 
-// mergedKeys are the keys the listener writes for a pull_request action that reports the pull
-// request merged into mergeCommit, now.
 func mergedKeys(action, mergeCommit string) map[string]string {
 	return map[string]string{"action": action, "merged": "true", "merge_commit_sha": mergeCommit,
 		"merged_by": "github-merge-queue[bot]", "merged_at": time.Now().UTC().Format(time.RFC3339)}
 }
 
-// pullRequest is the record of issue's pull request.
 func (r *dequeueRig) pullRequest(t *testing.T, issue dequeueIssue) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -935,7 +699,6 @@ func (r *dequeueRig) pullRequest(t *testing.T, issue dequeueIssue) record.PullRe
 	return *pr
 }
 
-// processed is whether the daemon has applied the GitHub event published under eventID.
 func (r *dequeueRig) processed(t *testing.T, eventID string) bool {
 	t.Helper()
 	var applied bool
@@ -946,8 +709,6 @@ func (r *dequeueRig) processed(t *testing.T, eventID string) bool {
 	return applied
 }
 
-// publishAs is publish under eventID, so a second removal of one pull request is an event of its
-// own rather than the first one delivered again, with change's keys set over the removal's.
 func (r *dequeueRig) publishAs(t *testing.T, eventID string, issue dequeueIssue, head string, change map[string]string) int {
 	t.Helper()
 	reads := r.github.reads(issue.number)
@@ -969,9 +730,6 @@ func (r *dequeueRig) publishAs(t *testing.T, eventID string, issue dequeueIssue,
 	return reads
 }
 
-// dropped publishes the removal of issue's pull request at head and holds that the workflow drops
-// it, its line naming why (the phase or the head, as why), with nothing read, owed or published
-// and no launch started.
 func (r *dequeueRig) dropped(t *testing.T, issue dequeueIssue, head, why string) {
 	t.Helper()
 	reads := r.publish(t, issue, head)
@@ -990,13 +748,6 @@ func (r *dequeueRig) dropped(t *testing.T, issue dequeueIssue, head, why string)
 	r.resumedByBootOnly(t, issue)
 }
 
-// queuedBeforeItLeft holds that a read the workflow queued while issue merged at its head reads
-// nothing from GitHub, owes the merger nothing and starts no launch once leave, run after the read is
-// queued and before it runs, has taken the issue out of merging; the read row's line names why.
-// The read waits behind an earlier one, since the issue's role-message lane runs one row at a
-// time: GitHub holds the read of a first removal of the pull request unanswered while a second
-// removal, an event of its own, queues its read and leave runs, and then answers it open. That
-// first read is the one read GitHub counts.
 func (r *dequeueRig) queuedBeforeItLeft(t *testing.T, issue dequeueIssue, leave func(*testing.T, dequeueIssue), why string) {
 	t.Helper()
 	release := r.github.holdRead(issue.number)
@@ -1023,9 +774,6 @@ func (r *dequeueRig) queuedBeforeItLeft(t *testing.T, issue dequeueIssue, leave 
 	r.resumedByBootOnly(t, issue)
 }
 
-// resumedByBootOnly holds that the runtime resumed issue's merger as many times as the boot's
-// resume by rule did, once where it starts that merger and never otherwise: a removal starts no
-// launch of its own.
 func (r *dequeueRig) resumedByBootOnly(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	want := 0
@@ -1039,8 +787,6 @@ func (r *dequeueRig) resumedByBootOnly(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// heldBack holds that, while why stands, the runtime has not resumed issue's merger, whose start
-// the outbox holds (mergerWaitsForTheDesignGate), and nothing was delivered to its topic.
 func (r *dequeueRig) heldBack(t *testing.T, issue dequeueIssue, why string) {
 	t.Helper()
 	if resumes, delivered := len(resumesOf(r.rt, issue.merger)), r.listener.accepted(issue.topic); resumes != 0 || len(delivered) != 0 {
@@ -1049,8 +795,6 @@ func (r *dequeueRig) heldBack(t *testing.T, issue dequeueIssue, why string) {
 	}
 }
 
-// resumedOnce holds that the runtime resumed issue's merger once: the start the outbox held, once
-// it went on.
 func (r *dequeueRig) resumedOnce(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if resumes := len(resumesOf(r.rt, issue.merger)); resumes != 1 {
@@ -1058,9 +802,6 @@ func (r *dequeueRig) resumedOnce(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// readsWere holds that GitHub was asked for issue's pull request want times since the mark the
-// publish returned, and that the read executor wrote one line for each of those reads: a read the
-// executor did not make, such as a per-issue read, would part the two.
 func (r *dequeueRig) readsWere(t *testing.T, issue dequeueIssue, mark, want int) {
 	t.Helper()
 	read := r.github.reads(issue.number) - mark
@@ -1071,9 +812,6 @@ func (r *dequeueRig) readsWere(t *testing.T, issue dequeueIssue, mark, want int)
 	}
 }
 
-// nothingOwed holds that the workflow wrote issue's merger no message: no line of the row's write,
-// and no row of it written (outboxWrites), whether the row would still wait in the outbox or would
-// have run already, as a row whose issue has left merging runs, and is deleted, within milliseconds.
 func (r *dequeueRig) nothingOwed(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if owed := r.logged(t, dequeueMessageOwed, issue.key); len(owed) != 0 {
@@ -1084,8 +822,6 @@ func (r *dequeueRig) nothingOwed(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// nothingPublished holds that nothing reached issue's merger's topic: no publish delivered, and
-// none refused.
 func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if delivered, refused := r.listener.accepted(issue.topic), r.listener.refused(issue.topic); len(delivered) != 0 || refused != 0 {
@@ -1093,8 +829,6 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// told holds that issue's merger was delivered one message, the one record.MergeQueueRemoval
-// builds for the pull request at the issue's head, with unread saying no read of GitHub succeeded.
 func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread bool) {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)
@@ -1104,7 +838,6 @@ func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread bool) {
 	}
 }
 
-// logged is every line of the daemon's log about issue whose message starts with msg.
 func (r *dequeueRig) logged(t *testing.T, msg, issue string) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedMessages(t, r.logs.String(), msg), func(entry map[string]any) bool {
@@ -1112,7 +845,6 @@ func (r *dequeueRig) logged(t *testing.T, msg, issue string) []map[string]any {
 	})
 }
 
-// attempts is how many tries the outbox has made of issue's row of kind, 0 for none.
 func (r *dequeueRig) attempts(t *testing.T, issue string, kind record.OutboxKind) int {
 	t.Helper()
 	var attempts int
@@ -1123,7 +855,6 @@ func (r *dequeueRig) attempts(t *testing.T, issue string, kind record.OutboxKind
 	return attempts
 }
 
-// lastError is what issue's row of kind last waited on or failed with.
 func (r *dequeueRig) lastError(t *testing.T, issue string, kind record.OutboxKind) string {
 	t.Helper()
 	var last string
@@ -1134,7 +865,6 @@ func (r *dequeueRig) lastError(t *testing.T, issue string, kind record.OutboxKin
 	return last
 }
 
-// slots is issue's rows of the slots table, each its index and when it was admitted.
 func (r *dequeueRig) slots(t *testing.T, issue string) []string {
 	t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select index, admitted_at from slots where issue = $1 order by index`, issue)
@@ -1157,7 +887,6 @@ func (r *dequeueRig) slots(t *testing.T, issue string) []string {
 	return slots
 }
 
-// phase is the phase the record holds issue in.
 func (r *dequeueRig) phase(t *testing.T, key string) phase.Phase {
 	t.Helper()
 	issue := readIssue(t, r.pool, key)

@@ -17,7 +17,6 @@ func sess(id string) map[string]any {
 	return map[string]any{"kind": "session", "id": id, "origin": map[string]any{"session_title": "title-" + id, "machine": "m1", "cwd": "/w"}}
 }
 
-// mkEvent builds a served event as Dispatch would send it.
 func mkEvent(t *testing.T, id int64, key, typ string, at time.Time, actor map[string]any, payload any) replayEvent {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{

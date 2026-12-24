@@ -1,14 +1,5 @@
 package supervise
 
-// The queue the merger's start after the owner's sign-off waits in, as a consumer of the wake
-// pacing sees it: the daemon records the start row against the merger's claim and marks the claim
-// for that row before the start asks for a launch (StartedBy, SignOffMarked), and the launch waits
-// in the pacing's first queue while the mark stands; every other start waits in the queue it
-// waited in before, and the pacing lets the two queues out at the rate and in the share it did
-// before. The machines here run over the package's harness, on the real pacer (internal/wakepace)
-// and the harness's own clock, so the queue a launch is read from is the queue it actually joined:
-// the line its wake writes names the queue its place came out of (wakeRan, WakeRanFields).
-
 import (
 	"errors"
 	"strings"
@@ -22,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// startedBy is the outbox's record of start row row against the claim of m (StartedBy), which every
-// start row it runs makes before it brings the claim back.
 func (h *harness) startedBy(m *Machine, row int64) {
 	h.t.Helper()
 	if err := m.StartedBy(h.ctx, row, nil); err != nil {
@@ -31,27 +20,20 @@ func (h *harness) startedBy(m *Machine, row int64) {
 	}
 }
 
-// signOffStart is the outbox's run of start row row of the merger's start after the owner's
-// sign-off, up to its launch: the row is recorded against the claim of m, and the claim is marked
-// for it with the mark the store answers (SignOffMarked).
 func (h *harness) signOffStart(m *Machine, row int64) {
 	h.t.Helper()
 	h.startedBy(m, row)
 	h.mustPostTo(m, SignOffMarked{Claim: m.Claim().Token, Row: row, At: h.clock.Now()})
 }
 
-// mergerToken is the merger's claim of the issue the harness's claims are of.
 const mergerToken claim.Token = "legion-legion-legion-209-merger"
 
-// mergerClaim is the merger's claim token in state, as wakeClaim builds a claim of the daemon.
 func mergerClaim(token claim.Token, state ClaimState) Claim {
 	c := wakeClaim(token, state)
 	c.Role = claim.RoleMerger
 	return c
 }
 
-// pacedHarnessOf is pacedHarness whose own claim is c, queued in the store, so the harness's
-// helpers walk c's machine (launch, connect, register, ready, reach).
 func pacedHarnessOf(t *testing.T, c Claim) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -65,8 +47,6 @@ func pacedHarnessOf(t *testing.T, c Claim) *harness {
 	return h
 }
 
-// wantNoReason fails the test unless line, a wake's line, names no reason: a wake the second queue
-// let out, or one no pacing held, says nothing of why it would go ahead.
 func wantNoReason(t *testing.T, line string) {
 	t.Helper()
 	if strings.Contains(line, "reason=") {
@@ -74,32 +54,6 @@ func wantNoReason(t *testing.T, line string) {
 	}
 }
 
-// Every start but the merger's after the owner's sign-off waits in the queue it waited in before,
-// and the pacing keeps its interval and its share. A paced wake of a claim with no mark waits in
-// the second queue whatever its role — an implementer's, a planner's, a tester's, a reviewer's, an
-// architect's, and a merger's whose start the workflow did not mark, as the start of a task with no
-// `acceptance:owner` step is not — and a wake for a waiting message and the relaunch of a role
-// whose own process died still wait in the first. A later start of the merger in merging waits in
-// the second queue once the merger's session has been ready since the sign-off marked its claim,
-// or has taken a turn since. So does every start after the marked start ended with no ready: its
-// launch budget spent, then the held merge's retry or the marked row run again, or its work left by
-// the issue while its launch waited, then an unsigned re-entry into merging or the left row run
-// again late. The failure and the left start end the mark and keep its row, and the store's mark
-// of that row told again revives nothing. The boot's relaunch of the marked start's unfinished
-// launch runs no new row and keeps the first queue with the reason sign-off, and so does the
-// marked row run again after the machine's record of that row was owed, which the store does not
-// hold yet. The merger cases are driven through a machine, the start row and the mark, then what
-// ends the mark or not, then a paced launch, so the queue read is the one the launch joined. And
-// with both queues holding places the pacing lets them out first, first, first, second, over and
-// over, each let-out exactly one interval after the one before, at the interval of 8 wakes a
-// minute, the rate this test chose (wakeRate).
-//
-// Negative controls: WakeQueue answering the first queue for every merger claim fails the merger
-// rows; Claim.SignOffMarked reading no row fails the rows after a spent budget and a left start;
-// a failure or a left start that keeps the mark's time, or a mark told again of a row whose mark
-// ended that revives it, fails the rows that run the same row again; answering the first queue for
-// a tester's claim fails the tester's row and the pace; and a share that lets four first-queue
-// wakes out in a row (wakepace's firstRun at 4) fails the pace.
 func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	t.Parallel()
 	t.Run("a claim with no mark waits in the second queue whatever its role", func(t *testing.T) {
@@ -150,8 +104,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		if c := h.claim(); c.SignOffMarked() {
 			t.Fatalf("the merger's ready at %s left its sign-off mark of %s standing", c.LastReady, c.SignOffMarkAt)
 		}
-		// A merge forward or a CI settlement starts the merger again in merging: the start row
-		// finds the claim whose session the daemon ended and starts it, resuming that session.
 		h.must(RequestEnd{Claim: h.token, Reason: "its pod was released"})
 		h.must(RequestSpawn{Claim: h.token})
 		h.wantStarts(h.token, 1)
@@ -164,8 +116,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	t.Run("a later start of the merger after its session took a turn waits in the second queue", func(t *testing.T) {
 		h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
 		h.reach(StateReady)
-		// The sign-off's start meets the merger's live session, so it asks for no launch, and the
-		// mark stands until the turn that start's task begins.
 		h.clock.Advance(time.Second)
 		h.signOffStart(h.m, 41)
 		if c := h.claim(); !c.SignOffMarked() || WakeQueue(&c) != wakepace.First {
@@ -185,14 +135,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
 	})
 
-	// budgetSpentThenRetried runs the marked start of row 41, whose launch spends its budget, so
-	// the claim fails with no ready and ends its mark; then start row row runs against the claim
-	// and retries it, and the retry's paced launch is let out. Row 42 is the held merge's retry, a
-	// row of its own; row 41 is the marked row the outbox runs again after the launch's refusal,
-	// which tells the claim the mark the store still holds of it where the end's write is owed.
-	// The retry is the workflow's start (RequestRetry), which leaves the hour of the claim's failed
-	// launches (Claim.LaunchFailureTimes), so it comes after that hour, when the pacing's burst
-	// lets the retry's launch out at its join, from the queue its class names.
 	budgetSpentThenRetried := func(t *testing.T, row int64) *harness {
 		t.Helper()
 		h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
@@ -241,8 +183,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		if stored := h.store.load(h.token); stored.LastStartRow == 41 {
 			t.Fatal("the store holds the row whose record the machine owes, so the case owes nothing")
 		}
-		// The row's retry: the machine records the row already, and the outbox tells it the mark
-		// the store holds whether or not the store's last start row is that row yet.
 		h.startedBy(h.m, 41)
 		h.mustPostTo(h.m, SignOffMarked{Claim: h.token, Row: 41, At: h.clock.Now()})
 		h.clock.Advance(time.Second)
@@ -250,9 +190,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.wantWakeLine(h.token, "queue=message", "turnsWaited=0", "reason=sign-off")
 	})
 
-	// leftDuringItsWait runs the marked start of row 41, at the moment it answers, whose paced
-	// launch the issue leaves while it waits: its turn starts nothing and suspends the claim
-	// (startLeft), which ends the mark and keeps its row. The issue then comes back to merging.
 	leftDuringItsWait := func(t *testing.T) (*harness, *Machine, StartWork, time.Time) {
 		t.Helper()
 		holds := true
@@ -289,7 +226,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 
 	t.Run("the left start's own row run again late waits in the second queue", func(t *testing.T) {
 		h, merger, work, at := leftDuringItsWait(t)
-		// The row run again tells the claim the mark the store holds of it, its end not yet written.
 		h.startedBy(merger, 41)
 		h.mustPostTo(merger, SignOffMarked{Claim: mergerToken, Row: 41, At: at})
 		h.mustPostTo(merger, RequestSpawn{Claim: mergerToken, Start: work})
@@ -307,8 +243,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.signOffStart(h.m, 41)
 		h.must(RequestSpawn{Claim: h.token})
 		h.wantStarts(h.token, 0)
-		// The daemon stops while the launch waits. Its boot restores the claim it finds launching
-		// with no process as uncertain, releases it and relaunches it, and runs no start row.
 		stored := h.store.load(h.token)
 		stored.State = StateLaunching
 		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
@@ -325,8 +259,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 
 	t.Run("the pacing lets out three of the first queue to one of the second, an interval apart", func(t *testing.T) {
 		h := newBareHarness(t)
-		// The pace of the shipped default rate, with no jitter, so each let-out is read at its
-		// exact moment: the jitter is the limiter's, and spreads a release past its turn.
 		limiter := wakepace.New(wakeRate, 1, nil)
 		interval := limiter.Interval()
 		if want := 7500 * time.Millisecond; interval != want {
@@ -338,10 +270,8 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.start(own)
-		// The harness's own launch takes the fresh bucket's token, so every launch below waits.
 		h.must(RequestSpawn{Claim: h.token})
 
-		// The places join in an order that mixes the queues: the queue, not the join, decides.
 		type joined struct {
 			token claim.Token
 			role  claim.Role
@@ -385,8 +315,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		if got := newly(); len(got) != 0 {
 			t.Fatalf("%v launched as they joined, want each to wait for its turn", got)
 		}
-		// First, first, first, second, and again; the second queue's last place goes out once the
-		// first has drained.
 		want := []claim.Token{"legion-legion-legion-211-merger", "legion-legion-legion-213-merger", "legion-legion-legion-214-reviewer",
 			"legion-legion-legion-210-tester", "legion-legion-legion-216-merger", "legion-legion-legion-217-planner",
 			"legion-legion-legion-218-merger", "legion-legion-legion-212-tester", "legion-legion-legion-215-tester"}
@@ -411,16 +339,6 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	})
 }
 
-// A sign-off mark that reaches a claim whose wake already waits in the pacing's second queue moves
-// that wake to the first (markSignOff), as a message mark moves one, and the line each wake writes
-// as the first queue lets it out names why it went ahead: the merger's "sign-off", the message
-// wake's "message"; a wake of the second queue names no reason. The harness's own launch takes the
-// fresh bucket's token, then a tester's launch and the merger's, raised by an earlier start row,
-// join the second queue in that order, the sign-off's start row marks the merger and moves its
-// place to the first queue, and a message wake joins the first queue behind it. The merger goes
-// out at the first turn, the message wake at the second and the tester at the third. Negative
-// control: a mark that moves no waiting wake leaves the merger behind the tester, and the message
-// wake goes first.
 func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)

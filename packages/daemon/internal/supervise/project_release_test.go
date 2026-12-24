@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The project release's end of a claim in a turn waits for the turn, as every daemon end does
-// (ErrInTurn), until the release's bound has passed, when it cuts the turn off (CutsTurn): the
-// turn's phase task goes back interrupted and unconfirmed, kept for the boot's start, and the
-// claim is queued and marked. The control is a backlog's end, which cuts the turn the same way
-// and retires the phase task, since the daemon's own end ends the claim's phase.
 func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *testing.T) {
 	t.Parallel()
 	for _, release := range []bool{true, false} {
@@ -50,9 +45,6 @@ func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *te
 	}
 }
 
-// The project release's end takes the claim out of its update round in the end's own write
-// (leaveRoundForRelease): the release deletes the pod the round was opened over and replaces
-// none. The control is the daemon's own end, which leaves the round to the round's end (ended).
 func TestAProjectReleasesEndTakesTheClaimOutOfItsRound(t *testing.T) {
 	t.Parallel()
 	for _, release := range []bool{true, false} {
@@ -75,12 +67,6 @@ func TestAProjectReleasesEndTakesTheClaimOutOfItsRound(t *testing.T) {
 	}
 }
 
-// The project release's end marks the claim for the daemon's next boot (Claim.ProjectReleased),
-// and the mark is that end's alone. A later end of the session by anyone else clears it, so the
-// boot leaves the claim to whoever ended it last: an operator's stop holds the claim the release
-// left, and a close ends its work. The next launch clears it too, so the boot starts the claim
-// once. The control is the release's end with nothing after it, which keeps the mark, in memory
-// and in the store.
 func TestTheProjectReleasesMarkIsItsEndsAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -109,8 +95,6 @@ func TestTheProjectReleasesMarkIsItsEndsAlone(t *testing.T) {
 		})
 	}
 
-	// A release that meets a claim whose session had already ended marks nothing: it ended no
-	// session of it, and the end that did is not the release's.
 	t.Run("a claim whose session had already ended is not marked", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
@@ -123,10 +107,6 @@ func TestTheProjectReleasesMarkIsItsEndsAlone(t *testing.T) {
 	})
 }
 
-// A phase task queued on a claim survives the project release's end, as it survives a worker's
-// stop: the release ends no phase, and the next boot's start of the same claim, an ordinary spawn,
-// sends that task again. A turn the release cut at its bound goes back to waiting that way, and
-// the boot's start carries no task of its own.
 func TestAProjectReleasesEndKeepsThePendingPhaseTaskForTheBootsStart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

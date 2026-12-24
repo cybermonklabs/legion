@@ -15,23 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// idleRigExitedArchitect is the issue of the rig below: its root architect reports its own exit,
-// and a message to its role topic starts it again.
 const idleRigExitedArchitect = "exited-architect"
 
-// The holder states a role publish's answer names for a role no live session holds: one whose
-// session's record is gone while its role claim still stands, and one no claim names any more,
-// once the listener's role reaper has freed it (idleRigListener.freeClaims). Both answers of a
-// role publish carry these words, the 202's kept_reason and the 404's reason.
 const (
 	idleRigRoleLapsed    = roleholder.HolderLapsed
 	idleRigRoleUnclaimed = roleholder.Unclaimed
 )
 
-// idleRigRoleAnswer is what a role publish's answer says about the keep and the holder: the 202's
-// own kept, kept_reason and kept_until (listenerwire.PublishResponse), the 404's reason
-// (listenerwire.RoleRefusal), which names the same holder states in the same words, and the holder
-// and holder_state both carry for a holder the claim names.
 type idleRigRoleAnswer struct {
 	Kept        bool   `json:"kept"`
 	KeptReason  string `json:"kept_reason"`
@@ -50,8 +40,6 @@ func idleRigRoleAnswerOf(t *testing.T, body string) idleRigRoleAnswer {
 	return answer
 }
 
-// idleRigSendAnswer is what a send's answer says of its target: the state the listener found it
-// in, its recipient state and its last registration (Unix ms).
 type idleRigSendAnswer struct {
 	State          string `json:"state"`
 	RecipientState string `json:"recipient_state"`
@@ -67,7 +55,6 @@ func idleRigSendAnswerOf(t *testing.T, body string) idleRigSendAnswer {
 	return answer
 }
 
-// idleRigTexts is what a failure prints of the messages a role recorded.
 func idleRigTexts(messages []idleRigMessage) []string {
 	texts := make([]string, 0, len(messages))
 	for _, message := range messages {
@@ -76,7 +63,6 @@ func idleRigTexts(messages []idleRigMessage) []string {
 	return texts
 }
 
-// session is the session id the issue's role process registered.
 func (r *idleWakeRig) session(issue idleRigIssue) string {
 	r.t.Helper()
 	seen := r.agents.role(issue.key, string(issue.role))
@@ -86,11 +72,6 @@ func (r *idleWakeRig) session(issue idleRigIssue) string {
 	return seen.Session
 }
 
-// startArchitect starts the root architect of issue, a tree root of the rig, as admission's
-// promotion starts a tree's architect: a plain start of the role, which the outbox runs by
-// creating the claim and spawning it in the issue's pod, where podReady starts its launcher. It
-// waits for the architect's process to register and its claim to be live, and answers the
-// architect as the rig's waits read a role.
 func (r *idleWakeRig) startArchitect(issue idleRigIssue) idleRigIssue {
 	r.t.Helper()
 	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, issue.key,
@@ -101,11 +82,6 @@ func (r *idleWakeRig) startArchitect(issue idleRigIssue) idleRigIssue {
 	return architect
 }
 
-// idleRigDeliveredOnce waits for message to reach the woken session of issue's role, then sends
-// that session a message of its own and waits for that one too, and then requires message to have
-// reached the session once: the second message is read after the first in the session's own
-// consumer, so a second copy of the first would have been recorded by then. It is an observation
-// of the rig's own delivery rather than a guess at how long one takes.
 func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, message string) {
 	t.Helper()
 	recorded := func(text string) int {
@@ -114,9 +90,6 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	idleRigEventually(t, "the message reaching the woken session of "+issue.key, func() bool {
 		return recorded(message) >= 1
 	})
-	// The text is the session's own message count, which only grows, so each of this row's
-	// deliveries is followed by a message of its own and no wait here is answered by an earlier
-	// one. It holds none of the message's own words, which idleRigCount matches on.
 	after := fmt.Sprintf("the rig's next message to %s, its %dth", issue.key,
 		len(rig.agents.messages(issue.key, string(issue.role))))
 	status, body := rig.listener.send(map[string]any{
@@ -127,7 +100,6 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 		t.Fatalf("the message sent to the session of %s after %q answered %d %s, want 200",
 			issue.key, message, status, body)
 	}
-	// The send's answer is read, so an answer that does not decode fails the row.
 	idleRigSendAnswerOf(t, body)
 	idleRigEventually(t, "the message sent to "+issue.key+" after the one its wake was for", func() bool {
 		return recorded(after) >= 1
@@ -138,18 +110,6 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	}
 }
 
-// On the acceptance rig of INFRA-945 (idle_rig_test.go says where each part comes from): a tree
-// root's architect runs, and its process reports its own exit (POST /legion/v1/claims/exit, as
-// pi-legion reports it with the registration's secret), which ends its session and leaves its claim
-// queued with that session kept (supervise's exit). A message published to the root architect's
-// role topic, which no live session holds, is kept and its wake reported: the daemon starts the
-// architect again in the session it kept (workflow's sessionWake), and the woken process gets the
-// message once, through the real listener. The rig runs on the wall clock: the architect's launch
-// into the issue's pod waits for the implementer's session load to settle (supervise's pod start
-// gate, podLoadSettle), a timer the rig's still clock never fires.
-//
-// The control: with sessionWake taken away from the listener's wake, the message marks the claim
-// and starts nothing, and the wait for the woken session never ends.
 func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}}, nil, idleRigExitedArchitect)
@@ -173,8 +133,6 @@ func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(
 		"topic": notify.RoleTopicPrefix + string(token), "message": message,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "exited-architect-1",
 	})
-	// The exit ended the process, so the role's claim on the listener names a lapsed holder, or none
-	// once the listener's reaper freed it; either way the message is kept.
 	if answer := idleRigRoleAnswerOf(t, published); status != http.StatusAccepted || !answer.Kept ||
 		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
 		t.Fatalf("the message's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",

@@ -10,19 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// pauseStopPodVersion is the version of the migration this file tests, which the test applies
-// last (migrateAllBut).
 const pauseStopPodVersion = 20261222022812
 
-// pauseStopPodRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const pauseStopPodRelease = "the release that names a pause stop's pod"
 
-// migrateAllBut applies every embedded migration but version, in version order: the shape of a
-// database that the release before this migration upgraded. A migration's version is the moment
-// its author created it, so a database can hold migrations newer than this one, which merged
-// first; the store applies whichever it has not recorded (Store.migrate), and the code that seeds
-// the rows writes their columns too.
 func migrateAllBut(t *testing.T, store *Store, version int) {
 	t.Helper()
 	all, err := migrations.All()
@@ -39,16 +30,6 @@ func migrateAllBut(t *testing.T, store *Store, version int) {
 	}
 }
 
-// The migration adds project_pause_stops.pod_uid and its partial index: every stop row the upgrade
-// finds names no pod (NULL), and the rows stay as they were. Nothing on this release reads or
-// writes the column: its pause stops cover no pod. So the test checks the migration alone, as main
-// has it: the operator's pause of LEGION and its two stop rows are seeded with SQL in the columns
-// the table holds, the implementer's of LEGION-208 stopped and the tester's of LEGION-209 open, as
-// main's pause wrote them, and no store code of this release writes a stop row of its own (such as
-// the controller's, 20261222232927). The way back the header gives drops the index
-// and the column and deletes its version row, the stop rows staying, and the roll forward runs the
-// migration again, every row naming no pod again. The negative control is the store before the
-// migration, whose table holds no such column.
 func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -105,19 +86,6 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 	}
 }
 
-// The migration adds idle_release_declines.told_reason, the reason of the last update-stalled
-// notice a decline row queued for the controller, and sets it to the reason of each row that told
-// the controller under the release before, a row whose role is the controller and that names a told
-// pod (told_pod), where that reason is work the read found. Where it is a read that could not be
-// made (workspace_unread), a silent failed read can have moved the reason while it told nobody, so
-// the row reads NULL. Nothing on this release reads or writes the column (recordDecline reads the
-// row's reason), so the test checks the migration alone, as main has it. A controller row that
-// names no told pod queued the controller no notice, and a row of another role told the controller
-// nothing, so both read NULL. The way back the header gives drops the column, the rows staying,
-// and runs a second time with no error, and the roll forward sets the column again as the upgrade
-// did. The negative control is the store before the migration, whose table holds no such column.
-// The wrong copies are a backfill of every controller row of a told pod, which sets LEGION-1's to
-// workspace_unread, and no backfill, which leaves LEGION-4's NULL.
 func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfWorkAndItsWayBackDropsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -127,10 +95,6 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("%s before the migration = %v, want the column unknown: the fixture is not the old shape", setToldReason, err)
 	}
-	// The rows as the release before writes them: the controller's row of a pod it was told of,
-	// whose reason is a failed read, which a silent failed read can have moved; a controller row that
-	// names no told pod; the architect's row of a pod it was told of; and the controller's row of a
-	// pod it was told of, whose reason is work the read found.
 	if _, err := store.pool.Exec(ctx, `insert into idle_release_declines
 		(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, told_pod)
 		values ('legion', 'LEGION-1', now() - interval '1 hour', now(), 'controller', 'workspace_unread', 'abc', 1, false, 0, 'pod-a', 'pod-a'),

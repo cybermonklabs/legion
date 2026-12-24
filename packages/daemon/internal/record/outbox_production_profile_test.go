@@ -14,8 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// outboxProductionProfile is supplied only to the production-sized measurement. Its two exact
-// count reads and the estimates are kept in the measurement log, not baked into the fixture.
 type outboxProductionProfile struct {
 	Shape          string            `json:"shape"`
 	Query          string            `json:"query"`
@@ -80,8 +78,6 @@ func (p *outboxProductionProfile) selected() outboxExactCounts {
 	return p.Linux
 }
 
-// seed adds the production-shaped rows of every other relation. outboxRows is the fixture's outbox,
-// growth times the exact production count; the other relations stay at their production counts.
 func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, project string, outboxRows, growth int) error {
 	size := p.selected()
 	if growth < 1 || outboxRows != size.Outbox*growth {
@@ -133,8 +129,6 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 	return nil
 }
 
-// requirePlanCensus refuses an unseen relation rather than silently sizing only the tables known
-// before this run. The input's outbox count is exact; the three small-table sizes are estimates.
 func (p *outboxProductionProfile) requirePlanCensus(t testing.TB, capture *outboxPlanCapture) {
 	t.Helper()
 	selected := p.selected()

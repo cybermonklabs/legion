@@ -38,7 +38,6 @@ go_test(
     data = [
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":blockers"],
     services = ["postgres"],
     tags = [

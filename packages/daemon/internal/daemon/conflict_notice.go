@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// conflictRoleMessage uses held delivery because the conflict can still require the owner's
-// attention after that role resumes. A stale row finishes without waking the role.
 func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.supervisor == nil {
 		return errors.New("conflict notice executor has no claim supervisor")
@@ -42,9 +40,6 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
-	// Whether the role is a review role on the issue is read once for the attempt, by the daemon's
-	// reader (supervise.Deps.RoleCommits) of the claim's role, and the delivery takes that answer
-	// (heldMessage.reviews).
 	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, role)
 	if err != nil {
 		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
@@ -55,6 +50,9 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.TransactScoped(ctx, r.pool, "finish a conflict notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+					return err
+				}
 				if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 					return err
 				}
@@ -72,12 +70,6 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	})
 }
 
-// recipientRole is the role of token's claim: the role of the step its agent runs, as the claim's
-// machine holds it, or as its stored claim records it where the supervisor holds no machine of it
-// (heldClaim), which its pod-update sweep and its delivery gate judge it by (podClaimRoles,
-// supervise.Deps.DeliveryWaits), and, where the store holds no claim of token, its slot's name,
-// which is the role of a claim named for its role. A numbered agent's slot (`critic-2`) names no
-// role, and a row to it is delivered only to a claim this daemon supervises (deliverHeld).
 func (r *outbox) recipientRole(ctx context.Context, token claim.Token) (claim.Role, error) {
 	held, err := r.heldClaim(ctx, nil, token)
 	if err != nil {
@@ -86,6 +78,6 @@ func (r *outbox) recipientRole(ctx context.Context, token claim.Token) (claim.Ro
 	if role := held.Role; role != "" {
 		return role, nil
 	}
-	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.
+	slot, _ := token.Slot()
 	return claim.Role(slot), nil
 }

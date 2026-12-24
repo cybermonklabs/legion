@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An agent a project's pause stopped is no stall: its turn ended at the stop, so the record of the
-// last step its claim holds names no turn, however old that step is. The stall backstop's sweep
-// leaves it alone — no relaunch, no report from its machine, and no notice to its owner.
-//
-// Two guards keep it so: the sweep posts the backstop only over a claim in StateWorking
-// (backstopStalledTurns), and the machine's table ignores the backstop over a queued claim
-// (supervise's onStallBackstop rows). The negative control undoes both: the backstop then ends
-// the stopped agent's "turn", brings its session back and tells its owner a worker-stalled notice.
 func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	t.Parallel()
 	rig := newBackstopRig(t)
@@ -39,13 +31,6 @@ func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	}
 }
 
-// A round over a pod whose one role a project's pause stopped (its session ended, its process let
-// go) is no stalled round: past its bound it tells nobody — neither the controller nor
-// an architect — because the pause stopped the role on purpose and holds every round until its
-// resume (podlessRound, roundClock.held).
-//
-// The negative control is podlessRound's hold check undone: the sweep tells the controller, past
-// the bound, that no claim of the issue records a process in a pod.
 func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	t.Parallel()
 	flag := &orderPause{}
@@ -78,8 +63,6 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	}
 }
 
-// A pause that begins after the sweep's read must still stop the replacement at its last word,
-// under the pod's launch turn. Exercise both the process and no-process replacement paths.
 func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 	t.Parallel()
 	t.Run("through a process", func(t *testing.T) {

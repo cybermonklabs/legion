@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// startFirstMessageRig is the rig a first-message proof runs on (scripts/e2e/first-message-*.sh):
-// startRig on script with the model stand-in, scratch Dispatch, this checkout's listener and the
-// identity Dispatch presents to it (firstMessageIdentity), which the listener trusts as Dispatch's
-// principal, as a role publish that names a Dispatch post needs. more changes the options before
-// the rig starts; nil changes none. Scratch Dispatch then holds the daemon's project, named name.
 func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptions)) *rig {
 	t.Helper()
 	issuer, identity := firstMessageIdentity(t)
@@ -42,9 +37,6 @@ func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptio
 	return r
 }
 
-// firstMessageIssue creates an issue titled title in scratch Dispatch's copy of the daemon's
-// project, labelled legion where legion is set, and answers its key, failing t when that is no
-// issue of the daemon's project.
 func firstMessageIssue(t *testing.T, r *rig, title string, legion bool) string {
 	t.Helper()
 	fields := map[string]any{"project": r.cfg.Project, "title": title}
@@ -61,10 +53,6 @@ func firstMessageIssue(t *testing.T, r *rig, title string, legion bool) string {
 	return created.Key
 }
 
-// firstMessagePauseRuntime gives r the Kubernetes runtime the pause proofs run on, while the rig's
-// workers still run as local processes, at the shipped wake pacing of eight a minute in bursts of
-// one. The pause itself asks nothing of the configuration (pause.Service), so no setting can make
-// it unavailable here.
 func firstMessagePauseRuntime(t *testing.T, r *rig) {
 	t.Helper()
 	r.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
@@ -78,7 +66,6 @@ func firstMessagePauseRuntime(t *testing.T, r *rig) {
 const firstMessageDispatchPrincipal = "system:serviceaccount:dispatch:first-message"
 const firstMessageAudience = "first-message-listener"
 
-// firstMessageIdentity gives the real Dispatch and listener a test-owned OIDC identity.
 func firstMessageIdentity(t *testing.T) (string, string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

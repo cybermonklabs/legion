@@ -11,12 +11,6 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A worker whose agent registered a session and was then stopped still records that session, and
-// `legion claims retry --fresh-session` starts the claim in a new session rather than resuming
-// it: the runtime is asked to spawn, with no transcript to resume. A retry without the flag
-// resumes the session a stopped claim records, so the new session here is the flag's doing. The
-// claim is a phase worker's because the daemon refuses the operator's stop of the tree's root
-// claim.
 func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -50,9 +44,6 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	if !strings.Contains(out, " starting ") {
 		t.Fatalf("retry --fresh-session stdout = %q, want the claim starting again", out)
 	}
-	// The retry answers once its start is under way, before the start reaches the runtime, so
-	// the row reads the runtime once the start's call has come: the spawn, after which this start
-	// asks for no resume.
 	started := runtimeCallsOf(t, d.runtime, "Spawn", spawns+1)
 	if got := len(d.runtime.CallsOf("Resume")); got != resumes {
 		t.Fatalf("the runtime saw %d resumes, want the stopped session left alone", got-resumes)
@@ -65,15 +56,6 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	}
 }
 
-// A fresh session whose phase restart the workflow refused answers 200 with the claim and that
-// refusal (api.FreshSessionResponse.PhaseNotRestarted, served on the operator's retry as
-// api.OperatorClaim.PhaseNotRestarted). The claim's own line says the claim is back, so the
-// refusal is a line of its own under it: without it an operator reads a success and no word of
-// the work nothing handed the claim. Every other answer carries no refusal and prints the
-// claim's line alone.
-//
-// The claim is a phase worker's, since that is the only claim the daemon writes this answer for:
-// an architect is never started through a phase at all (api's freshSession).
 func TestARetryWhosePhaseRestartWasRefusedPrintsTheRefusalUnderTheClaim(t *testing.T) {
 	t.Parallel()
 	const implementerClaim = legionclaim.Token("legion-legion-legion-209-implementer")

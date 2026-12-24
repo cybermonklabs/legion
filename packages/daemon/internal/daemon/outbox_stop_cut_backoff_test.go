@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An operator's stop that lands in the backoff between two tries of a launch an outbox start row
-// runs holds as one that lands in a try's start does. The backoff runs on the start's context, so
-// the stop cuts it; the launch's error carries the stop's cause wherever the cut lands
-// (supervise.ErrStartStopped), so the row finishes rather than relaunching the stopped claim.
-// A cause carried only from a try's start would leave this cut a plain context error and the
-// outbox would retry the row.
 func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -38,7 +32,6 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
-	// The first try is refused, so the launch backs off before its second.
 	failed := make(chan struct{})
 	var spawns atomic.Int32
 	rt.OnSpawn = func(context.Context) error {
@@ -63,7 +56,6 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	case <-time.After(30 * time.Second):
 		t.Fatal("the start row's first try never reached the runtime")
 	}
-	// The launch now waits out its backoff of half to all of LaunchBackoff before its second try.
 	time.Sleep(2 * time.Second)
 	m, ok := sup.Machine(token)
 	if !ok {

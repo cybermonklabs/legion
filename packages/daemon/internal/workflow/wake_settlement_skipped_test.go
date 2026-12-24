@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// With graph-only CI a pull_request run skips a job that a dispatched run of the same head ran and
-// failed, and GitHub can give the skipped run the higher id. The CI message of the settlement that
-// reports the skipped run tells the worker the check failed: it names the checks failing as the
-// record reads them once the settlement applied, and not the settlement's own lists, which name no
-// check failed and the check skipped. That holds where the daemon took the failure from an earlier
-// settlement of the head, and where the listener's record kept the failed run beside the skipped
-// one and the settlement names it in concluded_runs.
 func TestTheCIMessageNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -54,8 +47,6 @@ func TestTheCIMessageNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T)
 			if len(told) != 1 || !strings.Contains(told[0], `"daemon-go" failed`) || strings.Contains(told[0], `"daemon-go" skipped`) {
 				t.Fatalf("the implementer is told %q, want one line naming daemon-go failed and not skipped: its skipped run ran nothing", told)
 			}
-			// The list names the run that failed, whose log holds the failure, and not the newer
-			// skipped run, which ran nothing.
 			checks, _, _, _ := readListed(t, told[0])
 			if i := slices.IndexFunc(checks, func(c listedCheck) bool { return c.name == "daemon-go" }); i < 0 || checks[i].run != 10 {
 				t.Fatalf("the implementer's CI message lists the checks %+v, want daemon-go with its failed run 10", checks)
@@ -67,13 +58,6 @@ func TestTheCIMessageNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T)
 	}
 }
 
-// The engine reads the pull request from the store for each settlement and writes it back, so the
-// verdict of a check whose newest run GitHub skipped (record.AttemptRun.Verdict) must survive the
-// pull request's row: after a failure at run 200 and a skipped run at 300, an older run at 100 that
-// passed, reported by a settlement newer for another check, leaves the check failing in the record
-// the roles' lines are read from; so does an older concluded pass after a concluded failure.
-//
-// Negative control: at e772cc04 the older pass cleared the failure in both rows.
 func TestTheStoredRecordKeepsAFailureAnOlderPassReportsAfter(t *testing.T) {
 	t.Parallel()
 	lint := wordedRun("lint", 11, "success")

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// wakeRuntime is the smallest workflowRuntime a pass over the project's claims reads: the
-// project, the store and a log a test can read back.
 func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -28,7 +26,6 @@ func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
 	return w, pool, logged
 }
 
-// terminalHandler counts the workflow facts a claim's durable states applied, by their kind.
 type terminalHandler struct {
 	mu    sync.Mutex
 	facts []string
@@ -52,13 +49,6 @@ func (h *terminalHandler) applied() []string {
 	return append([]string(nil), h.facts...)
 }
 
-// A supervisor keeps one durable-state callback (supervisor.OnDurableState assigns it), and the
-// workflow facts a claim's ready and failure are run on it. A second registration would leave
-// only the last, which dropped every ClaimReady and ClaimFailed the workflow runs on.
-//
-// The callback is taken from the supervisor the boot's attach installed it on, never called as a
-// method: a second registration in attach would be the same defect again, and only the hook the
-// supervisor ends up holding shows it.
 func TestTheDaemonsDurableStateCallbackCarriesTheFacts(t *testing.T) {
 	t.Parallel()
 	w, _, _ := wakeRuntime(t)

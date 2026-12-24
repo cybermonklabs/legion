@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A phase prompt must reach the worker while an admission holds the supervisor's lock.
-// The claim's own decision and send have no need to wait for another claim's store write.
 func TestAPhasePromptIsSentWhileAdmissionHoldsTheSupervisorsLock(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"

@@ -1,10 +1,5 @@
 package supervise
 
-// Every start resumes the session its claim recorded, and the two ways that can fail are not the
-// same failure: dispatch://INFRA-714 R8. A session no store holds is gone, so the claim starts
-// fresh, uncharged, and the loss is reported; a store that cannot be asked says nothing about the
-// session, so the claim keeps it and waits.
-
 import (
 	"context"
 	"errors"
@@ -17,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A resume the runtime answers with runtime.ErrSessionFileMissing — which both runtimes answer for
-// a session no store holds — spawns a fresh agent in the same try, charges nothing, tells the
-// workflow, and builds that spawn for a claim that knows its session was lost, so the new agent is
-// told in its own prompt.
 func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -58,9 +49,6 @@ func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testin
 	}
 }
 
-// A start the session store could not answer is a store fault, never a missing session: the claim
-// keeps its session, nothing is charged, the same session is started again a minute later, and the
-// issue and the controller are told at once and then hourly rather than every minute.
 func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -72,8 +60,6 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 	storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 	h.rt.OnResume = func(context.Context) error { return storeDown }
 
-	// The death's relaunch reports the store's refusal to its caller — the sweep, or the outbox
-	// row — which is how a start that nothing charged is still visible as a failure.
 	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); !errors.Is(err, runtime.ErrSessionStore) {
 		t.Fatalf("the death's relaunch answered %v, want the store's refusal", err)
 	}
@@ -91,8 +77,6 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 		t.Fatalf("the store fault was reported %d times, want once at the first start that met it", len(faults))
 	}
 
-	// A minute later the same session is tried again, and the second fault inside the hour is not
-	// reported again.
 	h.advance(sessionStoreRetry)
 	h.wantCalls("Resume", 2)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -103,8 +87,6 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 		t.Errorf("the retry is %+v, want the same session %s", resumed.Spec, sessionFile)
 	}
 
-	// An hour of those retries on, the people who can fix the store are told again — once, not
-	// once a minute — and the claim is still waiting for the store with nothing charged.
 	h.advance(sessionStoreReport)
 	if len(faults) != 2 {
 		t.Fatalf("the store fault was reported %d times after an hour of retries, want twice", len(faults))
@@ -113,8 +95,6 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
 
-// A suspension of a claim whose start is still running stops that start and suspends the claim,
-// rather than waiting out a launch that can take minutes; the stopped start is charged nothing.
 func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -133,8 +113,6 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	}()
 	testwait.Receive(t, "the relaunch at the runtime", started)
 
-	// The suspension arrives while the relaunch is in the runtime: it stops that start before it
-	// waits for the machine's decision, which the start is holding.
 	suspended := make(chan error, 1)
 	go func() {
 		suspended <- h.handle(RequestEnd{Claim: testToken, Reason: "the daemon suspended it"})

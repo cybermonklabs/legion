@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,14 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// mergedDate is the author and committer time of a pull request's head (pushPullRequest) and of
-// its squash merge (squashMerge), and mergedCommitTime is the environment that sets both.
 const mergedDate = "2001-01-01T00:00:01+0000"
 
 var mergedCommitTime = []string{"GIT_AUTHOR_DATE=" + mergedDate, "GIT_COMMITTER_DATE=" + mergedDate}
 
-// mergedReads are the reads the merged heads reach, by the name a failure gives: the ordinary
-// read a shim and the launcher make.
 var mergedReads = []struct {
 	name string
 	read func(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (string, bool, []string, error)
@@ -27,26 +24,14 @@ var mergedReads = []struct {
 	{"ReadWork", ReadWork},
 }
 
-// unheldHead is a commit id no fixture holds: the final head of a pull request a fresh clone
-// fetched from no branch.
 const unheldHead = "0123456789abcdef0123456789abcdef01234567"
 
-// mergedFixture is an issue's workspace as the daemon provisions it (Provision), whose clone
-// carries Legion's clone settings: it
-// keeps unreachable commits (git.abandon-unreachable-commits = false, which provisioning sets) and
-// fetches no tag (remotes.origin.fetch-tags = "~*", which an issue pod's provisioning sets and the
-// fixture sets as well). run's remote stands in for GitHub, where the test squash-merges a pull
-// request's branch and deletes it (squashMerge).
 type mergedFixture struct {
 	t     *testing.T
 	run   *recordingRunner
 	issue Workspace
 }
 
-// newMergedFixture provisions the issue's workspace on run's remote, from the issue's branch where
-// branchHead is not empty (the head pushPullRequest pushed there), so its working copy is an
-// empty commit on that head, as a role leaves it after its push, and from the default branch
-// otherwise.
 func newMergedFixture(t *testing.T, run *recordingRunner, branchHead string) *mergedFixture {
 	t.Helper()
 	issue, err := Provision(context.Background(), run, provisionRequest(t))
@@ -62,32 +47,22 @@ func newMergedFixture(t *testing.T, run *recordingRunner, branchHead string) *me
 	return &mergedFixture{t: t, run: run, issue: issue}
 }
 
-// pushPullRequest is pushRemoteBranch on run's remote at squashMerge's author and committer time:
-// it pushes a pull request's head to branch and returns its id.
 func pushPullRequest(t *testing.T, run *recordingRunner, branch, file string) string {
 	t.Helper()
 	return pushRemoteCommit(t, run.remote, branch, file, "pushed from another clone", mergedCommitTime...)
 }
 
-// squashMerge is GitHub's squash merge of branch, whose change is file, into main: a new commit
-// on main with the same change, the branch deleted with the merge. The clone does not fetch it.
-// Its tree, parent, identity and time can equal the pull request head's, so the squash-specific
-// message keeps their commit ids distinct.
 func (f *mergedFixture) squashMerge(branch, file string) {
 	f.t.Helper()
 	pushRemoteCommit(f.t, f.run.remote, "main", file, "squash merge of "+branch, mergedCommitTime...)
 	runSetup(f.t, filepath.Dir(f.run.remote), "git", "--git-dir="+f.run.remote, "update-ref", "-d", "refs/heads/"+branch)
 }
 
-// fetch is a role's `jj git fetch` in the issue's working copy: origin's deleted branches go, with
-// the tracked local bookmarks that stood where they did, and the commits they held stay visible.
 func (f *mergedFixture) fetch() {
 	f.t.Helper()
 	fromOrigin(f.t, f.run, f.issue.Dir, "jj", "git", "fetch")
 }
 
-// readIn is read in the issue's own working copy, given mergedHeads, through the runner a shim's
-// read uses (RunCommand under the fixture's environment): the working copy's change and the work.
 func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (string, bool, []string, error), mergedHeads ...string) (bool, []string) {
 	f.t.Helper()
 	_, changed, work, err := read(func(args ...string) (string, error) {
@@ -101,6 +76,32 @@ func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error
 
 func sameCommits(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+func TestPublishedNonemptyWorkingCopyIsNotUnpushedWork(t *testing.T) {
+	t.Parallel()
+	runner := newLocalRunner(t)
+	published := pushPullRequest(t, runner, "legion/DEMO-1", "published.txt")
+	f := newMergedFixture(t, runner, "")
+	f.fetch()
+	runSetup(t, f.issue.Dir, "jj", "--ignore-immutable", "edit", "-R", f.issue.Dir, published)
+	runSetup(t, f.issue.Dir, "jj", "config", "set", "--repo", "revset-aliases.'immutable_heads()'", "root()", "-R", f.issue.Dir)
+	if got := commitOf(t, f.issue.Dir, "@"); got != published {
+		t.Fatalf("working copy = %s, want the nonempty pushed commit %s", got, published)
+	}
+	for _, read := range mergedReads {
+		if changed, work := f.readIn(read.read); changed || len(work) != 0 {
+			t.Errorf("%s: a published working copy is changed=%v work=%v, want no work", read.name, changed, work)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.issue.Dir, "published.txt"), []byte("a new unpushed edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range mergedReads {
+		if changed, work := f.readIn(read.read); !changed || len(work) == 0 {
+			t.Errorf("%s: locally edited working copy is changed=%v work=%v, want unpushed work", read.name, changed, work)
+		}
+	}
 }
 
 // The ordinary read cannot call a pod clean when it cannot learn which tags the clone fetched from
@@ -125,12 +126,6 @@ func TestAnOriginTagReadFailureFailsTheWorkspaceRead(t *testing.T) {
 	}
 }
 
-// A pod whose working copy is an empty commit on its last pull request's final head H, after
-// GitHub squash-merged that pull request and deleted its branch and a role fetched, holds no
-// work: H is on no branch of origin, but its change is on main. Given H, both reads answer no work
-// and no change, as they answer for a head the clone holds and one it does not; given no head they
-// answer H, and a head the clone does not hold, which jj and Git both refuse when named bare, leaves
-// H counted and fails nothing.
 func TestAReadGivenThePullRequestsMergedHeadCountsNoWorkOnIt(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -157,10 +152,6 @@ func TestAReadGivenThePullRequestsMergedHeadCountsNoWorkOnIt(t *testing.T) {
 	}
 }
 
-// A working copy a role made of the merged head itself (jj edit) is a commit with a change, the
-// pull request's, which both reads count as a changed working copy and as work when given no
-// head. Given the head, the working copy holds no change of this workspace's: no change and no
-// work.
 func TestAWorkingCopyThatIsTheMergedHeadHoldsNoChange(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -182,9 +173,6 @@ func TestAWorkingCopyThatIsTheMergedHeadHoldsNoChange(t *testing.T) {
 	}
 }
 
-// The merged head leaves out the pull request's commits, never this workspace's: given the head,
-// a change in a working copy on it is a change and work, and once committed, the commit over the
-// head is work while the head is not.
 func TestAReadGivenTheMergedHeadStillCountsTheWorkOverIt(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -209,13 +197,6 @@ func TestAReadGivenTheMergedHeadStillCountsTheWorkOverIt(t *testing.T) {
 	}
 }
 
-// jj takes a bare symbol as a tag, then a bookmark, then a Git ref, and as a commit id only after
-// those; Git takes 40 hexadecimal digits as an object id before any ref. A role can name a bookmark
-// or a Git ref with a merged head's id. On H's squash merge, W, a commit over H that origin does
-// not hold, stands under a bookmark of its own and under a bookmark named with H's id, and G, a
-// commit over H that only Git holds, under a Git ref of its own and a Git ref named with H's id:
-// given H, the read counts W. Once the bookmark named with H's id stands on a changed working copy
-// over W, the read answers that change and counts that commit beside W.
 func TestARefNamedWithAMergedHeadsIDLeavesOutNoWork(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -255,10 +236,6 @@ func TestARefNamedWithAMergedHeadsIDLeavesOutNoWork(t *testing.T) {
 	}
 }
 
-// Each task of the issue works in a working copy of its own (ProvisionTask), and the read made in
-// the issue's own working copy counts every one (working_copies()). Two tasks whose pull requests
-// GitHub squash-merged, at heads H1 and H2, beside a third whose agent committed work it never
-// pushed: given H1 and H2 the third's commit alone is work, and given H1 alone H2 is work too.
 func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -299,10 +276,6 @@ func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 	}
 }
 
-// A merged head goes into a jj revset and a git command line, so a head that is not a whole
-// commit id, 40 lowercase hexadecimal digits, is refused by name before the read runs any
-// command: a revset in its place, such as all(), would subtract every commit and read a workspace
-// full of work as none.
 func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)

@@ -7,8 +7,6 @@ test("a launcher that recreated the workspace earns a notice naming the issue's 
   expect(notice?.id).toMatch(/^[0-9a-f-]{36}$/);
 });
 
-// The daemon keeps no copy of a workspace, so the notice never says that work which was not pushed
-// came back, nor that nothing unpushed was lost.
 test("the notice never says that work which was not pushed was kept, nor that none was lost", () => {
   const notice = workspaceRecreatedNotice({ [WORKSPACE_RECREATED_VARIABLE]: "true" }, "LEGION-43");
   const content = notice?.content ?? "";
@@ -19,19 +17,6 @@ test("the notice never says that work which was not pushed was kept, nor that no
   expect(content).toContain("work you had not pushed is gone");
 });
 
-// An older launcher's restored marker does not change a recreated-workspace notice.
-test("the legacy restored variable does not change the notice", () => {
-  const current = workspaceRecreatedNotice({ [WORKSPACE_RECREATED_VARIABLE]: "true" }, "LEGION-43");
-  const legacy = workspaceRecreatedNotice(
-    { [WORKSPACE_RECREATED_VARIABLE]: "true", LEGION_WORKSPACE_RESTORED: "true" },
-    "LEGION-43"
-  );
-  expect(current).toBeDefined();
-  expect(legacy?.content).toBe(current?.content);
-});
-
-// The id is what a host tells this process's copies of the notice by, so two notices never share
-// one.
 test("each notice carries an id of its own", () => {
   const environment = { [WORKSPACE_RECREATED_VARIABLE]: "true" };
   const first = workspaceRecreatedNotice(environment, "LEGION-43");

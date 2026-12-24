@@ -103,8 +103,6 @@ func TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork(t *testing.T) {
 	}
 }
 
-// The round's read has at least 30 minutes, plus one sweep interval for the round trip. A larger
-// configured slow-command budget still applies.
 func TestAPodWorkspaceReadIsBoundedByItsRoundBudget(t *testing.T) {
 	t.Parallel()
 	const sweep = time.Minute

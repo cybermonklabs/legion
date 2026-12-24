@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// twoTasksAtStep is the issue at step with two tasks of a plan of several running at once, each at
-// its step 2 of a role the deployment defines: task a's checker, whose agent is check-a, and task
-// b's critic, whose agent is crit-b. a's step comes first in task id order.
 func twoTasksAtStep() Issue {
 	at := TaskPlace{Kind: PlaceStep, Position: 2}
 	return Issue{Key: "LEGION-208", Project: "legion", Phase: phase.Step, Generation: 1, Running: []RunningStep{
@@ -21,8 +18,6 @@ func twoTasksAtStep() Issue {
 	}}
 }
 
-// askedTaskPullRequests reads a's #42 and b's #45 through their stored task identities and assigned
-// branches. Each holds the implementer's ask at step; the plan's needs make b merge iff bMerges.
 func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, PullRequest) {
 	t.Helper()
 	ctx, records := t.Context(), NewStore()
@@ -107,9 +102,6 @@ func TestAMergeForwardHoldOfOneTaskAtStepReachesThatTasksRoleAlone(t *testing.T)
 	}
 }
 
-// taskRowsStore is a Store whose Phases answers no row and whose TaskPullRequestRows answers prs,
-// the rows of each task's pull request. Every other method is the embedded store's, nil here: a
-// reader that calls one fails the test.
 type taskRowsStore struct {
 	phaseRowsStore
 	prs []PullRequest
@@ -121,8 +113,6 @@ func (s taskRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]P
 	return s.prs, nil
 }
 
-// Each run's own pull request determines its merge-forward hold, not the issue's merging task's
-// pull request. Landing that ask clears the hold.
 func TestTheMergeForwardHoldReadsEachRunsOwnTask(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -162,8 +152,6 @@ func TestTheMergeForwardHoldReadsEachRunsOwnTask(t *testing.T) {
 	}
 }
 
-// A merged pull request that ranks first on the merging task's branch does not finish its merge
-// while the applicable run still names an open pull request.
 func TestTheMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 	t.Parallel()
 	for _, ran := range []bool{false, true} {

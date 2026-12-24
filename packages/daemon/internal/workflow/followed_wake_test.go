@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Every daemon reads the followed report, but a daemon that does not hold the session marks no
-// claim and queues no start.
 func TestAFollowedTopicMessageForAnotherDaemonsSessionMarksNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -39,7 +37,6 @@ func TestAFollowedTopicReportForAnUnclaimedSessionLeavesNoProcessedEvent(t *test
 	}
 }
 
-// processedEvent is whether the intake recorded event id as applied.
 func processedEvent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	t.Helper()
 	var processed bool

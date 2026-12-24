@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// UnappliedLaunch is a launch row of a claim (claim_launches) whose process-start fact, the event
-// launch-started:<claim>:<generation>, no processed_events row of the replay's source records: a
-// launch the daemon stopped after the row's insert and before its fact applied.
 type UnappliedLaunch struct {
 	Issue      string
 	Claim      claim.Token
@@ -21,23 +18,6 @@ type UnappliedLaunch struct {
 	Profile    string
 }
 
-// UnappliedLaunchesTx is each unapplied launch (UnappliedLaunch) of a claim of project, recorded
-// under source, whose fact can still act, in claim and generation order: the boot's replay of the
-// launches a stop left (internal/daemon's replayLaunches). A launch's fact keeps its row, which
-// stands already, and splits the open run of its claim at a changed profile (workflow's
-// splitAtProfile, which reads OpenRuns: run = 'open'); nothing else. So it reads a live claim's
-// rows, through claims_live, and an over claim's (claims.over: queued, of an issue that left the
-// workflow for good) only where an open run of one of project's issues names the claim, by its
-// token: the mark ends no run, so the step its claim worked can still hold an open run. The open
-// runs are read through step_starts_running_claim, each kept only where its issue key's project is
-// project (claim.ProjectToken of a Dispatch key, as idle.go reads an outbox row's), so no claim
-// another project's run names is read. An uncounted run is not read: the boot opens every uncounted
-// place of a live issue before any fact applies (internal/daemon's openUncountedRuns, before this
-// replay), and the boot never opens one of a closed tree, whose fact could split nothing. An over
-// claim that no open run names has no run its fact could split, so its rows are not read, and the
-// read is bounded by the live claims and the project's open runs, not by every claim that ever
-// launched. Each claim's rows are probed by its token (claim_launches' key) and each row's fact by
-// its event (processed_events' key). It plans as LiveClaims plans (storetext.LiveRead).
 func UnappliedLaunchesTx(ctx context.Context, tx pgx.Tx, project, source string) ([]UnappliedLaunch, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

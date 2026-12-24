@@ -1,16 +1,5 @@
 package daemon
 
-// The wave the wake pacing exists for, driven through the daemon itself and read from what a
-// consumer of it sees: the moments its launches reach the runtime, the schedule its state serves
-// (api.State.WakesWaiting), the `next_at` of the rows a lane holds, the one line each wake writes
-// (supervise's wakeRan) and the claims the operator's own routes answer with. Every wait here is
-// the harness clock moving (waveClock): nothing sleeps for a wake's turn.
-//
-// The pace is the shipped one, eight wakes a minute in bursts of one (testWakeRate,
-// testWakeBurst in wake_catch_up_test.go), so one interval is 7.5 s and a minute holds at most
-// nine paced wakes. The wave is forty claims, the size of the roll of 2026-11-04 cut to what a
-// test can read: forty wakes at that pace span five minutes of the test clock.
-
 import (
 	"context"
 	"encoding/json"
@@ -43,21 +32,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// waveSize is how many claims each wave wakes at once.
 const waveSize = 40
 
-// waveClock is the machines' time, held still until a test moves it, with each timer due at a
-// moment: a test that advances to a paced wake's turn fires that timer and no other. heldClock
-// (supervision_test.go) fires by the exact wait a timer was armed for, and no wave can name its
-// waits, since the daemon jitters every paced release: the forty turns of one wave are forty
-// different moments.
 type waveClock struct {
 	mu     sync.Mutex
 	now    time.Time
 	timers []*waveTimer
 }
 
-// waveTimer is one armed timer: the moment it is due and what runs then.
 type waveTimer struct {
 	clock *waveClock
 	due   time.Time
@@ -65,8 +47,6 @@ type waveTimer struct {
 	done  bool
 }
 
-// newWaveClock starts at the wall clock, as heldClock does, so nothing the daemon compares
-// against the database's own now reads as years out.
 func newWaveClock() *waveClock {
 	return &waveClock{now: time.Now().UTC()}
 }
@@ -77,8 +57,6 @@ func (c *waveClock) Now() time.Time {
 	return c.now
 }
 
-// Sleep returns at once, as the daemon tests' clocks do: a launch backoff is not what these tests
-// measure, and a sleep on a clock a test drives would never return.
 func (c *waveClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (c *waveClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
@@ -93,7 +71,6 @@ func (c *waveClock) At(at time.Time, f func()) supervise.Cancel {
 	return c.armLocked(at, f)
 }
 
-// armLocked arms f for due. The caller holds mu.
 func (c *waveClock) armLocked(due time.Time, f func()) supervise.Cancel {
 	timer := &waveTimer{clock: c, due: due, f: f}
 	c.timers = append(c.timers, timer)
@@ -110,9 +87,6 @@ func (t *waveTimer) Stop() bool {
 	return true
 }
 
-// advanceTo moves the clock to at and runs every timer due by then, earliest first, until none is
-// left: a wake's turn arms the next thing the claim waits for, and a test that advanced past that
-// moment has to see it fire too.
 func (c *waveClock) advanceTo(at time.Time) {
 	c.mu.Lock()
 	if at.After(c.now) {
@@ -141,23 +115,13 @@ func (c *waveClock) advanceTo(at time.Time) {
 	}
 }
 
-// advance moves the clock on by d.
 func (c *waveClock) advance(d time.Duration) { c.advanceTo(c.Now().Add(d)) }
 
-// advanceUntil moves the clock on to each next timer until done holds or no timer is left
-// (fireNext), as a clock that moves on its own reaches each event in turn. It never moves the
-// clock to a moment the state named for a wake (api.WakeWaiting.DueAt): that moment is the pacer's
-// estimate, which counts each turn ahead at the limiter's mean pace (wakepace.Limiter.Pace), so
-// the jitter of the turns ahead can make the turn come before it as often as after it, and a
-// clock moved straight there would run the next wake's turn in the same instant (turnSpread).
 func (c *waveClock) advanceUntil(done func() bool) {
 	for !done() && c.fireNext() {
 	}
 }
 
-// fireNext moves the clock to the earliest timer still armed, when that is later than now, and
-// runs what falls due there (advanceTo), as a clock that moves on its own reaches its next event.
-// It reports false when no timer is armed.
 func (c *waveClock) fireNext() bool {
 	c.mu.Lock()
 	var next *waveTimer
@@ -174,8 +138,6 @@ func (c *waveClock) fireNext() bool {
 	return true
 }
 
-// advanceToLaunch moves the clock on from timer to timer until the runtime has made want
-// launches (advanceUntil), so each launch runs at a turn of the pacer's own.
 func advanceToLaunch(t *testing.T, clock *waveClock, rt *waveRuntime, want int) {
 	t.Helper()
 	clock.advanceUntil(func() bool { return len(rt.launches()) >= want })
@@ -184,18 +146,8 @@ func advanceToLaunch(t *testing.T, clock *waveClock, rt *waveRuntime, want int) 
 	})
 }
 
-// turnSpread is how much earlier than the moment the state named for a wake its launch may run,
-// given head, the moment the same read named for the head of the queue, whose turn is the one the
-// pacer has reserved. The state counts each turn between the head's and the wake's at the
-// limiter's mean pace, an interval and a half (wakepace.Limiter.Pace), and each such turn really
-// costs an interval and the jitter it draws, from nothing to an interval: a wake k turns behind
-// the head runs no earlier than k half intervals before its moment, which is a third of the time
-// the state named between the head's turn and its own. A wake passed by a later one runs later,
-// so the bound holds on that side alone.
 func turnSpread(due, head time.Time) time.Duration { return due.Sub(head) / 3 }
 
-// waveRuntime is the fake runtime with the moment of every launch on the test's clock: what the
-// wave's consumer sees is when each process started, and the fake records the call alone.
 type waveRuntime struct {
 	runtime.Runtime
 	clock *waveClock
@@ -203,8 +155,6 @@ type waveRuntime struct {
 	runs  []waveLaunch
 }
 
-// waveLaunch is one launch the runtime was asked for: whose claim, when on the test clock, and
-// whether it resumed a recorded session rather than spawning a new one.
 type waveLaunch struct {
 	claim   claim.Token
 	at      time.Time
@@ -215,10 +165,8 @@ func newWaveRuntime(clock *waveClock) *waveRuntime {
 	return &waveRuntime{Runtime: fake.NewRuntime(), clock: clock}
 }
 
-// fake is the runtime underneath, for the calls and the observations a test drives through it.
 func (r *waveRuntime) fake() *fake.Runtime { return r.Runtime.(*fake.Runtime) }
 
-// Spawn and Resume record each launch on the test clock before it reaches the runtime.
 func (r *waveRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.record(spec.Claim, false)
 	return r.Runtime.Spawn(ctx, spec)
@@ -235,14 +183,12 @@ func (r *waveRuntime) record(token claim.Token, resumed bool) {
 	r.runs = append(r.runs, waveLaunch{claim: token, at: r.clock.Now(), resumed: resumed})
 }
 
-// launches is every launch so far, in the order the runtime was asked for them.
 func (r *waveRuntime) launches() []waveLaunch {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.runs)
 }
 
-// launchesOf is how many launches of token the runtime was asked for.
 func (r *waveRuntime) launchesOf(token claim.Token) int {
 	count := 0
 	for _, launch := range r.launches() {
@@ -253,9 +199,6 @@ func (r *waveRuntime) launchesOf(token claim.Token) int {
 	return count
 }
 
-// waveConfig is a daemon at the shipped pace whose every other timer is put out past the wave's
-// own span: forty wakes at eight a minute span five minutes of the test clock, and a boot timeout
-// or a probe firing inside that span would launch something the pacing never reserved.
 func waveConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
@@ -265,31 +208,16 @@ func waveConfig(t *testing.T) config.Config {
 	return cfg
 }
 
-// waveClaims stores claims of cfg's project on role, one per issue of its own, as the previous
-// daemon left them: build fills in what the wave is made of, and the token, project, tree, issue
-// and role are the store's to keep consistent. Each claim's role prompt is written, so every
-// launch of the wave has one to read. One store session admits them all; putClaim's own migration
-// per claim would be forty migrations.
 func waveClaims(t *testing.T, cfg config.Config, role claim.Role, build func(i int, token claim.Token) supervise.Claim) []claim.Token {
 	t.Helper()
 	return waveClaimsOf(t, cfg, role, waveSize, build)
 }
 
-// waveClaimsOf is waveClaims over a wave of count claims rather than the file's own size: the
-// stale-plugin lane is bounded by a gate of its own (supervise.RefreshGate), so a test of that
-// bound seeds more claims than the rate it is held to, and a test that reads one wave end to end
-// seeds exactly what the gate admits at once.
 func waveClaimsOf(t *testing.T, cfg config.Config, role claim.Role, count int, build func(i int, token claim.Token) supervise.Claim) []claim.Token {
 	t.Helper()
 	return waveClaimsFrom(t, cfg, role, 1, count, build)
 }
 
-// waveClaimsFrom is waveClaimsOf over the count issues counted from first rather than from one,
-// so that a test which seeds more than one wave gives each of them a range of issues of its own
-// and no tree holds a claim of two: the fleet on an earlier plugin contract and the roots whose
-// first architect launch the same boot raises are two such waves, and a root sharing a tree with
-// a stale claim would be no root of its own (dispatch://INFRA-2712 c-bound). i is the issue's own
-// number, which build reads, so a claim built from it is the same claim wherever the range starts.
 func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, count int, build func(i int, token claim.Token) supervise.Claim) []claim.Token {
 	t.Helper()
 	ctx := context.Background()
@@ -331,10 +259,6 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 	return tokens
 }
 
-// waveWorkers stores count further unfinished launches on the first trees of the wave, each an
-// implementer rather than its tree's root: the claims an operator's stop ends, where a root's own
-// end is its tree's close. They join the wave boot raises, since boot relaunches every unfinished
-// launch it finds.
 func waveWorkers(t *testing.T, cfg config.Config, count int) []claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -357,9 +281,6 @@ func waveWorkers(t *testing.T, cfg config.Config, count int) []claim.Token {
 	return tokens
 }
 
-// unfinishedLaunch is a claim as a daemon that was stopped mid-launch left it: launching, at its
-// generation, with no process recorded. Boot relaunches every one of them (launchUnfinished),
-// which is the wave a restart causes.
 func unfinishedLaunch(t *testing.T, i int) supervise.Claim {
 	t.Helper()
 	return supervise.Claim{
@@ -368,9 +289,6 @@ func unfinishedLaunch(t *testing.T, i int) supervise.Claim {
 	}
 }
 
-// liveClaim is a claim whose process the daemon re-adopts at boot: working, on a tmux pane of its
-// own, with the session a relaunch resumes and the plugin contract given — this daemon's, unless a
-// test is driving the stale-plugin lane.
 func liveClaim(i int, token claim.Token, contract int) supervise.Claim {
 	return supervise.Claim{
 		Generation: 1, State: supervise.StateWorking, Session: "ses_" + string(token),
@@ -382,10 +300,6 @@ func liveClaim(i int, token claim.Token, contract int) supervise.Claim {
 	}
 }
 
-// startWaveDaemon runs a daemon over rt whose machines keep clock's time and whose log is
-// written as JSON to logged, with its orphan sweep an hour out unless tune moves it: a sweep on
-// the wall clock while a test holds the machines' own would reap and re-post on a cadence of its
-// own.
 func startWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *syncBuffer, tune func(*overrides)) *daemon {
 	t.Helper()
 	o := fakeRuntime(rt, &built{})
@@ -397,8 +311,6 @@ func startWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *wave
 	return startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
 }
 
-// waitingWakes is the wakes the daemon's state says the pacing holds, earliest first: the queue as
-// the operator reads it.
 func waitingWakes(t *testing.T, d *daemon) []api.WakeWaiting {
 	t.Helper()
 	waiting := d.state().WakesWaiting
@@ -406,15 +318,11 @@ func waitingWakes(t *testing.T, d *daemon) []api.WakeWaiting {
 	return waiting
 }
 
-// claimIndex is one read of the daemon's own claim list, by token and by tree: what a row needs
-// to tell a claim whose tree holds nothing else from one whose tree a close would retire a
-// second claim of.
 type claimIndex struct {
 	byToken map[claim.Token]api.OperatorClaim
 	byTree  map[string][]claim.Token
 }
 
-// indexClaims reads the whole claim list once and indexes it.
 func indexClaims(t *testing.T, d *daemon) claimIndex {
 	t.Helper()
 	index := claimIndex{byToken: map[claim.Token]api.OperatorClaim{}, byTree: map[string][]claim.Token{}}
@@ -425,21 +333,16 @@ func indexClaims(t *testing.T, d *daemon) claimIndex {
 	return index
 }
 
-// isRoot is whether the claim is its own tree's root: the claim an operator's close is sent to,
-// and the one its stop is refused for.
 func (i claimIndex) isRoot(token claim.Token) bool {
 	c, listed := i.byToken[token]
 	return listed && claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 }
 
-// alone is whether the claim's tree holds no other claim, so that a close of that tree retires it
-// and nothing else.
 func (i claimIndex) alone(token claim.Token) bool {
 	c, listed := i.byToken[token]
 	return listed && len(i.byTree[c.Tree]) == 1
 }
 
-// root is the root claim of the claim's own tree, and whether the list holds one.
 func (i claimIndex) root(token claim.Token) (claim.Token, bool) {
 	c, listed := i.byToken[token]
 	if !listed {
@@ -453,12 +356,6 @@ func (i claimIndex) root(token claim.Token) (claim.Token, bool) {
 	return "", false
 }
 
-// wakeChanges names every wake of before that after no longer holds and every wake after holds
-// that before did not, each with the state and tree of its claim, from one read of the claim
-// list: what a row that counted the queue wrong says about which wakes moved. A token the daemon
-// lists no claim for is named as that rather than failing the read, since this runs inside the
-// failure it explains; a list request the daemon refuses still ends the test, and that refusal is
-// then the failure to read first.
 func wakeChanges(t *testing.T, d *daemon, before, after []api.WakeWaiting) string {
 	t.Helper()
 	listed := indexClaims(t, d)
@@ -487,16 +384,6 @@ func wakeChanges(t *testing.T, d *daemon, before, after []api.WakeWaiting) strin
 		strings.Join(gone, " "), strings.Join(joined, " "))
 }
 
-// assertQueueLeft reads the queue the decisions left and checks four things of it: one wake gone
-// for each decided claim and no other, no decided claim's wake still waiting, no wake waiting
-// that was not waiting in before, and every wake left due no later than the moment before named
-// for it. A decision that takes a wake gives its place up, so the wakes behind that place may move
-// up to the turns it would have taken (wakepace.Place.Leave), and none of them moves back; before
-// the place-based pacing a dropped wake left its moment spent, and this read every wake left due
-// at the very moment it held. The order the wakes run in is the caller's to read at their turns:
-// a machine publishes its wake's estimate at its own decisions, so the moments read here are of
-// different instants and say nothing of order. It reads the queue itself, since the only queue it
-// may judge is the one standing when it runs. why names the decisions, for each failure.
 func assertQueueLeft(t *testing.T, d *daemon, why string, before []api.WakeWaiting, decided ...claim.Token) {
 	t.Helper()
 	after := waitingWakes(t, d)
@@ -524,27 +411,6 @@ func assertQueueLeft(t *testing.T, d *daemon, why string, before []api.WakeWaiti
 	}
 }
 
-// awaitWave waits until the whole wave, the claims wave names, has reserved its turn: one wake out
-// at once, which the burst lets through, and the rest waiting in the state; and until rt, the
-// runtime the daemon launches on, has been asked for the launch the burst let out. It returns the
-// queue, earliest first.
-//
-// The queue must be read twice alike before it is believed. A wave's sites fan out over one
-// goroutine per claim (the boot's launchUnfinished, the sweep's posts, the outbox's lanes), so
-// the count can reach the wave's size while a straggler is still between its reserve and the
-// write the state reads it from, and a queue read in that moment names one claim the turns do
-// not. Two equal reads in a row say the fan-out is over, and every caller then advances the
-// clock to the moments this returned.
-//
-// The burst's launch is waited for as well, because every caller counts it as made: the turns
-// that follow each wait for one launch more than the runtime holds (advanceToLaunch, runWave's
-// before), and a restart counts what the first daemon launched. That launch runs inside the
-// decision that raised the wave, on that decision's goroutine, while a turn's launch runs on the
-// goroutine of the test's clock, inside advanceTo (wakepace.Pacer.turn, supervise.Machine.fire).
-// So the queue can hold the rest of the wave before the runtime has been asked for the burst's
-// launch, and a launch that lands after that read is counted for a turn: the turn's wait for one
-// more launch is met by the burst's, and the turn reads another claim's launch as its own. The
-// burst's claim is the one claim of wave the pacing does not hold.
 func awaitWave(t *testing.T, d *daemon, rt *waveRuntime, wave []claim.Token) []api.WakeWaiting {
 	t.Helper()
 	var waiting, settled []api.WakeWaiting
@@ -568,7 +434,6 @@ func awaitWave(t *testing.T, d *daemon, rt *waveRuntime, wave []claim.Token) []a
 	return waiting
 }
 
-// wakeClaims is the claim of each of wakes, in their order.
 func wakeClaims(wakes []api.WakeWaiting) []claim.Token {
 	claims := make([]claim.Token, 0, len(wakes))
 	for _, wake := range wakes {
@@ -577,10 +442,6 @@ func wakeClaims(wakes []api.WakeWaiting) []claim.Token {
 	return claims
 }
 
-// assertSpread is the whole of what c-spread asks of a wave's schedule: the first wake goes at
-// once, every gap is at least one interval and less than two — one interval plus the part of one
-// the daemon jitters each release by — the gaps are not all equal, because that part is drawn
-// afresh for every wake, and no minute of the test clock holds more than the rate plus the burst.
 func assertSpread(t *testing.T, what string, moments []time.Time, origin time.Time) {
 	t.Helper()
 	if len(moments) < 3 {
@@ -618,8 +479,6 @@ func assertSpread(t *testing.T, what string, moments []time.Time, origin time.Ti
 	}
 }
 
-// wakeLines is every line a wake wrote as it ran (supervise's wakeRan), in order: of a machine's
-// own gate, and of the outbox where a paced catch-up publishes (the outbox's wakeRan).
 func wakeLines(t *testing.T, logged string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -635,7 +494,6 @@ func wakeLines(t *testing.T, logged string) []map[string]any {
 	return lines
 }
 
-// wakeLineOf is the line the named claim's wake wrote, and whether it wrote one at all.
 func wakeLineOf(t *testing.T, logged *syncBuffer, token claim.Token) (map[string]any, bool) {
 	t.Helper()
 	for _, line := range wakeLines(t, logged.String()) {
@@ -646,10 +504,6 @@ func wakeLineOf(t *testing.T, logged *syncBuffer, token claim.Token) (map[string
 	return nil, false
 }
 
-// assertWakeLines is the one line each wake of a paced wave writes where it runs: the kind of wake
-// it was, whether it waited and for how long, that the pacing could have held it, and the rate and
-// burst the operator set. The wake the burst let out says it waited for nothing; every other says
-// how long it was held.
 func assertWakeLines(t *testing.T, logged *syncBuffer, kind string, moments []time.Time) {
 	t.Helper()
 	lines := wakeLines(t, logged.String())
@@ -683,13 +537,6 @@ func assertWakeLines(t *testing.T, logged *syncBuffer, kind string, moments []ti
 	}
 }
 
-// runWave moves the clock on from timer to timer through each waiting wake's turn, in the order
-// the state names them, and requires that turn to run that wake's launch and no other: the queue
-// the state named is the order the wakes run in, and nothing goes earlier than the pace allows
-// from the head's turn. The moment the state named is the pacer's estimate for the wake's place,
-// which counts each turn ahead at the limiter's mean pace, so the jitter of the turns ahead puts
-// the launch on either side of it, and no earlier than turnSpread before it. before is how many
-// launches the wave had already made when the queue was read.
 func runWave(t *testing.T, clock *waveClock, rt *waveRuntime, waiting []api.WakeWaiting, before int) []waveLaunch {
 	t.Helper()
 	for i, wake := range waiting {
@@ -708,7 +555,6 @@ func runWave(t *testing.T, clock *waveClock, rt *waveRuntime, waiting []api.Wake
 	return rt.launches()
 }
 
-// launchMoments is the moment each of launches ran at, in order.
 func launchMoments(launches []waveLaunch) []time.Time {
 	moments := make([]time.Time, 0, len(launches))
 	for _, launch := range launches {
@@ -717,18 +563,6 @@ func launchMoments(launches []waveLaunch) []time.Time {
 	return moments
 }
 
-// Forty launches a restart raises in one instant — every claim of the roll, launching with no
-// process recorded, relaunched by boot (launchUnfinished) — go out at the operator's pace: the
-// burst lets the first out at once, the state names every other with the moment the pacer
-// estimates for its place, no minute of the test clock holds more than the rate plus the burst,
-// the gaps differ because each release waits a random part of an interval after its turn, and
-// each claim's process starts at its own turn and not before. Each wake writes the one line an
-// operator counts a minute's wakes from. The spread is read off the launches as they ran, since
-// the state's estimates draw no jitter for the places behind the head.
-//
-// The negative control is the pacing reverted for this case, the rate set to 0
-// (TestWithNoPacingTheBootWaveGoesOutInOneTick): all forty launches then go out inside one tick of
-// the test clock, which is the restart of 2026-11-04.
 func TestABootWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -774,23 +608,10 @@ func TestABootWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	assertWakeLines(t, logged, "launch", moments)
 }
 
-// waveIssue is the issue of the wave's ith claim, counted from one as waveClaims counts them.
 func waveIssue(cfg config.Config, i int) string {
 	return fmt.Sprintf("%s-%d", cfg.Project, i)
 }
 
-// Forty re-admissions whose architects are all still running write forty catch-ups in place of
-// forty launches, entered one at a time as the outbox runs one start row after another, and the
-// rows they write hold the whole wave's schedule: the first is due at once, the gaps are at
-// least one interval and less than two and they differ, no minute of the test clock holds more
-// than the rate plus the burst, and the wakes come in the order they became ready — row by row,
-// since this lane enters them one at a time and the row ids are that entry order. The workflow
-// wake of a single issue written in the middle of the wave takes no token at all: it is due at
-// once, unpaced, and the wave behind it keeps its own unbroken spacing.
-//
-// The negative control is the pacing reverted for this lane, the engine given no Reserve at all
-// (TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce): all forty rows are then due in the same
-// instant, which is forty architects reading their whole context in one minute.
 func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -804,16 +625,12 @@ func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t 
 		trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 
-	// The wave: each re-admission's start row finds its architect already running and writes the
-	// catch-up that wakes it in place of a launch.
 	for i := 1; i <= waveSize; i++ {
 		key := fmt.Sprintf("LEGION-%d", i)
 		runningArchitect(t, pool, records, sup, key)
 		if err := runner.execute(ctx, startRow(t, key, wakeOrigin)); err != nil {
 			t.Fatalf("start the running architect of %s: %v", key, err)
 		}
-		// Half way through the wave, one issue's own ready: the workflow wake of a single issue,
-		// which is not the wave the pacing exists for and takes nothing from the rate.
 		if i == waveSize/2 {
 			single := fmt.Sprintf("LEGION-%d", waveSize+i)
 			runningArchitect(t, pool, records, sup, single)
@@ -843,8 +660,6 @@ func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t 
 			single, wakeOrigin)
 	}
 
-	// The rows are read in id order, which is the order the lane entered them at the limiter, so
-	// a schedule that rises row by row is the wave going out in the order it became ready.
 	moments := make([]time.Time, 0, len(paced))
 	for _, row := range paced {
 		moments = append(moments, row.nextAt)
@@ -852,9 +667,6 @@ func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t 
 	assertSpread(t, "the catch-up wave's rows", moments, wakeOrigin)
 }
 
-// The negative control of the catch-up case: the engine with no hold hook, which is the daemon's
-// wiring when the rate is 0 (openWorkflow). Every catch-up of the wave is then written due at
-// once, and the architects it wakes all read their context in the same minute.
 func TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -886,11 +698,6 @@ func TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce(t *testing.T) {
 	}
 }
 
-// The negative control of every c-spread launch case: the pacing reverted, the rate set to 0, so
-// the limiter releases every wake at its own now. The whole wave then launches inside one tick of
-// the test clock — the restart of 2026-11-04 — which is what the paced cases must not do, and
-// this test holds the daemon to it so that a pacing silently turned off is not read as a pacing
-// that works.
 func TestWithNoPacingTheBootWaveGoesOutInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -919,15 +726,6 @@ func TestWithNoPacingTheBootWaveGoesOutInOneTick(t *testing.T) {
 	}
 }
 
-// A pod roll displaces forty processes at once — the Sandbox runtime replacing the pods their
-// panes ran in, which reaches the launch through displaced and replaceProcess rather than through
-// any request — and that wave is paced like the restart's: the first relaunch goes at once, the
-// rest wait their turns, no minute holds more than the rate plus the burst, and each claim's
-// recorded session is resumed at its own turn. A displacement is not a death, so none of these
-// claims is charged, and the wave is raised with no operator asking for anything.
-//
-// The negative control is this same wave with the rate at 0
-// (TestWithNoPacingTheDisplacedWaveGoesOutInOneTick): all forty resume inside one tick.
 func TestADisplacedWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -969,8 +767,6 @@ func TestADisplacedWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	assertWakeLines(t, logged, "launch", moments)
 }
 
-// The negative control of the displaced case: the pacing reverted, the rate at 0, and the whole
-// roll's forty relaunches go out inside one tick of the test clock.
 func TestWithNoPacingTheDisplacedWaveGoesOutInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1003,13 +799,6 @@ func TestWithNoPacingTheDisplacedWaveGoesOutInOneTick(t *testing.T) {
 	}
 }
 
-// The project controller's own keeper asks for a wake while forty wait: it starts at once and
-// takes nothing from the rate — every waiting wake keeps the turn it already held, and the wave's
-// own releases stay unbroken from the instant it was raised — and it writes a line that says the
-// pacing could not have held it.
-//
-// The negative control is the exemption reverted, which no configuration reaches: with the rate at
-// 0 the whole wave goes out in one tick (TestWithNoPacingTheBootWaveGoesOutInOneTick).
 func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1019,8 +808,6 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The controller's own claim, retired by a daemon that could not keep it: the keeper retries it
-	// on a wait of its own, which falls while the wave is still waiting.
 	controller := claim.ControllerToken(project)
 	putClaim(t, cfg, supervise.Claim{
 		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateQueued,
@@ -1041,8 +828,6 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 		promised[wake.Claim] = wake.DueAt
 	}
 
-	// The controller's keeper: its retry comes while the wave waits, and the controller's own
-	// claim is the one wake the pacing never holds whoever asks for it.
 	testwait.Eventually(t, "the controller's keeper to launch the project's controller", func() bool {
 		return rt.launchesOf(controller) == 1
 	})
@@ -1061,9 +846,6 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 			controller, line["paced"], line["waited"], line)
 	}
 
-	// The keeper's wake took nothing from the rate: every wake that was waiting is still due at the
-	// moment it already held, and the wave's own releases are unbroken — an exempt wake that had
-	// taken a token would leave a gap of two intervals or more where its turn fell.
 	after := waitingWakes(t, d)
 	if len(after) != len(waiting) {
 		t.Fatalf("%d wakes wait after the exempt one, want the %d that waited before", len(after), len(waiting))
@@ -1088,22 +870,10 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	}
 }
 
-// Every event that reaches a claim the pacing holds is decided while the wave still waits, with
-// the clock where the wave left it: a stop and a tree close retire theirs, each of the two taking
-// that claim's wake with it, and a task delivered to a claim whose turn has not come is queued as
-// it is for any launch in flight. None of them waits for a turn, and none of them moves anyone
-// else's: every wake still waiting is due at the moment it already held. Then the turns come: the
-// two claims whose wakes went launch nothing at theirs, and the drops cost the queue nothing —
-// every wake behind them runs at the turn it already had. The close reaches a root whose tree
-// holds nothing else, and the stop a claim that is no tree's root, so each of the two takes one
-// wake and no more; the selection below says why.
 func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	architects := waveClaims(t, cfg, claim.RoleArchitect, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	// Two claims of the wave that are not their trees' roots, so one of them is always waiting when
-	// the burst has let one wake out: an operator's stop is refused for a root, whose tree's close
-	// is what ends it, and the close is refused for anything else.
 	workers := waveWorkers(t, cfg, 2)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -1112,12 +882,6 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
 
 	waiting := awaitWave(t, d, rt, append(slices.Clone(architects), workers...))
-	// What the two events may reach, read from the daemon's own list of claims. An operator's
-	// close ends the whole tree, so it takes one wake only where the tree holds nothing else to
-	// retire (the row below this one pins that), and the roots this row decides on are the ones
-	// standing alone in theirs. Reading it from the list rather than from waveWorkers' tokens is
-	// what keeps that true: a wave tree that ever gains a second claim drops out of the selection
-	// by itself, where a fixture-shaped exclusion would go on naming the trees it was written for.
 	listed := indexClaims(t, d)
 	roots := make([]claim.Token, 0, waveSize)
 	var stopped claim.Token
@@ -1138,8 +902,6 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	}
 	closed, delivered := roots[0], roots[1]
 
-	// The stop and the tree close: each retires its claim at once, and the retirement takes the
-	// wake with it (letGo).
 	for _, each := range []struct {
 		token claim.Token
 		route string
@@ -1153,9 +915,6 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		}
 	}
 
-	// What a decision that asks whether the claim runs something sees: a claim parked with no
-	// process is written launching with no locator, which is a launch in flight, so the task is
-	// queued for the ready that follows rather than ignored or launched a second time.
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(delivered)+"/deliver",
 		api.DeliverRequest{Task: "read the plan"}, true)
 	if status != http.StatusOK {
@@ -1169,8 +928,6 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		t.Fatalf("the task delivered to a waiting claim is %+v, want it queued for the ready that follows", parked.Pending)
 	}
 
-	// Nothing waited for a turn: the clock is where the wave left it, and every wake still in the
-	// queue is due no later than the moment it already held (assertQueueLeft).
 	if now := clock.Now(); !now.Equal(origin) {
 		t.Fatalf("the test clock is at %s, want %s: every event was decided without a wake's turn coming", now, origin)
 	}
@@ -1178,11 +935,6 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		fmt.Sprintf("the stop of %s and the close of %s", stopped, closed),
 		waiting, stopped, closed)
 
-	// Each turn in order: the two claims whose wakes went launch nothing, and every wake behind
-	// them runs in the order the queue held, one launch to a turn. The places the two wakes held
-	// were given up with them, so the turns they would have taken go to the wakes behind: a waiting
-	// place had drawn no token. Before the place-based pacing a dropped wake left its moment spent,
-	// and this read every wake behind it run at the moment it already held.
 	launched := 1
 	for _, wake := range waiting {
 		switch wake.Claim {
@@ -1210,24 +962,10 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	}
 }
 
-// An operator's close of a tree that holds a waiting worker retires both claims of that tree and
-// takes both of their waiting wakes, and moves no other wake: the route closes the root and then
-// stops every other claim of the tree it has not already retired (api's closeTree, over what
-// treeOthers names), and each retirement drops the wake the pacing held for that claim
-// (supervise's letGo). Both go while the rest of the wave still waits, and every wake left in the
-// queue is due at the moment it already held.
-//
-// This is the daemon behaviour an operator meets through a tree close, and it is what the row
-// above rests on: TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait closes only a
-// root whose tree the daemon lists nothing else under, because a close anywhere else would take
-// a second claim's wake with the root's, and nothing else in the suite asserts that a closed
-// tree's other claims lose their paced wakes.
 func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	architects := waveClaims(t, cfg, claim.RoleArchitect, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	// Two claims of the wave that are not their trees' roots: the close below ends one of them
-	// without naming it, since an operator's close ends a whole tree.
 	workers := waveWorkers(t, cfg, 2)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -1241,10 +979,6 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	for _, wake := range waiting {
 		inQueue[wake.Claim] = true
 	}
-	// The first claim of the queue that is no tree's root and whose tree's root is waiting too.
-	// The burst lets exactly one claim of the wave out, so it can break at most one of the two
-	// pairs waveWorkers made and one of them always waits whole: this takes that pair rather
-	// than skipping the case.
 	var worker, architect claim.Token
 	for _, wake := range waiting {
 		if listed.isRoot(wake.Claim) {
@@ -1284,21 +1018,6 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	}
 }
 
-// A relaunch of a claim whose process still runs lets that process go no earlier than it does
-// today: the gate leaves such a claim exactly as it stands — idle, with its process recorded — so
-// the process runs until the wake's turn, when the relaunch stops it and starts the next one. No
-// sweep takes it for an orphan meanwhile: the claim still records it, so every reconciliation the
-// sweep runs knows it. The wave here is one relaunch for each idle claim whose process the
-// runtime reports at a stale address (supervise's repoint), raised by no request at all. A boot
-// on a new plugin contract raises no such wave of idle claims: each moves to the current plugin
-// with its next task.
-//
-// The wave is one rate's worth of claims rather than the file's forty, which is enough to read
-// every relaunch at a turn of its own.
-//
-// The negative control is the pacing reverted, the rate at 0: every one of the processes is
-// then stopped and replaced inside one tick of the test clock
-// (TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick).
 func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1324,9 +1043,6 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 		}
 		running[wake.Claim] = *c.Locator
 	}
-	// Nothing of a waiting claim's process has been touched: the relaunch hands the process it
-	// replaces to the runtime as the previous incarnation of its own launch (Resume's previous),
-	// and that call is the first and only thing that ends it.
 	for _, call := range rt.fake().Calls() {
 		if _, waiting := running[call.Spec.Claim]; waiting && call.Method != "ReconcileOrphans" {
 			t.Fatalf("the runtime was asked to %s %s while its relaunch waits, want nothing: the process runs until its turn",
@@ -1334,8 +1050,6 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 		}
 	}
 
-	// The sweep knows every waiting claim's process, so nothing reaps it: a reconciliation that
-	// did not know it would end it as an orphan of no claim.
 	testwait.Eventually(t, "a sweep's reconciliation after the wave was raised", func() bool {
 		return len(rt.fake().CallsOf("ReconcileOrphans")) > 1
 	})
@@ -1372,15 +1086,11 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 			t.Fatalf("%s was relaunched %d times, want once", token, got)
 		}
 	}
-	// The spread is read off the relaunches as they ran: the state's estimates draw no jitter for
-	// the places behind the head (advanceToLaunch).
 	moments := launchMoments(rt.launches())
 	assertSpread(t, "the repoint relaunch wave", moments, origin)
 	assertWakeLines(t, logged, "launch", moments)
 }
 
-// resumedPrevious is the incarnation the claim's latest resume replaced: the process the relaunch
-// let go as it started the next one.
 func resumedPrevious(t *testing.T, rt *waveRuntime, token claim.Token) runtime.Locator {
 	t.Helper()
 	calls := rt.fake().CallsOf("Resume")
@@ -1408,8 +1118,6 @@ func reportStaleAddresses(t *testing.T, d *daemon, rt *waveRuntime, clock *waveC
 	}
 }
 
-// The negative control of the repoint wave case: the pacing reverted, the rate at 0, and every
-// one of the forty running processes is stopped and replaced inside one tick of the test clock.
 func TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1436,14 +1144,6 @@ func TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick(t *testing.T) {
 	}
 }
 
-// A restart while the pacing still holds a wave loses no wake and runs none twice: the claims the
-// first daemon launched are re-adopted, the claims whose turn had not come are still launching
-// with no process recorded, and the second daemon raises them again as its own wave, at its own
-// pace. Counted over both daemons, every claim of the wave is launched exactly once.
-//
-// The negative control is the pacing reverted, the rate at 0: the first daemon then launches the
-// whole wave before the restart (TestWithNoPacingTheBootWaveGoesOutInOneTick), and there is no
-// wave left for a restart to lose.
 func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1454,7 +1154,6 @@ func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
 	waiting := awaitWave(t, d, rt, tokens)
 
-	// A few turns of the wave go out, and the daemon is stopped with the rest still waiting.
 	const before = 3
 	runWave(t, clock, rt, waiting[:before], 1)
 	stillWaiting := waitingWakes(t, d)
@@ -1473,8 +1172,6 @@ func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	restartOrigin := restartClock.Now()
 	second := startWaveDaemon(t, cfg, restartClock, restarted, restartLog, nil)
 
-	// The wave the restart finds is exactly the wakes the stop left waiting: the claims already
-	// launched record a process and are re-adopted, never launched again.
 	again := awaitWave(t, second, restarted, wakeClaims(stillWaiting))
 	assertSpread(t, "the restart's own wave", launchMoments(runWave(t, restartClock, restarted, again, 1)), restartOrigin)
 
@@ -1496,20 +1193,6 @@ func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-5472: a restart while the pacing holds the relaunch of a process the daemon
-// found dead raises that relaunch again in the restart's own wave, beside the unfinished launches,
-// and does not wait for the runtime to report the death a second time. Such a claim records the
-// dead process (the park writes nothing of it), so boot restores it as live rather than as an
-// unfinished launch, and before this the only path that raised its relaunch again was the
-// sweep's next report of the death. In an issue pod whose roles container restarted, that report
-// waits for the pod's launcher to reconnect and say it runs no child, which is a probe interval
-// after boot: by then the boot wave holds the pacing, and the relaunch went in behind all of it
-// (in the outage this was filed from, a pod's five roles whose turns were due 53 minutes after a
-// restart ran 67 minutes after it, behind the 248 unfinished launches that restart raised first).
-//
-// What the stored claim says is what the boot reads: the death was charged (DeathCharged), so
-// no new report is needed to know the process is gone. That relaunch is the one the death
-// raised, so the report that does come later decides nothing, and no death is charged twice.
 func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1522,8 +1205,6 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
 	awaitWave(t, d, rt, tokens)
-	// The roles container of the dead claim's pod restarted: the runtime reports its process gone,
-	// and the daemon charges the death and parks the relaunch behind the wave.
 	recorded := d.claim(dead)
 	death := runtime.Observation{Locator: *recorded.Locator, Kind: runtime.Gone, At: clock.Now(), OutOfMemory: true,
 		Detail: "pod legion-acme-1 (uid 1) role implementer's launcher reports no child; container roles restarted 1 times"}
@@ -1547,9 +1228,6 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	restartOrigin := restartClock.Now()
 	second := startWaveDaemon(t, cfg, restartClock, restarted, restartLog, nil)
 
-	// The runtime reports nothing of the dead process to this daemon: its launcher has not
-	// reconnected. The wave is every unfinished launch the first daemon had not run, and the
-	// relaunch of the death with them.
 	var left []claim.Token
 	for _, token := range tokens {
 		if launchedFirst[token] == 0 {
@@ -1564,9 +1242,6 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 		t.Fatalf("the restart's wave of %d wakes holds no relaunch of %s, whose death the first daemon recorded", len(left), dead)
 	}
 
-	// The launcher reconnects and reports the death again. The relaunch the boot raised is that
-	// death's relaunch, so the report reserves no second wake and moves no turn. Where the burst
-	// let that relaunch straight out, it has already replaced the process the report is about.
 	if slices.ContainsFunc(again, func(w api.WakeWaiting) bool { return w.Claim == dead }) {
 		restarted.fake().Emit(death)
 		testwait.Eventually(t, "the late report of the recorded death to be judged", func() bool {
@@ -1596,12 +1271,6 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	}
 }
 
-// pacedLaneTree is a lane tree whose claims' launches wait in a pacer whose limiter a wave of forty
-// has already spent, so the next launch this issue raises is held exactly as the fortieth of a
-// roll is: the limiter is the daemon's own, at the shipped pace, and the pacer and the machines
-// keep the lane's own held clock so a wake's turn is a moment the test fires. The deps are set
-// before any machine exists, which is how the daemon sets them (newSupervisor, then run's own
-// Deps).
 func pacedLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	t.Helper()
 	tree := startLaneTree(t, log)
@@ -1614,7 +1283,6 @@ func pacedLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	return tree
 }
 
-// waitingWakeOf is the wake the pacing holds over the issue's role, as the machine publishes it.
 func waitingWakeOf(t *testing.T, tree *laneTree, role claim.Role) (*supervise.Machine, supervise.WakeWaiting) {
 	t.Helper()
 	token := mustClaimToken(t, tree.root.Key, role)
@@ -1629,24 +1297,11 @@ func waitingWakeOf(t *testing.T, tree *laneTree, role claim.Role) (*supervise.Ma
 	return machine, *wake
 }
 
-// The issue's lane runs on while the wake its start raised still waits: the start row finishes
-// rather than holding the lane until the claim's turn, the suspend that follows it runs on the
-// same lane and is decided there and then, and no row of the issue is ever held long enough to
-// raise the daemon's held-row warning — two minutes of lease ticks pass with the wake still
-// waiting and nothing is logged. The suspend of that claim is decided where it lands, since the
-// claim records no process while its wake waits, and the wake goes with it.
-//
-// The negative control is this same wait held inside the machine's decision, where the gated
-// runtime holds the architect's start: the suspend is then not decided until that start returns,
-// and the issue's lane logs the row held behind it
-// (TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong pins that shape).
 func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	t.Parallel()
 	var logged syncBuffer
 	tree := pacedLaneTree(t, slog.New(slog.NewJSONHandler(&logged, nil)))
 
-	// Where the clock stands when the start runs is the moment the gate reserves from, so the wait
-	// the wake's timer was armed for is its turn less this.
 	reservedAt := tree.clock.Now()
 	tree.commit(t, "architect-start", tree.start(t, claim.RoleArchitect))
 	testwait.Eventually(t, "the start row to finish while the wake it raised waits", func() bool {
@@ -1660,18 +1315,12 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 		t.Fatalf("the runtime launched %v while the wake waits, want nothing", spawned)
 	}
 
-	// A row of another lane of the same issue — the board lane's status write — runs while that
-	// claim's wake still waits: the lanes of an issue are not held behind one another, and none of
-	// them is held behind a wake.
 	tree.commit(t, "board-status", mustOutboxRow(t, tree.root.Key,
 		record.OrdinaryStatusWrite("in_progress", "todo", ""), tree.clock.Now()))
 	testwait.Eventually(t, "the board row of the same issue to run while the wake waits", func() bool {
 		return tree.client.count() == 1 && outboxRows(t, tree.pool) == 0
 	})
 
-	// Two minutes of lease ticks with the wake still waiting — the harness holds every timer, the
-	// wake's own among them — and no row of the issue is held behind a running one, so nothing is
-	// logged for an operator to look at.
 	for range int(heldWarnAfter/(outboxLease/3)) + 1 {
 		tree.clock.advance(outboxLease / 3)
 		tree.clock.fire(outboxLease / 3)
@@ -1686,11 +1335,6 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 		t.Fatalf("the wake is due at %s after two minutes of ticks, want the turn it already held, %s", still.At, wake.At)
 	}
 
-	// The end of that same claim's session: the machine decides it the moment the row runs, and the
-	// row finishes there. The claim records no process while its wake waits, so the end has no
-	// process to protect and nothing to wait for: it ends the claim's session where it arrives —
-	// written, so a restart relaunches nothing — and takes the wake with it, rather than answering
-	// the wait every durable caller retries on and landing at a turn tens of minutes out.
 	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "end_session", Tree: tree.root.Tree,
 		Role: claim.RoleArchitect, Generation: tree.root.Generation}, tree.clock.Now())
 	tree.commit(t, "architect-suspend", suspend)
@@ -1704,10 +1348,6 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 		t.Fatalf("the pacing holds %+v over the queued claim, want the wake gone with the end", *still)
 	}
 
-	// The moment the wake would have had: its place went with the suspension, so the turn the
-	// pacer reserved for it comes — the pacer's own timer, the one that fires there, since that
-	// turn's token is drawn — and lets nothing of this claim out: nothing is launched. Before the
-	// place-based pacing the wake's own timer was disarmed and nothing fired at all.
 	if fired := tree.clock.fire(wake.At.Sub(reservedAt)); fired != 1 {
 		t.Fatalf("%d timers fired at the turn the dropped wake held, want the pacer's own turn alone: the suspension gave the wake's place up", fired)
 	}
@@ -1719,16 +1359,6 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	}
 }
 
-// A second start of a claim whose wake the pacing already holds takes no second place and starts
-// no second launch: the wake keeps the place it had, a place joined after it is let out one turn
-// after that place rather than two, and the runtime is asked for nothing. The sweep of a wave
-// re-posts such a start every tick, so a second place each time would push the whole queue behind
-// it a turn further out. A waiting place draws no token, so where this test once read the
-// limiter's next reservation it reads the estimate of a probe place joined behind the wake.
-//
-// The negative control is the same wave with the pacing off (the rate at 0): the first start then
-// launches at once, there is no wake for a second start to meet, and
-// TestWithNoPacingTheBootWaveGoesOutInOneTick holds that shape for the launches themselves.
 func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testing.T) {
 	t.Parallel()
 	tree := pacedLaneTree(t, nil)
@@ -1748,9 +1378,6 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 	if _, still := waitingWakeOf(t, tree, claim.RoleArchitect); still.At != wake.At {
 		t.Fatalf("the wake is due at %s after the second start, want the turn it already held, %s", still.At, wake.At)
 	}
-	// A place joined now waits one turn behind this claim's, which the estimate counts at the
-	// limiter's pace, the interval and the mean of its jitter (wakepace.Limiter.Pace): a second
-	// place would have put it a further turn out.
 	turn := pacedWakes().Pace()
 	probe := tree.runner.supervisor.deps.WakePace.Pacer.Join(wakepace.Second)
 	defer probe.Leave()
@@ -1760,11 +1387,9 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 	}
 }
 
-// noticeRowOf is the notice row of one issue, and whether the outbox holds one.
 func noticeRowOf(t *testing.T, pool *store.Pool, issue string) (noticeRow, bool) {
 	t.Helper()
 	var row noticeRow
-	// A notice the pacing reserved no moment for carries no paced_at at all (omitzero).
 	var pacedAt *time.Time
 	err := pool.QueryRow(context.Background(), `select id, (payload->>'paced_at')::timestamptz, created_at, next_at
 		from outbox where kind = $1 and issue = $2 order by id`, string(record.OutboxKindNotice), issue).Scan(&row.id, &pacedAt, &row.createdAt, &row.nextAt)
@@ -1781,16 +1406,6 @@ func noticeRowOf(t *testing.T, pool *store.Pool, issue string) (noticeRow, bool)
 	return row, true
 }
 
-// A ready of an architect whose own catch-up waits in a queue of forty leaves that catch-up
-// exactly where the queue holds it — the ready releases the notices that waited for the architect
-// to come back, and this wake is waiting for a turn instead — and the minute that turn falls in
-// still holds no more than the rate plus the burst. A later notice of the same tree, written while
-// the catch-up waits, is published after it and never before it, so the architect is woken once
-// and reads the later notice in the turn that wake starts.
-//
-// The negative control is the pacing reverted for this lane, the engine given no hold hook
-// (TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce): the catch-up is due at once, the ready
-// has nothing to leave where it was, and the architect's minute holds the whole wave.
 func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1798,12 +1413,6 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	records := record.NewStore()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	clock := &waveClock{now: wakeOrigin}
-	// A jitter whose mean is half an interval, as the limiter's contract states (wakepace.New),
-	// and which varies, as assertSpread asks: alternately a quarter and three quarters of an
-	// interval. The pending turn already includes its draw when the later notice reads the
-	// catch-up's estimate, and the eighteen turns ahead of the catch-up draw nine of each, so the
-	// catch-up runs at exactly the due time the notice read (Limiter.Pace), and the notice and the
-	// catch-up are due in the same drain.
 	draws := 0
 	limiter := wakepace.New(testWakeRate, testWakeBurst, func(interval time.Duration) time.Duration {
 		draws++
@@ -1828,7 +1437,6 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 		}
 	}
 
-	// An architect from the middle of the queue, whose turn is minutes out.
 	const woken = "LEGION-20"
 	catchUp, ok := noticeRowOf(t, pool, woken)
 	due := pacing.estimate(catchUp.id)
@@ -1856,7 +1464,6 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	}
 	readLetOuts()
 
-	// The later notice of that tree, written while the catch-up waits and due at once.
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, woken, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
 		Phase: phase.Planning, Summary: "the planner finished"}, clock.Now()))
 	if err := runner.RunOnce(ctx); err != nil {
@@ -1883,7 +1490,6 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	assertSpread(t, "the queue after the architect's ready", moments, wakeOrigin)
 }
 
-// publishedTo is the kind of each notice published to the issue's architect, in order.
 func publishedTo(t *testing.T, publisher *holderPublisher, issue string) []string {
 	t.Helper()
 	_, delivered := publisher.snapshot()

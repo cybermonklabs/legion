@@ -219,20 +219,18 @@ type stateEvent struct {
 }
 
 // stateChange is one field of a change event: the field and its new value, the value the state
-// route serves at that issue. A claim and whether it is in a turn name the claim's role. The old
-// value is not read: legion_current holds what Dispatch observed last. A designGate change, one
-// step's design-gate answer, also names its step, and Dispatch observes neither
-// (changeObservation's default): no whole read serves the field, so legion_current could never
-// restate it after a gap, and the store that keeps the lane's history reads it from the bus.
+// route serves at that issue. A claim names its role. The old value is not read: legion_current
+// holds what Dispatch observed last. A designGate change, one step's design-gate answer, also names
+// its step, and Dispatch observes neither (changeObservation's default): no whole read serves the
+// field, so legion_current could never restate it after a gap, and the store that keeps the lane's
+// history reads it from the bus.
 type stateChange struct {
 	Field string          `json:"field"`
 	Role  string          `json:"role"`
 	New   json.RawMessage `json:"new"`
 }
 
-// The fields a change event names (packages/contracts' legionStateChange). From the daemon API's
-// claim-words entry a claim's change carries its word, and an inTurn change whether it is in a
-// turn; a change event may name no field, where the write moved neither, and observes nothing.
+// The fields a change event names (packages/contracts' legionStateChange).
 const (
 	changePhase      = "phase"
 	changeTree       = "tree"

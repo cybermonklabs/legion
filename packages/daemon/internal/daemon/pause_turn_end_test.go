@@ -17,19 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A pause stops a role in a turn at that turn's end, and a turn the agent starts after the pause
-// puts the stop off no later than that turn's end. The pause's stop of a role in a turn answers
-// that the role is in a turn (supervise.ErrInTurn), and its `pause_stop` row would ask again only
-// pauseStopWait of the wall clock later; the end of the turn makes that row due at once
-// (projectPause.turnOver, supervise.Deps.TurnOver). Roles A of issue X and B of issue Y are each in
-// a turn when the project is paused, and each stop's row has answered so. A's turn ends, and A
-// stops. B's turn ends and its agent starts another turn of its own at once: where that turn
-// started before the stop's row ran again, the row answers once more that B is in a turn, and the
-// end of the second turn stops B. Each role's process is stopped once.
-//
-// The control is the hook taken out (agents-a-pause-expedite-off.patch, which drops the daemon's
-// supervise.Deps.TurnOver): the rows then wait pauseStopWait of the wall clock, and the test fails
-// at A's wait.
 func TestAPauseStopsARoleInATurnAtThatTurnsEnd(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -50,7 +37,6 @@ func TestAPauseStopsARoleInATurnAtThatTurnsEnd(t *testing.T) {
 		}
 		return n
 	}
-	// Each stop has asked once and been told its role is in a turn, so its row waits.
 	for _, token := range []claim.Token{A, B} {
 		r.eventually(fmt.Sprintf("the pause's stop of %s to wait for its turn", token), func() bool { return inTurn(token) >= 1 })
 		if c := r.claim(token); c.State != supervise.StateWorking {
@@ -58,13 +44,9 @@ func TestAPauseStopsARoleInATurnAtThatTurnsEnd(t *testing.T) {
 		}
 	}
 
-	// A's turn ends, and A stops.
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
 	r.awaitState(A, supervise.StateQueued, "the pause stops A at its turn's end")
 
-	// B's turn ends, and its agent starts another turn of its own at once. A stop that ran between
-	// the two left B queued, and the second turn's events find no process; otherwise the stop
-	// asked again during the second turn, and its end stops B.
 	asked := inTurn(B)
 	r.handle(B, supervise.StreamTurnEnd{Claim: B})
 	r.handle(B, supervise.StreamTurnStart{Claim: B})
@@ -85,17 +67,6 @@ func TestAPauseStopsARoleInATurnAtThatTurnsEnd(t *testing.T) {
 	t.Logf("asks of B's stop answered in a turn: %d", inTurn(B))
 }
 
-// A turn that ends while the pause's stop row of its claim is held by the row's run — after the
-// claim answered that run that it is in a turn, before the run's retry is written — still stops
-// the role at once. The end's word (projectPause.turnOver) finds the row held, its due moment
-// already past, and moves nothing; the retry then writes pauseStopWait out. The run reads the
-// claim's turn again once its retry stands (pauseStopInTurn) and makes the row due. The test holds
-// the run at that point by making the lane's own steps itself — the claim of the row
-// (record.Store.ClaimRow), its run (outbox.execute) and its settle (outbox.settle) — and ends the
-// turn between the run and the settle.
-//
-// The control is the settle's follow-up taken out (agents-a-pause-expedite-held-off.patch): the
-// row then waits pauseStopWait out, and the test fails at its read of the row's due moment.
 func TestATurnThatEndsWhileItsStopRowIsHeldStillStopsTheRole(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -135,7 +106,6 @@ func TestATurnThatEndsWhileItsStopRowIsHeldStillStopsTheRole(t *testing.T) {
 		t.Fatalf("the stop row's run in the implementer's turn = %v, want it to wait for the turn", ran)
 	}
 
-	// The turn ends while the run holds the row, before its settle.
 	if err := machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("the implementer's turn ends: %v", err)
 	}
@@ -158,7 +128,6 @@ func TestATurnThatEndsWhileItsStopRowIsHeldStillStopsTheRole(t *testing.T) {
 			nextAt, leased, settled)
 	}
 
-	// The row's next run stops the role.
 	if err := runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("the stop row's run after the turn: %v", err)
 	}

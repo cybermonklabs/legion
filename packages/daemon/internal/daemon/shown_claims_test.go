@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state reads the over claims of open and lingering trees, and of no other tree: a claim of a
-// done child of an open tree and a claim of a lingering tree's done root are read, and the claims
-// of a tree whose linger has ended, or ends now, are not. Each claim is queued with its issue done,
-// so the store marks it over (claims.over).
 func TestTheStateReadsOverClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)

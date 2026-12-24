@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// A daemon booted with start_paused on an empty database starts nothing until the operator's
-// resume. An issue stands in todo with a slot free while three of the rig's admission passes run,
-// each of which would admit it were the project running, and the daemon admits it not and launches
-// no role of it. The three passes are the controller ticks' own (intake.ControllerTick), each
-// logged `admission: pass` with paused true after the issue stood in todo, so the check reads
-// passes that ran rather than a span of time. A paused pass reads nothing of the project, so the
-// state shows no line to wait in. The resume admits it and launches its architect.
 func TestADaemonBootedPausedAdmitsAndLaunchesNothingUntilTheResume(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
