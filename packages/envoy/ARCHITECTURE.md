@@ -204,7 +204,7 @@ The five share one module, which pins their dependency versions, and one image; 
   `cmd/listener` and `cmd/role-notice-probe` import it, and a role service, which this module does not hold yet, is to import it too, rather than `cmd/listener`, and render no letter of its own.
   Nothing imports `cmd/role-notice-probe`.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer and the role lease read) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, the role lease read and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
