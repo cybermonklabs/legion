@@ -30,7 +30,23 @@ jobs:
     timeout-minutes: 45
     steps: &affected-checks
       - name: Measure empty runner filesystems
-        run: df -h / /mnt
+        run: |
+          df -h / /mnt
+          df -i / /mnt
+          sudo du -xsm /usr/local/lib/android /usr/share/dotnet /opt/ghc || true
+          mkdir -p "$RUNNER_TEMP/ci-disk-bin"
+          cat > "$RUNNER_TEMP/ci-disk-bin/git" <<'BASH'
+          #!/usr/bin/env bash
+          args=("$@")
+          i=0
+          while [[ ${args[i]:-} == -c ]]; do i=$((i+2)); done
+          if [[ ${args[i]:-} == fetch ]]; then
+            args=("${args[@]:0:i+1}" --quiet "${args[@]:i+1}")
+          fi
+          exec /usr/bin/git "${args[@]}"
+          BASH
+          chmod +x "$RUNNER_TEMP/ci-disk-bin/git"
+          printf '%s\n' "$RUNNER_TEMP/ci-disk-bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.event.after }}
@@ -247,19 +263,28 @@ jobs:
           #!/usr/bin/env bash
           printf 'CI_DISK_SAMPLE %s\n' "$(date -u +%FT%TZ)"
           df -BM / /mnt
+          df -i / /mnt
           output=$(<"$RUNNER_TEMP/ci-disk-output-base")
           shopt -s nullglob
           paths=("$GITHUB_WORKSPACE" "$output"/{external,execroot,sandbox}
             /tmp/legion-bazel/repository-cache "$RUNNER_TEMP/bazel-remote"
             "$RUNNER_TEMP/legion-test-docker" "$RUNNER_TEMP/change-base"
-            "$RUNNER_TEMP"/bazel-diff.*/{base,base-output})
+            "$RUNNER_TEMP"/bazel-diff.*/{base,base-output}
+            "${GOCACHE:-}" "${GOMODCACHE:-}" /var/lib/docker)
           present=()
           for path in "${paths[@]}"; do
             if [[ -e "$path" ]]; then present+=("$path"); else printf 'CI_DISK_ABSENT %s\n' "$path"; fi
           done
           sudo du -xsm -- "${present[@]}" || true
+          for browser in "$output"/external/*playwright*; do
+            resolved=$(readlink -f -- "$browser") || continue
+            printf 'CI_DISK_BROWSER %s %s\n' "$browser" "$resolved"
+            sudo du -xsm -- "$resolved" || true
+          done
+          curl -fsS --max-time 2 http://127.0.0.1:9093/status |
+            jq -c '{CurrSize,ReservedSize,MaxSize,NumFiles}' || true
           BASH
-          bash "$RUNNER_TEMP/ci-disk-sample"
+          bash "$RUNNER_TEMP/ci-disk-sample" | tee "$RUNNER_TEMP/ci-disk.log"
 
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
@@ -268,11 +293,11 @@ jobs:
           set -euo pipefail
           (
             while sleep 15; do
-              bash "$RUNNER_TEMP/ci-disk-sample"
+              bash "$RUNNER_TEMP/ci-disk-sample" | tee -a "$RUNNER_TEMP/ci-disk.log"
             done
           ) &
           disk_sampler=$!
-          trap 'kill "$disk_sampler" 2>/dev/null || true; bash "$RUNNER_TEMP/ci-disk-sample"' EXIT
+          trap 'kill "$disk_sampler" 2>/dev/null || true; bash "$RUNNER_TEMP/ci-disk-sample" | tee -a "$RUNNER_TEMP/ci-disk.log"' EXIT
           mkdir -p "$BEP_DIR"
           .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
           bazel_flags=(--config=ci --remote_download_minimal
@@ -305,6 +330,13 @@ jobs:
           # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
           # the complete selection above.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Keep disk samples
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runner-disk-samples
+          path: ${{ runner.temp }}/ci-disk.log
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
