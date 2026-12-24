@@ -147,15 +147,8 @@ $record[0] as $work
     ($pr.left.number != $pr.right.number) and ($work.delivery_set.pull_requests | length) == 2 and
     ([events("work.obligation_opened")[] | .payload.obligation_id] | unique) ==
       ($work.obligations | map(.obligation_id) | sort) and
-    all($work.obligations[]; . as $owed |
-      if $owed.kind == "pull_request_unbound" then
-        $owed.state == "cancelled" and $owed.cancel_reason == "premise_stale" and
-        ([events("work.obligation_cancelled")[] | select(.payload.obligation_id == $owed.obligation_id and
-          .payload.reason == "premise_stale")] | length) == 1
-      else
-        $owed.state == "decided" and
-        ([events("work.obligation_decided")[] | select(.payload.obligation_id == $owed.obligation_id)] | length) == 1
-      end) and
+    all($work.obligations[]; . as $owed | .state == "decided" and
+      ([events("work.obligation_decided")[] | select(.payload.obligation_id == $owed.obligation_id)] | length) == 1) and
     all($work.tasks[]; .task_id as $task | $pr[$task] as $gh |
       (role_requests($task; "implementer") | sort_by(start(.).seq) | first) as $builder |
       (role_requests($task; "retro") | sole) as $retro | (role_requests($task; "merger") | sole) as $merge |

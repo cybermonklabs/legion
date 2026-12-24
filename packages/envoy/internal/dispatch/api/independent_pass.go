@@ -151,9 +151,6 @@ func (s *server) recomputeIndependentPass(ctx context.Context, tx pgx.Tx, issue 
 	if err != nil {
 		return err
 	}
-	if err := s.reconcileUnboundPullRequests(ctx, tx, issue, actor, rows); err != nil {
-		return err
-	}
 	rows, err = requiredIndependentPasses(ctx, tx, issue.Key, rows)
 	if err != nil {
 		return err

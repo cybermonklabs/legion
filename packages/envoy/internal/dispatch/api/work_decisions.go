@@ -259,9 +259,6 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 		}
 	}
 	if slices.Contains(kinds, "session_request") {
-		if err := s.runBindingHooks(ctx, tx, issue, actor); err != nil {
-			return zero, err
-		}
 		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {
 			return zero, err
 		}
@@ -430,16 +427,6 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 			return err
 		}
 		if written.RowsAffected() == 0 {
-			var resolvedByBinding bool
-			err := tx.QueryRow(ctx, `select exists (select 1 from work_obligations
-				where addressed_issue=$1 and obligation_id=$2 and kind='pull_request_unbound' and state='cancelled'
-				and cancel_reason='premise_stale' and record_revision=$3)`, issue.Key, id, decision.RecordRevision).Scan(&resolvedByBinding)
-			if err != nil {
-				return err
-			}
-			if resolvedByBinding {
-				continue
-			}
 			return errorf(apicode.StatusWriteInput, "only an open obligation of this issue may be decided")
 		}
 		architect := engineevent.WorkObligationDecidedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}

@@ -127,7 +127,7 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 			return err
 		}
 	}
-	return s.runBindingHooks(ctx, tx, issue, actor)
+	return nil
 }
 
 func requestChildWork(ctx context.Context, tx pgx.Tx, issue engineIssue, task engineevent.EnginePlanSelectionTask) (string, error) {

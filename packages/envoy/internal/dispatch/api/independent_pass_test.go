@@ -167,7 +167,7 @@ func TestIndependentPassRejectsTheImplementersOtherSessionAndAcceptsAFreshAgent(
 	independentTestGate(t, r.brokerTokenRig, key, moved, number, true)
 }
 
-func TestAPullRequestOfAnIssueWithNoWorkRecordOpensNothing(t *testing.T) {
+func TestAPullRequestOfAnIssueWithNoWorkRecordHasNoIndependentPassCheck(t *testing.T) {
 	t.Parallel()
 	rig, _, key, _ := newWorkLedgerRig(t)
 	head := strings.Repeat("c", 40)
@@ -175,41 +175,6 @@ func TestAPullRequestOfAnIssueWithNoWorkRecordOpensNothing(t *testing.T) {
 	independentTestSettle(t, rig, key)
 	independentTestCheck(t, rig, key, 33, head, "", "")
 	independentTestGate(t, rig, key, head, 33, false)
-	var obligations int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from work_obligations where addressed_issue=$1 and kind='pull_request_unbound'`, key).Scan(&obligations); err != nil || obligations != 0 {
-		t.Fatalf("a pull request without a work record opened %d unbound obligations (%v)", obligations, err)
-	}
-}
-
-func TestAnUnboundOpenPullRequestOfAnEngineRunIssueOpensOneObligationAndADeliverySetBindingCancelsIt(t *testing.T) {
-	t.Parallel()
-	rig, caller, key, revision := newWorkLedgerRig(t)
-	if _, err := rig.database.Pool.Exec(t.Context(), `with record as (insert into work_records(issue_key,record_revision) values ($1,1)),
-		task as (insert into work_tasks(issue_key,task_id) values ($1,'implementation'))
-		insert into work_session_requests(request_id,issue_key,task_id,role) values (gen_random_uuid(),$1,'implementation','implementer')`, key); err != nil {
-		t.Fatal(err)
-	}
-	for _, ch := range []string{"c", "d"} {
-		independentTestHead(t, rig, key, 34, strings.Repeat(ch, 40))
-	}
-	independentTestSettle(t, rig, key)
-	assert := func(state, reason string) {
-		t.Helper()
-		var n int
-		var got, why string
-		err := rig.database.Pool.QueryRow(t.Context(), `select count(*), coalesce(max(state),''), coalesce(max(cancel_reason),'') from work_obligations
-			where addressed_issue=$1 and kind='pull_request_unbound' and source_id=$2`, key, key+":"+independentTestRepo+"#34").Scan(&n, &got, &why)
-		if err != nil || n != 1 || got != state || why != reason {
-			t.Errorf("want one %s %q unbound obligation, got %d %s %q (%v)", state, reason, n, got, why, err)
-		}
-	}
-	assert("open", "")
-	body := map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "expected_revision": revision,
-		"expected_record_revision": 1, "authority_epoch": 1, "verification_version": 1, "delivers": "repository",
-		"pull_requests": []map[string]any{{"repo": independentTestRepo, "number": 34, "task_id": "implementation", "carrier_issue": key}},
-	}
-	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/issues/"+key+"/work-record/delivery-set", "architect", body)), http.StatusOK)
-	assert("cancelled", "premise_stale")
 }
 
 func TestIndependentPassNeedsEveryExplicitContributor(t *testing.T) {

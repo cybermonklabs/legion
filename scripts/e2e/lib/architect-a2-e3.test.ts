@@ -624,11 +624,6 @@ function deliveryControls() {
       writer_kind: "architect",
       reason: "close",
     }),
-    event("work.obligation_opened", 17, { obligation_id: "unbound-right" }),
-    event("work.obligation_cancelled", 20, {
-      obligation_id: "unbound-right",
-      reason: "premise_stale",
-    }),
     event("request.answered", 9, {
       request_id: e5.child_verified,
       request_kind: "work_decision",
@@ -643,27 +638,20 @@ function deliveryControls() {
       result: { decision_id: e5.child_cancelled },
     })
   );
-  const unbound = {
-    obligation_id: "unbound-right",
-    kind: "pull_request_unbound",
-    state: "cancelled",
-    cancel_reason: "premise_stale",
-  };
   work.obligations.push(
     { obligation_id: "attester", state: "decided" },
-    { obligation_id: "defect-owed", state: "decided" },
-    unbound
+    { obligation_id: "defect-owed", state: "decided" }
   );
   work.decisions.push({
     decision_id: e5.child_cancelled,
     record_revision: 10,
     actions: [cancel] as never[],
   });
-  return { ...initial, e5: [e5], attester, defectRecorded, defectWithdrawn, held, cancel, unbound };
+  return { ...initial, e5: [e5], attester, defectRecorded, defectWithdrawn, held, cancel };
 }
 
 test("records independent-pass recovery, the defect close hold, and the child close refusal and cancellation", () => {
-  const { attester, defectRecorded, defectWithdrawn, held, cancel, unbound, ...evidence } =
+  const { attester, defectRecorded, defectWithdrawn, held, cancel, ...evidence } =
     deliveryControls();
   const good = runJudge(evidence);
   expect(good.errors, good.rows).toBe("");
@@ -671,15 +659,6 @@ test("records independent-pass recovery, the defect close hold, and the child cl
   for (const row of [6, 7, 8]) expect(good.rows).toContain(`PASS row ${row}:`);
 
   for (const [row, plant, restore] of [
-    [
-      1,
-      () => {
-        unbound.cancel_reason = "run_ended";
-      },
-      () => {
-        unbound.cancel_reason = "premise_stale";
-      },
-    ],
     [
       6,
       () => {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -38,27 +37,14 @@ func selectDeliveryPlan(t *testing.T, rig *brokerTokenRig, caller *brokerCaller,
 	}
 }
 
-func TestAPlanSelectBindingCancelsItToo(t *testing.T) {
+func TestThePlanPullRequestFormBindsItsPrimaryTask(t *testing.T) {
 	t.Parallel()
 	rig, caller, key, revision := newWorkLedgerRig(t)
 	head := strings.Repeat("a", 40)
 	const number = 81
 	selectDeliveryPlan(t, rig, caller, key, revision, 0, nil)
 	independentTestHead(t, rig, key, number, head)
-	independentTestSettle(t, rig, key)
-	assert := func(wantState, wantReason string) {
-		t.Helper()
-		var state string
-		var reason *string
-		err := rig.database.Pool.QueryRow(t.Context(), `select state,cancel_reason from work_obligations
-			where addressed_issue=$1 and kind='pull_request_unbound' and source_id=$2`, key, key+":"+independentTestRepo+"#81").Scan(&state, &reason)
-		if err != nil || state != wantState || (reason == nil && wantReason != "") || (reason != nil && *reason != wantReason) {
-			t.Errorf("want %q/%q for the same unbound obligation, got %q/%v (%v)", wantState, wantReason, state, reason, err)
-		}
-	}
-	assert("open", "")
 	selectDeliveryPlan(t, rig, caller, key, revision, 1, []map[string]any{{"repo": independentTestRepo, "number": number}})
-	assert("cancelled", "premise_stale")
 	var primary string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select task_id from work_pr_bindings where issue_key=$1 and repo=$2 and number=$3`,
 		key, independentTestRepo, number).Scan(&primary); err != nil || primary != "primary" {
@@ -165,13 +151,6 @@ func TestOnlyThePersistedSoloExperimentArmWaivesIndependentPass(t *testing.T) {
 			if err := r.database.Pool.QueryRow(t.Context(), `select exists(select from work_obligations where addressed_issue=$1 and kind='attester_missing')`, key).Scan(&owed); err != nil || owed == wantReady {
 				t.Errorf("persisted group %d attester_missing = %t (%v), want %t", group, owed, err, !wantReady)
 			}
-			if wantReady {
-				independentTestHead(t, r.brokerTokenRig, key, number+1, head)
-				independentTestSettle(t, r.brokerTokenRig, key)
-				if err := r.database.Pool.QueryRow(t.Context(), `select exists(select from work_obligations where addressed_issue=$1 and kind='pull_request_unbound')`, key).Scan(&owed); err != nil || !owed {
-					t.Errorf("solo exemption suppressed the separate unbound obligation: %t (%v)", owed, err)
-				}
-			}
 		})
 	}
 }
@@ -243,88 +222,4 @@ func TestAnAdoptedImplementationAuthorCannotPassTheOriginalContributor(t *testin
 	independentTestGate(t, r.brokerTokenRig, key, head, number, true)
 	report("tester", "adopted-fresh-pass", "fresh-author", []any{"original"})
 	independentTestGate(t, r.brokerTokenRig, key, head, number, false)
-}
-
-func TestFirstSessionRequestOwesAnAlreadyOpenUnboundPullRequest(t *testing.T) {
-	t.Parallel()
-	rig, caller, key, revision := newWorkLedgerRig(t)
-	head := strings.Repeat("f", 40)
-	const number = 85
-	independentTestHead(t, rig, key, number, head)
-	independentTestSettle(t, rig, key)
-	count := func(want int) {
-		t.Helper()
-		var n int
-		err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from work_obligations
-			where addressed_issue=$1 and kind='pull_request_unbound' and state='open' and source_id=$2`,
-			key, key+":"+independentTestRepo+"#85").Scan(&n)
-		if err != nil || n != want {
-			t.Errorf("open unbound obligations = %d, want %d (%v)", n, want, err)
-		}
-	}
-	count(0)
-	body := workLedgerBody(revision)
-	body["actions"] = []any{map[string]any{"action_id": uuid.NewString(), "kind": "session_request", "task_id": "implementation",
-		"role": "implementer", "brief": "Implement the work", "model": nil, "work_label": "Implementation", "agent_key": nil, "inputs": []any{},
-		"checkout": engineevent.EngineCheckout{Repo: independentTestRepo, Ref: "main"}}}
-	reply := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/work-record/decisions", "architect", body))
-	requireWorkEngineStatus(t, reply, http.StatusOK)
-	count(1)
-}
-
-func TestABindingDecisionResolvesOnlyTheUnboundObligationItCancelled(t *testing.T) {
-	t.Parallel()
-	rig, caller, key, revision := newWorkLedgerRig(t)
-	head := strings.Repeat("a", 40)
-	const number = 86
-	selectDeliveryPlan(t, rig, caller, key, revision, 0, nil)
-	independentTestHead(t, rig, key, number, head)
-	independentTestSettle(t, rig, key)
-	var obligation string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select obligation_id::text from work_obligations
-		where addressed_issue=$1 and kind='pull_request_unbound' and source_id=$2`,
-		key, key+":"+independentTestRepo+"#86").Scan(&obligation); err != nil {
-		t.Fatal(err)
-	}
-	bindingDecision := func(expected int) map[string]any {
-		body := workLedgerBody(revision)
-		body["expected_record_revision"], body["obligation_ids"] = expected, []string{obligation}
-		body["actions"] = []any{engineevent.EnginePlanSelectAction{
-			ActionID: uuid.NewString(), Kind: "plan_select", Source: "architect", PlanRevision: int64(expected + 1),
-			Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "primary", Text: "Deliver", Merges: true,
-				Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{},
-				PullRequests: []engineevent.EnginePlanPullRequest{{Repo: independentTestRepo, Number: number}}}},
-			Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
-		}}
-		return body
-	}
-	path := "/api/v2/issues/" + key + "/work-record/decisions"
-	first := bindingDecision(1)
-	write := func(body map[string]any) *httptest.ResponseRecorder {
-		t.Helper()
-		return rig.serve(caller.presenting(t, http.MethodPost, path, "architect", body))
-	}
-	committed := write(first)
-	requireWorkEngineStatus(t, committed, http.StatusOK)
-	replay := write(first)
-	requireSameWorkAnswer(t, committed, replay)
-	stale := write(bindingDecision(2))
-	requireWorkEngineStatus(t, stale, http.StatusBadRequest)
-	var state, reason, task string
-	var cancelled, decided, decisions, recordRevision, cancelledAt int64
-	err := rig.database.Pool.QueryRow(t.Context(), `select o.state,o.cancel_reason,o.record_revision,
-		(select task_id from work_pr_bindings where issue_key=$1 and repo=$2 and number=$3),
-		(select count(*) from events where issue_key=$1 and type='work.obligation_cancelled'
-			and payload->'payload'->>'obligation_id'=$4),
-		(select count(*) from events where issue_key=$1 and type='work.obligation_decided'
-			and payload->'payload'->>'obligation_id'=$4),
-		(select count(*) from work_decisions where issue_key=$1),
-		(select record_revision from work_records where issue_key=$1)
-		from work_obligations o where o.obligation_id=$4::text::uuid`, key, independentTestRepo, number, obligation).
-		Scan(&state, &reason, &cancelledAt, &task, &cancelled, &decided, &decisions, &recordRevision)
-	if err != nil || state != "cancelled" || reason != "premise_stale" || cancelledAt != 2 || task != "primary" ||
-		cancelled != 1 || decided != 0 || decisions != 2 || recordRevision != 2 {
-		t.Errorf("binding/cancellation/replay: state=%s/%s at %d task=%s cancelled=%d decided=%d decisions=%d revision=%d (%v)",
-			state, reason, cancelledAt, task, cancelled, decided, decisions, recordRevision, err)
-	}
 }

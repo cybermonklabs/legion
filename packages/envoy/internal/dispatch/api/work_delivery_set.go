@@ -96,9 +96,6 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 		if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
 			*pending = append(*pending, refreshed...)
 		}
-		if err := s.runBindingHooks(ctx, tx, issue, actor); err != nil {
-			return zero, err
-		}
 		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {
 			return zero, err
 		}
