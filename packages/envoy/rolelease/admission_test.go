@@ -111,6 +111,10 @@ func sendForms() []struct {
 	imported := storedSend()
 	imported.Caller, imported.StatedSender, imported.ReadUnknown, imported.WakePending, imported.WakeID = nil, "", true, false, ""
 	imported.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour)}
+	retired := keep
+	retired.State = rolelease.SendStored
+	retired.Copy = &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 7, StoredAt: recAt(time.Second)}
+	retired.Retired = &rolelease.StoredCopy{StreamID: recStream, Sequence: 41, StoredAt: recAt(time.Minute)}
 	return []struct {
 		name   string
 		record rolelease.SendRecord
@@ -127,6 +131,7 @@ func sendForms() []struct {
 		{"binding-refused", bindingRefused},
 		{"old-record-end", ended},
 		{"imported-read-unknown", imported},
+		{"legacy-keep-retired", retired},
 	}
 }
 
@@ -366,6 +371,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("unknown-state", key, string(recSet(t, storedValue, "send.state", "delivered")))
 		admissions.malformed("unknown-member", key, string(recSet(t, storedValue, "send.credential", "secret")))
 		admissions.malformed("read-state-known", key, string(recSet(t, storedValue, "send.read_state", "known")))
+		admissions.malformed("retired-canonical-record", key, string(recSet(t, storedValue, "send.retired_to", map[string]any{"stream_id": recStream, "sequence": 41, "stored_at": rolelease.FormatFixedTime(recAt(time.Minute))})))
 		admissions.malformed("both-kinds", key, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
 		admissions.malformed("started-without-executor", key, string(recSet(t, controlValue, "control.executor", recDelete)))
 		admissions.malformed("done-without-start", key, string(recSet(t, recSet(t, controlValue, "control.state", "done"), "control.started_at", recDelete)))

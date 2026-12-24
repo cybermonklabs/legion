@@ -1,0 +1,845 @@
+package rolelease_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
+)
+
+const actGeneration uint64 = 3
+
+func actID(n int) string { return fmt.Sprintf("%032x", n) }
+
+func drainEvidence() rolelease.Quiesced {
+	return rolelease.Quiesced{
+		Boundary:      rolelease.StreamPosition{StreamID: recStream, Sequence: 120},
+		LegacyBase:    rolelease.LegacyBase{Revision: 812},
+		FenceAck:      rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 44},
+		ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: 51},
+	}
+}
+
+func noWriterEvidence() rolelease.Quiesced {
+	return rolelease.Quiesced{
+		Boundary:   rolelease.StreamPosition{StreamID: recStream, Sequence: 120},
+		LegacyBase: rolelease.LegacyBase{Revision: 812, Absent: true},
+		FenceAck:   rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 44},
+		NoWriter:   &rolelease.NoWriter{LegacyRoleRoute: false, RoundsCertified: true},
+	}
+}
+
+func actHolder() *rolelease.Holder {
+	return &rolelease.Holder{Session: recSession, ClientInstanceID: "proc-1", LivePushContext: recDigest}
+}
+
+type actDecisions struct {
+	read    recordRead
+	prepare func(b *leasetest.Bucket, r rolelease.PrepareRequest) (rolelease.Prepared, error)
+	quiesce func(r rolelease.QuiesceRequest) (*rolelease.Batch, error)
+	commit  func(b *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error)
+	abort   func(b *leasetest.Bucket, r rolelease.AbortRequest) (*rolelease.Batch, error)
+}
+
+var realActivation = actDecisions{
+	read: rolelease.ReadRoleRecord,
+	prepare: func(_ *leasetest.Bucket, r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+		return rolelease.DecidePrepare(r)
+	},
+	quiesce: rolelease.DecideQuiesce,
+	commit: func(_ *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
+		return rolelease.DecideCommit(r)
+	},
+	abort: func(_ *leasetest.Bucket, r rolelease.AbortRequest) (*rolelease.Batch, error) {
+		return rolelease.DecideAbort(r)
+	},
+}
+
+func (d actDecisions) with(change func(*actDecisions)) actDecisions {
+	change(&d)
+	return d
+}
+
+func movedRead(t testing.TB) rolelease.KeyRead {
+	t.Helper()
+	value, err := rolelease.EncodeAccountsMoved(rolelease.AccountsMovedKey, rolelease.AccountsMoved{MovedAt: recAt(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rolelease.KeyRead{Entry: rolelease.Entry{Key: rolelease.AccountsMovedKey, Value: value, Revision: 2}, Found: true}
+}
+
+type actWorld struct {
+	t    testing.TB
+	b    *leasetest.Bucket
+	gen  uint64
+	role string
+}
+
+func newActWorld(t testing.TB, b *leasetest.Bucket, role string) *actWorld {
+	if b == nil {
+		b = leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	}
+	return &actWorld{t: t, b: b, gen: actGeneration, role: role}
+}
+
+func (w *actWorld) leaseKey() string {
+	key, err := rolelease.LeaseKey(w.gen, w.role)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return key
+}
+
+func (w *actWorld) headKey() string { return rolelease.ControlHeadKey(w.gen, w.role) }
+
+func (w *actWorld) head() rolelease.HeadRead {
+	entry, ok := w.b.Peek(w.headKey())
+	if !ok || entry.Deleted {
+		return rolelease.HeadRead{}
+	}
+	head, err := rolelease.DecodeControlHead(w.headKey(), entry.Value)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return rolelease.HeadRead{Head: head, Revision: entry.Revision, Found: true}
+}
+
+func (w *actWorld) record(d actDecisions) rolelease.RoleRecord {
+	record, err := d.read(context.Background(), w.b, w.gen, w.role)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", w.leaseKey(), err)
+	}
+	return record
+}
+
+func (w *actWorld) apply(batch *rolelease.Batch) error {
+	if batch == nil {
+		return nil
+	}
+	_, err := w.b.Apply(context.Background(), *batch)
+	return err
+}
+
+func (w *actWorld) prepareRequest(d actDecisions, id string, mover rolelease.Mover) rolelease.PrepareRequest {
+	return rolelease.PrepareRequest{
+		Generation: w.gen, RecoveryID: rolelease.BootstrapRecoveryID, Role: w.role, ActivationID: id, Mover: mover, At: time.Now(),
+		AccountsMoved: movedRead(w.t), Lease: w.record(d), Head: w.head(),
+	}
+}
+
+func (w *actWorld) prepare(d actDecisions, id string, mover rolelease.Mover) error {
+	decided, err := d.prepare(w.b, w.prepareRequest(d, id, mover))
+	if err != nil {
+		return err
+	}
+	return w.apply(decided.Batch)
+}
+
+func (w *actWorld) quiesce(d actDecisions, id string, evidence rolelease.Quiesced) error {
+	batch, err := d.quiesce(rolelease.QuiesceRequest{Lease: w.record(d), ActivationID: id, At: time.Now(), Evidence: evidence})
+	if err != nil {
+		return err
+	}
+	return w.apply(batch)
+}
+
+func (w *actWorld) commitRequest(d actDecisions, id string, mover rolelease.Mover) rolelease.CommitRequest {
+	return rolelease.CommitRequest{Lease: w.record(d), ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: actHolder()}
+}
+
+func (w *actWorld) commit(d actDecisions, id string, mover rolelease.Mover) error {
+	committed, err := d.commit(w.b, w.commitRequest(d, id, mover))
+	if err != nil {
+		return err
+	}
+	return w.apply(&committed.Batch)
+}
+
+func (w *actWorld) abort(d actDecisions, id string) error {
+	batch, err := d.abort(w.b, rolelease.AbortRequest{Lease: w.record(d), ActivationID: id, Head: w.head(), At: time.Now()})
+	if err != nil {
+		return err
+	}
+	return w.apply(batch)
+}
+
+func (w *actWorld) move(d actDecisions, id string, mover rolelease.Mover, evidence rolelease.Quiesced) error {
+	if err := w.prepare(d, id, mover); err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
+	if err := w.quiesce(d, id, evidence); err != nil {
+		return fmt.Errorf("quiesce: %w", err)
+	}
+	return nil
+}
+
+func (w *actWorld) active() (*rolelease.Active, error) {
+	record := w.record(realActivation)
+	if record.State != rolelease.RecordActive {
+		return nil, fmt.Errorf("%s reads %s, not Active", w.leaseKey(), record.State)
+	}
+	return record.Lease.Active, nil
+}
+
+func unconditional(b *leasetest.Bucket, batch rolelease.Batch) rolelease.Batch {
+	ops := make([]rolelease.KeyOp, len(batch.Ops))
+	for i, op := range batch.Ops {
+		entry, ok := b.Peek(op.Key)
+		switch {
+		case !ok && op.Op == rolelease.OpDelete:
+			ops[i] = op
+		case !ok:
+			ops[i] = rolelease.CreateOp(op.Key, op.Value)
+		case op.Op == rolelease.OpDelete:
+			ops[i] = rolelease.DeleteOp(op.Key, entry.Revision)
+		default:
+			ops[i] = rolelease.UpdateOp(op.Key, op.Value, entry.Revision)
+		}
+	}
+	batch.Ops = ops
+	return batch
+}
+
+func TestLeaseValueActivationHasNoAuthority(t *testing.T) {
+	asVacant := realActivation.with(func(d *actDecisions) {
+		d.read = func(ctx context.Context, b rolelease.Bucket, generation uint64, role string) (rolelease.RoleRecord, error) {
+			record, err := rolelease.ReadRoleRecord(ctx, b, generation, role)
+			if err == nil && record.Lease.Activating != nil {
+				record.State, record.Lease = rolelease.RecordActive, rolelease.Lease{Generation: generation, Role: role, Active: vacantActive(generation)}
+			}
+			return record, err
+		}
+	})
+	asPublic := realActivation.with(func(d *actDecisions) { d.read = publicAnswerRead })
+
+	rows := []recRow[actDecisions]{
+		{"activation-grants-no-pair", func(d actDecisions) error {
+			w := newActWorld(t, nil, recRole)
+			if err := w.prepare(realActivation, recActivation, rolelease.MoverFirstUse); err != nil {
+				return err
+			}
+			for phase := range 2 {
+				record := w.record(d)
+				answer, public := record.Public()
+				if record.Authority() != nil || public != nil || answer != rolelease.PublicNoLease {
+					return fmt.Errorf("an Activating lease in phase %d grants %+v and answers %q; want no pair and no_lease", phase, record.Authority(), answer)
+				}
+				if record.Mutation() != rolelease.MutationUnavailable {
+					return fmt.Errorf("an Activating lease gates a new mutation as %q, want unavailable", record.Mutation())
+				}
+				if phase == 0 {
+					if err := w.quiesce(realActivation, recActivation, drainEvidence()); err != nil {
+						return err
+					}
+				}
+			}
+			vacant := newActWorld(t, nil, recRole)
+			putLease(t, vacant.b, rolelease.Lease{Generation: actGeneration, Role: recRole, Active: vacantActive(actGeneration)})
+			if record := vacant.record(d); record.Authority() == nil || record.Mutation() != rolelease.MutationLeased {
+				return fmt.Errorf("a vacant Active lease grants %+v and gates mutation as %q; want its pair and the lease's decision", record.Authority(), record.Mutation())
+			}
+			return nil
+		}},
+		{"activation-aware-record-read", func(d actDecisions) error {
+			w := newActWorld(t, nil, recRole)
+			var states []rolelease.RecordState
+			states = append(states, w.record(d).State)
+			if err := w.prepare(realActivation, recActivation, rolelease.MoverOperator); err != nil {
+				return err
+			}
+			states = append(states, w.record(d).State)
+			if err := w.quiesce(realActivation, recActivation, drainEvidence()); err != nil {
+				return err
+			}
+			states = append(states, w.record(d).State)
+			if err := w.commit(realActivation, recActivation, rolelease.MoverOperator); err != nil {
+				return err
+			}
+			states = append(states, w.record(d).State)
+			want := []rolelease.RecordState{rolelease.RecordAbsent, rolelease.RecordPrepared, rolelease.RecordQuiesced, rolelease.RecordActive}
+			if !slices.Equal(states, want) {
+				return fmt.Errorf("the internal read gives %v through the move, want %v", states, want)
+			}
+			return nil
+		}},
+		{"accepted-work-drains-on-its-path", func(d actDecisions) error {
+			journal := leasetest.NewJournal()
+			w := newActWorld(t, leasetest.NewBucket(rolelease.LeaseBucket, journal), recRole)
+			open, settled := legacyForward(), storedSend()
+			settled.State, settled.WakePending, settled.WakeID = rolelease.SendSettled, false, ""
+			openKey, settledKey := rolelease.AdmissionKey(actGeneration, recIDHash), rolelease.AdmissionKey(actGeneration, strings.Repeat("ab", 32))
+			openValue, settledValue := encodeSend(t, openKey, open), encodeSend(t, settledKey, settled)
+			openRevision, settledRevision := w.b.Put(openKey, openValue), w.b.Put(settledKey, settledValue)
+			if err := w.move(d, recActivation, rolelease.MoverFirstUse, drainEvidence()); err != nil {
+				return err
+			}
+			for key, want := range map[string]uint64{openKey: openRevision, settledKey: settledRevision} {
+				if entry, ok := w.b.Peek(key); !ok || entry.Revision != want {
+					return fmt.Errorf("the move touched the accepted record %s: %+v", key, entry)
+				}
+			}
+			for _, landed := range journal.Landed() {
+				for _, key := range landed.Keys {
+					if key != w.leaseKey() && key != w.headKey() {
+						return fmt.Errorf("an activation write named %s, beside the lease and the CONTROL head", key)
+					}
+				}
+			}
+			if entry, _ := w.b.Peek(openKey); string(entry.Value) != string(openValue) {
+				return errors.New("the open legacy action's record changed")
+			}
+			if entry, _ := w.b.Peek(settledKey); string(entry.Value) != string(settledValue) {
+				return errors.New("the terminal record changed, so its replay is no longer read-only")
+			}
+			return nil
+		}},
+	}
+	faults := []recFault[actDecisions]{
+		{"treat-activating-as-vacant", "activation-grants-no-pair", asVacant},
+		{"substitute-the-public-answer-for-the-record", "activation-aware-record-read", asPublic},
+	}
+	recRunRows(t, realActivation, rows, faults)
+}
+
+func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
+	bothWin := realActivation.with(func(d *actDecisions) {
+		d.abort = func(b *leasetest.Bucket, r rolelease.AbortRequest) (*rolelease.Batch, error) {
+			if r.Lease.State == rolelease.RecordActive {
+				r.Lease.State, r.Lease.Lease.Active, r.Lease.Lease.Activating = rolelease.RecordQuiesced, nil, quiesced(r.ActivationID, rolelease.MoverOperator, time.Now().Add(time.Minute), drainEvidence())
+			}
+			batch, err := rolelease.DecideAbort(r)
+			if batch != nil {
+				*batch = unconditional(b, *batch)
+			}
+			return batch, err
+		}
+	})
+
+	rows := []recRow[actDecisions]{
+		{"one-winner", func(d actDecisions) error {
+			for round := range 40 {
+				w := newActWorld(t, nil, recRole)
+				if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+					return err
+				}
+				committed, err := d.commit(w.b, w.commitRequest(d, recActivation, rolelease.MoverOperator))
+				if err != nil {
+					return err
+				}
+				abort, err := d.abort(w.b, rolelease.AbortRequest{Lease: w.record(d), ActivationID: recActivation, Head: w.head(), At: time.Now()})
+				if err != nil {
+					return err
+				}
+				var commitErr, abortErr error
+				var wg sync.WaitGroup
+				wg.Go(func() { commitErr = w.apply(&committed.Batch) })
+				wg.Go(func() { abortErr = w.apply(abort) })
+				wg.Wait()
+				if (commitErr == nil) == (abortErr == nil) {
+					return fmt.Errorf("round %d: the commit answers %v and the abort %v; want exactly one winner", round, commitErr, abortErr)
+				}
+				record := w.record(realActivation)
+				switch {
+				case commitErr == nil && (record.State != rolelease.RecordActive || record.Lease.Active.PendingImport == nil || record.Lease.Active.PendingImport.ActivationID != recActivation):
+					return fmt.Errorf("round %d: the commit won and the role reads %+v, want Active with its pending import", round, record)
+				case abortErr == nil && (record.State != rolelease.RecordAbsent || w.head().Head.Closed != ""):
+					return fmt.Errorf("round %d: the abort won and the role reads %s with head %+v, want absent and open", round, record.State, w.head().Head)
+				}
+			}
+			for _, commitFirst := range []bool{true, false} {
+				w := newActWorld(t, nil, recRole)
+				if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+					return err
+				}
+				first, second := w.commit, func(d actDecisions, id string, _ rolelease.Mover) error { return w.abort(d, id) }
+				if !commitFirst {
+					first, second = second, first
+				}
+				if err := first(d, recActivation, rolelease.MoverOperator); err != nil {
+					return err
+				}
+				state := w.record(realActivation).State
+				err := second(d, recActivation, rolelease.MoverOperator)
+				if err == nil {
+					return fmt.Errorf("commit first %v: the second of commit and abort landed too", commitFirst)
+				}
+				if after := w.record(realActivation).State; after != state {
+					return fmt.Errorf("commit first %v: the losing decision changed the role from %s to %s", commitFirst, state, after)
+				}
+			}
+			return nil
+		}},
+		{"abort-after-active", func(d actDecisions) error {
+			w := newActWorld(t, nil, recRole)
+			if err := w.move(d, recActivation, rolelease.MoverFirstUse, noWriterEvidence()); err != nil {
+				return err
+			}
+			if err := w.commit(d, recActivation, rolelease.MoverFirstUse); err != nil {
+				return err
+			}
+			before, _ := w.b.Peek(w.leaseKey())
+			if err := w.abort(d, recActivation); !errors.Is(err, rolelease.ErrRoleLeased) {
+				return fmt.Errorf("an abort over Active with a pending import answers %v, want ErrRoleLeased", err)
+			}
+			if after, _ := w.b.Peek(w.leaseKey()); after.Revision != before.Revision {
+				return errors.New("an abort over Active changed the lease")
+			}
+			return nil
+		}},
+		{"refusals-create-no-authority", func(d actDecisions) error {
+			type refusal struct {
+				name string
+				want error
+				run  func(w *actWorld) error
+			}
+			incomplete := func(change func(*rolelease.Quiesced)) func(w *actWorld) error {
+				return func(w *actWorld) error {
+					if err := w.prepare(d, recActivation, rolelease.MoverOperator); err != nil {
+						return err
+					}
+					evidence := drainEvidence()
+					change(&evidence)
+					if err := w.quiesce(d, recActivation, evidence); !errors.Is(err, rolelease.ErrIncompleteEvidence) {
+						return fmt.Errorf("quiesce answers %v, want ErrIncompleteEvidence", err)
+					}
+					record := w.record(d)
+					record.Lease.Activating.Phase, record.Lease.Activating.Quiesced, record.State = rolelease.PhaseQuiesced, &evidence, rolelease.RecordQuiesced
+					committed, err := d.commit(w.b, rolelease.CommitRequest{Lease: record, ActivationID: recActivation, Mover: rolelease.MoverOperator, At: time.Now(), ScanID: recWakeID})
+					if err == nil {
+						return w.apply(&committed.Batch)
+					}
+					return err
+				}
+			}
+			refusals := []refusal{
+				{"conflicting-preparation", rolelease.ErrConflictingPreparation, func(w *actWorld) error {
+					if err := w.prepare(d, recActivation, rolelease.MoverOperator); err != nil {
+						return err
+					}
+					return w.prepare(d, recOtherMove, rolelease.MoverFirstUse)
+				}},
+				{"another-mover", rolelease.ErrNotMover, func(w *actWorld) error { return w.prepare(d, recActivation, "listener") }},
+				{"wrong-activation-id", rolelease.ErrActivationMismatch, func(w *actWorld) error {
+					if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return err
+					}
+					return w.commit(d, recOtherMove, rolelease.MoverOperator)
+				}},
+				{"stale-revision", rolelease.ErrConditionFailed, func(w *actWorld) error {
+					if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return err
+					}
+					request := w.commitRequest(d, recActivation, rolelease.MoverOperator)
+					entry, _ := w.b.Peek(w.leaseKey())
+					w.b.Put(w.leaseKey(), entry.Value)
+					committed, err := d.commit(w.b, request)
+					if err != nil {
+						return err
+					}
+					return w.apply(&committed.Batch)
+				}},
+				{"incomplete-drain", rolelease.ErrIncompleteEvidence, incomplete(func(q *rolelease.Quiesced) { q.ListenerDrain.DrainAnswer = 0 })},
+				{"unacknowledged-fence", rolelease.ErrIncompleteEvidence, incomplete(func(q *rolelease.Quiesced) { q.FenceAck = rolelease.StreamPosition{} })},
+				{"incomplete-no-writer-evidence", rolelease.ErrIncompleteEvidence, incomplete(func(q *rolelease.Quiesced) {
+					q.ListenerDrain, q.NoWriter = nil, &rolelease.NoWriter{LegacyRoleRoute: false, RoundsCertified: false}
+				})},
+				{"missing-boundary", rolelease.ErrIncompleteEvidence, incomplete(func(q *rolelease.Quiesced) { q.Boundary = rolelease.StreamPosition{} })},
+				{"missing-base-reference", rolelease.ErrIncompleteEvidence, incomplete(func(q *rolelease.Quiesced) { q.LegacyBase = rolelease.LegacyBase{} })},
+				{"prepared-only-commit", rolelease.ErrNotQuiesced, func(w *actWorld) error {
+					if err := w.prepare(d, recActivation, rolelease.MoverOperator); err != nil {
+						return err
+					}
+					return w.commit(d, recActivation, rolelease.MoverOperator)
+				}},
+				{"expired-deadline", rolelease.ErrDeadlinePassed, func(w *actWorld) error {
+					if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return err
+					}
+					time.Sleep(rolelease.ActivationWindow)
+					return w.commit(d, recActivation, rolelease.MoverOperator)
+				}},
+			}
+			for _, r := range refusals {
+				w := newActWorld(t, nil, recRole)
+				if err := r.run(w); !errors.Is(err, r.want) {
+					return fmt.Errorf("%s: answers %v, want %v", r.name, err, r.want)
+				}
+				if record := w.record(realActivation); record.State == rolelease.RecordActive || record.Authority() != nil {
+					return fmt.Errorf("%s: the role reads Active", r.name)
+				}
+			}
+			return nil
+		}},
+		{"deadline-is-no-ttl", func(d actDecisions) error {
+			w := newActWorld(t, nil, recRole)
+			if err := w.prepare(d, recActivation, rolelease.MoverFirstUse); err != nil {
+				return err
+			}
+			before, _ := w.b.Peek(w.leaseKey())
+			time.Sleep(rolelease.ActivationWindow + time.Hour)
+			after, _ := w.b.Peek(w.leaseKey())
+			if record := w.record(d); record.State != rolelease.RecordPrepared || after.Revision != before.Revision || record.Authority() != nil {
+				return fmt.Errorf("after its deadline the move reads %s at revision %d (was %d); want the same prepared value until an abort", record.State, after.Revision, before.Revision)
+			}
+			return nil
+		}},
+	}
+	faults := []recFault[actDecisions]{
+		{"commit-and-abort-both-win", "one-winner", bothWin},
+	}
+	recRunRows(t, realActivation, rows, faults)
+}
+
+type moverOutcome struct {
+	decided error
+	landed  bool
+}
+
+func (o moverOutcome) String() string {
+	return fmt.Sprintf("decided %v, landed %v", o.decided, o.landed)
+}
+
+func sameOutcome(a, b moverOutcome) bool {
+	if a.landed != b.landed || (a.decided == nil) != (b.decided == nil) {
+		return false
+	}
+	for _, class := range []error{rolelease.ErrActivationMismatch, rolelease.ErrNotQuiesced, rolelease.ErrIncompleteEvidence, rolelease.ErrDeadlinePassed, rolelease.ErrNotMover} {
+		if errors.Is(a.decided, class) != errors.Is(b.decided, class) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestFirstUseActivationUsesTheOperatorsConditions(t *testing.T) {
+	skipsQuiescence := realActivation.with(func(d *actDecisions) {
+		d.commit = func(b *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
+			if r.Mover == rolelease.MoverFirstUse && r.Lease.State == rolelease.RecordPrepared {
+				evidence := drainEvidence()
+				r.Lease.State, r.Lease.Lease.Activating.Phase, r.Lease.Lease.Activating.Quiesced = rolelease.RecordQuiesced, rolelease.PhaseQuiesced, &evidence
+			}
+			return rolelease.DecideCommit(r)
+		}
+	})
+	putPrepare := realActivation.with(func(d *actDecisions) {
+		d.prepare = func(b *leasetest.Bucket, r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+			r.Lease = rolelease.RoleRecord{Key: r.Lease.Key, State: rolelease.RecordAbsent}
+			r.Head = rolelease.HeadRead{}
+			decided, err := rolelease.DecidePrepare(r)
+			if decided.Batch != nil {
+				put := unconditional(b, *decided.Batch)
+				decided.Batch = &put
+			}
+			return decided, err
+		}
+	})
+	lateCommit := realActivation.with(func(d *actDecisions) {
+		d.commit = func(b *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
+			r.At = r.At.Add(-rolelease.ActivationWindow)
+			return rolelease.DecideCommit(r)
+		}
+	})
+	otherDeadline := realActivation.with(func(d *actDecisions) {
+		d.prepare = func(b *leasetest.Bucket, r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+			decided, err := rolelease.DecidePrepare(r)
+			if err != nil || decided.Batch == nil {
+				return decided, err
+			}
+			for i, op := range decided.Batch.Ops {
+				if lease, err := rolelease.DecodeLease(op.Key, op.Value); err == nil {
+					lease.Activating.Deadline = rolelease.RecordTime(r.At.Add(2 * rolelease.ActivationWindow))
+					decided.Batch.Ops[i].Value, _ = rolelease.EncodeLease(lease)
+				}
+			}
+			return decided, nil
+		}
+	})
+	admitsAnyVariant := realActivation.with(func(d *actDecisions) {
+		d.commit = func(b *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
+			if r.Lease.Lease.Activating != nil && r.Lease.Lease.Activating.Quiesced != nil {
+				evidence := noWriterEvidence()
+				r.Lease.Lease.Activating.Quiesced = &evidence
+			}
+			return rolelease.DecideCommit(r)
+		}
+	})
+	refusesOpenAction := realActivation.with(func(d *actDecisions) {
+		d.commit = func(b *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
+			listing, _ := b.List(context.Background(), "adm.>")
+			for _, entry := range listing.Entries {
+				if record, err := rolelease.DecodeAdmissionRecord(entry.Key, entry.Value); err == nil && record.Send != nil && record.Send.Path == rolelease.PathAction && record.Send.State == rolelease.SendAccepting {
+					return rolelease.Committed{}, errors.New("an adm action of the role is open")
+				}
+			}
+			return rolelease.DecideCommit(r)
+		}
+	})
+
+	rows := []recRow[actDecisions]{
+		{"same-conditions", func(d actDecisions) error {
+			type input struct {
+				name    string
+				commits bool
+				setup   func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error)
+			}
+			quiescedWith := func(change func(*rolelease.Quiesced)) func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
+				return func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
+					if err := w.move(realActivation, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return rolelease.CommitRequest{}, err
+					}
+					request := w.commitRequest(d, recActivation, mover)
+					q := *request.Lease.Lease.Activating.Quiesced
+					change(&q)
+					request.Lease.Lease.Activating.Quiesced = &q
+					return request, nil
+				}
+			}
+			inputs := []input{
+				{"matching-quiesced-before-the-deadline", true, quiescedWith(func(*rolelease.Quiesced) {})},
+				{"wrong-activation-id", false, func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
+					if err := w.move(realActivation, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return rolelease.CommitRequest{}, err
+					}
+					request := w.commitRequest(d, recActivation, mover)
+					request.ActivationID = recOtherMove
+					return request, nil
+				}},
+				{"stale-revision", false, func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
+					if err := w.move(realActivation, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return rolelease.CommitRequest{}, err
+					}
+					request := w.commitRequest(d, recActivation, mover)
+					entry, _ := w.b.Peek(w.leaseKey())
+					w.b.Put(w.leaseKey(), entry.Value)
+					return request, nil
+				}},
+				{"prepared-only", false, func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
+					if err := w.prepare(realActivation, recActivation, rolelease.MoverOperator); err != nil {
+						return rolelease.CommitRequest{}, err
+					}
+					return w.commitRequest(d, recActivation, mover), nil
+				}},
+				{"quiesced-without-boundary", false, quiescedWith(func(q *rolelease.Quiesced) { q.Boundary = rolelease.StreamPosition{} })},
+				{"quiesced-without-base-reference", false, quiescedWith(func(q *rolelease.Quiesced) { q.LegacyBase = rolelease.LegacyBase{} })},
+				{"quiesced-without-drain-evidence", false, quiescedWith(func(q *rolelease.Quiesced) { q.ListenerDrain = nil })},
+				{"deadline-not-passed", true, func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
+					if err := w.move(realActivation, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return rolelease.CommitRequest{}, err
+					}
+					time.Sleep(rolelease.ActivationWindow - time.Nanosecond)
+					return w.commitRequest(d, recActivation, mover), nil
+				}},
+				{"deadline-passed", false, func(w *actWorld, mover rolelease.Mover) (rolelease.CommitRequest, error) {
+					if err := w.move(realActivation, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+						return rolelease.CommitRequest{}, err
+					}
+					time.Sleep(rolelease.ActivationWindow)
+					return w.commitRequest(d, recActivation, mover), nil
+				}},
+			}
+			run := func(in input, mover rolelease.Mover) (moverOutcome, error) {
+				w := newActWorld(t, nil, recRole)
+				request, err := in.setup(w, mover)
+				if err != nil {
+					return moverOutcome{}, err
+				}
+				committed, decided := d.commit(w.b, request)
+				out := moverOutcome{decided: decided}
+				if decided == nil {
+					out.landed = w.apply(&committed.Batch) == nil
+				}
+				return out, nil
+			}
+			for _, in := range inputs {
+				operator, err := run(in, rolelease.MoverOperator)
+				if err != nil {
+					return err
+				}
+				firstUse, err := run(in, rolelease.MoverFirstUse)
+				if err != nil {
+					return err
+				}
+				if !sameOutcome(operator, firstUse) {
+					return fmt.Errorf("%s: the operator's commit %s, the first-use commit %s; want one decision", in.name, operator, firstUse)
+				}
+				if operator.landed != in.commits {
+					return fmt.Errorf("%s: the commit %s, want landed %v", in.name, operator, in.commits)
+				}
+				other, err := run(in, "listener")
+				if err != nil {
+					return err
+				}
+				if !errors.Is(other.decided, rolelease.ErrNotMover) || other.landed {
+					return fmt.Errorf("%s: a mover that is neither %s, want ErrNotMover", in.name, other)
+				}
+			}
+			return nil
+		}},
+		{"one-move-per-role", func(d actDecisions) error {
+			w := newActWorld(t, nil, recRole)
+			type attempt struct {
+				id    string
+				mover rolelease.Mover
+			}
+			attempts := []attempt{{actID(1000), rolelease.MoverOperator}}
+			for i := range 100 {
+				attempts = append(attempts, attempt{actID(i + 1), rolelease.MoverFirstUse})
+			}
+			results := make([]error, len(attempts))
+			var wg sync.WaitGroup
+			for i, a := range attempts {
+				wg.Go(func() {
+					err := w.prepare(d, a.id, a.mover)
+					if errors.Is(err, rolelease.ErrConditionFailed) {
+						sequence := w.b.LastSequence()
+						err = w.prepare(d, a.id, a.mover)
+						if w.b.LastSequence() != sequence {
+							err = fmt.Errorf("the conflicting retry wrote: %v", err)
+						}
+					}
+					results[i] = err
+				})
+			}
+			wg.Wait()
+			var created []string
+			for i, err := range results {
+				switch {
+				case err == nil:
+					created = append(created, attempts[i].id)
+				case !errors.Is(err, rolelease.ErrConflictingPreparation):
+					return fmt.Errorf("prepare %s answers %v, want a conflicting preparation", attempts[i].id, err)
+				}
+			}
+			if len(created) != 1 {
+				return fmt.Errorf("%d prepares created Activating, want 1", len(created))
+			}
+			sequence := w.b.LastSequence()
+			if err := w.prepare(d, actID(2000), rolelease.MoverFirstUse); !errors.Is(err, rolelease.ErrConflictingPreparation) || w.b.LastSequence() != sequence {
+				return fmt.Errorf("a later first-use prepare answers %v and moves the stream from %d to %d; want a conflicting preparation that writes nothing", err, sequence, w.b.LastSequence())
+			}
+			record := w.record(realActivation)
+			if record.State != rolelease.RecordPrepared || record.Lease.Activating.ActivationID != created[0] || w.head().Head.Closed != created[0] {
+				return fmt.Errorf("the role holds %+v with head %+v, want the one activation %s", record.Lease.Activating, w.head().Head, created[0])
+			}
+			var commits []string
+			for _, id := range []string{created[0], actID(2000)} {
+				if err := w.quiesce(d, id, drainEvidence()); err == nil {
+					if err := w.commit(d, id, rolelease.MoverFirstUse); err == nil {
+						commits = append(commits, id)
+					}
+				}
+			}
+			if len(commits) != 1 {
+				return fmt.Errorf("%d moves of one role reached a commit, want 1", len(commits))
+			}
+			return nil
+		}},
+		{"deadline-abort", func(d actDecisions) error {
+			journal := leasetest.NewJournal()
+			b := leasetest.NewBucket(rolelease.LeaseBucket, journal)
+			firstUse, operator := newActWorld(t, b, recRole), newActWorld(t, b, "INFRA.author")
+			start := time.Now()
+			if err := firstUse.prepare(d, recActivation, rolelease.MoverFirstUse); err != nil {
+				return err
+			}
+			if err := operator.prepare(d, recOtherMove, rolelease.MoverOperator); err != nil {
+				return err
+			}
+			for _, w := range []*actWorld{firstUse, operator} {
+				if got := time.Time(w.record(d).Lease.Activating.Deadline); !got.Equal(start.Add(30 * time.Second)) {
+					return fmt.Errorf("%s records deadline %s, want 30 seconds after its prepare at %s", w.role, got, start)
+				}
+			}
+			if err := firstUse.quiesce(d, recActivation, drainEvidence()); err != nil {
+				return err
+			}
+			time.Sleep(30 * time.Second)
+			if err := firstUse.commit(d, recActivation, rolelease.MoverFirstUse); !errors.Is(err, rolelease.ErrDeadlinePassed) {
+				return fmt.Errorf("a commit at the deadline answers %v, want ErrDeadlinePassed", err)
+			}
+			if record := firstUse.record(realActivation); record.State == rolelease.RecordActive {
+				return errors.New("a commit at the deadline installed a lease")
+			}
+			if err := firstUse.abort(d, recActivation); err != nil {
+				return err
+			}
+			if record := firstUse.record(realActivation); record.State != rolelease.RecordAbsent || record.Authority() != nil {
+				return fmt.Errorf("after the abort the role reads %s, want no lease value and no pair", record.State)
+			}
+			if record := operator.record(realActivation); record.State != rolelease.RecordPrepared {
+				return fmt.Errorf("the abort changed another role's move: it reads %s", record.State)
+			}
+			listing, _ := b.List(context.Background(), "kimp.>", "kcov.>", "adm.>")
+			if len(listing.Entries) != 0 {
+				return fmt.Errorf("after the abort the bucket holds %d imported or admission records", len(listing.Entries))
+			}
+			if head := firstUse.head(); head.Head.Closed != "" || !head.Head.ReopenedAt.Equal(time.Now()) {
+				return fmt.Errorf("after the abort the head reads %+v, want open and reopened now", head.Head)
+			}
+			if err := firstUse.move(d, actID(77), rolelease.MoverFirstUse, drainEvidence()); err != nil {
+				return fmt.Errorf("the next first use: %w", err)
+			}
+			if err := firstUse.commit(d, actID(77), rolelease.MoverFirstUse); err != nil {
+				return fmt.Errorf("the next first use's commit: %w", err)
+			}
+			if active, err := firstUse.active(); err != nil || active.PendingImport.ActivationID != actID(77) {
+				return fmt.Errorf("the next first use installs %+v, %v", active, err)
+			}
+			return nil
+		}},
+		{"no-writer-evidence", func(d actDecisions) error {
+			w := newActWorld(t, nil, recRole)
+			if err := w.move(d, recActivation, rolelease.MoverFirstUse, noWriterEvidence()); err != nil {
+				return err
+			}
+			if err := w.commit(d, recActivation, rolelease.MoverFirstUse); err != nil {
+				return fmt.Errorf("complete no-writer evidence: %w", err)
+			}
+			for _, evidence := range []rolelease.Quiesced{noWriterEvidence(), drainEvidence()} {
+				w := newActWorld(t, nil, recRole)
+				w.b.Put(rolelease.AdmissionKey(actGeneration, recIDHash), encodeSend(t, rolelease.AdmissionKey(actGeneration, recIDHash), legacyForward()))
+				if err := w.move(d, recActivation, rolelease.MoverFirstUse, evidence); err != nil {
+					return err
+				}
+				if err := w.commit(d, recActivation, rolelease.MoverFirstUse); err != nil {
+					return fmt.Errorf("an open adm action of the role: %w", err)
+				}
+			}
+			for name, change := range map[string]func(*rolelease.NoWriter, *rolelease.Quiesced){
+				"legacy-role-route-true": func(n *rolelease.NoWriter, _ *rolelease.Quiesced) { n.LegacyRoleRoute = true },
+				"no-leader-revision":     func(_ *rolelease.NoWriter, q *rolelease.Quiesced) { q.LegacyBase.Revision = 0 },
+				"snapshot-not-certified": func(n *rolelease.NoWriter, _ *rolelease.Quiesced) { n.RoundsCertified = false },
+				"no-acknowledged-fence":  func(_ *rolelease.NoWriter, q *rolelease.Quiesced) { q.FenceAck.Sequence = 0 },
+			} {
+				w := newActWorld(t, nil, recRole)
+				evidence := noWriterEvidence()
+				change(evidence.NoWriter, &evidence)
+				if err := w.move(d, recActivation, rolelease.MoverFirstUse, evidence); !errors.Is(err, rolelease.ErrIncompleteEvidence) {
+					return fmt.Errorf("%s: quiesce answers %v, want ErrIncompleteEvidence", name, err)
+				}
+				putLease(t, w.b, rolelease.Lease{Generation: actGeneration, Role: recRole, Activating: quiesced(recActivation, rolelease.MoverFirstUse, time.Now().Add(time.Minute), evidence)})
+				if err := w.commit(d, recActivation, rolelease.MoverFirstUse); err == nil {
+					return fmt.Errorf("%s: the commit installed a lease", name)
+				}
+			}
+			return nil
+		}},
+	}
+	faults := []recFault[actDecisions]{
+		{"first-use-commit-skips-quiescence", "same-conditions", skipsQuiescence},
+		{"prepare-by-unconditional-put", "one-move-per-role", putPrepare},
+		{"accept-a-commit-at-its-deadline", "deadline-abort", lateCommit},
+		{"record-another-deadline", "deadline-abort", otherDeadline},
+		{"admit-a-no-writer-variant", "no-writer-evidence", admitsAnyVariant},
+		{"refuse-while-an-adm-action-is-open", "no-writer-evidence", refusesOpenAction},
+	}
+	recRunRows(t, realActivation, rows, faults)
+}

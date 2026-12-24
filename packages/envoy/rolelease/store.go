@@ -216,6 +216,12 @@ const (
 	WriteSuccessionDelete     WriteKind = "succession_link_delete"
 	WriteSuccessionCheckpoint WriteKind = "succession_checkpoint"
 	WriteLegacyBoundary       WriteKind = "legacy_boundary"
+	// A full store refuses the move's quiesce, stamp, copy and complete writes, and the move
+	// retries as a new attempt.
+	WriteMoveQuiesce        WriteKind = "move_quiesce"
+	WriteGenerationStamp    WriteKind = "generation_stamp"
+	WriteGenerationCopy     WriteKind = "generation_copy"
+	WriteGenerationComplete WriteKind = "generation_complete"
 )
 
 var writeClasses = [...]struct {
@@ -262,6 +268,10 @@ var writeClasses = [...]struct {
 	{WriteSuccessionDelete, Settling},
 	{WriteSuccessionCheckpoint, Settling},
 	{WriteLegacyBoundary, Ordinary},
+	{WriteMoveQuiesce, Ordinary},
+	{WriteGenerationStamp, Ordinary},
+	{WriteGenerationCopy, Ordinary},
+	{WriteGenerationComplete, Ordinary},
 }
 
 // WriteKinds returns every write kind of the role-lease core.
