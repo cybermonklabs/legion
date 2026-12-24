@@ -107,7 +107,11 @@ go_analysis_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestCorpus", "TestCorpusWrites", "TestCorpusSink"] + _HEAVY),
+        anchored([
+            "TestCorpus",
+            "TestCorpusWrites",
+            "TestCorpusSink",
+        ] + _HEAVY),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/postgres:extensions.bzl",
