@@ -30,8 +30,9 @@ type LauncherLimits struct {
 // DefaultLauncherLimits are the broker's launcher limits, per process. PerAccount holds a roll of a
 // fleet of pods that share one ServiceAccount: about 30 session pods share one account, each logs in
 // twice as it starts, and the burst of 120 is two such rolls; the refill of one every 2 seconds fills
-// it again in four minutes. A deployment of two processes takes 240 such logins at once, then one a
-// second, and one pod's 10 at once, then two a minute.
+// it again in four minutes. Each process keeps its own buckets: a deployment of two processes sums
+// two independent ceilings, and one process can refuse its 121st login while the other has its whole
+// burst.
 var DefaultLauncherLimits = LauncherLimits{
 	PerAddress: ratelimit.Limit{Every: 30 * time.Second, Burst: 10},
 	PerLogin:   ratelimit.Limit{Every: time.Minute, Burst: 5},

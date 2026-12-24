@@ -45,22 +45,24 @@ func TestAPodAtAnEmptyCeilingIsRefusedByTheCeilingWhateverRunsBesideIt(t *testin
 	if _, refused := limiter.refuseLogin(httptest.NewRecorder(), account, "pod-spending-the-ceiling"); refused {
 		t.Fatal("the first pod's login was refused, want the account's ceiling of 1 spent by it")
 	}
-	var admitted, refusedByPod atomic.Int64
+	var byCeiling, other atomic.Int64
 	var wg sync.WaitGroup
 	for range 64 {
 		wg.Go(func() {
 			for range 500 {
 				answer := httptest.NewRecorder()
-				if _, refused := limiter.refuseLogin(answer, account, "pod-at-the-ceiling"); !refused {
-					admitted.Add(1)
-				} else if strings.Contains(answer.Body.String(), "for this pod") {
-					refusedByPod.Add(1)
+				_, refused := limiter.refuseLogin(answer, account, "pod-at-the-ceiling")
+				if refused && answer.Code == http.StatusTooManyRequests && strings.Contains(answer.Body.String(), `"code":"RATE_LIMITED"`) &&
+					strings.Contains(answer.Body.String(), "too many token logins for this ServiceAccount") {
+					byCeiling.Add(1)
+				} else {
+					other.Add(1)
 				}
 			}
 		})
 	}
 	wg.Wait()
-	if admitted.Load() != 0 || refusedByPod.Load() != 0 {
-		t.Fatalf("32,000 logins of a pod whose own bucket of 1 is whole, at an empty ceiling: %d admitted, %d refused by the pod's bucket; want every one refused by the ceiling: a login the ceiling refuses holds the pod's request for no one else to see", admitted.Load(), refusedByPod.Load())
+	if byCeiling.Load() != 32000 || other.Load() != 0 {
+		t.Fatalf("32,000 logins of a pod whose own bucket of 1 is whole, at an empty ceiling: %d refused 429 RATE_LIMITED by the ceiling, %d answered otherwise; want all 32,000 refused by the ceiling", byCeiling.Load(), other.Load())
 	}
 }
