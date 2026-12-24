@@ -384,8 +384,9 @@ var errKeptReadsSpent = errors.New("the kept-role sweep pass's read budget is sp
 // was slow (keptReadBudget.timed), it reads nothing more: the next pass goes on. No stretch starts
 // below floor (readKeptLaneBySubject): a seen stretch that starts below it gives that part up
 // (giveUpBelowFloor) and starts at the floor, or is dropped when it ends below it; an unseen lane
-// gives up the copies past its cursor when they all lie below the floor, and otherwise starts at
-// the floor. A part whose notice could not be written is kept, unread, for the next pass.
+// gives up the part of its stretch past its cursor that lies below the floor, and is dropped when
+// its last copy lies below it too. A part whose notice could not be written is kept, unread, for
+// the next pass.
 func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, floor keptFloor, walk *keptCopyWalk, budget *keptReadBudget) int {
 	for lane, open := range walk.open {
 		if open.unseen || open.from >= floor.seq || !giveUpBelowFloor(ctx, cfg, lane, open.from, min(open.through, floor.seq-1), floor) {
@@ -447,13 +448,17 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 				continue
 			}
 			from := max(open.from, head.cursor.Kept+1)
-			if from < floor.seq && stop < floor.seq {
-				if giveUpBelowFloor(ctx, cfg, lane, from, stop, floor) {
-					delete(walk.open, lane)
+			if from < floor.seq {
+				if !giveUpBelowFloor(ctx, cfg, lane, from, min(stop, floor.seq-1), floor) {
+					continue
 				}
-				continue
+				if stop < floor.seq {
+					delete(walk.open, lane)
+					continue
+				}
+				from = floor.seq
 			}
-			open = keptOpenRange{from: max(from, floor.seq), through: stop}
+			open = keptOpenRange{from: from, through: stop}
 			walk.open[lane] = open
 		}
 		next := open.from
@@ -473,7 +478,7 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 			if !budget.take(ctx, 1) {
 				break
 			}
-			stored, took, err := readKeptLaneBySubject(ctx, cfg, lane, next, floor.seq, keptReadSiteStretch)
+			stored, took, err := readKeptLaneBySubject(ctx, cfg, lane, next, floor, keptReadSiteStretch)
 			budget.timed(cfg, lane, took)
 			if err == nil && stored.Sequence > open.through {
 				next = open.through + 1
@@ -508,10 +513,13 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 }
 
 // giveUpBelowFloor writes the notice that lane's stretch from through through, below floor, is
-// given up unread (bus.KeptLaneGivenUp), counts it and logs it, and reports whether the notice was
+// given up unread (bus.KeptLaneGivenUp), counts it and logs it, and reports whether the notice is
 // written. No read may start there, so no copy in the stretch gets its own dead letter or expiry
-// notice.
+// notice. A stretch from the same start this listener already gave up is not written again.
 func giveUpBelowFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, from, through uint64, floor keptFloor) bool {
+	if cfg.keptIndex.gaveUp(lane, from) {
+		return true
+	}
 	notice := bus.KeptLaneGivenUp{Role: lane.role, From: from, Through: through, Floor: floor.seq, GivenUpAt: cfg.now().UnixMilli()}
 	if lane.keepFor > 0 {
 		notice.KeepFor = lane.keepFor.String()
@@ -523,7 +531,7 @@ func giveUpBelowFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, la
 	defer cancel()
 	if err := cfg.client.PublishKeptLaneGivenUp(writeCtx, notice); err != nil {
 		if ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not write the notice of a kept stretch below the read floor, so it keeps the stretch for the next pass",
+			cfg.logger.LogEvent(slog.LevelWarn, "listener could not write the notice of a kept stretch below the read floor, so it leaves the stretch unread",
 				slog.String("role", lane.role),
 				slog.Duration("keep_for", lane.keepFor),
 				slog.Uint64("from", from),
@@ -532,8 +540,9 @@ func giveUpBelowFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, la
 		}
 		return false
 	}
+	cfg.keptIndex.noteGivenUp(lane, from)
 	cfg.roleKeptSweepFloorGaveUp.Inc()
-	cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep gave up a kept stretch below the read floor unread",
+	cfg.logger.LogEvent(slog.LevelWarn, "listener gave up a kept stretch below the read floor unread",
 		slog.String("role", lane.role),
 		slog.Duration("keep_for", lane.keepFor),
 		slog.Uint64("from", from),

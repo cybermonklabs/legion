@@ -32,8 +32,11 @@ type keptLaneIndex struct {
 	// floor is the read floor of floorStream (readKeptLaneBySubject) that a pass or a drain read
 	// at floorRead.
 	floorStream string
-	floor       uint64
+	floor       keptFloor
 	floorRead   time.Time
+	// givenUp is, per lane, the start of the last stretch this listener gave up below the floor
+	// (giveUpBelowFloor), so a drain that reads the lane from there again writes no second notice.
+	givenUp map[keptLane]uint64
 }
 
 type keptFound struct {
@@ -175,7 +178,7 @@ func (x *keptLaneIndex) clear() {
 }
 
 // keepFloor keeps floor, the read floor of stream read at at, for the drains' reads by subject.
-func (x *keptLaneIndex) keepFloor(stream string, floor uint64, at time.Time) {
+func (x *keptLaneIndex) keepFloor(stream string, floor keptFloor, at time.Time) {
 	if x == nil {
 		return
 	}
@@ -189,16 +192,39 @@ func (x *keptLaneIndex) keepFloor(stream string, floor uint64, at time.Time) {
 // that interval.
 const keptFloorReuse = roleWakeInterval
 
-func (x *keptLaneIndex) keptFloor(stream string, now time.Time) (uint64, bool) {
+func (x *keptLaneIndex) cachedFloor(stream string, now time.Time) (keptFloor, bool) {
 	if x == nil {
-		return 0, false
+		return keptFloor{}, false
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.floorRead.IsZero() || x.floorStream != stream || now.Sub(x.floorRead) >= keptFloorReuse {
-		return 0, false
+		return keptFloor{}, false
 	}
 	return x.floor, true
+}
+
+// gaveUp reports whether this listener already gave up lane's stretch from from.
+func (x *keptLaneIndex) gaveUp(lane keptLane, from uint64) bool {
+	if x == nil {
+		return false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	given, ok := x.givenUp[lane]
+	return ok && given == from
+}
+
+func (x *keptLaneIndex) noteGivenUp(lane keptLane, from uint64) {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.givenUp == nil {
+		x.givenUp = make(map[keptLane]uint64)
+	}
+	x.givenUp[lane] = from
 }
 
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
@@ -278,10 +304,17 @@ const (
 // earlier than floor, the read floor (keptReadFloor). A read by subject loads every block from its
 // start to the lane's next copy under the stream's read lock, which every publish waits behind,
 // and nothing else bounds how far back its start lies; a copy below the floor is read only by its
-// exact sequence, when a pass named it. A read over roleKeepSlowRead holds the listener's next
-// paced read for roleKeepReadSpacingMax and is logged with its subject, start, floor and site.
-func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start, floor uint64, site string) (bus.StoredMessage, time.Duration, error) {
-	start = max(start, floor)
+// exact sequence, when a pass named it. A start below the floor first gives the stretch up to the
+// floor (giveUpBelowFloor), and the read fails when that notice is not written, so no read skips a
+// copy unnoticed. A read over roleKeepSlowRead holds the listener's next paced read for
+// roleKeepReadSpacingMax and is logged with its subject, start, floor and site.
+func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, floor keptFloor, site string) (bus.StoredMessage, time.Duration, error) {
+	if start < floor.seq {
+		if !giveUpBelowFloor(ctx, cfg, lane, start, floor.seq-1, floor) {
+			return bus.StoredMessage{}, 0, fmt.Errorf("read role %s's kept lane from %d: the stretch below the read floor %d is not yet given up", lane.role, start, floor.seq)
+		}
+		start = floor.seq
+	}
 	began := time.Now()
 	stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), start)
 	took := time.Since(began)
@@ -292,7 +325,7 @@ func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			slog.Duration("keep_for", lane.keepFor),
 			slog.String("subject", lane.subject()),
 			slog.Uint64("start", start),
-			slog.Uint64("floor", floor),
+			slog.Uint64("floor", floor.seq),
 			slog.String("site", site),
 			slog.Duration("took", took))
 	}
@@ -323,17 +356,17 @@ func readKeptFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (kept
 
 // keptReadFloor is the floor of every read by subject of a kept lane (readKeptFloor). It reuses a
 // floor a pass or a drain of this listener read within keptFloorReuse.
-func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (uint64, error) {
-	if floor, ok := cfg.keptIndex.keptFloor(stream, time.Now()); ok {
+func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (keptFloor, error) {
+	if floor, ok := cfg.keptIndex.cachedFloor(stream, time.Now()); ok {
 		return floor, nil
 	}
 	read := time.Now()
 	floor, err := readKeptFloor(ctx, cfg)
 	if err != nil {
-		return 0, err
+		return keptFloor{}, err
 	}
-	cfg.keptIndex.keepFloor(stream, floor.seq, read)
-	return floor.seq, nil
+	cfg.keptIndex.keepFloor(stream, floor, read)
+	return floor, nil
 }
 
 // keptPassFloor reads the floor of a pass's stretch reads, fresh, and reports whether it read
@@ -348,7 +381,7 @@ func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, strea
 		}
 		return keptFloor{}, false
 	}
-	cfg.keptIndex.keepFloor(stream, floor.seq, read)
+	cfg.keptIndex.keepFloor(stream, floor, read)
 	return floor, true
 }
 
@@ -440,7 +473,8 @@ func heldLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream
 	return stored, err
 }
 
-// drainLaneRead is a drain's read of lane by subject from start, at or past the read floor.
+// drainLaneRead is a drain's read of lane by subject from start, at or past the read floor; a
+// start below it gives that stretch up first (readKeptLaneBySubject).
 func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, start uint64) (bus.StoredMessage, error) {
 	floor, err := keptReadFloor(ctx, cfg, stream)
 	if err != nil {

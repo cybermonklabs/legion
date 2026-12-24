@@ -252,10 +252,11 @@ func KeptGivenUpSubject(role string) string {
 	return KeptGivenUpSubjectPrefix + role
 }
 
-// KeptLaneGivenUp names a stretch of a role's kept lane, sequences From through Through, that
-// holds copies no read named and that lies below the read floor, Floor, the first sequence a
-// read by subject may start at, stored at FloorAt (Unix milliseconds, 0 when unknown): every copy
-// there was stored before FloorAt and leaves with no dead letter or expiry notice of its own.
+// KeptLaneGivenUp names a stretch of a role's kept lane, sequences From through Through, that a
+// listener will not read because it lies below the read floor, Floor, the first sequence a read by
+// subject may start at, stored at FloorAt (Unix milliseconds, 0 when unknown). The stretch may hold
+// copies no read named, or none: a listener cannot tell without the read the floor forbids. Every
+// copy there was stored before FloorAt and leaves with no dead letter or expiry notice of its own.
 // KeepFor is the lane's keep time, empty for the role's default lane.
 type KeptLaneGivenUp struct {
 	Role      string `json:"role"`
