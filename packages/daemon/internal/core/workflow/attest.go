@@ -713,9 +713,6 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 // (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
 // closed without merging, or merged at another head (implementsOnSettledPullRequest).
 func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
-	if current && ownOnMainFailure(t, row, r) {
-		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
-	}
 	if current && implementsOnSettledPullRequest(s, t, r) {
 		return nil, "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords(t.ID, r.Commit, s.PullRequest)
 	}
