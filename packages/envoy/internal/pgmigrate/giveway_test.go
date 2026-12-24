@@ -492,7 +492,7 @@ func TestADeadlockWithAProcessThatNoLongerExistsIsRetried(t *testing.T) {
 // The same run with S's application_name other returns the 40P01. Where S rather than the drop is
 // ended, the test fails saying so; it logs the 40P01's detail as Postgres wrote it.
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
-	// Not parallel: its deadlock check is timed. S raises its own deadlock_timeout to 10 s where its
+	// Not parallel: its deadlock check is timed.
 	for _, row := range []struct {
 		application string
 		retried     bool

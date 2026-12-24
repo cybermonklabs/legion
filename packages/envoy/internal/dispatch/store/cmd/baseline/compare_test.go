@@ -12,6 +12,7 @@ import (
 )
 
 // pg_dump writes the quoted SQL function before the table its body reads, so loading the dump
+// requires check_function_bodies to be off.
 func comparisonSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_a.up.sql": "create table a_t (id integer primary key, v text);\ncreate index a_t_v on a_t (v);\ncreate index a_t_id_v on a_t (id, v);\n",

@@ -617,9 +617,6 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 	}
 }
 
-// that name is a relation it did not build, and it refuses with an *IndexNameTakenError of the
-// build's index, naming the relation and the way out that relation leaves: another table's index
-// can be dropped concurrently, a table cannot.
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
@@ -684,11 +681,6 @@ func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	})
 }
 
-// refused by name, with an *IndexNameTakenError of the build's index: the build's IF NOT EXISTS
-// would skip over that index, and the migration would count as applied with no unique index
-// built. The refusal leaves that index as it was and names the DROP INDEX CONCURRENTLY that clears
-// the way. The control is a valid unique index of that name, the index the migration builds,
-// already built, which the build skips.
 func TestExecNonTransactionalRefusesANonUniqueIndexOfAUniqueBuildsName(t *testing.T) {
 	t.Parallel()
 	t.Run("a valid index that is not unique", func(t *testing.T) {

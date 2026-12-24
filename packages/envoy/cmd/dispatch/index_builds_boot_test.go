@@ -167,7 +167,7 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 // ignored the list would build ib_gone_x before H held it at ib_kept_x; the control is a job and a
 // check that read the owed set or the declarations without the list.
 func TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed(t *testing.T) {
-	// Not parallel: bounded by wall time, the overdue check's reads a second apart, over which the
+	// Not parallel: bounded by wall time, the overdue check's reads a second apart.
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	tableWithRows(t, database, "ib_gone_t")

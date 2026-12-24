@@ -928,6 +928,7 @@ func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *S
 // openTestStoreWithPool is openTestStore on a pool built as openIsolatedStoreWithPool builds its
 // own (storeWithPool): a copy of the newest template, for a test that needs the newest schema on a
 // pool whose config it sets (a tracer of its own) and whose subject is not the runner. On an empty
+// database such a test would apply the whole history again through Migrate for setup alone.
 func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -1416,6 +1417,7 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 }
 
 // migratedTemplates builds historical versions from the shipped migrations. For the current
+// version it uses Store.Migrate and builds the search indexes, as boot does.
 var migratedTemplates = func() *templateLadder {
 	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
 		return shippedMigrations(t)

@@ -376,7 +376,6 @@ func recomputeVarying(ctx context.Context, databaseURL string, varying map[colum
 	return updates, nil
 }
 
-// clusterInKeyOrder rewrites each table of the database databaseURL names that has a primary key,
 func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {

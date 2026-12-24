@@ -711,7 +711,7 @@ func TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds(t *t
 // build's backend holds past its process, and once the scan has run past 90 s after migrate's
 // start and the build has ended, builds ib_small_p; both indexes read valid.
 func TestIndexBuildASmallBuildBehindTheJobsPartialBuildIsRecordedOwed(t *testing.T) {
-	// Not parallel: bounded by wall time, migrate's exit 30 s to 60 s after its start while a build
+	// Not parallel: bounded by wall time, migrate's exit 30 s to 60 s after its start.
 	rig := newIndexBuildRig(t)
 	tables := `create function ib_scan_sleep(i integer) returns boolean language plpgsql immutable as $$
 begin
@@ -835,7 +835,7 @@ func TestIndexBuildTheJobsDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 // E writes no line of it over its next two reads. The read marker (declareReadMarker) tells E's
 // reads apart.
 func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testing.T) {
-	// Not parallel: bounded by wall time, the overdue check's reads a second apart, over which the
+	// Not parallel: bounded by wall time, the overdue check's reads a second apart.
 	rig := newIndexBuildRig(t)
 	table := "create table ib_decl_t (k integer);\ninsert into ib_decl_t select generate_series(1, 10);\n"
 	settings := func(env map[string]string) map[string]string {

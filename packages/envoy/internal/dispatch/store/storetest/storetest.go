@@ -197,6 +197,10 @@ func Open(t testing.TB) *store.Store {
 // retires (store.Store.RetireIndexes), as a boot does after its migrations on a table this small
 // and once it serves: a build of Open's template. So every clone of it, and every Filled and Built
 // copy, holds the search indexes and no retired index, and a search reads them as on a booted
+// server; templateForm names both steps. The templates of a database history (migrateWith's other
+// callers) hold no search index and every index their migrations built, as a boot of that history
+// left them, and the later Migrate a test runs over one builds and drops none either. It closes
+// its pool before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
 	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
 		return database.Migrate(ctx)
@@ -598,6 +602,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
 // drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
 // store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
+// (withTestDeadline).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -1232,6 +1237,10 @@ func templateSessions(ctx context.Context, connection *pgxpool.Conn, template st
 // (createFrom: OpenFilled's from is Open's template, the server's, and so is a Built's whose From
 // is nil; OpenFrom's is template1, as is a Built's whose From is Template1, and another Built's is
 // the binary's own, and those take none), runs with JIT off, is brought to what the template holds
+// by fill, given its name and its connection string, and is then closed to connections. Each
+// template it makes is the binary's own, which Run drops; Open's, the server's, is
+// serverTemplate's. end and bounded are its maker's connect end, a test's (testdb.ConnectEnd) or
+// TestMain's (testwait.MainGiveUpAt): they bound each of its admin
 // statements' wait (adminExecUntil) and the connects of fill's connection string
 // (testdb.WithConnectEnd). step names fill in fill's error ("<step> template database: …") and in
 // the error a fill that ended its test leaves. A caller after the maker gets what the maker got:

@@ -607,9 +607,7 @@ func waitForGoneBackend(t *testing.T, store *Store, pid int32, stayed string) {
 	})
 }
 
-// waitForPollingBackend waits for the backend lockMigrations is polling the key on and returns
-// because a poll refused the key is idle between two tries and that is most of the time it
-// waits. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
+// Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
 //
 // The statement it looks for is spelled in two halves on purpose: this query's own text reaches
 // pg_stat_activity as well, and a pooled connection that has just run it must not be mistaken

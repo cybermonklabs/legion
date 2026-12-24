@@ -22,6 +22,8 @@ const landedTemporaryTable = "0043_comment_reply_ask_id.up.sql"
 // foreign key names it, entries the post-data writes after its indexes; a partitioned table with
 // a primary key and its rows out of key order in its default partition, so the rewrite in key
 // order and the clearing of its marks run on a partition; btree_gin, whose comment and member
+// objects the refusals pass; a temporary table, whose pg_temp schemas they pass too; and a row of
+// each kind of replay-varying value.
 func cutSet(t *testing.T) crafted {
 	t.Helper()
 	embedded, err := store.EmbeddedMigrations()

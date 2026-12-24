@@ -65,6 +65,8 @@
 #             (Claude Code and Codex are declared tools of the tests that run them,
 #             bazel/tools/defs.bzl, which no leg installs). A leg number the manifest does not hold
 #             fails here, first, as validate says. It runs no Bazel command.
+#   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
+#             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
 #             GITHUB_SHA), or of a later attempt (run_attempt above GITHUB_RUN_ATTEMPT); no entry
 #             for this job and leg, which refuses a leg number the manifest does not hold (targets
@@ -72,9 +74,15 @@
 #             those numbers), or a malformed one; no part file; an entry whose labels differ
 #             from the part file's lines; a daily set holding a label the part does not, or one
 #             twice; no base.txt, or one that is neither one 40-hex commit id nor, outside
+#             Actions, the no-base fact. A manifest of an earlier
 #             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
 #             on the attempt that ran it. Then, in every leg, it checks that the leg's own
+#             checkout holds that base as an ancestor of the commit the leg tests, and points
+#             origin/main at it for the tests that read history (tools/moves/registry's
+#             TestRegistryMoves reads origin/main and the merge base): a shallow checkout, a base
+#             the checkout does not hold and a base that is no ancestor of HEAD each fail the leg
+#             by name, since the leg's step "Fetch HEAD's and main's history, without their
 #             files" put that history there before any of this. An entry with no label is a
 #             validated empty part: it writes leg/empty-part, the manifest's SHA-256, and the leg
 #             runs no test.
@@ -436,6 +444,14 @@ frozen_rc() {
 }
 
 # point_origin_main: the checkout holds the change base base.txt names, as an ancestor of the
+# commit this leg tests, and origin/main names it. The leg's step "Fetch HEAD's and main's
+# history, without their files" put HEAD's whole history in the checkout, so this reads git and
+# fetches nothing: a shallow checkout, a base the checkout does not hold, and a base that is no
+# ancestor of HEAD each fail the leg by name rather than being fetched past, since each of them
+# means this leg tests another history than the one targets measured. The reads run with
+# GIT_NO_LAZY_FETCH=1: the history step makes the checkout a partial clone of origin, where git
+# would otherwise fetch a commit it lacks the moment a read names it. A run with no base leaves
+# origin/main as it is.
 point_origin_main() {
   if [ -z "${LEGION_BASE_SHA:-}" ]; then
     echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"

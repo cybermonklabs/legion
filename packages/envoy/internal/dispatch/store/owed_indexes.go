@@ -53,6 +53,9 @@ const (
 // (pg_index.indrelid) as built (pgmigrate.BuiltIndexSQL), the test by which the job's build skips
 // it: so a valid index of the name on another table hides no owed build, and neither does a valid
 // index of a unique build's name that is not unique, each of which the job's build refuses.
+// OwedSince is the version's applied_at, and Age is now() less applied_at, on the database's clock.
+// Building reports that pg_stat_progress_create_index lists a build of the index on its table
+// (relid) in the current database.
 type OwedIndex struct {
 	OwableIndex
 	OwedSince time.Time
