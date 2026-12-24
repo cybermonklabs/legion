@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1549,6 +1549,7 @@ describe("engine work commands", () => {
         new Set([key])
       );
       expect(dispatch.calls.filter((call) => call.method === "GET")).toHaveLength(1);
+      expect(readdirSync(join(state, "work-close"))).toEqual([]);
     } finally {
       rmSync(state, { recursive: true });
     }
