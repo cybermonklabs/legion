@@ -281,9 +281,6 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
 		},
 		{
-			// A body alice's keyed request sends under a key of the step's own, 3 of its 8 bytes read
-			// so far: what the route answers is this process's count of it (receivingBodies), which
-			// stays put while the step reads it, its conditional reads included.
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				key := "tour-" + uuid.NewString()

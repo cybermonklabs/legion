@@ -2436,7 +2436,6 @@ async function socketDispatch(intakes: readonly Intake[]) {
     paused,
     fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const body = init?.body;
-      // An ask of what the server has read carries no body: it is no attempt and takes no number.
       if (!(body instanceof ReadableStream)) return fetch(input, init);
       const attempt = String(attempts++);
       const headers = new Headers(init?.headers);

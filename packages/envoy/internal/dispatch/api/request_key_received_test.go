@@ -128,7 +128,6 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	}
 	whole := body.Bytes()
 	reader, writer := io.Pipe()
-	// A failure part way leaves the handler reading the pipe: closing it ends that read.
 	testcleanup.Add(t, func() { writer.CloseWithError(io.ErrUnexpectedEOF) })
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", reader)
 	request.ContentLength = int64(len(whole))
@@ -155,8 +154,6 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	if _, err := writer.Write(whole[:half]); err != nil {
 		t.Fatal(err)
 	}
-	// The pipe's write returns once the server has taken the bytes; the count follows the read
-	// that took them, so it is waited for, never assumed.
 	answer := testwait.Until(t, "the route to answer the half of the body the pipe took", func() (requestKeyReceived, bool) {
 		response, answer := asked("v1", "alice")
 		return answer, response.Code == http.StatusOK && answer.Received == int64(half)
@@ -201,7 +198,6 @@ func TestAKeyedUploadAnsweredBeforeItsBodyIsReadWholeIsNoLongerCounted(t *testin
 	whole := body.Bytes()
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	reader, writer := io.Pipe()
-	// A failure part way leaves the drain reading the pipe: closing it ends that read.
 	testcleanup.Add(t, func() { writer.CloseWithError(io.ErrUnexpectedEOF) })
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", reader)
 	request.ContentLength = int64(len(whole))
@@ -214,8 +210,6 @@ func TestAKeyedUploadAnsweredBeforeItsBodyIsReadWholeIsNoLongerCounted(t *testin
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	// The pipe's write returns once every byte it sent was read, and the bytes past the layer's
-	// megabyte are read only by the drain, which begins after the layer gave its answer.
 	part := keyedBodyInMemory + 512<<10
 	if _, err := writer.Write(whole[:part]); err != nil {
 		t.Fatal(err)

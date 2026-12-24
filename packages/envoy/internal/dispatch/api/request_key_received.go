@@ -12,30 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// receivingBodies tracks each caller's keyed request bodies while this process reads them, for
-// GET /api/v2/request-keys/{key}/received, whose row says who asks it and why.
-// A body leaves at EOF, a read error, Close, or the end of its request, if that comes first; the
-// keyed layer also ends the count of a body it answers before reading it whole (keyedWrites).
-// The answer is this process's own: a body another process reads is answered 404 here, which
-// tells the client nothing, and its bound runs on with no count from Dispatch.
 type receivingBodies struct {
 	mu     sync.Mutex
 	bodies map[receivingKey][]*receivingBody
 }
 
-// receivingKey is whose key, and which.
 type receivingKey struct{ login, key string }
 
-// receivingBody is one request's body as it arrives: the bytes read off it so far, of length, its
-// Content-Length (-1 where it declared none).
 type receivingBody struct {
 	read   atomic.Int64
 	length int64
 }
 
-// start wraps body to count bytes for login and key until EOF, a read error, or Close.
-// The caller must defer stop for requests that return before consuming or closing the body.
-// stop is idempotent and removes only this body.
 func (b *receivingBodies) start(login, key string, body io.ReadCloser, length int64) (counted io.ReadCloser, stop func()) {
 	at := receivingKey{login: login, key: key}
 	receiving := &receivingBody{length: length}
@@ -58,8 +46,6 @@ func (b *receivingBodies) start(login, key string, body io.ReadCloser, length in
 	return countedBody{ReadCloser: body, into: receiving, stop: stop}, stop
 }
 
-// received is how much has arrived of the body login's key began receiving last, and its length;
-// ok is false where the key is receiving none here.
 func (b *receivingBodies) received(login, key string) (read, length int64, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -71,7 +57,6 @@ func (b *receivingBodies) received(login, key string) (read, length int64, ok bo
 	return latest.read.Load(), latest.length, true
 }
 
-// countedBody counts bytes and unregisters this body when Read returns an error or Close is called.
 type countedBody struct {
 	io.ReadCloser
 	into *receivingBody
@@ -92,21 +77,16 @@ func (c countedBody) Close() error {
 	return c.ReadCloser.Close()
 }
 
-// requestKeyReceived is GET /api/v2/request-keys/{key}/received's answer: how many bytes of the
-// body have arrived, and how many it declared (-1 for none).
 type requestKeyReceived struct {
 	Received int64 `json:"received"`
 	Length   int64 `json:"length"`
 }
 
-// The refusals of GET /api/v2/request-keys/{key}/received.
 var (
 	requestKeyMalformedRefusal    = apicode.Refusal{Condition: apicode.RequestKeyMalformed, Code: apicode.KeyInvalid}
 	requestKeyNotReceivingRefusal = apicode.Refusal{Condition: apicode.RequestKeyNotReceiving, Code: apicode.KeyNotReceiving}
 )
 
-// getRequestKeyReceived reports progress for the caller's latest active body under {key}.
-// A key with no active body for this login in this process gets 404 KEY_NOT_RECEIVING.
 func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -119,7 +99,6 @@ func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 			contracts.IdempotencyKeyMax))
 		return
 	}
-	// Both answers are this caller's own and stale at its next ask, so no cache may keep either.
 	w.Header().Set("Cache-Control", "private, no-store")
 	read, length, ok := s.receiving.received(requestKeyLogin(actor, human), key)
 	if !ok {

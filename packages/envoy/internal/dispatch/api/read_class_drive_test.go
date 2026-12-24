@@ -85,9 +85,6 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects":      {target: "/api/v1/projects", statement: statementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v2/legion/admission-blocks": {target: "/api/v2/legion/admission-blocks",
 		statement: statementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
-	// A keyed upload's count is this process's memory of the body its keyed layer reads now
-	// (receivingBodies); no body is being read under the drive's key, so both versions answer 404
-	// KEY_NOT_RECEIVING.
 	"GET /api/v1/request-keys/{key}/received": {target: "/api/v1/request-keys/drive-upload/received",
 		fromMemory: "it answers this process's count of a body its keyed layer reads now", status: http.StatusNotFound},
 	"GET /api/v2/request-keys/{key}/received": {target: "/api/v2/request-keys/drive-upload/received",
