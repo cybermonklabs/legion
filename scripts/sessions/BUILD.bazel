@@ -7,7 +7,7 @@ bun_test(
     srcs = glob(["**/*.test.ts"]),
     bun_args = [
         "--timeout",
-        "200000",
+        "60000",
         "scripts/sessions",
     ],
     data = glob(
