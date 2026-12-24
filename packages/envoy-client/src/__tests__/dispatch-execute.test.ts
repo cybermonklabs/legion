@@ -3031,7 +3031,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a claim reads by the holder's live title and says when its session is not running, or when nobody can tell", async () => {
+  test("a claim uses the live title of a listed holder but cannot judge an unlisted holder", async () => {
     const agentCalls: string[] = [];
     let registryAnswers = true;
     const claimOf = (id: string, stamped: string) => ({
@@ -3039,7 +3039,7 @@ describe("executeDispatchTool", () => {
       at: "2026-09-24T06:00:00Z",
     });
     const serve =
-      (claim: unknown) =>
+      (claim: unknown, holderState?: "gone") =>
       async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/agents") {
@@ -3060,6 +3060,7 @@ describe("executeDispatchTool", () => {
             priority: null,
             assignee: null,
             claim,
+            holder_state: holderState,
             components: {
               mode: "inherit",
               ids: [],
@@ -3088,7 +3089,7 @@ describe("executeDispatchTool", () => {
         }
         throw new Error(`unexpected request: ${target.pathname}`);
       };
-    const read = (claim: unknown) =>
+    const read = (claim: unknown, holderState?: "gone") =>
       executeDispatchTool({
         tool: "dispatch_read",
         args: { issue: "DSP-1" },
@@ -3097,7 +3098,7 @@ describe("executeDispatchTool", () => {
         config,
         env: {},
         exec: repoExec("owner/repo"),
-        fetchImpl: serve(claim) as typeof fetch,
+        fetchImpl: serve(claim, holderState) as typeof fetch,
       });
 
     const claimed = await read(claimOf("session-one", "Stamped title"));
@@ -3105,11 +3106,18 @@ describe("executeDispatchTool", () => {
     expect(claimed.text).not.toContain("Stamped title");
     expect(agentCalls).toEqual(["/api/v1/agents"]);
 
-    const unlisted = await read(claimOf("session-gone", "Stamped title"));
+    const unlisted = await read(claimOf("session-hidden", "Stamped title"));
     expect(unlisted.text).toContain(
+      "Claimed by: Stamped title since 2026-09-24T06:00:00Z · liveness unknown\n"
+    );
+    expect(unlisted.text).not.toContain("not running");
+    expect(agentCalls).toHaveLength(2);
+
+    const stopped = await read(claimOf("session-hidden", "Stamped title"), "gone");
+    expect(stopped.text).toContain(
       "Claimed by: Stamped title since 2026-09-24T06:00:00Z · not running\n"
     );
-    expect(agentCalls).toHaveLength(2);
+    expect(agentCalls).toHaveLength(3);
 
     registryAnswers = false;
     const blind = await read(claimOf("session-one", "Stamped title"));
@@ -3117,13 +3125,13 @@ describe("executeDispatchTool", () => {
       "Claimed by: Stamped title since 2026-09-24T06:00:00Z · liveness unknown\n"
     );
     expect(blind.text).not.toContain("not running");
-    expect(agentCalls).toHaveLength(3);
+    expect(agentCalls).toHaveLength(4);
 
     const unclaimed = await read(null);
     expect(unclaimed.text).toContain("Claimed by: nobody");
     const human = await read({ actor: { kind: "user", id: "alice" }, at: "2026-09-24T06:00:00Z" });
     expect(human.text).toContain("Claimed by: alice since 2026-09-24T06:00:00Z\n");
-    expect(agentCalls).toHaveLength(3);
+    expect(agentCalls).toHaveLength(4);
   });
 
   // If this test fails because it is brittle, delete it.
