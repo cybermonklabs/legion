@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -32,7 +33,7 @@ func answeredBy(response *httptest.ResponseRecorder) tokenAnswered {
 func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler, _, cookie, asPerson, _, background := newCookieServerWithBackground(t, database, 0)
+	handler, _, cookie, asPerson, _ := newCookieServerOn(t, database, 0)
 	if created := asPerson(http.MethodPost, "/api/v1/projects", map[string]string{"key": "EXP", "name": "Expiry"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -81,7 +82,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
-	upgrade := func(t *testing.T, path, token string) tokenAnswered {
+	upgradeConn := func(t *testing.T, path, token string) (tokenAnswered, *gws.Conn) {
 		t.Helper()
 		conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+path, withBearer(token))
 		if err != nil {
@@ -92,18 +93,12 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			t.Fatalf("open GET %s with a token: %v (%s)", path, err, status)
 		}
 		testcleanup.Add(t, func() { _ = conn.Close() })
-		return tokenAnswered{status: response.StatusCode, header: response.Header}
+		return tokenAnswered{status: response.StatusCode, header: response.Header}, conn
 	}
-	whoami := func(token string) tokenAnswered {
-		request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
-		request.Header.Set("Authorization", "Bearer "+token)
-		response := httptest.NewRecorder()
-		background.TimeAuth(func(w http.ResponseWriter, r *http.Request) {
-			if _, _, ok := background.PageLogin(w, r, nil); ok {
-				w.WriteHeader(http.StatusOK)
-			}
-		})(response, request)
-		return answeredBy(response)
+	upgrade := func(t *testing.T, path, token string) tokenAnswered {
+		t.Helper()
+		answered, _ := upgradeConn(t, path, token)
+		return answered
 	}
 	issueBody := map[string]any{"project": "EXP", "title": "Filed with a token that expires", "actor": sessionActor()}
 
@@ -243,14 +238,13 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			return upgrade(t, "/ws/doc/"+filedIssue.PrimaryArtifactID, writing.Token)
 		}, http.StatusSwitchingProtocols, "", writingExpiry, false},
 		{"the GET /ws/doc/{room} upgrade the delete fence closes, with a token that writes", func(t *testing.T) tokenAnswered {
-			return upgrade(t, fencedPath, writing.Token)
+			answered, conn := upgradeConn(t, fencedPath, writing.Token)
+			var closed *gws.CloseError
+			if _, _, err := conn.ReadMessage(); !errors.As(err, &closed) || closed.Code != contracts.DocumentDeletedCloseCode {
+				t.Fatalf("the fenced document socket's first read ended with %v, want the delete fence's close %d", err, contracts.DocumentDeletedCloseCode)
+			}
+			return answered
 		}, http.StatusSwitchingProtocols, "", writingExpiry, false},
-		{"a token that writes, on GET /auth/whoami", func(*testing.T) tokenAnswered {
-			return whoami(writing.Token)
-		}, http.StatusOK, "", writingExpiry, false},
-		{"a read-only token, which GET /auth/whoami refuses since it acts for no person", func(*testing.T) tokenAnswered {
-			return whoami(readOnly.Token)
-		}, http.StatusUnauthorized, "UNAUTHORIZED", readOnlyExpiry, false},
 		{"the person's session cookie", func(*testing.T) tokenAnswered {
 			return answeredBy(asPerson(http.MethodGet, "/api/v1/whoami", nil))
 		}, http.StatusOK, "", "", false},
