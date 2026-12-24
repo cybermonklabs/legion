@@ -573,4 +573,43 @@ theorem matchedRetentionNudge (merge : OpaqueMerge.State) :
 #print axioms prefixWorkLabels
 #print axioms workInputsFit
 
+private theorem fleetFaultSingle (variant : Audit.Variant) (differs : variant ≠ .original) :
+    SingleFault { fleet := variant } := by
+  unfold SingleFault
+  refine Or.inl ⟨differs, ?_⟩
+  intro q member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    exact fun same => same rfl
+
+/-- Row 22's selected late-report fault on the fitted pair. The universal
+`WorkRecord` certificate is the caller's, from the owning proof lanes. -/
+theorem exactLateUnapproved (merge : OpaqueMerge.State)
+    (original : CertifiedOriginal Temporal WorkRecord) : r12_22_lateUnapproved := by
+  obtain ⟨pair, good, bad, rejected, accepted, fails⟩ := matchedLateReportEffects merge
+  obtain ⟨matched, causal, states, labels⟩ := pair.controlFrame false
+  exact ⟨fleetFaultSingle _ (by intro h; cases h), original, pair.good, pair.bad,
+    workScript .report, workScript .report, 19, (5, lateReport),
+    pair.goodBoot, pair.badBoot, pair.goodInputs, pair.badInputs, pair.fixedFault, matched, causal,
+    states, labels, pair.fairGood, pair.fairBad, good, bad, rejected, accepted,
+    original pair.good _ pair.goodBoot pair.goodInputs pair.fairGood, fails⟩
+
+/-- Row 22's selected duplicate-dispatch fault on the fitted pair: the
+original has one receipt for the work, the mutant two. -/
+theorem exactDoubleAction (merge : OpaqueMerge.State)
+    (original : CertifiedOriginal Temporal WorkRecord) :
+    r12_22_doubleAction (Case.duplicate.rules true) := by
+  obtain ⟨pair, decidedGood, decidedBad, ofGood, ofBad, first, once, real, double, fails⟩ :=
+    matchedDuplicateReceipts merge
+  obtain ⟨matched, causal, states, labels⟩ := pair.controlFrame false
+  exact ⟨fleetFaultSingle _ (by intro h; cases h), original, pair.good, pair.bad,
+    workScript .duplicate, workScript .duplicate, 15, (0, 9, .worker WorkCommit.workKey),
+    pair.goodBoot, pair.badBoot, pair.goodInputs, pair.badInputs, pair.fixedFault, matched, causal,
+    states, labels, pair.fairGood, pair.fairBad, ⟨decidedGood, ofGood⟩, ⟨decidedBad, ofBad⟩,
+    ⟨15, Nat.le_refl _, first, once⟩, ⟨15, Nat.le_refl _, 17, by decide, real, double⟩,
+    original pair.good _ pair.goodBoot pair.goodInputs pair.fairGood, fails⟩
+
+#print axioms exactLateUnapproved
+#print axioms exactDoubleAction
+
 end Engine.V7.Proofs.R12b2.WorkTail
