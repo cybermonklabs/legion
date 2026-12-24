@@ -1,0 +1,29 @@
+Control no-control-fence-headers of fanout-v-bench-fence: partition 0's leading pass copies omit
+ENVOY_CONTROL's control-fence condition, so a paused holder's stale pass copy stores after a
+takeover installed a new control fence.
+It must fail TestAPausedOldHolderIsRefusedEveryWrite, at its pass copy row, and
+TestAPausedOldHolderIsRefusedAPassCopyAndTheLeadStaysOnePass, each for both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAPausedOldHolderIsRefusedEveryWrite$' ./internal/fanout/fenceproof/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAPausedOldHolderIsRefusedAPassCopyAndTheLeadStaysOnePass$' ./internal/fanout/fenceproof/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -1031,7 +1031,17 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
+ 	}
+ 	fence := fenceLocked()
+ 	for attempt := 1; ; attempt++ {
+-		seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
++		var seq uint64
++		var err error
++		if fence.Subject == ControlFenceSubject {
++			// Control no-control-fence-headers: a leading pass copy carries no control-fence condition.
++			var ack *jetstream.PubAck
++			if ack, err = o.h.js.Publish(ctx, subject, body); ack != nil {
++				seq = ack.Sequence
++			}
++		} else {
++			seq, err = o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
++		}
+ 		if !errors.Is(err, bus.ErrWrongLastSequence) {
+ 			return fence, true, seq, err
+ 		}
