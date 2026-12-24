@@ -98,10 +98,7 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // expires; B pulls, and after U's acknowledgement wait the server sends U to B, which the session
 // answers received. Before A's health probe goes on: U counts once as delivered at each listener,
 // and B counts no binding move. The docs list every window of the estimate. Every step waits at a
-// barrier or on an event. The listeners are the paced build: U's ack wait stays above its pull
-// requests' expiry, as in production, so A's standing request expires before the server sends U
-// to B, and above the relay's receipt wait and pause, so A's probe of the setup frame comes before
-// the server would send that frame again.
+// barrier or on an event.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -153,7 +150,6 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 		return floor, floor >= setupSeq
 	})
 
-	aPull := a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: sessionID})
 	aReceived := processSeries(t, a, outcomeSeries(outcomeReceived))
 	uSeq := storeFor(t, publisher, contracts.LegacyAgentSubject(sessionID), session.u)
 	if uSeq <= aHeld.Boundary.LastSeq || uSeq <= bHeld.Boundary.LastSeq {
@@ -161,6 +157,7 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	}
 	nextOf(t, standIn, session.u)
 	waitProcessSeries(t, a, outcomeSeries(outcomeReceived), aReceived+1)
+	aPull := a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: sessionID})
 	a.Control.AwaitReached(t, 0, aPull)
 	if wait := sessionConsumerInfo(t, publisher, sessionID).Config.AckWait; wait != pacedSessionAckWait {
 		t.Fatalf("UNKNOWN: the session's consumer waits %s for an ack, want the paced build's %s", wait, pacedSessionAckWait)
