@@ -68,6 +68,14 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	first := boot(settings)
 	t.Cleanup(func() {
 		if t.Failed() {
+			for _, statement := range []string{
+				"SELECT query_id, user, round(elapsed, 1), substring(replaceAll(query, '\\n', ' '), 1, 400) FROM system.processes WHERE query NOT LIKE '%system.processes%'",
+				"SELECT database, table, mutation_id, command, is_done, latest_fail_reason FROM system.mutations WHERE NOT is_done",
+				"SELECT database, name, engine FROM system.tables WHERE database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') ORDER BY database, name",
+			} {
+				answer, err := store.Client(telemetrytest.Admin).Query(context.Background(), statement+" FORMAT TabSeparated")
+				t.Logf("DIAG %s:\n%s\nerror: %v", statement, answer, err)
+			}
 			t.Logf("DIAG the first boot's whole output:\n%s", first.Output)
 		}
 	})
