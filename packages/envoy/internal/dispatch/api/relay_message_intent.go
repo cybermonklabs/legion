@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -334,13 +335,10 @@ func (s *server) renewMessageIntentClaim(
 	return next, true, nil
 }
 
-const lockMessageAttemptSQL = `
-		select 1 from message_deliveries where message_id = $1 and attempt = $2 for update
-	`
+const lockMessageAttemptSQL = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
 
 func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
-	_, err := tx.Exec(ctx, lockMessageAttemptSQL, messageID, attempt)
-	return err
+	return store.ExecLockWait(ctx, tx, lockMessageAttemptSQL, messageID, attempt)
 }
 
 func (s *server) unpinStoppedMessageIntent(

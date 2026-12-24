@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -73,7 +73,8 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 }
 
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, append(edge.connectOptions(), start.options()...)...)
+	options := append(append(edge.connectOptions(), start.options()...), sessionPullExpiresOptions()...)
+	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, options...)
 }
 
 func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health)) http.Handler {

@@ -143,7 +143,7 @@ fixture() {
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/.github/runner-image" \
-    "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/docker" "$root/packages/envoy/infra/aws" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
@@ -185,6 +185,23 @@ jobs:
     steps:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
+YAML
+  cat > "$root/.github/workflows/ci-tools-image.yaml" <<'YAML'
+name: CI Tools Image
+on: [pull_request]
+jobs:
+  check-checkout:
+    runs-on: ubuntu-24.04
+    env:
+      CHECKOUT_TEST_IMAGE: ci-tools:checkout-test
+    steps:
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .github
+          file: .github/ci-tools/ci-tools.Dockerfile
+          load: true
+          tags: ${{ env.CHECKOUT_TEST_IMAGE }}
+      - run: docker run --rm "$CHECKOUT_TEST_IMAGE" true
 YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
@@ -267,6 +284,13 @@ package testimage
 const Image = "$REGISTRY@$NATS"
 YAML
   done
+  cat > "$root/packages/envoy/infra/aws/dispatch_scripts_live_test.go" <<YAML
+package aws_test
+
+const AWSCLIImage = "$REGISTRY@$NATS"
+const PgvectorImage = "$REGISTRY@$NATS"
+const PostgresClientImage = "$REGISTRY@$NATS"
+YAML
   cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
 const NATS_IMAGE = "$REGISTRY@$NATS";
 export { NATS_IMAGE };

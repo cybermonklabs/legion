@@ -403,7 +403,6 @@ export function moduleClosure(
           }
           if (unit && specifier.startsWith(".")) {
             const exact = join(dirname(path), specifier);
-            // TypeScript does not resolve raw asset paths or Bun's extensionless .mjs imports.
             const file = [exact, `${exact}.mjs`].find((candidate) => read(candidate) !== undefined);
             if (file !== undefined) {
               direct.push(file);
@@ -537,14 +536,17 @@ function webUnitInputs(
     computedImports(path) {
       const module = relative(packageDir, path);
       if (!dynamic.has(module)) return [];
-      // e.g. design-rules.ts loads each source module under its declared rules/ directory.
-      return (declared[module] ?? []).flatMap((named) =>
-        named.endsWith("/")
-          ? contentsOf(relative(root, resolve(packageDir, named)))
-              .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
-              .map((file) => `./${relative(dirname(path), join(root, file))}`)
-          : []
-      );
+      return (declared[module] ?? []).flatMap((named) => {
+        const name = relative(root, resolve(packageDir, named));
+        const files = named.endsWith("/")
+          ? contentsOf(name)
+          : Object.hasOwn(request.files, name)
+            ? [name]
+            : [];
+        return files
+          .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
+          .map((file) => `./${relative(dirname(path), join(root, file))}`);
+      });
     },
   };
   const roots = [
