@@ -1,9 +1,5 @@
 package bootwork
 
-//ci:reads packages/envoy/**/*.go TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut reads each call the server's boot makes and each module function it reaches, for the calls that write the database or reach the API's fill loops
-//ci:reads packages/envoy/internal/dispatch/api/*.go TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut reads each leased fill the API runs
-//ci:reads packages/envoy/internal/dispatch/store/*.go TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut reads the table of each cursor fill the store declares
-
 import (
 	"cmp"
 	"context"
@@ -100,6 +96,11 @@ var bootOut = map[string]string{
 		"the settler's marks, which a mark's due time gates and tablesOut leaves out (internal/dispatch/delivery/intake.go)",
 	"startDelivery: delivery.StartDedicatedCIIntake": "the CI lane's copy, receipt and repair consumers off NATS, each with its own hold and position, which write the CI record " +
 		"as the lane's messages arrive; tablesOut leaves their tables out (internal/dispatch/delivery/ci_event_intake.go)",
+	"startDelivery: stopIntakes":                               intakeStop("delivery.StartIntakes", "internal/dispatch/delivery/intakes.go"),
+	"startDelivery: stopLegionIntake":                          intakeStop("legion.StartIntake", "internal/dispatch/legion/intake.go"),
+	"startDelivery: stopCIIntake":                              intakeStop("delivery.StartDedicatedCIIntake", "internal/dispatch/delivery/ci_event_intake.go"),
+	"startDelivery: delivery.NewReconcile().RecordGitHubReads": gitHubReadRecorder("the delivery reconcile"),
+	"startGitHubLoops: startup.runLegacyCIPolling":             gitHubReadRecorder("the legacy CI polling"),
 	"startPush: push.NewSender().Run": "the push notification sender, which one process at a time runs under its hold once the process serves: it reconciles push_waits against " +
 		"the asks and settles push_deliveries by posting to each browser's push service; tablesOut gives why those tables hold no boot work " +
 		"(internal/dispatch/push/sender.go, internal/dispatch/push/deliveries.go, cmd/dispatch/startup_push.go)",
@@ -142,9 +143,9 @@ var bootOut = map[string]string{
 		"owed in doc_settlements_pending, which the doc_settlements_pending Work reads (internal/dispatch/docs/service.go, internal/dispatch/docs/persistence.go)",
 	"shutdown: documentService.Shutdown": "settles the rooms the process holds as it shuts down; a settlement it does not finish stays in doc_settlements_pending, which the " +
 		"doc_settlements_pending Work reads (internal/dispatch/docs/service.go, internal/dispatch/docs/persistence.go)",
-	"startStoreLoops: documentService.RegisterRoomSync": "the document rooms' sync between processes, which writes a document as the edits of its peers arrive and leaves " +
-		"each settlement owed in doc_settlements_pending, which the doc_settlements_pending Work reads (internal/dispatch/docs/room_sync.go)",
-	"prepareServer: routes.New": "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
+	"startStoreLoops: documentService.RegisterRoomSync": roomSync,
+	"startStoreLoops: runRoomSync":                      roomSync,
+	"prepareServer: routes.New":                         "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
 }
 
 func bootRepair(what string) string {
@@ -156,6 +157,19 @@ func gitHubClient(what string) string {
 	return what + ": the only write is each rate limit GitHub answers, recorded in github_rate_limits, a backoff deadline that clears with time and owes no boot work " +
 		"(internal/dispatch/githubapp/ratelimit/ratelimit.go)"
 }
+
+func intakeStop(start, file string) string {
+	return "the stop that " + start + " returns, called as the process stops: it waits for the intakes " + start + " started to end and closes their NATS connections, " +
+		"writing nothing itself; the writes this reading reaches through it are those intakes' own, which " + start + "'s reason gives (" + file + ")"
+}
+
+func gitHubReadRecorder(reader string) string {
+	return "the recorder of GitHub reads this call hands " + reader + ", whose only write is the newest attempt of each read in github_read_attempts, an outcome kept " +
+		"for status that owes no boot work (internal/dispatch/store/github_read_attempts.go)"
+}
+
+const roomSync = "the document rooms' sync between processes, which writes a document as the edits of its peers arrive and leaves each settlement owed in " +
+	"doc_settlements_pending, which the doc_settlements_pending Work reads (internal/dispatch/docs/room_sync.go)"
 
 const decisionStep = "the decisions step's ticks, kept for one release, which catch up what a process of the earlier build writes during a roll; " +
 	"the decisions release pass settles the step's work before any process of the release serves (cmd/dispatch/release_passes.go, internal/dispatch/docs/decision_step.go)"
@@ -589,6 +603,8 @@ func runDispatch(startup *startupState) {
 
 func (startup *startupState) openDatabase() {
 	api.RepairPlantedTitles(startup.ctx)
+	repair := api.RepairPlantedNames
+	repair(startup.ctx)
 }
 
 func (startup *startupState) startStoreLoops() {
@@ -612,6 +628,10 @@ var plantedPool pool
 
 func RepairPlantedTitles(ctx context.Context) {
 	plantedPool.Exec(ctx, "update public.issues set title = btrim(title) where title <> btrim(title)")
+}
+
+func RepairPlantedNames(ctx context.Context) {
+	plantedPool.Exec(ctx, "update public.issues set key = btrim(key) where key <> btrim(key)")
 }
 
 func RunPlantedFill(ctx context.Context) { runPlantedFillOn(ctx) }
@@ -660,7 +680,7 @@ func RunWoken(ctx context.Context) {}
 		}
 	}
 	problems := strings.Join(inventoryProblems(t, ctx, database.Pool, root), "\n")
-	for _, want := range []string{"openDatabase: api.RepairPlantedTitles", "startStoreLoops: api.RunPlantedFill", "planted_owed", "planted_records"} {
+	for _, want := range []string{"openDatabase: api.RepairPlantedTitles", "openDatabase: repair", "startStoreLoops: api.RunPlantedFill", "planted_owed", "planted_records"} {
 		if !strings.Contains(problems, want) {
 			t.Errorf("the inventory does not name %s, which no Work reads and no reason leaves out:\n%s", want, problems)
 		}
