@@ -202,8 +202,13 @@ func (r *ownerMoveRig) write(session, status string) int64 {
 
 func (r *ownerMoveRig) catchUp() {
 	r.t.Helper()
+	r.catchUpThrough(r.dispatch.last().seq)
+}
+
+func (r *ownerMoveRig) catchUpThrough(last int64) {
+	r.t.Helper()
 	for _, entry := range r.dispatch.log {
-		if entry.seq <= r.applied {
+		if entry.seq <= r.applied || entry.seq > last {
 			continue
 		}
 		fact, _, err := intake.DecodeDispatchEvent("LEGION", ownerMoveChild, r.dispatch.raw(entry))
