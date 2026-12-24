@@ -17,7 +17,8 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
   },
   browser: {
     label: "Human only",
-    meaning: "a signed-in human's browser session; a bearer token is refused `403 BROWSER_SIGN_IN_REQUIRED`.",
+    meaning:
+      "a signed-in human's browser session; a bearer token is refused `403 BROWSER_SIGN_IN_REQUIRED`.",
   },
 };
 
