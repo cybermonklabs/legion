@@ -260,7 +260,7 @@ func (r *lifetimeRig) requireEndedByTheServer(t *testing.T, records []*taskProgr
 	if parked.setupErr != nil {
 		t.Fatalf("read bounds inside the parked publish: %v", parked.setupErr)
 	}
-	if parked.transaction != taskProgressTransactionTimeout || parked.transaction >= taskTransactionBound || parked.idle != idle {
+	if !parked.boundsUnread && (parked.transaction != taskProgressTransactionTimeout || parked.transaction >= taskTransactionBound || parked.idle != idle) {
 		t.Errorf("parked publish bounds = transaction %s, idle %s; want transaction %s under %s and idle %s", parked.transaction, parked.idle, taskProgressTransactionTimeout, taskTransactionBound, idle)
 	}
 	if state := store.ReadSQLState(parked.ended); !state.Is(want) {
@@ -331,6 +331,7 @@ type parkedTaskProgressPublish struct {
 	started           time.Time
 	index             int
 	transaction, idle time.Duration
+	boundsUnread      bool
 	setupErr, ended   error
 }
 
@@ -342,11 +343,20 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 		conn := tx.Conn().PgConn()
 		parked := &parkedTaskProgressPublish{pid: conn.PID()}
 		var transaction, idle int64
-		parked.setupErr = tx.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 			select now(),
 			       (select setting::bigint from pg_settings where name = 'transaction_timeout'),
 			       (select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout')`).
 			Scan(&parked.started, &transaction, &idle)
+		// A worker stalled before this read can find its session already ended by the bound the
+		// row tests; the server's error is then the parked publish's end.
+		var server *pgconn.PgError
+		switch {
+		case errors.As(err, &server):
+			parked.ended, parked.boundsUnread = err, true
+		case err != nil:
+			parked.setupErr = err
+		}
 		parked.transaction = time.Duration(transaction) * time.Millisecond
 		parked.idle = time.Duration(idle) * time.Millisecond
 		r.mu.Lock()
