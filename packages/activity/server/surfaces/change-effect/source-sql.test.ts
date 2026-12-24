@@ -1,0 +1,214 @@
+import { expect, test } from "bun:test";
+import type { Param, StoreReader } from "../../sources/store";
+import type { EffectInput } from "./contract";
+import { readEvidence } from "./source";
+
+function literal(value: Param): string {
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string")
+    return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+  return `[${value.map(literal).join(",")}]`;
+}
+
+const revision = "a".repeat(40);
+const workflow = ".github/workflows/check.yaml";
+const input: EffectInput = {
+  repository: "example/project",
+  changeKind: "merge",
+  changeAt: "2026-01-02T00:00:00Z",
+  revision,
+  destination: "refs/heads/main",
+  metric: "workflow-duration",
+  workflow,
+  workflowEvent: "push",
+  workflowBranch: "main",
+  baseline: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" },
+  comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-03T00:00:00Z" },
+  cutoff: "2026-01-03T00:10:00Z",
+  criteria: {
+    medianMinutes: 1,
+    medianPercent: null,
+    minSamples: 1,
+    maxMissingPercent: 10,
+    sourceKind: "reader",
+    source: null,
+  },
+};
+
+const nativeColumns =
+  "repository String, path String, event String, head_branch String, head_sha String, run_id UInt64, run_attempt UInt32, workflow_id UInt64, action String, action_rank UInt8, status String, conclusion String, run_started_at Nullable(DateTime64(3,'UTC')), updated_at Nullable(DateTime64(3,'UTC')), created_at Nullable(DateTime64(3,'UTC')), received_at DateTime64(3,'UTC'), written_at DateTime64(3,'UTC'), delivery_id String";
+
+function run(
+  id: number,
+  start: string,
+  end: string,
+  observed: string,
+  args: {
+    branch?: string;
+    event?: string;
+    repository?: string;
+    conclusion?: string;
+    revision?: string;
+    attempt?: number;
+    delivery?: string;
+  } = {}
+) {
+  return `(${[
+    args.repository ?? input.repository,
+    workflow,
+    args.event ?? "push",
+    args.branch ?? "main",
+    args.revision ?? "b".repeat(40),
+    id,
+    args.attempt ?? 1,
+    8,
+    "completed",
+    3,
+    "completed",
+    args.conclusion ?? "success",
+    start,
+    end,
+    start,
+    end,
+    observed,
+    args.delivery ?? String(id),
+  ]
+    .map(literal)
+    .join(",")})`;
+}
+
+const nativeRows = [
+  run(1, "2026-01-01 23:55:00", "2026-01-01 23:55:02", "2026-01-01 23:55:03"),
+  run(1, "2026-01-01 23:55:00", "2026-01-01 23:55:02", "2026-01-01 23:55:04", {
+    delivery: "redelivery",
+  }),
+  run(2, "2026-01-02 00:00:05", "2026-01-02 00:01:05", "2026-01-02 00:01:06", { revision }),
+  run(3, "2026-01-02 00:01:00", "2026-01-02 00:01:01", "2026-01-02 00:01:02"),
+  run(3, "2026-01-02 00:02:00", "2026-01-02 00:02:03", "2026-01-02 00:02:04", { attempt: 2 }),
+  run(4, "2026-01-02 00:03:00", "2026-01-02 00:03:01", "2026-01-02 00:03:02", {
+    conclusion: "cancelled",
+  }),
+  run(5, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-03 00:10:01"),
+  run(6, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-02 00:05:02", { branch: "wrong" }),
+  run(7, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-02 00:05:02", {
+    event: "pull_request",
+  }),
+  run(8, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-02 00:05:02", {
+    repository: "example/other",
+  }),
+  run(9, "2026-01-03 00:00:00", "2026-01-03 00:00:01", "2026-01-03 00:00:02"),
+];
+
+function deployment(id: number, environment: string, state: string, second: string) {
+  const payload = JSON.stringify({
+    deployment: { id: 5, environment, sha: revision },
+    deployment_status: { id, environment, state, created_at: `2026-01-02T00:00:${second}Z` },
+  });
+  return (
+    `('','example/project','deployment_status','',${literal(payload)},'','${id}',` +
+    `'2026-01-02 00:01:00','2026-01-02 00:01:01')`
+  );
+}
+
+const fixtureTables: Record<string, string> = {
+  ci_runs_public: `values(${literal(nativeColumns)},${nativeRows.join(",")})`,
+  github_deliveries_public: `values('repository String, named_repository String, kind String, subject String, payload String, action String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
+    ${deployment(10, "staging", "success", "01")}, ${deployment(11, "production", "failure", "02")},
+    ${deployment(12, "production", "success", "03")})`,
+  ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
+    ('example/other','workflow_run','marker','2026-01-02 00:00:00','2026-01-02 00:00:00'))`,
+  project_deploys_public: `values('repo String, program String, commit_sha String, deploy_id UInt64, deployed_at DateTime64(6), source String, url String, recorded_at DateTime64(6), written_at DateTime64(3)',
+    ('example/project','api',${literal("b".repeat(40))},1,'2026-01-02 00:00:02','route','','2026-01-02 00:00:09','2026-01-02 00:00:09'),
+    ('example/project','web',${literal(revision)},2,'2026-01-02 00:00:03','route','','2026-01-02 00:00:09','2026-01-02 00:00:09'),
+    ('example/project','api',${literal(revision)},3,'2026-01-02 00:00:04','route','','2026-01-03 00:11:00','2026-01-03 00:11:00'),
+    ('example/other','api',${literal(revision)},4,'2026-01-02 00:00:05','route','','2026-01-02 00:00:09','2026-01-02 00:00:09'),
+    ('example/project','api',${literal(revision)},5,'2026-01-02 00:00:06','route','https://example.org/deploy/5','2026-01-02 00:00:09','2026-01-02 00:00:09'))`,
+};
+
+const store: StoreReader = async function* (sql, params, decode, signal) {
+  const query = sql
+    .replace(/events\.(\w+)/g, (_, table) => {
+      const fixture = fixtureTables[table];
+      if (!fixture) throw new Error(`No SQL fixture for ${table}`);
+      return fixture;
+    })
+    .replace(/\{(\w+):[^}]+\}/g, (_, name) => {
+      const value = params[name];
+      if (value === undefined) throw new Error(`Unbound query parameter ${name}`);
+      return literal(value);
+    });
+  const proc = Bun.spawn(
+    [
+      "tq",
+      "sql",
+      "--format",
+      "JSONEachRow",
+      `${query} SETTINGS max_memory_usage=1500000000,max_execution_time=15`,
+    ],
+    { stdout: "pipe", stderr: "pipe", signal }
+  );
+  const [output, errors, status] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  if (status !== 0) throw new Error(errors);
+  for (const line of output.trim().split("\n")) if (line) yield decode(JSON.parse(line));
+};
+
+test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
+  "ClickHouse groups exact repository, path, trigger and head branch by run attempt before the cutoff",
+  async () => {
+    const evidence = await readEvidence(store, input, new AbortController().signal);
+    expect(evidence.destination).toMatchObject({
+      state: "observed",
+      revision,
+      at: "2026-01-02T00:00:05.000Z",
+    });
+    expect(evidence.baseline).toEqual({ total: 1, samples: [2000] });
+    expect(evidence.comparison.total).toBe(3);
+    expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 3000]);
+  },
+  45_000
+);
+
+test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
+  "only a success at the named GitHub environment can verify deployment",
+  async () => {
+    const evidence = await readEvidence(
+      store,
+      { ...input, changeKind: "deploy", destination: "production", metric: "ci-wait" },
+      new AbortController().signal
+    );
+    expect(evidence.destination).toMatchObject({
+      state: "observed",
+      revision,
+      at: "2026-01-02T00:00:03.000Z",
+      href: "https://api.github.com/repos/example/project/deployments/5/statuses/12",
+    });
+  },
+  45_000
+);
+
+test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
+  "Dispatch proves a deployed revision only for the named program, repository and cutoff",
+  async () => {
+    const signal = new AbortController().signal;
+    const options = {
+      ...input,
+      changeKind: "deploy",
+      destination: "program:api",
+      metric: "ci-wait",
+    } as const;
+    const evidence = await readEvidence(store, options, signal);
+    expect(evidence.destination).toMatchObject({
+      state: "observed",
+      revision,
+      at: "2026-01-02T00:00:06.000Z",
+      href: "https://example.org/deploy/5",
+    });
+    const early = await readEvidence(store, { ...options, cutoff: "2026-01-02T00:00:08Z" }, signal);
+    expect(early.destination.state).toBe("unknown");
+  },
+  45_000
+);
