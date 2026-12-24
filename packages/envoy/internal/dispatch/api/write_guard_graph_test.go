@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/tools/go/cfg"
 )
@@ -122,6 +123,8 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 	if err != nil {
 		return nil, err
 	}
+	binding := time.Now()
+	defer guardPhase("guard bindings", binding)
 	s := &writeGuardGraph{
 		lockGraph:       graph,
 		calls:           map[*lockFunction][]*ast.CallExpr{},

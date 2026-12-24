@@ -10,6 +10,8 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
+	"time"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -99,7 +101,13 @@ func (m *moduleImporter) Import(path string) (*types.Package, error) {
 
 var sharedCopyLockGraph = sync.OnceValues(buildCopyLockGraph)
 
+func guardPhase(name string, start time.Time) {
+	fmt.Fprintf(os.Stderr, "guard phase %s: %s\n", name, time.Since(start))
+}
+
 func buildCopyLockGraph() (*lockGraph, error) {
+	started := time.Now()
+	defer guardPhase("lock graph total", started)
 	root, modules, err := listModule(&types.Info{
 		Types:      map[ast.Expr]types.TypeAndValue{},
 		Defs:       map[*ast.Ident]types.Object{},
@@ -109,6 +117,8 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	if err != nil {
 		return nil, err
 	}
+	guardPhase("bundle read", started)
+	checking := time.Now()
 	modules.importing = map[string]bool{}
 	for _, path := range slices.Sorted(maps.Keys(modules.listed)) {
 		if modules.listed[path].DepOnly {
@@ -122,6 +132,7 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		return nil, fmt.Errorf("type-check the Dispatch server: %w", errors.Join(modules.problems...))
 	}
 
+	guardPhase(fmt.Sprintf("type-check of %d listed packages, %d sources", len(modules.listed), len(modules.sources)), checking)
 	constants, err := stringConstants(modules.sources)
 	if err != nil {
 		return nil, err
