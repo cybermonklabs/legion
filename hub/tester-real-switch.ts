@@ -15,6 +15,8 @@
  *            answered 200 while the host is on B; then B -> A (resume).
  *   rolefork A subscribes TA and claims ROLE (configured topic RT, ENVOY_ROLE_TOPICS); the host
  *            forks A -> B with no reason, so B continues the hold.
+ *   unheld   A's file records a claim of ROLE, the role has no live holder and a claim is refused
+ *            409 (held by A), so A opens RT without a hold; A -> B (new); B -> A (resume).
  * Prints one `tester-real-report <json>` line. Run from packages/pi-envoy/test:
  *   bun --preload ../scripts/role-takeover/host-stub.ts tester-real-switch.ts
  */
@@ -62,7 +64,13 @@ Bun.serve({
     const text = await request.text();
     const url = new URL(request.url);
     const body = text === "" ? {} : JSON.parse(text);
-    if (url.pathname !== "/v1/interests/subscribe") requests.push(`${visit} ${request.method} ${url.pathname}`);
+    if (url.pathname !== "/v1/interests/subscribe") requests.push(`${visit} ${request.method} ${url.pathname}${url.pathname === "/v1/interests/unsubscribe" ? ` ${String(body.session_id)} ${JSON.stringify(body.topics)}` : ""}`);
+    if (MODE === "unheld" && url.pathname === `/v1/roles/${ROLE}` && request.method === "GET") {
+      return Response.json({ error: "no live holder" }, { status: 404 });
+    }
+    if (MODE === "unheld" && url.pathname === "/v1/roles/set") {
+      return Response.json({ error: `role ${ROLE} is held by ${A}`, role: ROLE, holder: A }, { status: 409 });
+    }
     if (url.pathname === "/v1/roles/set") {
       return Response.json({ session_id: body.session_id, machine_id: "test", dir: "/tmp", topics: [`notifications.role.${body.role}`] });
     }
@@ -93,7 +101,10 @@ Bun.serve({
   },
 });
 
-const transcripts: Record<string, { type: "custom"; customType: string; data: unknown }[]> = { [A]: [], [B]: [] };
+const transcripts: Record<string, { type: "custom"; customType: string; data: unknown }[]> = {
+  [A]: MODE === "unheld" ? [{ type: "custom", customType: "envoy-role-claim", data: { role: ROLE } }] : [],
+  [B]: [],
+};
 const notices: string[] = [];
 const host = createStandInHost();
 const pi = {
@@ -173,9 +184,13 @@ if (MODE === "own") {
   await held.promise;
   const toolAt = at();
   let toolAnswer: unknown = "pending";
+  let toolText = "";
   const subscribing = tool("envoy_subscribe")
     .execute("", { topics: [TOPIC] })
-    .then((v: { details?: unknown }) => (toolAnswer = v.details ?? v), (e: unknown) => (toolAnswer = `threw ${String(e)}`));
+    .then((v: { details?: unknown; content?: { text?: string }[] }) => {
+      toolAnswer = v.details ?? v;
+      toolText = (v.content ?? []).map((c) => c.text ?? "").join(" ");
+    }, (e: unknown) => (toolAnswer = `threw ${String(e)}`));
   await Bun.sleep(300);
   if (SWITCH) {
     await switchTo(B, "B", REASON);
@@ -187,6 +202,7 @@ if (MODE === "own") {
   await Bun.sleep(2000);
   out.toolAt = toolAt;
   out.toolAnswer = toolAnswer;
+  out.toolText = toolText;
   out.carriedTopic = registrations.filter((r) => r.topics.includes(TOPIC)).map((r) => `${r.visit}:${r.session === A ? "a" : "b"}@${r.at}/${r.status}`);
   const laterFrom = at();
   out.later = (await tool("envoy_subscribe").execute("", { topics: ["notifications.team.tester-later"] }).catch((e: unknown) => `threw ${String(e)}`)) as unknown;
@@ -239,6 +255,17 @@ if (MODE === "rolefork") {
   out.bFirstCarriesRT = bFirst?.topics.includes(RT) ?? false;
   out.bFirstCarriesA = bFirst !== undefined && bFirst.topics.some((t) => t === TA || t === `notifications.agent.${A}`);
   out.aBeforeForkCarriesRT = registrations.some((r) => r.session === A && r.topics.includes(RT));
+}
+if (MODE === "unheld") {
+  out.a1CarriesRT = registrations.some((r) => r.session === A && r.visit === "A1" && r.topics.includes(RT));
+  const toB = at();
+  await switchTo(B, "B", "new");
+  out.bCarriesRT = registrations.some((r) => r.session === B && r.at >= toB && r.topics.includes(RT));
+  out.aUnsubscribedRT = requests.some((line) => line.includes("/v1/interests/unsubscribe") && line.includes(A) && line.includes(RT));
+  const toA = at();
+  await switchTo(A, "A2", "resume");
+  await Bun.sleep(1500);
+  out.a2CarriesRT = registrations.some((r) => r.session === A && r.at >= toA && r.topics.includes(RT));
 }
 out.waitFailures = waitFailures;
 out.registrations = registrations.map((r) => `${r.visit}:${r.session === A ? "a" : "b"}@${r.at}/${r.status} ${r.topics.map((t) => t.split(".").slice(-1)[0]).join(",")}`);
