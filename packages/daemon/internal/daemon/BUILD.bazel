@@ -393,6 +393,7 @@ go_test_part(
     tags = ["x86_64"],
     tools = [
         "go",
+        "jj",
         "source_tree_git",
     ],
 )
