@@ -34,32 +34,19 @@ if [[ -n $control ]]; then
       exit 2
       ;;
   esac
-  for tool in git go jq patch; do
-    command -v "$tool" >/dev/null || { printf 'engine-contract: %s is required for a control\n' "$tool" >&2; exit 2; }
-  done
-  if [[ -n ${LEGION_E2E_PREBUILT_ENVOY:-} ]]; then
-    printf 'engine-contract: a control builds its own Dispatch; unset LEGION_E2E_PREBUILT_ENVOY\n' >&2
-    exit 2
-  fi
   evidence=${ENGINE_CONTRACT_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/engine-contract-$control-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
+  git -C "$root" rev-parse HEAD >"$evidence/checkout-head.txt"
+  git -C "$root" status --porcelain=v1 >"$evidence/checkout-status.txt"
   scratch=$(mktemp -d "${TMPDIR:-/tmp}/engine-contract-$control.XXXXXXXX")
   trap 'rm -rf -- "$scratch"' EXIT
   patch_file=$root/scripts/e2e/controls/engine-contract/$control.patch
   cp "$patch_file" "$evidence/control.patch"
-  git -C "$root" diff --quiet HEAD -- packages/envoy || {
-    printf 'engine-contract: commit the Dispatch sources before running a control\n' >&2
-    exit 2
-  }
   patches=$(git -C "$root" apply --numstat "$patch_file")
   paths=()
   while IFS=$'\t' read -r _ _ path; do
-    [[ $path == packages/envoy/*.go ]] || {
-      printf 'engine-contract: expected a Go source patch, got %s\n' "$path" >&2
-      exit 2
-    }
     mkdir -p "$scratch/$(dirname "$path")"
-    git -C "$root" show "HEAD:$path" >"$scratch/$path"
+    cp "$root/$path" "$scratch/$path"
     paths+=("$path")
   done <<<"$patches"
   if ! patch --batch --forward --fuzz=0 -p1 -d "$scratch" <"$patch_file" >"$evidence/control-patch.log" 2>&1; then

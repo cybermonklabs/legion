@@ -126,7 +126,7 @@ The engine case runner forwards each Dispatch case name to that registry.
 
 ## Controls
 
-A control copies only the tracked Go sources named by `scripts/e2e/controls/engine-contract/<control>.patch`.
+A control copies the working-tree files named by `scripts/e2e/controls/engine-contract/<control>.patch`.
 It applies the patch with `patch --batch --forward --fuzz=0 -p1` and builds scratch Dispatch with Go's source overlay.
 The control passes only when the case fails with the control's assertion in `run/proof.log`.
 If the case passes, or fails before that assertion, the control fails.
@@ -147,4 +147,5 @@ scripts/e2e/engine-cases/dispatch/engine-contract.sh workflow-handover --control
 | | `bypass-access` | A claimed start and a plan's need skip the project check. | `denied-access row:` |
 
 With `ENGINE_CONTRACT_EVIDENCE_DIR` set, the control keeps the patch, patch and build logs, driver verdict and the case's own run in that directory.
-Unset `LEGION_E2E_PREBUILT_ENVOY` for a control, so each run builds its own Dispatch.
+The evidence directory also holds `checkout-head.txt` and `checkout-status.txt`: the checkout's head commit and its `git status --porcelain=v1`.
+Each control builds its own Dispatch for the case's run.

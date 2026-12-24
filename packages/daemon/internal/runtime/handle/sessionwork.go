@@ -96,7 +96,7 @@ func architectInstructions(work *ArchitectWork) string {
 		out.WriteString("\nNone.\n")
 	}
 	for _, owed := range work.Obligations {
-		fmt.Fprintf(&out, "\n- Owed item `%s` (`%s`), source record `%s`, due %s.", owed.ObligationID, owed.Kind, owed.SourceID, owed.Deadline)
+		fmt.Fprintf(&out, "\n- Owed item `%s` (`%s`), source record `%s`.", owed.ObligationID, owed.Kind, owed.SourceID)
 	}
 	out.WriteString("\n\n### Delivery set\n\nThese pull request bindings record intended delivery, not a merge.\n")
 	if set := work.DeliverySet; set == nil {

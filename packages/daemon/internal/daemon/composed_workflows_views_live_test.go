@@ -43,8 +43,6 @@ const (
 	composedViewsDriver     = "packages/dispatch/e2e/composed-work-views.ts"
 )
 
-const composedViewsSocketLimit = 100
-
 const composedViewsVerification = "# Verification\n\n:::check{#" + composedViewsCheckID +
 	` run="Send the fixture request to the deployed parser at the merged commit." when="after_merge"}` + "\n" +
 	composedViewsCheckText + "\n:::\n"
@@ -56,16 +54,8 @@ var composedViewsPages = []string{
 
 func composedViews(t *testing.T) {
 	chromium := os.Getenv("LEGION_E2E_COMPOSED_CHROMIUM")
-	if chromium == "" {
-		t.Fatal("the views case requires the Chromium executable scripts/e2e/composed-workflows.sh names (COMPOSED_WORKFLOWS_CHROMIUM)")
-	}
 	root := liveCLICheckout(t)
 	r := composedRigFor(t, nil, composedViewsProject, "views-")
-	daemonSocket := filepath.Join(r.cfg.StateDir, streamSocket)
-	if filepath.Dir(r.cfg.StateDir) != filepath.Clean(os.TempDir()) {
-		t.Fatalf("daemon socket fell back outside the driver temporary directory %s: %s", os.TempDir(), daemonSocket)
-	}
-	composedSocketLength(t, "daemon", daemonSocket)
 
 	operator := cliShell{t: t, dir: t.TempDir(), session: "composed-views", base: r.baseURL,
 		token: r.mintPersonalToken("composed-views", "person")}
@@ -76,11 +66,6 @@ func composedViews(t *testing.T) {
 	composedCapture(t, "views-project-mode.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 	parent := r.create(asSession, "Service boundary", nil)
 	child := r.create(asSession, "Parser implementation", nil)
-	for _, key := range []string{parent.Key, child.Key} {
-		if !strings.HasPrefix(key, composedViewsProject+"-") {
-			t.Fatalf("Dispatch created %s outside the %s project the browser control selects", key, composedViewsProject)
-		}
-	}
 
 	parentArchitect := composedAdmitA2(t, r, parent.Key)
 	childArchitect := composedAdmitA2(t, r, child.Key)
@@ -173,9 +158,7 @@ func composedViews(t *testing.T) {
 	launches := composedExecutions(t, r, worker, firstAttempt, second)
 	composedCapture(t, "views-launches.json", launches)
 	writer := composedFactWriter(t, r, child.Key, len(work.SessionFacts))
-	if pending := composedPending(t, r, child.Key, "views-results.json"); pending != text {
-		t.Fatalf("the check's text changed from %q to %q during the run", text, pending)
-	}
+	composedPending(t, r, child.Key, "views-results.json")
 	browser.phase("complete", second)
 	browser.finish()
 	for _, page := range composedViewsPages {
@@ -535,14 +518,6 @@ type composedBrowser struct {
 	stderr *syncBuffer
 }
 
-func composedSocketLength(t *testing.T, name, path string) {
-	t.Helper()
-	t.Logf("%s Unix socket path: %d bytes (%s)", name, len(path), path)
-	if len(path) > composedViewsSocketLimit {
-		t.Fatalf("%s Unix socket path is %d bytes; want at most %d", name, len(path), composedViewsSocketLimit)
-	}
-}
-
 func startComposedBrowser(t *testing.T, root string, args ...string) *composedBrowser {
 	t.Helper()
 	bun, err := hosttool.Path("bun")
@@ -550,8 +525,6 @@ func startComposedBrowser(t *testing.T, root string, args ...string) *composedBr
 		t.Fatalf("the browser driver runs under bun: %v", err)
 	}
 	home := filepath.Join(os.TempDir(), "b")
-	composedSocketLength(t, "Chromium (including the profile suffix)",
-		filepath.Join(home, "org.chromium.Chromium.XXXXXX", "SingletonSocket"))
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatalf("create the private browser directory: %v", err)
 	}

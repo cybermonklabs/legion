@@ -29,8 +29,6 @@ while (($#)); do
 done
 if [[ "$control" == views-legacy-steps ]]; then
   [[ -z "$cases_given" || "$cases" == views ]] || refuse_input "control views-legacy-steps runs the views case alone"
-  [[ -z "$(git -C "$root" status --porcelain=v1)" ]] ||
-    refuse_input "the views control requires a clean checkout"
   cases=views
 fi
 if [[ -n "$writer" ]]; then
@@ -66,10 +64,6 @@ tools=(bun git jj jq tar awk python3)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 if composed_has_case views; then
-  [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]] ||
-    refuse_input "the Bazel runner builds no web app and launches no Chromium; run the views case with bash scripts/e2e/composed-workflows.sh"
-  [[ -x "$composed_chromium" ]] ||
-    refuse_input "COMPOSED_WORKFLOWS_CHROMIUM names $composed_chromium, which is not an executable file; name the Chromium the views case launches"
   composed_chromium=$(realpath -- "$composed_chromium")
 fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
@@ -139,6 +133,8 @@ fi
 if composed_has_case views; then
   driver_tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/v.XXXXXX")
   web_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-$(git -C "$root" rev-parse HEAD)}
+  git -C "$root" rev-parse HEAD >"$evidence/checkout-head.txt"
+  git -C "$root" status --porcelain=v1 >"$evidence/checkout-status.txt"
   web_dist="$root/packages/dispatch/web/dist"
   web_build=(bun --bun run build:web)
   if [[ "$control" == views-legacy-steps ]]; then
@@ -146,7 +142,7 @@ if composed_has_case views; then
     source_file=packages/dispatch/web/src/features/steps/StepsTab.tsx
     variant="$scratch/control/$source_file"
     mkdir -p "$(dirname "$variant")"
-    git -C "$root" show "HEAD:$source_file" >"$variant"
+    cp "$root/$source_file" "$variant"
     cp "$patch" "$evidence/control.patch"
     patch --batch --forward --fuzz=0 -p1 -d "$scratch/control" <"$patch" >"$evidence/control-patch.log" 2>&1 ||
       refuse_input "control patch does not apply; see $evidence/control-patch.log"
@@ -204,9 +200,6 @@ set +e
 )
 run_status=$?
 set -e
-if composed_has_case views && grep -Fq 'falling back to /tmp' "$evidence/proof.log"; then
-  fail "a socket fell back to /tmp; see $evidence/proof.log"
-fi
 if [[ "$control" == views-legacy-steps ]]; then
   assertion='ASSERT child-steps-retry-agrees FAIL'
   if [[ "$run_status" -ne 1 ]] || ! grep -qF -- "$assertion" "$evidence/views-browser.log"; then

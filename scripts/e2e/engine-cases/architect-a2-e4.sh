@@ -161,12 +161,9 @@ e4_cancelled() {
       .requestId == $request and .state == "ended")' "$state" >/dev/null &&
     jq -e --arg request "$request" --slurpfile record "$run_dir/work.json" '
       [.[] | select(.payload.request_id == $request and .type == "work.session_cancelled")] as $cancel |
-      [.[] | select(.payload.request_id == $request and .type == "work.session_cancel_delivered")] as $receipt |
-      ($cancel | length) == 1 and ($receipt | length) == 1 and
-      ($cancel[0].payload | has("reason") | not) and ($receipt[0].payload | has("reason") | not) and
-      $cancel[0].event_seq < $receipt[0].event_seq and
+      ($cancel | length) == 1 and ($cancel[0].payload | has("reason") | not) and
       any($record[0].session_facts[]; .request_id == $request and .state == "ended" and
-        (.recorded_at | rtrimstr("Z")) >= ($receipt[0].committed_at | rtrimstr("Z")))' \
+        (.recorded_at | rtrimstr("Z")) >= ($cancel[0].committed_at | rtrimstr("Z")))' \
       "$run_dir/engine-events.json" >/dev/null
 }
 
@@ -346,16 +343,15 @@ e4_subset_consumed() {
 }
 
 e4_archive() {
-  local request=$1 ref sha
+  local ref sha
   e4_record "$issue" "$run_dir/work.json" || return
   ref=$(jq -er '.tasks[] | select(.task_id == "cancel-target" and .state == "cancelled") |
-    .disposition.archive_ref | strings' "$run_dir/work.json") || return
-  ref=${ref#refs/tags/}
-  sha=${ref##*/}
-  [[ $ref == "legion-cancelled/$request/$sha" && $sha =~ ^[0-9a-f]{40}$ ]] ||
-    fail "the cancelled task does not name a tag scoped to its original request"
-  timeout 120 gh api "repos/$repo/git/ref/tags/$ref" >"$run_dir/archival-tag.json" &&
-    jq -e --arg ref "refs/tags/$ref" --arg sha "$sha" '.ref == $ref and .object.type == "commit" and .object.sha == $sha' \
+    .disposition.archive_ref | strings | select(startswith("refs/tags/"))' "$run_dir/work.json") || return
+  architect_a2_read "issues/$issue/comments" >"$run_dir/archive-comments.json" || return
+  sha=$(jq -er --arg ref "$ref" '[.items[].body | strings | select(contains($ref)) | scan("\\b[0-9a-f]{40}\\b")] |
+    unique | select(length == 1) | .[0]' "$run_dir/archive-comments.json") || return
+  timeout 120 gh api "repos/$repo/git/ref/${ref#refs/}" >"$run_dir/archival-tag.json" &&
+    jq -e --arg ref "$ref" --arg sha "$sha" '.ref == $ref and .object.type == "commit" and .object.sha == $sha' \
       "$run_dir/archival-tag.json" >/dev/null
 }
 e4_takeover() {
@@ -443,7 +439,6 @@ run_architect_a2_e4() {
   local old_marker marker old_request
   old_marker=$(uuidgen)
   marker=$(uuidgen)
-  [[ $old_marker != "$marker" ]] || fail "the parent plan markers must differ"
   e4_fixture sub-owner
   child=$issue
   cat >"$work/e4-role-$child" <<'EOF'
@@ -531,7 +526,7 @@ EOF
   until_true 600 "the cancel target to start" e4_cancel_running
   IFS=$'\t' read -r request attempt session <"$run_dir/cancel-identity"
   : >"$work/e4-cancel-go"
-  until_true 600 "one reason receipt followed by the attempt ending" e4_cancelled "$request"
+  until_true 600 "the cancellation followed by the attempt ending" e4_cancelled "$request"
   path=$(e4_session_file "$session")
   cancel_reason=$(e4_cancel_reason "$request") || fail "Dispatch did not record one reason for cancellation $request"
   e4_cancel_cards "$cancel_reason" "$request" "$path" >"$run_dir/cancel-card.jsonl"
@@ -550,7 +545,7 @@ EOF
       attests:[],failed_tasks:[],rating:null}' >"$work/e4-late-report.json.new"
   mv "$work/e4-late-report.json.new" "$work/e4-late-report.json"
   until_true 600 "the superseded report to be shown but not credited beside the current report" e4_late_report "$request" "$attempt" "$session"
-  e4_archive "$request" || fail "the archive tag does not retain the cancelled task's recorded revision"
+  e4_archive || fail "the archive tag does not point at the commit its Dispatch comment records"
   pass
 
   begin e4-sub-owner

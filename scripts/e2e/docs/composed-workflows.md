@@ -7,7 +7,7 @@ The default selects the available `readers` case.
 The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
 The test uses no Git history or network download.
 `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
-The Bazel runner builds no web app and launches no Chromium, so it refuses `views` and the `views-legacy-steps` control; run both with the script, as below.
+The Bazel runner builds no web app and launches no Chromium; run `views` and the `views-legacy-steps` control with the script, as below.
 
 Run this proof in CI or a build Job, not in an issue pod:
 
@@ -27,7 +27,7 @@ Its row is `dispatch_only`, so a manual `e2e.yaml` run tests the exact branch he
 The nightly run excludes it.
 
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
-The `views` case also needs Chromium: `COMPOSED_WORKFLOWS_CHROMIUM` names its executable, `/usr/bin/chromium` by default, and the run refuses a path that is not an executable file.
+The `views` case also needs Chromium: `COMPOSED_WORKFLOWS_CHROMIUM` names its executable, `/usr/bin/chromium` by default.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
 Pinned writer capture also needs a `pg_dump` compatible with that PostgreSQL server.
 The proof starts no database.
@@ -65,8 +65,8 @@ The handler fixture producer separately exercises the manifests at 16, at 17 and
 
 The `views` case builds the checkout's web app (`DISPATCH_BUILD=<revision> bun --bun run build:web` in `packages/dispatch`, logged to `web-build.log`), which its Dispatch serves.
 It runs in a separate project, `VIEWS`, and `views-browser.json` records the Chromium path and the build.
+`checkout-head.txt` and `checkout-status.txt` record the checkout's head commit and its `git status --porcelain=v1`.
 Use a short `TMPDIR` so both the daemon's worker socket and Chromium's profile socket fit.
-The case prints both socket lengths and refuses a fallback to `/tmp`.
 The operator sets the project's default mode to `a2` with the real `dispatch project-update`.
 Public admission launches the A2 architect of the parent and of the child, and each registers on the session its launch reserved.
 Each architect claims its own issue through Dispatch's claim route on a broker session credential.
@@ -117,6 +117,6 @@ The `.go.in` source compiles only there: that release's `PlanDocument` client pr
 The reader controls install dependencies and apply one patch in a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 `views-legacy-steps` selects the legacy Steps tab for the `VIEWS` project's child, so the child's page no longer reads the canonical work record; it requires `ASSERT child-steps-retry-agrees FAIL`.
-It builds the web app from the checkout with only the patched Steps tab loaded from a private copy.
+It builds the web app from the working tree with only the patched Steps tab loaded from a private copy.
 A build failure or a failure before the browser's named assertion is not a successful control.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

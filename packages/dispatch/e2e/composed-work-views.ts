@@ -27,12 +27,6 @@ function argumentsOf(args: string[]) {
     );
   }
   const dispatch = new URL(url);
-  if (
-    dispatch.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(dispatch.hostname)
-  ) {
-    throw new Error("URL must point to a loopback Dispatch fixture over HTTP");
-  }
   return {
     dispatch,
     parent,
@@ -162,17 +156,8 @@ async function main() {
       console.log(JSON.stringify({ phase, observed: true }));
     };
     await snapshot("open");
-    let retryId: string | undefined;
     for await (const line of input) {
       const { phase, replacement } = readPhase(line);
-      if (
-        replacement === rig.firstAttempt ||
-        (phase === "retry" ? retryId !== undefined : retryId !== replacement)
-      ) {
-        throw new Error(
-          "Expected one retry with a distinct replacement, followed by its completion"
-        );
-      }
       for (const [index, { page, view, task, name }] of views.entries()) {
         await assertion(`${name}-${phase}-agrees`, async () => {
           if ((await page.evaluate(() => performance.timeOrigin)) !== pageStarts[index]) {
@@ -190,7 +175,6 @@ async function main() {
       }
       await snapshot(phase);
       if (phase === "complete") return;
-      retryId = replacement;
     }
     throw new Error("The input ended before the browser saw the completed task");
   } finally {

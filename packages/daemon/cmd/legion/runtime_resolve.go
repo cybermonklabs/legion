@@ -96,9 +96,6 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 	resolve.Flags().StringVar(&key, "handle", "", "Dispatch runtime handle")
 	resolve.Flags().StringVar(&issue, "issue", "", "Dispatch issue key for the architect")
 	resolve.Flags().Bool("architect", false, "Read the issue selected by --issue and render its architect prompt")
-	resolve.MarkFlagsRequiredTogether("issue", "architect")
-	resolve.MarkFlagsMutuallyExclusive("handle", "issue")
-	resolve.MarkFlagsOneRequired("handle", "issue")
 	return group(&cobra.Command{Use: "runtime", Short: "Inspect workspace runtime work"}, resolve)
 }
 

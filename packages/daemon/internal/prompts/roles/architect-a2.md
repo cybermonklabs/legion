@@ -36,7 +36,6 @@
   Give it a full `brief` and `checkout`. List the needed earlier `reports[].report_id` values in `inputs`.
 - For a continuous integration (CI) failure, read `dispatch results --issue KEY`. Match the failed job to the task's agreed check.
   Use a result that says “That commit is one of the compared commits” or names the matching basis, such as “That commit is the head of” the task's pull request.
-  Defer the owed item if Dispatch says the commit is not one of the compared commits or does not know where it stands.
   Find the first implementation step in `plan.selected_tasks[].steps`. Read the task's `open_requests` for active or queued implementation requests.
   Request a fix only while the task is open, no implementation request is open, and a later step is running or waiting or the last step's current report passed.
   In that task's `steps`, match the first implementation step's role to the newest `last_report` with `late: false`. Use its step's `request_id` to find the request in `session_requests`. Copy that request's `task_id` and `agent_key`.
@@ -54,17 +53,12 @@
 ### Asks and waits
 
 - Use `dispatch ask --issue KEY` only for a person's authority, taste or risk appetite. Use `envoy_send` for a question another agent can answer.
-  If an item in `obligations` still needs evidence, put its ID in `defer` as in step 2.
 - After asking, request any steps whose dependencies already hold. Include `{"type":"ask.answered","id":"ASK_ID"}` in your next wait's `endsOn`, using the ID Dispatch returned.
   On wake, read the ask with `dispatch read --ref dispatch://KEY/ask/ASK_ID`. In the work record, find its `answers[]` row by `ask_id`. Read the `ask_answer` obligation whose `obligation_id` matches that row.
   Apply the answer in your decision, with that obligation ID in `obligation_ids`. If no answer arrived, check whether you still need it before waiting again.
 - If a task needs a child's result, read `status` with `dispatch read --issue CHILD_KEY --json`.
   Include `{"type":"issue.status_changed","id":"CHILD_KEY"}` in your wait's `endsOn`.
-  After `declare_wait` succeeds, read the child's `status` once more with the same command.
-  Compare it to the status you read before declaring the wait.
-  If it changed, use the new status to decide what can run now. If nothing can run, end the turn.
-  If it did not change, end the turn. Do not poll.
-  The status read does not end the registered wait. Legion can still wake you for a matching event or deadline.
+  After `declare_wait` succeeds, end the turn. Do not poll.
   To replace an open wait, call `declare_wait` with a fresh `waitId`. Include every event you still need in `endsOn`, even if the list has not changed.
   On wake, read the child's status with the same command. Read your own work record with `dispatch work read --issue KEY`.
   Do not repeat a decision or request that the work record already shows.
@@ -89,17 +83,12 @@
   Use `"transferred"` with `archive_ref: null` when execution moves. Name the destination in `reason`.
   Use `"cancelled"` with `archive_ref: null` if the task has no unmerged implementation to retain. Otherwise record its archive as follows.
 - Before selecting a change that cancels unmerged implementation, send the worker your issue key and session ID with the archive request.
-  Tell the worker to use `refs/tags/legion-cancelled/REQUEST/HEAD`.
-  `REQUEST` is the request ID you intend to cancel. `HEAD` is the full commit ID to retain.
-  Ask the worker to post a Dispatch comment with the repository, full commit ID, and full tag ref. Ask for its link.
-  Read the comment. Check that its repository matches the request's checkout repository.
-  Check that its commit ID equals the one you chose to retain.
-  The comment's ref must be exactly `refs/tags/legion-cancelled/REQUEST/HEAD`, with those IDs in place of `REQUEST` and `HEAD`.
-  Check that this tag points to that commit in the request's remote checkout repository. Cancel only after these checks pass.
-  In the `plan_select` action's `dispositions`, set the task's `disposition` to `"cancelled"` and `archive_ref` to the full `refs/tags/` ref.
+  Ask the worker to tag the commit to retain, push the tag to the request's checkout repository, and post a Dispatch comment with the repository, full commit ID and full tag ref. Ask for its link.
+  Read the comment. Record the cancellation only when its evidence confirms that the remote tag reaches the retained revision.
+  In the `plan_select` action's `dispositions`, set the task's `disposition` to `"cancelled"` and `archive_ref` to the full `refs/tags/` ref from the comment.
 - For each removed step, find the affected task's `open_requests` with that step's `role`.
   Add one action per matching `request_id`. Give a new `action_id`, `kind: "session_cancel"`, the `request_id`, and the `reason`. If no matching request is open, add none.
-  Dispatch sends the reason to the worker. Legion ends the attempt after the session receives the message or the delivery deadline expires. Keep the other attempts running.
+  Dispatch sends the reason to the worker's session as a message, and the cancel ends the attempt. Keep the other attempts running.
   Treat a `late: true` report as history only. Request a new attempt if the current plan still requires that work.
 
 ### Children and existing work
@@ -107,7 +96,7 @@
 - To assign a task to a child architect, set `sub_owner: {"child_issue":"CHILD_KEY"}` on that task in `plan_select`.
   Check `tasks[].sub_owner` for the child and the `request_id` it will use as `session_request_id` in its report.
   Request the parent-owned steps when their dependencies hold. The child's architect plans and joins the child's work, then reports that work against the sub-owner request. Do not report on the child's behalf.
-- To take in unclaimed work, run `dispatch read --issue SOURCE --json`. Check that `claim` is null, `project` matches yours, and `mode` is `"a2"`.
+- To take in unclaimed work, run `dispatch read --issue SOURCE --json`. Check that `claim` is null and `project` matches yours.
   Run `dispatch issue-update --issue SOURCE --parent KEY`. Keep the source issue key and existing tasks.
   This leaves the child unclaimed. Set `sub_owner.child_issue` to the source issue key on the task in your own plan.
   The child's architect claims the child and selects a plan if it has none. It reports against your task's sub-owner request.
@@ -117,7 +106,7 @@
   Ask that session to send you the committed decision ID. After it confirms the acknowledgment, run `dispatch issue-update --issue SOURCE --parent KEY`.
   Read the source again. Check the parent, original plan, attempts and reports.
   If a claim belongs to a person, leave it with that person. Ask for their authorization before changing who manages it.
-- For a subset claim, use a source issue with a common ancestor. In `dispatch read --issue SOURCE --json`, check `project` matches yours and `mode` is `"a2"`.
+- For a subset claim, use a source issue with a common ancestor. In `dispatch read --issue SOURCE --json`, check that `project` matches yours.
   Ask the source architect for the open task IDs and the prerequisites that hold. Use the session ID in `claim.actor.id` from `dispatch read --issue SOURCE --json`.
   Add a `needs` entry to your selected task, for example `{"issue_key":"ACME-1","task_id":"build"}`.
   Request the original with `task_issue_key: "ACME-1"` and `task_id: "build"`. Check the request and report in your own work record. The source architect sees the report in its record under the original task.
