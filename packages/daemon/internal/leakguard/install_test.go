@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -977,4 +978,32 @@ func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 			t.Fatalf("install = %v, want error naming the first line of stderr (%q)", err, firstStderrLine)
 		}
 	})
+}
+
+func TestTheWorkerImageNamesTheGitleaksOfItsInstalledCheck(t *testing.T) {
+	t.Parallel()
+	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := regexp.MustCompile(`(?m)^ARG LEAK_CHECK_TAG=leak-check-v(\d+)$`).FindSubmatch(dockerfile)
+	if pinned == nil {
+		t.Fatal("worker.Dockerfile holds no ARG LEAK_CHECK_TAG=leak-check-v<n> line")
+	}
+	if n, err := strconv.Atoi(string(pinned[1])); err != nil || n < 75 {
+		t.Errorf("the worker image pins leak-check-v%s; leak-check-v75 is the first tag whose install holds gitleaks-build/gitleaks, the gitleaks that starts under an address-space limit of 2 GiB", pinned[1])
+	}
+	want := InstallDir + "/gitleaks-build/gitleaks"
+	named := regexp.MustCompile(`(?m)^ENV PUBLIC_LEAK_CHECK_GITLEAKS=(\S+)$`).FindAllSubmatch(dockerfile, -1)
+	if len(named) != 1 || string(named[0][1]) != want {
+		var got []string
+		for _, m := range named {
+			got = append(got, string(m[1]))
+		}
+		t.Errorf("the worker image names PUBLIC_LEAK_CHECK_GITLEAKS %q, want once %s, the gitleaks of the check a pod installs", got, want)
+	}
+	const release = `test "$(/usr/local/bin/gitleaks version)" = "$GITLEAKS_VERSION"`
+	if !bytes.Contains(dockerfile, []byte(release)) || bytes.Contains(dockerfile, []byte(`"$PUBLIC_LEAK_CHECK_GITLEAKS" version`)) {
+		t.Errorf("the image build checks the gitleaks release with %s alone: the installed check's gitleaks exists only once a pod installs the tag", release)
+	}
 }
