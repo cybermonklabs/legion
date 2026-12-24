@@ -84,6 +84,16 @@ func (l *PG) appendStepOrBatch(ctx context.Context, sid uuid.UUID, epoch *int64,
 			return []int64{seq}, nil
 		}
 	}
+	if through == leaseDoor && len(evs) == 2 && evs[0].Kind == event.KindModelReply && evs[1].Kind == event.KindToolPlanned {
+		reply, _, validReply := stepEvent(through, evs[0])
+		plan, call, validPlan := stepEvent(through, evs[1])
+		if validReply && validPlan {
+			body, err := event.Decode[event.ModelReply](reply.Body)
+			if err == nil && body.RequestSeq > 0 {
+				return l.appendReplyPlan(ctx, sid, *epoch, body.RequestSeq, reply, plan, call)
+			}
+		}
+	}
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var err error
@@ -91,6 +101,37 @@ func (l *PG) appendStepOrBatch(ctx context.Context, sid uuid.UUID, epoch *int64,
 		return err
 	})
 	return seqs, err
+}
+
+// appendReplyPlan composes two existing appends after taking the session lock and checking the
+// fence. Only the plan advances the head and notifies; the reply and plan commit together.
+func (l *PG) appendReplyPlan(ctx context.Context, sid uuid.UUID, epoch, expected int64, reply, plan event.Event, call string) ([]int64, error) {
+	var seq *int64
+	err := l.pool.WriteRow(ctx, pg.Write(`with locked as materialized (
+		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
+	), permitted as materialized (
+		select head_seq from locked where `+fence("$2", "clock_timestamp()")+`
+	), replied as materialized (
+		select public.agentsession_append_event($1, head_seq + 1, 'model_reply', 'driver', $2, $4, $5, '', null) as seq
+		from permitted where head_seq = $3
+	), planned as materialized (
+		select public.agentsession_append_event($1, seq + 1, 'tool_planned', 'driver', $2, $6, $7, $8, $9) as seq
+		from replied
+	)
+	select planned.seq from permitted left join planned on true`,
+		sid, epoch, expected, string(reply.Body), reply.Raw, string(plan.Body), plan.Raw, call, Channel), &seq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			return missingOr(ctx, tx, sid, ErrFenced)
+		})
+	}
+	if err != nil {
+		return nil, appendCallError(err)
+	}
+	if seq == nil {
+		return nil, ErrHeadMoved
+	}
+	return []int64{*seq - 1, *seq}, nil
 }
 
 // Let the batch path produce validation errors under the lock, preserving the precedence

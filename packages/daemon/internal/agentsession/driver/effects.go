@@ -80,13 +80,12 @@ func (s *session) writeEvent(ev event.Event) error {
 	return s.catchUp()
 }
 
-// commit appends ev fenced by the lease's epoch and answers its seq. A model reply goes to the live
-// sink at once, as a model call writes it beside the loop; the loop hands each other event it wrote
-// to the sink when it reads it back (feed), since a result the log already held answers the first
-// one's seq. It reads only what never changes while the session is held, so a model call's
-// goroutine calls it too.
-func (s *session) commit(ev event.Event) (int64, error) {
-	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, ev)
+// commit appends evs under the lease's epoch and returns the first seq. A model reply goes to
+// the live sink at once. The loop publishes the other events after reading them back, since a
+// write of a result can return an earlier result's seq.
+func (s *session) commit(evs ...event.Event) (int64, error) {
+	ev := evs[0]
+	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
 	}
@@ -106,12 +105,16 @@ func (s *session) planTool(e core.PlanTool) error {
 		if !ok {
 			return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
 		}
-		planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
-		planned.Turn = int(c.Turn)
-		return s.write(event.KindToolPlanned, planned)
+		return s.write(event.KindToolPlanned, s.planItem(item, int(c.Turn)))
 	}
 	// A cancellation may have closed the call since PlanTool was queued.
 	return nil
+}
+
+func (s *session) planItem(item event.Item, turn int) event.ToolPlanned {
+	plan, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
+	plan.Turn = turn
+	return plan
 }
 
 // runTool runs a planned call where it was placed: a workspace call through the executor, which

@@ -3,6 +3,7 @@ package driver
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
@@ -143,17 +144,8 @@ func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.
 // answer itself, placed where its tool_planned placed it, or, before it is planned, where
 // tools.Plan places it, as PlanTool will record it.
 func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
-	answered := map[string]bool{}
-	for _, item := range items {
-		if item.Type == event.ItemFunctionCallOutput {
-			answered[item.CallID] = true
-		}
-	}
 	var calls []core.ToolCall
-	for _, item := range items {
-		if item.Type != event.ItemFunctionCall || item.CallID == "" || answered[item.CallID] {
-			continue
-		}
+	for item := range unansweredCalls(items) {
 		id := core.CallID(item.CallID)
 		planned, ok := s.planned[id]
 		if !ok {
@@ -163,6 +155,25 @@ func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 		calls = append(calls, core.ToolCall{ID: id, Placement: corePlacement(planned.Placement)})
 	}
 	return calls
+}
+
+func unansweredCalls(items []event.Item) iter.Seq[event.Item] {
+	return func(yield func(event.Item) bool) {
+		var answered map[string]bool
+		for _, item := range items {
+			if item.Type == event.ItemFunctionCallOutput {
+				if answered == nil {
+					answered = make(map[string]bool)
+				}
+				answered[item.CallID] = true
+			}
+		}
+		for _, item := range items {
+			if item.Type == event.ItemFunctionCall && item.CallID != "" && !answered[item.CallID] && !yield(item) {
+				return
+			}
+		}
+	}
 }
 
 // terminalReplies finds failed model attempts that themselves ended a turn. A later
