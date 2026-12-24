@@ -341,22 +341,8 @@ func (s *server) planMayAwaitAdoption(w http.ResponseWriter, r *http.Request, gr
 		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
 		return false
 	}
-	if s.dispatch == nil {
+	if s.dispatch == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return outside()
-	}
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		eligible, err := store.ReadOnly(r.Context(), s.pool, "read whether a reparented member runs its first step",
-			func(ctx context.Context, tx pgx.Tx) (bool, error) {
-				return record.ReparentedMemberSource(ctx, s.records, tx, issue, s.now())
-			})
-		if err != nil {
-			s.logRequestFailure(r, err, "api: read whether a reparented member runs its first step", "issue", issue.Key)
-			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
-			return false
-		}
-		if !eligible {
-			return outside()
-		}
 	}
 	held := &heldAnswer{header: w.Header()}
 	read := s.cachedIssueReader(registerPlanRoute)

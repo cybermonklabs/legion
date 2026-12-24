@@ -98,6 +98,9 @@ func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 		t.Fatal("UNKNOWN: the walk found no fact type in this package's sources")
 	}
 	named := vocabularyNames()
+	if slices.Contains(named, "ChildAdoption") {
+		t.Fatal("the retired ChildAdoption fact is still in Vocabulary")
+	}
 	if !slices.Equal(declared, named) {
 		t.Fatalf("Vocabulary names %d types, the sources declare %d fact types:\n  only in the sources: %v\n  only in Vocabulary: %v",
 			len(named), len(declared), missingFrom(declared, named), missingFrom(named, declared))

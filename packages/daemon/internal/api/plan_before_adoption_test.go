@@ -232,41 +232,17 @@ func (a *adoptionHarness) recordReparentedMember(rootStatus string) {
 	a.statuses.givePlan(childDoc, 2, task)
 }
 
-func TestAReparentedMembersFirstStepRunsTheCurrentDispatchParentsPlan(t *testing.T) {
-	const descendant = "LEGION-702"
+func TestPlanRegistrationDoesNotWaitForAdoptionOfARecordedMember(t *testing.T) {
 	for _, status := range []string{"backlog", "done"} {
 		t.Run(status, func(t *testing.T) {
 			a := newAdoptionHarness(t, 2)
 			a.recordReparentedMember(status)
-			a.recordIssue(record.Issue{Key: descendant, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: previousAdoptionTree,
-				Project: testDispatchProject, Title: descendant, Parent: record.ParentOf(reparentedMember), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog"})
-
-			if answer := registerPlan(a.harness, a.architect.grant(t), reparentedMember, childDoc, 2); answer.Code != http.StatusOK {
-				t.Fatalf("register_plan from the current Dispatch parent before todo = %d %s, want 200", answer.Code, answer.Body)
+			refused(t, registerPlan(a.harness, a.architect.grant(t), reparentedMember, childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+			if waiting := a.planAt(reparentedMember, 0); waiting != nil {
+				t.Fatalf("a plan for the other tree's member was stored: %+v", waiting.Version)
 			}
-			if waiting := a.planAt(reparentedMember, 0); waiting == nil || waiting.Version.ArtifactID != childDoc || waiting.Version.Version != 2 || waiting.Version.GivenBy != a.architect.token {
-				t.Fatalf("pending plan = %+v, want version 2 of %s from the current Dispatch parent", waiting, childDoc)
-			}
-			if before := recordedChild(t, a.harness, reparentedMember); before == nil || before.Tree != previousAdoptionTree || before.Phase != phase.Admitted || before.Generation != 2 {
-				t.Fatalf("record before todo = %#v, want the old tree and generation unchanged", before)
-			}
-
-			a.applyTodo(reparentedMember)
-			current := recordedChild(t, a.harness, reparentedMember)
-			if current == nil || current.Parent == nil || *current.Parent != adoptionTree || current.Generation <= 2 {
-				t.Fatalf("record after Dispatch todo = %#v, want a fresh run under %s", current, adoptionTree)
-			}
-			a.assertJoinedAndPlanning(reparentedMember, current.Generation)
-			running := a.planAt(reparentedMember, current.Generation)
-			if running == nil || running.Version.ArtifactID != childDoc || running.Version.Version != 2 || running.Version.GivenBy != a.architect.token {
-				t.Fatalf("the first step's plan = %+v, want version 2 of %s from the current Dispatch parent", running, childDoc)
-			}
-			if task, ok := running.TaskOf("a"); !ok || task.BlockText != "Plan the change as a child of the new parent." ||
-				task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-				t.Fatalf("task a after todo = %+v, want version 2's task running at its first step", task)
-			}
-			if child := recordedChild(t, a.harness, descendant); child == nil || child.Tree != previousAdoptionTree || child.Generation != 1 {
-				t.Fatalf("descendant after todo = %#v, want it left in the old tree and generation", child)
+			if child := recordedChild(t, a.harness, reparentedMember); child == nil || child.Tree != previousAdoptionTree || child.Generation != 2 {
+				t.Fatalf("record after refusal = %#v, want the old tree and generation unchanged", child)
 			}
 		})
 	}

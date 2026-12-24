@@ -23,9 +23,6 @@ func (e *Engine) planAwaitsAdoption(ctx context.Context, tx pgx.Tx, issue record
 	if tree == "" || issue.Tree == tree {
 		return false, nil
 	}
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return record.ReparentedMemberRunsFirstStep(ctx, e.store, tx, issue, e.now())
-	}
 	canAdopt, err := e.CanAdoptQueuedRoot(ctx, tx, issue)
 	if err != nil || !canAdopt {
 		return false, err
@@ -154,35 +151,12 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue)
 	return nil
 }
 
-func (e *Engine) EnterReparentedMember(ctx context.Context, tx pgx.Tx, member, root record.Issue, todo intake.DispatchIssue) error {
-	if err := e.clearForAdoption(ctx, tx, member, root); err != nil {
-		return err
-	}
-	return e.enterChild(ctx, tx, root, todo, member.Generation+1, false, recordedResolution(member))
-}
-
 func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root record.Issue) error {
-	if err := e.clearForAdoption(ctx, tx, member, root); err != nil {
-		return err
-	}
-	fact := RecordedFact(member)
-	next := member.Generation + 1
-	if member.Status == "todo" {
-		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
-	}
-	if err := e.store.EndFlowRun(ctx, tx, member, e.now(), "parked"); err != nil {
-		return err
-	}
-	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
-	member.LingerUntil, member.Ancestry = nil, nil
-	member.SetChildrenWait(nil)
-	return e.WriteIssue(ctx, tx, member)
-}
-
-func (e *Engine) clearForAdoption(ctx context.Context, tx pgx.Tx, member, root record.Issue) error {
 	if member.Generation == ^uint64(0) {
 		return fmt.Errorf("adopt %s into %s: generation overflows", member.Key, root.Tree)
 	}
+	fact := RecordedFact(member)
+	next := member.Generation + 1
 	if member.Tree != root.Tree {
 		if err := e.StopLeftTree(ctx, tx, member); err != nil {
 			return err
@@ -194,7 +168,19 @@ func (e *Engine) clearForAdoption(ctx context.Context, tx pgx.Tx, member, root r
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}
-	return e.ClearGeneration(ctx, tx, member, e.now())
+	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
+		return err
+	}
+	if member.Status == "todo" {
+		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
+	}
+	if err := e.store.EndFlowRun(ctx, tx, member, e.now(), "parked"); err != nil {
+		return err
+	}
+	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
+	member.LingerUntil, member.Ancestry = nil, nil
+	member.SetChildrenWait(nil)
+	return e.WriteIssue(ctx, tx, member)
 }
 
 func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue) error {
