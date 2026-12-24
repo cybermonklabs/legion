@@ -1,7 +1,3 @@
-// This file holds the readers of the task an issue's verifying stands over. It is an external test
-// package because it reads the state the daemon itself serves: internal/projection builds that
-// state and imports this package, so a file inside package api could not call it. It reads the
-// completion refusal's words through AttestationWaitingMessage (export_test.go).
 package api_test
 
 import (
