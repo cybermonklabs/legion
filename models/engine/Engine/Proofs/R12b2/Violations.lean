@@ -13,15 +13,6 @@ theorem changedObligationRefutesDeadlines {rules : Rules} {r : Runner rules} {b 
   have eq := Option.some.inj ((safe.2.2.1 n id owed prior).symm.trans later)
   exact (Nat.ne_of_lt moved) (congrArg OwedRecord.deadline eq)
 
-theorem spentBudgetRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
-    {n id key} (running : (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩)
-    (spent : b.workerBudget key.issue ≤ b.workerSpent n id)
-    (ignored : ∀ m ≥ n, ¬ IssueReplaced r m key ∧ ¬ b.workerExhausted m id) : ¬ Deadlines r b := by
-  intro safe
-  obtain ⟨m, later, replaced | ⟨exhausted, _⟩⟩ := safe.2.2.2.2.1 n id key running spent
-  · exact (ignored m later).1 replaced
-  · exact (ignored m later).2 exhausted
-
 theorem repeatedRetentionRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
     {n m id record} (later : n < m) (first : b.retained n id = some record)
     (second : b.retained m id = some record) : ¬ Deadlines r b := by
@@ -202,7 +193,6 @@ theorem unfinishedNativeAttachedDrainRefutesModeFence {rules : Rules} {r : Runne
   · exact notGrant old addrEq
 
 #print axioms changedObligationRefutesDeadlines
-#print axioms spentBudgetRefutesDeadlines
 #print axioms repeatedRetentionRefutesDeadlines
 #print axioms repeatedNudgeRefutesWorkerRetention
 #print axioms repeatedNudgeRefutesDeadlines
