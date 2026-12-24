@@ -1,6 +1,6 @@
 # Slack, Ghost Wispr and WhatsApp topics
 
-Read this when you subscribe to one of these sources, test its routing, or read a file that a Slack message carries.
+Read this when you subscribe to one of these sources, test its routing, or read a file that a person posted in a Slack thread.
 
 ## Slack
 
@@ -17,26 +17,44 @@ Read this when you subscribe to one of these sources, test its routing, or read 
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])
 ```
 
-### A file that a Slack message carries
+### A file that a person posted in a Slack thread
 
-The payload's `files` lists the first ten files of the message, each with its `id`, `name`, `mimetype` and `url_private`, and `file_count` counts them all.
-The payload holds no file's content.
+A delivery's `files` lists the first ten files of that one message, each with its `id`, `name`, `mimetype` and `url_private`, and `file_count` counts them all.
+It holds no file's content.
+A file posted earlier in the thread ("the screenshot above") is in no delivery you hold, and a mention can arrive without the files of its own message.
 
-1. Check that the file's `url_private` starts with `https://files.slack.com/`.
-   Another host holds a file that another app added from outside Slack: never send it the token.
-2. Fetch the file under the broker's client (`skill://agent-secrets`), which gives the Slack app's bot token to this one command:
+1. Find the file's `url_private`.
+   Take it from the delivery's `files`.
+   When the file is not there, read the thread under the broker's client (`skill://agent-secrets`), with the delivery's `thread_ts`, or its `ts` when it has none, and take the `files[].id` and `files[].url_private` of each message:
 
    ```sh
-   agent-secrets LEGION_SLACK_BOT_TOKEN --reason "<issue>: read file <id> posted in Slack channel <channel>" -- sh -c '
-     case "$1" in https://files.slack.com/*) ;; *) echo "not a file that Slack hosts: $1" >&2; exit 1;; esac
-     printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- -o "$2" -w "%{http_code} %{content_type}\n" "$1"' \
-     sh '<url_private>' '/tmp/<id>-<name>'
+   agent-secrets LEGION_SLACK_BOT_TOKEN --reason "<issue>: read Slack thread <thread_ts> in channel <channel_id>" -- sh -c '
+     printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -G -H @- https://slack.com/api/conversations.replies \
+       --data-urlencode "channel=$1" --data-urlencode "ts=$2" --data-urlencode "limit=200"' sh '<channel_id>' '<thread_ts>' |
+     jq -c '{ok, error, next_cursor: .response_metadata.next_cursor, files: [.messages[]? | .files[]? | {id, name, mimetype, url_private}]}'
    ```
 
-3. `200` with the file's `mimetype` is the file: read the saved path, which shows an image as a picture.
-   A `302` or `text/html` is Slack's refusal, and a retry gets the same answer: report it with the command's output.
-   Slack refuses when the app lacks the `files:read` scope or cannot see the conversation, and the broker gives a private project's session the token for posts alone.
-4. A file listed with its `id` alone has no `url_private`: read the file's record from `https://slack.com/api/files.info?file=<id>` under the same client, then go to step 1 with its `file.url_private`.
+   `ok: false` is Slack's refusal, and its `error` names why.
+   A `jq` parse error means the answer is not Slack's: run the command without its `jq` line, and read the answer as step 4 says.
+   A `next_cursor` that is not empty means more messages: run the command again with `--data-urlencode "cursor=<next_cursor>"` added.
+   A file listed with its `id` alone has no `url_private`: read its record from `https://slack.com/api/files.info?file=<id>` the same way, and take `file.url_private`.
+2. Check that the `url_private` starts with `https://files.slack.com/`.
+   Another host holds a file that another app added from outside Slack: never send it the token.
+3. Fetch the file under the same client, to `/tmp/<id>` and never to a path built from the file's name:
+
+   ```sh
+   agent-secrets LEGION_SLACK_BOT_TOKEN --reason "<issue>: read file <id> posted in Slack channel <channel_id>" -- sh -c '
+     case "$1" in https://files.slack.com/*) ;; *) echo "not a file that Slack hosts: $1" >&2; exit 1;; esac
+     printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- -o "$2" -w "%{http_code} %{content_type}\n" "$1"' \
+     sh '<url_private>' '/tmp/<id>'
+   ```
+
+4. Read the line the command prints:
+   - `200` with the file's `mimetype` is the file: read `/tmp/<id>`, which shows an image as a picture.
+   - `302` or `text/html` is Slack's refusal: the app lacks the `files:read` scope or cannot see the conversation.
+   - `403` with a body in `/tmp/<id>` that starts `airlock:` is the airlock's refusal, `CHANNEL_NOT_ALLOWED`: the broker gives a private project's session the token for posts alone.
+
+   A retry gets the same answer: report it with the command's output.
 
 ## Ghost Wispr
 

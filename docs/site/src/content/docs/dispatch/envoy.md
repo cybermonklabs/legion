@@ -273,8 +273,11 @@ bot scopes and reinstalls the app to the workspace.
 
 `files:read` is what a file read needs: Slack serves a file posted in a channel, at its
 `url_private` on `files.slack.com`, only to a bot token that holds the scope, and answers any other
-request with a redirect to its sign-in page. An app made before the manifest listed it does not
-hold it: an operator adds it to the app's bot scopes and reinstalls the app to the workspace.
+request with a redirect to its sign-in page. With it, every session that the broker grants the token
+to, except a private project's session, can download every file in every channel, private channel
+and direct message the app is in, and list them with `files.list` and `files.info`. An app made
+before the manifest listed the scope does not hold it: an operator adds it to the app's bot scopes
+and reinstalls the app to the workspace.
 
 A mention of the app is published under the Slack team's and channel's ids, and a mention inside a
 thread a second time under the thread's root, its timestamp's dot written `_`:
