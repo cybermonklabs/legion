@@ -169,21 +169,28 @@ type PodUpdateOpen struct {
 	Restate    bool
 }
 
-func UpdateTask(round, reasons string, endsAt time.Time) string {
+func UpdateTask(round, reasons string, endsAt time.Time, requiresCleanDisk bool) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
 	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
 		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
 		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
 		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
 		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
-	if runtime.Breaks(reasons) {
-		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
+	const held = "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
+	if requiresCleanDisk {
+		read = "A project pause protected this disk. Before it replaces the pod, the daemon reads every head of the shared issue clone. " +
+			"It does not read scratch clones, so push the work in them now. " +
+			"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
+			"the round ends with no replacement, and the pod and its disk stay on the old image and settings. A role that the pause stopped does not start again. " +
+			"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
+	} else if runtime.Breaks(reasons) {
+		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds, unless a project pause stops a role in this pod before then. " +
 			"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
-			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-		held = "The daemon holds your next task until your process runs again."
+			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts. " +
+			"If a project pause stops a role in this pod before the round ends, the daemon replaces the pod only if a read of every head of the shared issue clone finds no such work. " +
+			"If that read finds such work or fails, the round ends with no replacement, and the pod and its disk stay."
 	}
-	return "The daemon must replace the pod that runs this issue's roles. " +
+	return "The daemon opened a round to replace the pod that runs this issue's roles. " +
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
 
@@ -213,7 +220,7 @@ These things go with the pod when the daemon replaces it:
 - The pod's test database.
 - The pod's caches.
 
-The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held)
+If the daemon replaces the pod, it starts your process again in the same session on the new pod. %[4]s Do not start new work now.`, round, ends, read, held)
 }
 
 type PodUpdateEnded struct {
