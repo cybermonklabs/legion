@@ -201,6 +201,11 @@ The counts in `search_items_bm25_terms` live in a table of their own because pg_
 Two AFTER triggers on `search_items` write them, so any writer of `search_items`, an older binary's worker included, keeps them current.
 The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a statement of its own before it counts their texts in a new snapshot, since counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function of the row already computed (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
 
+**`public.issues` keeps a fifth of each heap page free** (fillfactor 80, `20261205093459_issues_fillfactor.up.sql`), so an update can write its new row version on the old version's page.
+In the reduced synthetic fixture, pageinspect measured a 352 B heap tuple for the busy issue and 336 B for the typical one, each with an 18 B pointer to its search vector in TOAST storage, so the 1,638 B of an 8 KiB page leave room for about four more versions of either row; nothing guarantees a page's free space.
+The migration repacked no page: a row's first update on a packed page can still move it to another page, which adds `issues_search` GIN entries even when its vector is unchanged, and with `fastupdate = off` they go straight into the index.
+A heap-only (HOT) update, which adds no GIN entry, needs room on the old version's page and changes no indexed column, an index expression's or predicate's included.
+
 ## Retired indexes
 
 Once no statement of a release reads an index, a later release can retire it: the store drops it in the background, not a migration.

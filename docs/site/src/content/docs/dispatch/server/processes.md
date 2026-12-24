@@ -259,6 +259,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Operator commands.**
   A subcommand that an operator runs beside the serving builds does not register, and `migrate` is the one that publishes the dashboard assets, in its last release pass (`runReleaseDashboard`).
   Run each from an image at or above the rollback floor.
+  An image older than a subcommand refuses it with exit 2 and serves nothing, so a deployment step that names a subcommand needs an image that has it.
   No component in this repository runs `census`.
   With no flag it runs no migration census and exits 2, so a deployment stack that runs it that way as a step, as the deployment that `packages/envoy/infra/aws/testdata/oracle` records does, fails that step.
   `census --store` is the [graph-store census](/legion/dispatch/server/store-census/).
