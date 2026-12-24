@@ -13,8 +13,6 @@ import type {
 
 type SuiteProject = Project<PlaywrightTestOptions, PlaywrightWorkerOptions>;
 
-const source = fileURLToPath(new URL("./chromium-netlink.c", import.meta.url));
-
 const LIBRARY_VARIABLE = "DISPATCH_E2E_CHROMIUM_NETLINK";
 
 const OWNED_VARIABLE = "DISPATCH_E2E_CHROMIUM_NETLINK_OWNED";
@@ -22,6 +20,10 @@ const OWNED_VARIABLE = "DISPATCH_E2E_CHROMIUM_NETLINK_OWNED";
 function runLibrary(): string {
   const named = process.env[LIBRARY_VARIABLE];
   if (named !== undefined && named !== "") return named;
+  const { TEST_SRCDIR, TEST_WORKSPACE } = process.env;
+  if (TEST_SRCDIR && TEST_WORKSPACE) {
+    return join(TEST_SRCDIR, TEST_WORKSPACE, "packages/dispatch/e2e/chromium-netlink.so");
+  }
   const path = join(
     tmpdir(),
     `dispatch-e2e-chromium-netlink-${randomUUID()}`,
@@ -51,6 +53,7 @@ export function buildChromiumNetlinkLibrary(): void {
     }
     return;
   }
+  const source = join(dirname(fileURLToPath(import.meta.url)), "chromium-netlink.c");
   try {
     mkdirSync(dirname(chromiumNetlinkLibrary), { mode: 0o700 });
     execFileSync(

@@ -60,7 +60,7 @@ async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<
 }
 
 function environmentOf(stack: Stack): NodeJS.ProcessEnv {
-  return { ...process.env, TEST_PARALLEL_INDEX: String(stack.index) };
+  return { ...process.env, ...stack.env };
 }
 
 async function checkStack(stack: Stack, count: number): Promise<void> {
@@ -143,14 +143,24 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
 
   await refuseMissingBrowsers(config.filteredProjects);
   const count = config.workers;
-  const stacks = await startStacks(count, { bus: bus || githubEventsRun });
+  const options = { bus: bus || githubEventsRun };
+  if (count > 1) {
+    await startStacks(count, {
+      ...options,
+      onWorkerStack: async (stack) => {
+        await checkStack(stack, count);
+        console.error(`${named}: the preflight passed for stack ${stack.index}`);
+      },
+    });
+    return openCliTranspilerCache();
+  }
+  const stacks = await startStacks(count, options);
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
 
   for (const stack of stacks) await checkStack(stack, count);
   if (harnessProcessCount === 2 && harnessSignIn === "dev") {
     await requireOneCookieKey(baseUrlOf(environmentOf(stacks[0])));
   }
-  const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
-  console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  console.error(`${named}: the preflight passed: the stack answers from this run's fake Envoy`);
   return openCliTranspilerCache();
 }
