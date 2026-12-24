@@ -147,7 +147,7 @@ func (r *repairRewriteRow) race(t *testing.T, ctx context.Context, caller string
 		switch caller {
 		case "reaper":
 			b.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) {
-				m.deleteConsumer(call, b.deps, sessionID, nil)
+				m.deleteConsumer(call, b.deps, sessionID, nil, nil)
 			}})
 		case "clean stop":
 			recorder := b.send(http.MethodDelete, "/v1/sessions/"+r.s.id, "", nil)
@@ -156,7 +156,7 @@ func (r *repairRewriteRow) race(t *testing.T, ctx context.Context, caller string
 			}
 			m.awaitDeletes(ctx)
 		default:
-			owned := &sessionRelays{}
+			owned := &sessionRelays{term: endlessTerm()}
 			owned.owned.Store(true)
 			sweep := &sessionConsumerSweep{delivery: m, deps: b.deps, sessions: repairSweepSessions{b.harness.sessions, r.s.id}, relays: owned, logger: b.harness.config.logger}
 			sweep.pass(ctx)
@@ -337,7 +337,11 @@ func repairRewriteStop(t *testing.T) {
 	t.Cleanup(server.Close)
 	cancelled, stopped := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	loops := listenerLoops{stop: func() { cancelPass(); once.Do(func() { close(cancelled) }) }, kvLoopsDone: []<-chan struct{}{done}}
+	loops := listenerLoops{
+		stop:        func() { cancelPass(); once.Do(func() { close(cancelled) }) },
+		receiver:    &durableReceiver{},
+		kvLoopsDone: []<-chan struct{}{done},
+	}
 	fence.release()
 	r.awaitFirstRead(t, done, sentBefore)
 	go func() {

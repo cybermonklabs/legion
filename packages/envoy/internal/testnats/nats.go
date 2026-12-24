@@ -357,7 +357,7 @@ func deleteStreams(t testing.TB, uri string) {
 var serverIDs atomic.Uint64
 
 // Server is a nats-server running in this test process, reached through a relay this process owns.
-// Every helper of this package that starts a server returns one, and startIn is the only thing
+// Every helper of this package that starts a server returns one, and newServerIn is the only thing
 // that makes one.
 type Server struct {
 	id string
@@ -841,6 +841,13 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, authentication, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
+	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
 		settings = options[0]
@@ -894,7 +901,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +23,7 @@ func stopRig(t *testing.T, prefix string, setup func(*sessionRelays)) (*relayRig
 	ends := &flushEnds{}
 	rig.deps.consumers.consumers.SetFlushObserver(ends.add)
 	setup(rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID := prefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -49,6 +50,15 @@ func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 	defer f.mu.Unlock()
 	if len(f.ends) != 1 || f.ends[0] != want {
 		t.Fatalf("the hand-over's flushes ended %v, want one, %s", f.ends, want)
+	}
+}
+
+func (f *flushEnds) requireEach(t *testing.T, want bus.SessionPullFlushEnd, most int) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ends) == 0 || len(f.ends) > most || slices.ContainsFunc(f.ends, func(end bus.SessionPullFlushEnd) bool { return end != want }) {
+		t.Fatalf("the pull's flushes ended %v, want from one to %d, each %s", f.ends, most, want)
 	}
 }
 
@@ -84,19 +94,19 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 	began := make(chan string, 1)
 	rig, srv, sessionID, ends := stopRig(t, "ses_stop_under_way_", func(relays *sessionRelays) {
 		relays.handOverBegins = func(sessionID string, reason relayCancelReason) {
-			if reason == relayCancelBindingLost {
+			if reason == relayCancelTermEnded {
 				began <- sessionID
 			}
 		}
 	})
 	t.Cleanup(srv.Freeze(t))
-	rig.relays.setOwned(false)
-	if got := testwait.Receive(t, "the hand-over the lost binding began", began); got != sessionID {
-		t.Fatalf("the lost binding began the hand-over of session %s, want %s", got, sessionID)
+	rig.relays.clearOwned(nil)
+	if got := testwait.Receive(t, "the hand-over the ended receive term began", began); got != sessionID {
+		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
 	stopRelays(t, rig)
-	ends.require(t, bus.SessionPullFlushEndedByCaller)
-	requireStopEndedHandOver(t, rig, sessionID, relayCancelBindingLost)
+	ends.requireEach(t, bus.SessionPullFlushEndedByCaller, 2)
+	requireStopEndedHandOver(t, rig, sessionID, relayCancelTermEnded)
 }
 
 func TestAStopOnALiveHubConfirmsItsHandOvers(t *testing.T) {

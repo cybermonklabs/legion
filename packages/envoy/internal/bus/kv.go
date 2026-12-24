@@ -315,16 +315,17 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // A read the stream's leader answers exists, and Get makes none outside an edge listener:
 // js.GetLastMsg(stream, subject) without nats.DirectGet is a STREAM.MSG.GET, which the leader
 // answers, and the listener's grant holds $JS.API.STREAM.MSG.GET.KV_<bucket> for every bucket it
-// opens (infra/core's bucketPermissions), so it is this build's choice and not its permissions.
-// What that read answers is a raw stream message rather than a KV entry, so each caller would decode
-// the KV operation markers nats.go's KV decodes for it today -- the KV-Operation header's DEL and
-// PURGE, which the legacy kvs.get and the jetstream package's own kvs.get both answer
-// ErrKeyDeleted for -- to tell a deleted record from a live one, in each of the two reads the
-// repair makes (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the direct
-// get leaves is one write wide and is closed without that decoding: a delete and a registration
-// each repair the session's consumer from the bucket's newest record and row (cmd/listener's
-// registeredTarget, which states what a copy behind costs that repair), and the session's next
-// heartbeat registers again.
+// opens but the listener state bucket (natsgrant.KVWrite; natsgrant.ListenerState grants that
+// bucket the direct get of each key family it reads and no other read), so for those it is this
+// build's choice and not its permissions. What that read answers is a raw stream message rather
+// than a KV entry, so each caller would decode the KV operation markers nats.go's KV decodes for
+// it today -- the KV-Operation header's DEL and PURGE, which the legacy kvs.get and the jetstream
+// package's own kvs.get both answer ErrKeyDeleted for -- to tell a deleted record from a live
+// one, in each of the two reads the repair makes (session.SessionRegistry.Refresh,
+// store.Registry.RefreshAt). The window the direct get leaves is one write wide and is closed
+// without that decoding: a delete and a registration each repair the session's consumer from the
+// bucket's newest record and row (cmd/listener's registeredTarget, which states what a copy behind
+// costs that repair), and the session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return nil, err
@@ -1147,7 +1148,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
 // (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
 // window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
-// intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets is not a
+// intake's flush of its hand-backs (delivery's flushHandBacks) and a relay's read of the replies
+// its connection was delivered (SessionConsumers.ReadDelivered). A read of roles.Buckets is not a
 // Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
 // that client's connection before it starts the read. The listener's flush that /healthz and
 // /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's

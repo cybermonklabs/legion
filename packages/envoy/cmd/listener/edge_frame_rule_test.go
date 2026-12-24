@@ -71,7 +71,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		cancel()
 		testwait.Receive(t, "the edge repository loop to return once its context ended", done)
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	edge.broker = ciphertokentest.NewStubBroker(t)
 	edge.caller = ciphertokentest.NewCaller(t)
 	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeProjects: projects, logger: logger}, rig.mux)

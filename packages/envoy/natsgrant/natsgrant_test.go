@@ -707,7 +707,7 @@ func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)
 	for _, id := range []string{"m", "example-hub"} {
-		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
+		require.Len(t, natsgrant.ListenerState(id), 11, "ListenerState(%q)", id)
 		for name, row := range map[string]struct {
 			grant      natsgrant.Permissions
 			configures bool
@@ -740,6 +740,53 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 			} {
 				require.False(t, admits(grant.Publish, subject), "%s(%q) publishes %s", name, id, subject)
 			}
+		}
+	}
+}
+
+// A host user is shared with sessions, so only a dedicated listener user may provision the bucket.
+// Removing ListenerState from a full grant is the control: no broader entry may cover its calls.
+func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T) {
+	stream, keys := "KV_"+bus.ListenerStateBucket, "$KV."+bus.ListenerStateBucket+"."
+	bucketCalls := func(machineID string) []string {
+		durable := bus.ListenerDurable(machineID)
+		calls := []string{"$JS.API.STREAM.INFO." + stream}
+		for _, key := range []string{
+			bus.ListenerLeaseKey(machineID),
+			bus.ListenerHandBackPrefix(durable) + "7",
+			bus.ListenerStandbyPrefix(durable) + "0123456789abcdef",
+			bus.ListenerLedgerPrefix(durable) + "0123456789abcdef0123456789abcdef.ses_a",
+		} {
+			calls = append(calls, "$JS.API.DIRECT.GET."+stream+"."+keys+key, keys+key)
+		}
+		return calls
+	}
+	streamConfig := []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream}
+	for _, id := range []string{"m", "example-hub", "host.example.internal", "example host"} {
+		calls := append([]string{"$JS.API.INFO"}, bucketCalls(id)...)
+		for name, grant := range map[string]natsgrant.Permissions{
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id),
+			"WebhookListener": natsgrant.WebhookListener(id), "WebhookListenerHost": natsgrant.WebhookListenerHost(id),
+			"Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+		} {
+			for _, subject := range calls {
+				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
+				require.False(t, admits(grant.PublishDeny, subject), "%s(%q) denies %s", name, id, subject)
+			}
+			require.True(t, admits(grant.Subscribe, "_INBOX.reply.1"), "%s(%q) does not subscribe the reply inboxes", name, id)
+			for _, subject := range streamConfig {
+				require.Equal(t, name != "Host", admits(grant.Publish, subject), "whether %s(%q) publishes %s", name, id, subject)
+				require.False(t, admits(grant.PublishDeny, subject), "%s(%q) denies %s", name, id, subject)
+			}
+		}
+	}
+	for _, id := range []string{"m", "example-hub", "host.example.internal"} {
+		edgeGrant, state := edge(t, id, "PRIV"), natsgrant.ListenerState(id)
+		withoutState := natsgrant.Listener(id)
+		withoutState.Publish = slices.DeleteFunc(withoutState.Publish, func(entry string) bool { return slices.Contains(state, entry) })
+		for _, subject := range append(bucketCalls(id), streamConfig...) {
+			require.False(t, admits(edgeGrant.Publish, subject), "Edge(%q) publishes %s", id, subject)
+			require.False(t, admits(withoutState.Publish, subject), "Listener(%q) without ListenerState still publishes %s", id, subject)
 		}
 	}
 }

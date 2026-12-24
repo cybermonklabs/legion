@@ -52,11 +52,11 @@ func optedOutOfHandoff(body listenerwire.MessageBody) bool {
 	return body.Handoff != nil && !*body.Handoff
 }
 
-func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
+func noLiveSession(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := listenerwire.NoLiveSessionRefusal{
 		Error:    contracts.NoLiveSession + " " + sessionID,
 		State:    state,
-		LastSeen: lastSeenOf(sessions, sessionID, entry),
+		LastSeen: lastSeenOf(ctx, sessions, sessionID, entry),
 	}
 	if refusal.LastSeen == 0 {
 		refusal.Error += "; this listener does not know when it last registered"
@@ -65,23 +65,23 @@ func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry se
 }
 
 func noLiveSessionLookup(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
-	refusal := noLiveSession(d.sessions, sessionID, entry, state)
+	refusal := noLiveSession(ctx, d.sessions, sessionID, entry, state)
 	refusal.Handoff = d.handoff.handsOffSession(ctx, sessionID, state, hold)
 	return refusal
 }
 
-func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) int64 {
+func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) int64 {
 	if entry.UpdatedAt != 0 {
 		return entry.UpdatedAt
 	}
-	return sessions.LastSeen(sessionID)
+	return sessions.LastSeen(ctx, sessionID)
 }
 
-func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, known session.KnownSession) int64 {
+func stoppedLastSeen(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, known session.KnownSession) int64 {
 	if entry.UpdatedAt != 0 {
 		return entry.UpdatedAt
 	}
-	return max(sessions.LastSeen(sessionID), known.LastSeen)
+	return max(sessions.LastSeen(ctx, sessionID), known.LastSeen)
 }
 
 type roleSetResponse struct {
@@ -439,7 +439,7 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(bus.MsgIDKey(item), holder) {
+	if seen != nil && seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -765,7 +765,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			wakeOwed = true
 			if !recorded {
 				wake()
-				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
+				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(ctx, d.sessions, targetSession, target, recipientState))
 				return
 			}
 		} else if err != nil {
@@ -797,7 +797,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
-			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, known)
+			lastSeen = stoppedLastSeen(ctx, d.sessions, targetSession, target, known)
 		}
 		switch {
 		case !<-connected:
@@ -1441,7 +1441,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 	case hidden:
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, session.Gone))
+		writeJSON(w, http.StatusNotFound, noLiveSession(ctx, d.sessions, sessionID, entry, session.Gone))
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
@@ -1470,14 +1470,14 @@ func writeLiveMoveRegistration(ctx context.Context, w http.ResponseWriter, r *ht
 		writeBusUnavailable(w, err)
 		return
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, session.Gone))
+		writeJSON(w, http.StatusNotFound, noLiveSession(ctx, d.sessions, sessionID, entry, session.Gone))
 		return
 	case err != nil:
 		writeBusUnavailable(w, err)
 		return
 	}
 	if state := d.sessions.EntryState(entry); state != session.Live {
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, state))
+		writeJSON(w, http.StatusNotFound, noLiveSession(ctx, d.sessions, sessionID, entry, state))
 		return
 	}
 	known, found, err := d.known.Read(ctx, sessionID)
@@ -1640,7 +1640,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
 						SessionID:    sessionID,
 						State:        sessionStateStopped,
-						LastSeen:     stoppedLastSeen(d.sessions, sessionID, entry, known),
+						LastSeen:     stoppedLastSeen(ctx, d.sessions, sessionID, entry, known),
 						Title:        known.Title,
 						Capabilities: append([]string{}, known.Capabilities...),
 						Topics:       append([]string{}, topics...),
@@ -1687,10 +1687,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
+func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(sessions, item.SessionID, entry)
+	row.LastSeen = lastSeenOf(ctx, sessions, item.SessionID, entry)
 	return row
 }
 
@@ -1711,6 +1711,8 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
+			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+			defer cancel()
 			items, err := registry.ListMatching(subject)
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
@@ -1740,7 +1742,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 						continue
 					}
 				}
-				rows = append(rows, interestRowFor(sessions, item))
+				rows = append(rows, interestRowFor(ctx, sessions, item))
 			}
 			writeJSON(w, http.StatusOK, rows)
 			return
@@ -1780,7 +1782,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
-			writeJSON(w, http.StatusOK, interestRowFor(sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(ctx, sessions, item))
 		case http.MethodDelete:
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -1812,6 +1814,17 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError). The
 // store's own answers keep the answers they had: a held role is a 409, a refused key a 413 or 400,
 // and an unreadable claim the 503 or 500 it was.
+//
+// An uncontended hard claim of an unheld role takes nine NATS requests through its write
+// when the claimant's cache trails. The refresh adds a registration read-back to get the
+// server's timestamp and a write of the shared last-seen record. The leader's claim read
+// includes any release marker. A claimant in the cache saves the initial session read.
+//
+// At round-trip latency L, the stale-cache claim's tries end at 3.5 s minus the lesser of
+// 1 s and a third of the time left after the first 5L (store.Registry.claimTriesContext).
+// Nine trips fit at roughly 318 ms or less; eight fit at 350 ms when the cache holds
+// the claimant. The two-pod tests count requests because their links do not detect an
+// extra request on timing alone.
 //
 // A claim that carries if_claim_revision is conditional: it lands only while the role's claim
 // record is still at that revision, the one GET /v1/roles/<role> reported as claim_revision, and
@@ -1906,14 +1919,16 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // notice published once the claim is answered reaches the new holder alone. What stays open: a
 // notice published between the claim's write and that filter write still reaches the former
 // holder. Everything after the claim's write - the claimant's topic merged again, the old holder's
-// topic taken off its row, the record write, the wait for the former holder's session lock (which
-// a registration holds across its consumer call and its writes) and the fenced filter write - runs
-// inside this route's budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after
-// the request arrived. A narrowing that did not land by then is logged at WARN naming the role,
-// the lane and both sessions, and the lane stays on the former holder's consumer until its next
-// registration (a heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no
-// entry, so its record keeps the lane, which the publish count judges by the claim
-// (recipientCounts).
+// topic taken off its row, and the narrowing's round trips, up to seven in its first filter pass:
+// the row read and the record write (recordFollowedTopics), then, after the wait for the former
+// holder's session lock (which a registration holds across its consumer call and its writes), the
+// row read, a leader read of the lane's claim where the row still names the lane, the consumer's
+// read and its update, and the row read again (storedFilterWrite) - runs inside this route's
+// budget (sendRequestBudget), so that window ends, at the latest, 3.5 s after the request arrived.
+// A narrowing that did not land by then is logged at WARN naming the role, the lane and both
+// sessions, and the lane stays on the former holder's consumer until its next registration (a
+// heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no entry, so its
+// record keeps the lane, which the publish count judges by the claim (recipientCounts).
 //
 // The refresh of the claimant's registration can make its session live again, as a registration
 // that returns a session does (subscribeHandler): a process that resumed a session claims its role

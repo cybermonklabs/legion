@@ -40,7 +40,7 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	holdRigDeliveryBounds(t, rig)
 	relay := relayRigOver(t, rig, url, relayPauseFirst, relayPauseMax, nil)
 	relay.relays.clock = newRelayBounds()
-	relay.relays.setOwned(true)
+	relay.relays.setOwned(endlessTerm())
 	registry := rig.harness.registry
 
 	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))

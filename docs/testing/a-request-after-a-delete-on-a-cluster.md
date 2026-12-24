@@ -35,4 +35,4 @@ Each forces the order through `forcedorder.Servers.HoldTheMetaLeaderBeforeTheRem
 
 - `TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/internal/bus/forced_order_test.go`: the registration's read of its removed current, which it sends once.
 
-- `TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/cmd/listener/forced_order_test.go`: the listener start's read of its removed current (`durableServer.Info`), which it sends once.
+- `TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/cmd/listener/forced_order_test.go`: the lease holder's read of its removed current (`durableServer.Info`) as it prepares the durable for a receive term, which it sends once.

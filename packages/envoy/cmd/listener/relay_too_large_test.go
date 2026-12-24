@@ -328,7 +328,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 	rig := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_too_large_unsendable"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
@@ -381,7 +381,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 		Subject: bus.DeliverSubject(sessionID),
 		Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 		Data:    marshalListenerEnvelope(t, marker),
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("publish the marker on the relay's own connection: %v", err)
 	}
 	standIn.noneBefore(t, marker)
@@ -420,7 +420,7 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		registerPastItsStart(t, rig, sessionID)
 		maxPayload := int(rig.harness.client.Conn.MaxPayload())
 		banded, bandSeq := storeSized(t, rig, agent, maxPayload)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		first, _ := rig.storeEvent(t, agent)
 		second, lastSeq := rig.storeEvent(t, agent)
 

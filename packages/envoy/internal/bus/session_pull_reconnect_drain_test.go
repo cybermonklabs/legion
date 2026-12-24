@@ -61,7 +61,7 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 	})
 	go func() {
 		defer close(done)
-		returned, err := pull.Release(live)
+		returned, err := pull.Release(live, nil)
 		released <- answer{returned, err}
 	}()
 	if end := testwait.Receive(t, "Release's flush to answer while receive is held", flushed); end != SessionPullFlushAnswered {

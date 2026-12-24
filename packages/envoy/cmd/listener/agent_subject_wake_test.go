@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -634,7 +635,7 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 	handler := jetStreamDeliveryHandler(cfg)
 	seen := &aloneDeliveries{}
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "l1-"+sessionID)
-	run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+	run := startEnvelopeDeliveryThrough(t, harness, func(ctx context.Context, msg *natsgo.Msg) {
 		meta, err := msg.Metadata()
 		if err != nil {
 			t.Errorf("read the metadata of a delivery of %s: %v", sessionID, err)
@@ -643,7 +644,7 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 		if before != nil && !before(msg, meta) {
 			return
 		}
-		handler(msg)
+		handler(ctx, msg)
 		seen.add(meta)
 		if after != nil {
 			after(meta)
@@ -692,12 +693,12 @@ func storedWakeCount(t *testing.T, client *bus.Client) int {
 
 func sessionReadDenied() string {
 	bucket := "KV_" + bus.SessionBucket
-	return listenerGrant("$JS.API.DIRECT.GET."+bucket, "$JS.API.DIRECT.GET."+bucket+".>", "$JS.API.STREAM.MSG.GET."+bucket)
+	return listenerGrantConfig("$JS.API.DIRECT.GET."+bucket, "$JS.API.DIRECT.GET."+bucket+".>", "$JS.API.STREAM.MSG.GET."+bucket)
 }
 
 func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client, *testnats.Proxy, *ackWatch) {
 	t.Helper()
-	_, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	_, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -1008,7 +1009,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 
 	t.Run("g: a wake report the stream did not store is tried again after the wait", func(t *testing.T) {
 		t.Parallel()
-		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -1035,7 +1036,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				t.Fatalf("the handler sent %s, want a NAK asking the server to wait the agent wait, %s", answer, aloneWindow)
 			}
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("give the listener's user the wake subject: %v", err)
 		}
 		close(granted)
@@ -1060,7 +1061,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 
 	t.Run("h: a wake report the stream never stored is logged once at the stream's last delivery", func(t *testing.T) {
 		t.Parallel()
-		_, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+		_, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -1145,7 +1146,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		unreadRig := func(t *testing.T, sessionID string, fake *clocktest.Fake) (*testnats.Server, *bus.Client, listenerDeliveryHarness, *ackWatch) {
 			t.Helper()
-			server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+			server, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
 			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 				bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -1199,7 +1200,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			if got := storedWakeCount(t, client); got != 0 {
 				t.Errorf("the stream holds %d wake reports while the read fails, want none", got)
 			}
-			if err := server.Reload(t, listenerGrant()); err != nil {
+			if err := server.Reload(t, listenerGrantConfig()); err != nil {
 				t.Fatalf("give the session bucket's reads back: %v", err)
 			}
 			close(granted)

@@ -48,6 +48,16 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	return cluster
 }
 
+// StartClusterPart boots a hub that can grow during a test. Only the first running members
+// start and route to each other, so JetStream can elect a leader without the absent members.
+// Start on a remaining member joins it through the routes it already has.
+func StartClusterPart(t testing.TB, n, running int) *Cluster {
+	t.Helper()
+	cluster := noFileStoreLimit.startClusterMembers(t, "", n, running, "")
+	cluster.AwaitReady(t)
+	return cluster
+}
+
 func (c *Cluster) awaitInitial(t testing.TB) {
 	t.Helper()
 	began := observeBegin()
@@ -88,8 +98,16 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
+	return l.startClusterMembers(t, parent, n, n, config)
+}
+
+func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, n, running int, config string) *Cluster {
+	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
+	}
+	if running < 2 || running > n {
+		t.Fatalf("start %d of %d members: a hub needs 2 to %d of them", running, n, n)
 	}
 	members := make([]atomic.Pointer[Server], n)
 	routes := make([]string, n)
@@ -120,8 +138,15 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
-		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		hub := routes
+		if i < running {
+			hub = routes[:running]
+		}
+		server := newServerIn(t, parent, clusterConfig(i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
+		if i < running {
+			server.launch(t).write(t, server.id)
+		}
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}

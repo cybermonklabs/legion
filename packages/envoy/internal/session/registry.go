@@ -183,6 +183,13 @@ func WithSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) SessionRegistry
 
 const BucketMaxAge = bus.SessionBucketMaxAge
 
+// DefaultLastSeenWindow is the LastSeenWindow of a registry opened with no TTL or last-seen
+// retention option over a bucket it created: BucketMaxAge, the life of the session's last
+// registration, and then the retention, LastSeenMemory and never less than that TTL
+// (retention), 4 hours at these values. The listener keeps the last-seen bucket's records for no
+// less than this and the interest reaper's allowance (cmd/listener's lastSeenMaxAge).
+const DefaultLastSeenWindow = BucketMaxAge + max(LastSeenMemory, BucketMaxAge)
+
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.ttl = d }
 }
@@ -252,15 +259,6 @@ func (c cachedSession) expired(now time.Time) bool {
 	return !c.expiresAt.IsZero() && now.After(c.expiresAt)
 }
 
-type lastSeenSession struct {
-	lastSeen  int64
-	expiresAt time.Time
-}
-
-func (s lastSeenSession) expired(now time.Time) bool {
-	return !s.expiresAt.IsZero() && now.After(s.expiresAt)
-}
-
 type SessionRegistry struct {
 	now               func() time.Time
 	clock             envoyclock.Clock
@@ -271,11 +269,12 @@ type SessionRegistry struct {
 	js                nats.JetStreamContext
 	maxAge            time.Duration
 
-	mu             sync.RWMutex
-	ttl            time.Duration
-	cache          kvwatch.Copy[*cachedSession]
-	lastSeen       map[string]lastSeenSession
-	followingSince time.Time
+	mu        sync.RWMutex
+	ttl       time.Duration
+	cache     kvwatch.Copy[*cachedSession]
+	seenLocal map[string]int64
+
+	seen bus.KeyValue
 
 	expiries       expiryHeap
 	expiryIndex    map[expiryKey]*expiryItem
@@ -368,7 +367,7 @@ func (r *SessionRegistry) PruneLapsed() {
 		if !cs.expired(now) {
 			continue
 		}
-		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
+		r.scheduleLocked(sessionID, expireLastSeen, r.lastSeenUntilLocked(sessionID, cs.expiresAt))
 		r.cache.Remove(sessionID)
 		r.lapsedLocked(Change{SessionID: sessionID, Previous: &cs.entry})
 	}
@@ -453,7 +452,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		js:                js,
 		maxAge:            opts.maxAge,
 		ttl:               ttl,
-		lastSeen:          map[string]lastSeenSession{},
+		seenLocal:         map[string]int64{},
 		log:               opts.log,
 	}
 	r.cache = newSessionCopy(r)
@@ -583,7 +582,6 @@ func (c sessionCache) CompleteRead(kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
 	defer r.unlockAndNotify()
-	r.followingSince = r.now()
 	r.cache.CompleteRead()
 }
 
@@ -628,6 +626,13 @@ func (r *SessionRegistry) TTL() time.Duration {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.ttl
+}
+
+// LastSeenWindow is the time after the last registration during which LastSeen can report it.
+func (r *SessionRegistry) LastSeenWindow() time.Duration {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.ttl + r.retention()
 }
 
 func (r *SessionRegistry) SetTTL(ttl time.Duration) {
@@ -826,6 +831,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
+			r.recordSeen(ctx, kv, sessionID, written)
 			return written, entry.UpdatedAt, nil
 		}
 		read, fromLeader = true, true
@@ -1070,7 +1076,8 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 //
 // The entry is rebuilt on every pass, so a pass that reads a forged record after one that read the
 // writer's record clears, and never writes the earlier pass's record's fields. Its write is an
-// Update at the revision the pass read, never a create (write says why). Several processes
+// Update at the revision the pass read, never a create (write says why), and a write that lands is
+// recorded as the session's last-seen time, as a registration's is (recordSeen). Several processes
 // can run under one session id and refresh its claims at once, so once it has lost entryWriteLosses
 // writes (writeEntryAt's stop rule) to what may be the session's own other processes, it reads the
 // leader once more and succeeds where the session's own record already carries the change
@@ -1140,11 +1147,12 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, nil)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, nil)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
+			r.recordSeen(ctx, kv, sessionID, written)
 			if !own {
 				return SessionEntry{}, false, claimRegistrationOf(entry), nil
 			}
@@ -1357,28 +1365,6 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 	return cs.entry, nil
 }
 
-func (r *SessionRegistry) LastSeen(sessionID string) int64 {
-	now := r.now()
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if cs, ok := r.cache.Get(sessionID); ok {
-		if !cs.expired(now) {
-			return 0
-		}
-		if !r.following() {
-			return cs.entry.UpdatedAt
-		}
-		if seen, ok := r.lastSeenRecord(cs.entry.UpdatedAt, r.departedLocked(cs, now)); ok && !seen.expired(now) {
-			return seen.lastSeen
-		}
-	}
-	seen, ok := r.lastSeen[sessionID]
-	if !ok || seen.expired(now) {
-		return 0
-	}
-	return seen.lastSeen
-}
-
 type ListEntry struct {
 	SessionID string `json:"session_id"`
 	SessionEntry
@@ -1461,7 +1447,12 @@ func sortListEntries(entries []ListEntry) {
 }
 
 func (r *SessionRegistry) storedLocked(sessionID string, stored, previous *cachedSession, replaced bool) {
-	delete(r.lastSeen, sessionID)
+	if !r.seen.Opened() && r.ttl > 0 && stored.entry.UpdatedAt > r.seenLocal[sessionID] {
+		if r.seenLocal == nil {
+			r.seenLocal = map[string]int64{}
+		}
+		r.seenLocal[sessionID] = stored.entry.UpdatedAt
+	}
 	r.scheduleLocked(sessionID, expireLive, stored.expiresAt)
 	change := Change{SessionID: sessionID, Entry: &stored.entry}
 	if replaced {
@@ -1471,7 +1462,7 @@ func (r *SessionRegistry) storedLocked(sessionID string, stored, previous *cache
 }
 
 func (r *SessionRegistry) removedLocked(sessionID string, removed *cachedSession) {
-	r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, removed, r.now()))
+	r.scheduleLocked(sessionID, expireLastSeen, r.lastSeenUntilLocked(sessionID, r.departedLocked(removed, r.now())))
 	r.changedLocked(Change{SessionID: sessionID, Previous: &removed.entry})
 }
 
@@ -1480,36 +1471,9 @@ func (r *SessionRegistry) sweptLocked(sessionID string, removed *cachedSession) 
 	r.lapsed = append(r.lapsed, sessionID)
 }
 
-func (r *SessionRegistry) retireLocked(sessionID string, row *cachedSession, now time.Time) time.Time {
-	left := r.departedLocked(row, now)
-	r.retainLastSeenLocked(sessionID, row.entry.UpdatedAt, left)
-	return left.Add(r.retention())
-}
-
 func (r *SessionRegistry) departedLocked(row *cachedSession, now time.Time) time.Time {
 	if !row.expired(now) {
 		return now
 	}
-	if row.expiresAt.Before(r.followingSince) {
-		return r.followingSince
-	}
 	return row.expiresAt
-}
-
-func (r *SessionRegistry) retainLastSeenLocked(sessionID string, lastSeen int64, left time.Time) {
-	seen, ok := r.lastSeenRecord(lastSeen, left)
-	if !ok {
-		return
-	}
-	if r.lastSeen == nil {
-		r.lastSeen = map[string]lastSeenSession{}
-	}
-	r.lastSeen[sessionID] = seen
-}
-
-func (r *SessionRegistry) lastSeenRecord(lastSeen int64, left time.Time) (lastSeenSession, bool) {
-	if r.ttl <= 0 || lastSeen <= 0 {
-		return lastSeenSession{}, false
-	}
-	return lastSeenSession{lastSeen: lastSeen, expiresAt: left.Add(r.retention())}, true
 }

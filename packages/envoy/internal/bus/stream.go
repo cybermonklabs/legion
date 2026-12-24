@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,20 +83,24 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
-	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
-	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
-	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
-	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
-	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
-	// narrower than KVWrite (natsgrant.ListenerState).
+	// ListenerStateBucket holds the state every listener pod of a machine shares: the machine's
+	// delivery lease (ListenerLeaseKey, cmd/listener), the clean-hand-back marks of its stopping
+	// pods (ListenerHandBackPrefix), the standby marks of its pods that delivered without a lease
+	// (ListenerStandbyPrefix) and its delivery ledger (ListenerLedgerPrefix, internal/dedupe). The
+	// listener keeps its keys 20 minutes past their last write
+	// (cmd/listener's listenerStateMaxAge). Like LastSeenBucket it is in no ListenerBuckets list:
+	// its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns its
+	// name and declares the same retention policy.
 	ListenerStateBucket = topology.ListenerStateBucket
-	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
-	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
-	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
-	// of its own because that listener gives the two buckets different ages: a last-seen record
-	// must outlive the session's last-seen window, 4 hours at that listener's default session
-	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
-	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
+	// LastSeenBucket holds every session's last-seen record (LastSeenPrefix, internal/session),
+	// the answer every listener pod that has opened it gives for a lapsed session's last_seen (an
+	// edge listener, and a pod that has not opened it yet, answer from their own process). It
+	// is a bucket of its own because its records must outlive the session's last-seen window, 4
+	// hours at the default session settings, and the lease records beside them must not: the
+	// listener keeps its keys for that window and the interest reaper's allowance
+	// (cmd/listener's lastSeenAge), and ListenerStateBucket's for 20 minutes. Like
+	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
+	// (natsgrant.LastSeen), and the keeper keeps it only once the listener has opened it.
 	LastSeenBucket = "envoy_last_seen"
 	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
 	// its grant permits only the machine's own record subjects.
@@ -182,12 +187,17 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 
 // LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
 // (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
-// machine registered it, because the listener of dispatch://INFRA-557 and dispatch://INFRA-6344
-// will read them across machines: a role claim (RoleClaimBucket, one bucket for the whole fleet)
-// names its holder session and no machine, so that listener will read a lapsed holder's record on
-// whichever machine the role is asked about, not only on the one the holder registered through.
-// A key scoped to the writing machine would leave such a read with no record to find.
+// machine registered it: a role claim (RoleClaimBucket, one bucket for the whole fleet) names its
+// holder session and no machine, so GET /v1/roles/<role> on any listener answers a lapsed
+// holder's last_seen out of that session's record whichever machine the holder registered
+// through. A key scoped to the writing machine would leave every such read with no record to find.
 const LastSeenPrefix = "seen."
+
+// LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
+// session's token (SessionKeyToken).
+func LastSeenKey(sessionID string) string {
+	return LastSeenPrefix + SessionKeyToken(sessionID)
+}
 
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
@@ -211,18 +221,28 @@ func RefusalPrefix(durable string) string {
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
-// that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
-// vouches for the lease record released at that revision. No listener of this build writes or
-// reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
-// stops gracefully will write that mark, and the pod that takes the record will read it before it
-// shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
-// a write of its own machine's marks and of no other machine's, and the MaxAge that listener gives
-// the bucket removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by
-// the machine alone, so a mark that names the revision a stopping pod released says nothing about
-// the record another pod wrote when it took the lease. durable is spelled in the key as
+// that bind durable (ListenerDurable): a pod that stopped gracefully writes
+// `handback.<durable>.<revision>` to vouch for the lease record it released at that revision, and
+// the pod that takes that record reads the mark before it shortens its settle hold
+// (cmd/listener, lease.MarkHandBack and lease.HandBackMarked). The listener's grant writes its own
+// machine's marks and no other's, and the bucket's MaxAge removes a mark nobody reads. A mark is
+// keyed by the revision it vouches for, not by the machine alone, so a stopping pod writes
+// nothing about the lease record once another pod has taken it. durable is spelled in the key as
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
+}
+
+// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
+// durable (ListenerDurable): a pod that delivered without a lease and stands by once its join reads
+// another pod holding the lease writes `standby.<durable>.<holder boot>`, the boot that record
+// names, and that holder's relays, which may have started beside this pod's binding, wait for the
+// mark before they restart a session's consumer (cmd/listener, lease.MarkStandby and
+// lease.StandbyMarked). The listener's grant writes its own machine's marks and no other's, and
+// the bucket's MaxAge removes a mark nobody reads. durable is spelled in the key as
+// listenerStateToken spells it.
+func ListenerStandbyPrefix(durable string) string {
+	return "standby." + listenerStateToken(durable) + "."
 }
 
 func listenerStateToken(durable string) string {
@@ -252,6 +272,22 @@ func listenerStateToken(durable string) string {
 		}
 	}
 	return b.String()
+}
+
+var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
+// (ListenerLedgerPrefix, internal/dedupe) and in its last-seen key of LastSeenBucket (LastSeenKey,
+// internal/session): the id itself when plainSessionID holds, so an operator reading the bucket
+// sees whose record it is, else "=" and the first 32 hex of the id's sha256, since an id can hold a
+// character a KV key refuses (a dot splits a token, `:` leaves nats.go's key alphabet) or run past
+// the key bound. A plain id holds no "=", so the two forms never meet.
+func SessionKeyToken(sessionID string) string {
+	if plainSessionID.MatchString(sessionID) {
+		return sessionID
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return "=" + hex.EncodeToString(sum[:16])
 }
 
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
@@ -565,8 +601,9 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
 // publishes under it and reads it, no session may register a topic under it
 // (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// stream carries the prefix (streamCarriedSubjects) where no filter built from the stream's
+// subjects does (StreamSubjects), and the listener's durable, whose filter takes every subject the
+// stream stores, acknowledges a record under it undelivered (cmd/listener's durableNeedsDelivery).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -591,9 +628,9 @@ func KeptRoleCursorSubject(role string) string {
 }
 
 // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
-// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
-// filter takes. An earlier listener walks only the default role lanes and ends none of these
-// copies.
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no filter built
+// from the stream's subjects takes and whose records the listener's durable acknowledges
+// undelivered. An earlier listener walks only the default role lanes and ends none of these copies.
 const KeptRoleForPrefix = KeptTopicPrefix + "for."
 
 // KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
@@ -710,6 +747,13 @@ func listenerOwnLanePrefix(lane string) string {
 }
 
 var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
+
+// IsReaderOwnLane reports whether a subject belongs to a reader outside the listener.
+func IsReaderOwnLane(subject string) bool {
+	return slices.ContainsFunc(readerOwnStreamLanes, func(lane string) bool {
+		return SubjectContains(lane, subject)
+	})
+}
 
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 

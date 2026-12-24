@@ -11,8 +11,8 @@ Usage: e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
                      [--out <dir>] [--during-refuse <command>] [--after-refuse <command>]
 
 Run the listener and a throwaway NATS server and prove, per scenario:
-  reread         a recreated bucket's re-read keeps every record until it completes (session
-                 bucket, interest bucket, and a recreate with an identical record set)
+  reread         a recreated bucket's re-read keeps every record until it completes (interest
+                 bucket, session bucket, and a recreate with an identical record set)
   interrupt      a re-read that NATS interrupts removes nothing and is read again by the listener
                  itself (stop: SIGSTOP until the stopped read times out, 2 s into it in the test
                  build of the listener this mode starts, which reads again 500 ms later; restart:
@@ -605,8 +605,8 @@ run_reread() {
   "$rig" register -url "$listener_url" -sets "old=${n},both=${n}" >&2
   wait_whole sessions $((2 * n))
   wait_whole interests $((2 * n))
-  for phase in "session bucket|sessions|sessions|${first}|${second}|${first}" \
-    "interest bucket|interests|interests|${first}|${second}|${second}" \
+  for phase in "interest bucket|interests|interests|${first}|${second}|${first}" \
+    "session bucket|sessions|sessions|${first}|${second}|${second}" \
     "identical records|identical|sessions|${second}|${second}|${second}"; do
     IFS='|' read -r label name kind before after steady <<<"$phase"
     reread_phase "$name" "$kind" "$before" "$after" "$steady" "$universe"

@@ -213,7 +213,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	}
 	testwait.Receive(t, "the control send's publish", published)
 
-	relay.cut()
+	relay.sever()
 	testwait.Until(t, "the NATS client to notice the severed link", func() (string, bool) {
 		status := client.Conn.Status()
 		return status.String(), status == nats.RECONNECTING

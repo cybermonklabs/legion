@@ -18,7 +18,7 @@ func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption)
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, epochNow: opts.epochNow, timers: opts.timers, openedAt: opts.now(), requestWait: opts.requestWait}, nil
+	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, epochNow: opts.epochNow, timers: opts.timers, started: opts.now(), requestWait: opts.requestWait}, nil
 }
 
 type HolderEpochRaise struct {

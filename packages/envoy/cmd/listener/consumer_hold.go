@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -38,34 +38,33 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
 	metadata := message.metadata
 	if metadata == nil || envoyReceipt(item) {
-		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer, dedupe.Attempt{})
 		return
 	}
 	reads := readsSessionConsumers(cfg)
 	if !message.heldForConsumer {
 		if !reads {
-			acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+			acknowledgeConsumerCopy(cfg, message, item, sessionID, timer, dedupe.Attempt{})
 			return
 		}
 		if metadata.NumDelivered >= consumerMaxDeliver {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
 				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))
 		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {
-			cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 			cfg.messagesNAKed.Inc()
-			message.finalizeAfter(cfg.copyHold())
+			message.retryAfter(cfg.copyHold())
 			return
 		} else {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
 				slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
-			reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+			reportConsumerCopyWake(cfg, message, item, sessionID)
 			return
 		}
 	}
 	if !reads {
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener can no longer read the session's consumer, so the copy it holds reports the session's wake",
 			sessionID, item.Topic, item.EventID, "consumer_unreadable")
-		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+		reportConsumerCopyWake(cfg, message, item, sessionID)
 		return
 	}
 	took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
@@ -74,20 +73,30 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
 	}
 	if took {
-		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer, dedupe.Attempt{})
 		return
 	}
-	reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+	reportConsumerCopyWake(cfg, message, item, sessionID)
+}
+
+func reportConsumerCopyWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	attempt, deliver, retryIn := reportLedgerAttempt(cfg, message, item, sessionID)
+	if !deliver {
+		message.finish(cfg, retryIn)
+		return
+	}
+	reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{}, attempt)
 }
 
 const consumerCopyUnheldLine = "listener could not hold a copy for its session's consumer"
 
-func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
+func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer, attempt dedupe.Attempt) {
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{
 		sessionID:    sessionID,
+		attempt:      attempt,
 		metricStatus: "skipped",
 		duration:     timer,
-		clearAttempt: true,
+		settle:       settleClear,
 	})
 	message.finalize(false)
 }

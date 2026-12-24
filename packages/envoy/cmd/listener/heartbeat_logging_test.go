@@ -200,7 +200,7 @@ func newEdgeHeartbeatRig(t *testing.T, url string, owns bool, stores io.Writer) 
 	consumers.deps.known = openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionLogger(logger))
 	rig := newEdgeRigServingOn(t, []string{"PRIV"}, relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))
 	if !owns {
-		rig.relays.setOwned(false)
+		rig.relays.clearOwned(nil)
 	}
 	return rig, met
 }

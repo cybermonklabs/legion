@@ -4,16 +4,18 @@
 // /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
 // /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
-// /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
-// listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does
-// each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
-// (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
-// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
-// Legion daemon's publisher, controller probe and agent registry writer, which are another module
-// and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
-// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
+// /v1/legion/agents and DELETE /v1/sessions/<session_id>, the refusals those routes share (the
+// starting 503 and the sender limit's 429 among them), GET /healthz's readiness answer, the
+// subscribe answer's uncaptured-topic warning, the hand-off the listener publishes for a stopped
+// Legion agent's daemon (LegionHandoff) and the subject it publishes it on (LegionHandoffSubject),
+// and the envelope and the states they carry. The listener (cmd/listener) writes and reads these
+// types, and so does each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's
+// client (internal/dispatch/envoy), the load-test harness's listener client
+// (loadtest/listenerclient), the refill rig (internal/testnats/cmd/refillrig), the delivery probe
+// (cmd/envoy-probe/probe), and the Legion daemon's publisher, controller probe and agent registry
+// writer, which are another module and so need this package public. LegionHandoff is not an HTTP
+// body: the listener publishes it on the bus for a prospective daemon hand-off reader;
+// no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -74,6 +76,11 @@ type APIError struct {
 	Error    string   `json:"error"`
 	Expected []string `json:"expected,omitempty"`
 }
+
+// ServiceStarting is the error of the 503 APIError a listener pod answers while it starts: every
+// /v1 and webhook route until the pod serves them, and a broker access token's check until the pod
+// can introspect one. A caller sends the request again; a client classes it by its status alone.
+const ServiceStarting = "service starting"
 
 type SenderRateLimited struct {
 	Error             string `json:"error"`
@@ -480,10 +487,10 @@ func LegionHandoffSubject(project, session string) string {
 }
 
 const (
-	// HealthStarting: the pod does not serve yet.
+	// HealthStarting (503): the pod does not serve yet.
 	HealthStarting = "starting"
-	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
-	// every call.
+	// HealthNotReady (503): the pod is still starting, and its session consumers' selection state
+	// refuses every call, so it would serve no registration.
 	HealthNotReady = "not_ready"
 	// HealthHealthy (200): every dependency answers.
 	HealthHealthy = "healthy"
@@ -495,7 +502,29 @@ const (
 	HealthWaiting = "waiting"
 )
 
+const (
+	// RoleActive is the pod that receives the durable: it holds the delivery lease and is
+	// subscribed, or it runs without a lease and receives.
+	RoleActive = "active"
+	// RoleStandby is every other pod, the lease's holder while it does not receive yet among them.
+	RoleStandby = "standby"
+)
+
+// The values of Health.Receive: what a pod that holds the lease, or runs without one, waits for
+// before it receives.
+const (
+	// ReceivePreparing: it is reading, creating or correcting the durable.
+	ReceivePreparing = "preparing the durable"
+	// ReceiveAwaitingBinding: the durable is push-bound by a subscriber without the lease.
+	ReceiveAwaitingBinding = "waiting for another subscriber's push binding to end"
+)
+
+// LeaseUnavailable is Health.Lease's one value: the listener's NATS user may not use the listener
+// state bucket, so it delivers without a lease.
+const LeaseUnavailable = "unavailable: missing NATS grant for KV bucket envoy_listener"
+
 type Health struct {
+	ActiveInstance       string   `json:"active_instance,omitempty"`
 	Bucket               string   `json:"bucket,omitempty"`
 	CICache              string   `json:"ci_cache,omitempty"`
 	ConsumerNames        string   `json:"consumer_names,omitempty"`
@@ -504,11 +533,15 @@ type Health struct {
 	Error                string   `json:"error,omitempty"`
 	Google               *bool    `json:"google"`
 	Key                  string   `json:"key,omitempty"`
+	Lease                string   `json:"lease,omitempty"`
 	MissingBuckets       []string `json:"missing_buckets,omitempty"`
 	*DurableLag
-	OIDC            *bool            `json:"oidc"`
-	Reason          string           `json:"reason,omitempty"`
-	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
+	OIDC             *bool            `json:"oidc"`
+	Reason           string           `json:"reason,omitempty"`
+	Receive          string           `json:"receive,omitempty"`
+	ReceiveFailingMS *int64           `json:"receive_failing_ms,omitempty"`
+	Role             string           `json:"role,omitempty"`
+	RoleClaimRepair  *RoleClaimRepair `json:"role_claim_repair,omitempty"`
 	*SessionCache
 	Status string `json:"status"`
 }

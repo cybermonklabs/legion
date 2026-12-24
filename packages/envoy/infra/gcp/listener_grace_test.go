@@ -8,9 +8,22 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-const listenerDurableBindDeadlineSeconds = 135.0
-
-// If this test fails because it is brittle, delete it.
+// A listener pod's grace answers to its stop alone: the preStop wait plus
+// ClusteredHubListenerShutdownSeconds, which is cmd/listener's stopBudget
+// (packages/envoy/cmd/listener/main.go) and which that package's
+// TestListenerPodGracesCoverTheStopBudget holds. No deadline of the listener's own bounds it,
+// since a replacement stands by for the machine's delivery lease for as long as it runs
+// (cmd/listener/lease.go). The listener's durableTakeoverAlarmAfter (135 s,
+// cmd/listener/receive.go) bounds no stop either: it times how long a listener has waited on a
+// binding a pre-lease listener build holds, during the first roll onto the
+// lease, when the pod being replaced runs that older build's grace, and how long its reads,
+// creations, policy corrections or subscribes of the durable have failed, after which a lease
+// holder gives the lease up.
+//
+// Both listener pods wait to become Ready while a required copied bucket is missing:
+// /healthz answers 503 "waiting" until the operator provisions it, then 503 "starting" until
+// the listener can serve and the interest copy's first read completes. Neither wait imposes a
+// deadline on the old pod's stop; the replacement waits for the delivery lease without one.
 func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 	t.Parallel()
 	hub := runClusteredHub(t, clusteredArgs())
@@ -36,8 +49,6 @@ func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 			require.Equal(t, float64(gcp.ClusteredHubListenerGraceSeconds), grace, "%s carries the listener's grace", pod.name)
 			require.LessOrEqual(t, wait+float64(gcp.ClusteredHubListenerShutdownSeconds), grace,
 				"%s: its preStop wait and the listener's own stop", pod.name)
-			require.Less(t, grace, listenerDurableBindDeadlineSeconds,
-				"%s keeps its grace under the deadline a starting listener waits the durable out for", pod.name)
 		} else {
 			require.Equal(t, 35.0, grace, "%s keeps the app's own grace, the one stopGrace pins", pod.name)
 		}

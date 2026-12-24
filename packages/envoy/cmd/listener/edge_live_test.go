@@ -39,8 +39,6 @@ const (
 	edgeLiveRole         = "PRIV.legion-priv-reviewer"
 )
 
-var edgeServerViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
-
 var edgeServerAddress = regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:\d+)`)
 
 func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
@@ -329,22 +327,24 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		}
 		rig := newEdgeLiveRig(t, grant)
 		edge := rig.startEdge(t)
-		edge.WaitExit(t, "its start")
-		output := edge.Output.String()
-		if code := edge.Cmd.ProcessState.ExitCode(); code != 1 {
-			t.Fatalf("the edge listener exited %d under a grant without its inbox prefix, want 1:\n%s", code, output)
+		refusals := func() []map[string]any {
+			return linesIn(edge.Output.String(), streamRefusedLine, map[string]any{"level": "ERROR", "stream": bus.Stream})
 		}
-		refusal := "connect to NATS and reconcile the " + bus.Stream + " stream: "
-		var line string
-		for candidate := range strings.SplitSeq(output, "\n") {
-			if strings.Contains(candidate, refusal) {
-				line = candidate
+		waitFor(t, "the edge listener to name the refused inbox prefix at ERROR on two tries", func() bool {
+			select {
+			case <-edge.Exited:
+				t.Fatalf("the edge listener exited %d under a grant without its inbox prefix, want it up and trying again:\n%s",
+					edge.Cmd.ProcessState.ExitCode(), edge.Output.String())
+			default:
+			}
+			return len(refusals()) >= 2
+		})
+		for _, line := range refusals() {
+			if subject, _ := line["subject"].(string); !strings.HasPrefix(subject, prefix+".") {
+				t.Fatalf("a try's refusal names %q, want a subject under %s:\n%s", subject, prefix, edge.Output.String())
 			}
 		}
-		if !strings.Contains(line, prefix) {
-			t.Fatalf("the edge listener's start did not end naming %s; its refusal was %q:\n%s", prefix, line, output)
-		}
-		t.Logf("the start ended: %s", line)
+		requireLiveAndStarting(t, edge, "its grant refused the inbox prefix")
 	})
 }
 

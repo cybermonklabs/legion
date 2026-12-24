@@ -12,7 +12,7 @@ index bc8f721..8726372 100644
  	// it's still valid, avoiding contention on the shared sublist.
  	var r *SublistResult
 diff --git a/server/consumer.go b/server/consumer.go
-index 1353a68..4aee329 100644
+index 1353a68..ccb6030 100644
 --- a/server/consumer.go
 +++ b/server/consumer.go
 @@ -5469,7 +5469,9 @@ func (o *consumer) processInboundAcks(qch chan struct{}) {
@@ -25,6 +25,22 @@ index 1353a68..4aee329 100644
  				ack.returnToPool()
  			}
  			o.ackMsgs.recycle(&acks)
+@@ -5594,6 +5596,7 @@ func (o *consumer) loopAndGatherMsgs(qch chan struct{}) {
+ 			wrn, wrb int
+ 		)
+ 
++		measure(&MeasureEvent{Point: "consumer.gather", Server: s.Name(), Stream: stream, Name: o.name})
+ 		o.mu.Lock()
+ 
+ 		// consumer is closed when mset is set to nil.
+@@ -5695,6 +5698,7 @@ func (o *consumer) loopAndGatherMsgs(qch chan struct{}) {
+ 				// and add it back.
+ 				o.decDeliveryCount(pmsg.seq)
+ 				o.addToRedeliverQueue(pmsg.seq)
++				measure(&MeasureEvent{Point: "consumer.requeued", Server: s.Name(), Stream: stream, Name: o.name, Seq: pmsg.seq})
+ 			}
+ 			pmsg.returnToPool()
+ 			pmsg = nil
 diff --git a/server/filestore.go b/server/filestore.go
 index c563581..774239f 100644
 --- a/server/filestore.go

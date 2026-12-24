@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -239,17 +240,17 @@ func startUnplaceableDelivery(t *testing.T, harness listenerDeliveryHarness, cfg
 	return startDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target)
 }
 
-func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string) unplaceableDeliveryRun {
+func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler durableHandler, target string) unplaceableDeliveryRun {
 	t.Helper()
 	return startEnvelopeDeliveryThrough(t, harness, handler, target, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "unplaceable-"+target))
 }
 
-func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string, item contracts.Envelope) unplaceableDeliveryRun {
+func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler durableHandler, target string, item contracts.Envelope) unplaceableDeliveryRun {
 	t.Helper()
 	return startStoredDeliveryThrough(t, harness, handler, target, item.Topic, item, nil)
 }
 
-func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string, item contracts.Envelope, header natsgo.Header) unplaceableDeliveryRun {
+func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler durableHandler, target, subject string, item contracts.Envelope, header natsgo.Header) unplaceableDeliveryRun {
 	t.Helper()
 	exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + subject)
 	if err != nil {
@@ -290,7 +291,7 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	}
 
 	inbox := natsgo.NewInbox()
-	subscription, err := harness.client.Conn.Subscribe(inbox, handler)
+	subscription, err := harness.client.Conn.Subscribe(inbox, func(msg *natsgo.Msg) { handler(context.Background(), msg) })
 	if err != nil {
 		t.Fatalf("subscribe the delivery handler on %s: %v", inbox, err)
 	}
@@ -301,7 +302,8 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 
 	consumer := "listener-" + strings.ReplaceAll(target, "_", "-")
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
-	applyListenerConsumerPolicy(&config, []string{subject})
+	applyListenerConsumerPolicy(&config)
+	config.FilterSubject = subject
 	config.AckWait = time.Hour
 	if _, err := harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
@@ -608,14 +610,14 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 		handler := jetStreamDeliveryHandler(cfg)
 		acks := watchHarnessAcks(t)
 		var firstTaken atomic.Bool
-		run := startDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+		run := startDeliveryThrough(t, harness, func(ctx context.Context, msg *natsgo.Msg) {
 			if firstTaken.CompareAndSwap(false, true) {
 				if err := msg.Nak(); err != nil {
 					t.Errorf("NAK the first delivery of %s: %v", target, err)
 				}
 				return
 			}
-			handler(msg)
+			handler(ctx, msg)
 		}, target)
 		return run, held, acks
 	}

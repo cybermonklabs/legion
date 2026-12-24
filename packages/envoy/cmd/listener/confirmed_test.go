@@ -59,10 +59,6 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache[bus.MsgKey] {
 
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
-	cache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	t.Cleanup(cache.Stop)
-	attempts := dedupe.New[bus.MsgKey](5 * time.Minute)
-	t.Cleanup(attempts.Stop)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -74,8 +70,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		forwardRole:         startRoleForward(d.client, clock.Real()),
 		registry:            d.registry,
 		sessions:            d.sessions,
-		dedupeCache:         cache,
-		attemptCache:        attempts,
+		ledger:              dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin),
 		logger:              logging.NewWithWriter("test", logs),
 		messagesDelivered:   metrics.New().NewCounter("test_messages_delivered", "test"),
 		roleKeptExpired:     metrics.New().NewCounter("test_role_kept_expired", "test"),
@@ -481,7 +476,7 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
+	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy-"+id.New())
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
@@ -491,10 +486,14 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 		}
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if harness.config.dedupeCache.Seen(bus.MsgIDKey(forwardCopy), "ses_subscriber") {
-		t.Fatalf("the durable delivered the stored copy to the topic's subscriber, which is sent nothing for it")
+	key := bus.MsgIDKey(forwardCopy).String()
+	if ledgerAttempted(t, harness.config, key, "ses_subscriber") || ledgerDelivered(t, harness.config, key, "ses_subscriber") {
+		t.Fatalf("the durable recorded an attempt or delivery of the stored copy to the topic's subscriber, which is sent nothing for it")
 	}
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {
 		t.Fatalf("want one wake line naming the copy's session ses_self_subscribed, which has no record, got %+v", reports)
+	}
+	if !ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_self_subscribed") {
+		t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the copy to ses_self_subscribed: another pod would report it again")
 	}
 }

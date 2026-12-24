@@ -238,7 +238,7 @@ func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
 	stored := publishStored(t, owner, agent, "held")
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	if pull, err := consumers.Pull(ended, session, fixedName(t, session)); !errors.Is(err, context.Canceled) {
+	if pull, err := consumers.Pull(ended, session, fixedName(t, session), nil); !errors.Is(err, context.Canceled) {
 		if pull != nil {
 			pull.Stop()
 		}

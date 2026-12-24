@@ -28,6 +28,9 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	fake := clocktest.New(time.Unix(0, 0))
 	relays.clock = fake
 	relays.restarts = make(chan struct{}, 1)

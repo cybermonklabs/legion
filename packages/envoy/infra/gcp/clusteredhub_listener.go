@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"strconv"
 	"strings"
 
 	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
@@ -18,8 +17,6 @@ const (
 	clusteredHubListenerPreStopSeconds  = 5
 	clusteredHubListenerShutdownSeconds = 10 + 5 + 13
 	clusteredHubListenerGraceSeconds    = clusteredHubListenerPreStopSeconds + clusteredHubListenerShutdownSeconds + 7
-
-	clusteredHubListenerServedGauge = "envoy_active_interests"
 
 	clusteredHubListenerSeedMode = 0o440
 )
@@ -63,14 +60,6 @@ func clusteredHubListenerName(release string) string {
 	return release + "-listener"
 }
 
-func clusteredHubListenerStartupProbe(port int) *corev1.ProbeArgs {
-	script := "curl -fsS --max-time 5 http://127.0.0.1:" + strconv.Itoa(port) + "/metrics | grep -q '^" + clusteredHubListenerServedGauge + " '"
-	return &corev1.ProbeArgs{
-		Exec:          &corev1.ExecActionArgs{Command: pulumi.StringArray{pulumi.String("/bin/sh"), pulumi.String("-c"), pulumi.String(script)}},
-		PeriodSeconds: pulumi.Int(10), TimeoutSeconds: pulumi.Int(6), FailureThreshold: pulumi.Int(60),
-	}
-}
-
 func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	l := s.listener
 	natsCredential, mount, volume := clusteredHubListenerNATSCredential(l)
@@ -80,9 +69,9 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 		Resources:       resources(l.cpu, l.memory),
 		VolumeMounts:    corev1.VolumeMountArray{mount},
 		Lifecycle:       sleepPreStop(clusteredHubListenerPreStopSeconds),
-		StartupProbe:    clusteredHubListenerStartupProbe(core.DefaultListenerPort),
+		StartupProbe:    answersProbe(core.DefaultListenerPort, 5, 24),
 		LivenessProbe:   answersProbe(core.DefaultListenerPort, 10, 6),
-		ReadinessProbe:  answersProbe(core.DefaultListenerPort, 10, 3),
+		ReadinessProbe:  readyProbe(core.DefaultListenerPort, 5, 6, 2),
 		SecurityContext: restrictedContainerSecurity(),
 	}
 	security := restrictedPodSecurity(clusteredHubTailnetUID)

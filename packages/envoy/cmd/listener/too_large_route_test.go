@@ -37,7 +37,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	rig := newKnownSessionRig(t)
 	relay := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
 	relay.relays.clock = clocktest.New(time.Unix(0, 0))
-	relay.relays.setOwned(true)
+	relay.relays.setOwned(endlessTerm())
 	withPublishRoute(t, rig.deps)
 	const principal = "system:serviceaccount:dispatch:inventory-dispatch"
 	useDispatchPrincipal(rig.deps, principal)

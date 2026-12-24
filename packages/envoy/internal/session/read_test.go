@@ -663,7 +663,7 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if _, state := r.Lookup("ses_old"); state != Gone {
 		t.Fatalf("Lookup(ses_old) after the sweep = %s, want %s", state, Gone)
 	}
-	if got := r.LastSeen("ses_old"); got != h.heartbeat.UpdatedAt {
+	if got := r.LastSeen(t.Context(), "ses_old"); got != h.heartbeat.UpdatedAt {
 		t.Fatalf("LastSeen(ses_old) after the sweep = %d, want its last heartbeat %d", got, h.heartbeat.UpdatedAt)
 	}
 }
@@ -684,7 +684,7 @@ func TestOneSessionReadsAndAPlainListingJudgeAtTheCurrentTimeDuringAStaleEpisode
 	if _, err := r.Get("ses_old"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Errorf("Get(ses_old) during the read = %v, want %v past its deadline: judged at the stale episode's start, not at the current time", err, natsgo.ErrKeyNotFound)
 	}
-	if got := r.LastSeen("ses_old"); got != h.heartbeat.UpdatedAt {
+	if got := r.LastSeen(t.Context(), "ses_old"); got != h.heartbeat.UpdatedAt {
 		t.Errorf("LastSeen(ses_old) during the read = %d, want its last heartbeat %d past its deadline: judged at the stale episode's start, not at the current time", got, h.heartbeat.UpdatedAt)
 	}
 	if got := listed(t, r); len(got) != 0 {

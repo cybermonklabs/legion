@@ -432,7 +432,7 @@ func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testin
 		t.Fatalf("the renewal made %d conditional updates, want exactly one: a lost renewal is never retried", racing.updates)
 	}
 	stored := rig.stored(role)
-	stored.Revision = 0
+	stored.Revision, stored.Created = 0, time.Time{}
 	if !reflect.DeepEqual(stored, winner) {
 		t.Fatalf("the claim is now %+v, want the claim that won the race, %+v", stored, winner)
 	}

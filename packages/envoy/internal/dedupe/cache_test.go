@@ -7,25 +7,17 @@ import (
 	"time"
 )
 
-type testClock struct {
-	mu  sync.Mutex
-	now time.Time
+func entryCount(c *Cache[string]) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.entries)
 }
 
-func newTestClock() *testClock {
-	return &testClock{now: time.Now()}
-}
-
-func (c *testClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *testClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
+func mustBeStored(t *testing.T, c *Cache[string], dedupeKey, sessionID string, sequence uint64) {
+	t.Helper()
+	if got, ok := c.Stored(dedupeKey, sessionID); !ok || got != sequence {
+		t.Fatalf("Stored(%q, %q) = %d, %t; want %d, true", dedupeKey, sessionID, got, ok, sequence)
+	}
 }
 
 func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
@@ -33,7 +25,8 @@ func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 	c := NewWithClock[string](10*time.Minute, clock.Now)
 	defer c.Stop()
 
-	c.Record("key-1", "ses-A")
+	c.RecordStored("key-1", "ses-A", 5)
+	mustBeStored(t, c, "key-1", "ses-A", 5)
 	c.Clear("key-1", "ses-A")
 
 	if c.Seen("key-1", "ses-A") {
@@ -66,18 +59,21 @@ func TestCache_ForwardNamesTheNewestStoredCopyOfARequest(t *testing.T) {
 	}
 }
 
+// The TTL bound is inclusive: a pair exactly one TTL old is still seen, and one a nanosecond older
+// is not.
 func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 	clock := newTestClock()
 	ttl := 10 * time.Minute
 	c := NewWithClock[string](ttl, clock.Now)
 	defer c.Stop()
 
-	c.Record("key-1", "ses-A")
+	c.RecordStored("key-1", "ses-A", 5)
 
 	clock.Advance(ttl)
 	if !c.Seen("key-1", "ses-A") {
 		t.Fatal("at exact TTL boundary, entry should still be seen (<=)")
 	}
+	mustBeStored(t, c, "key-1", "ses-A", 5)
 
 	clock.Advance(1)
 	if c.Seen("key-1", "ses-A") {
@@ -85,6 +81,7 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 	}
 }
 
+// A read records nothing: only RecordStored writes a pair, once the delivery is confirmed.
 func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 	clock := newTestClock()
 	c := NewWithClock[string](10*time.Minute, clock.Now)
@@ -92,24 +89,27 @@ func TestCache_RecordOnlyAfterSuccess(t *testing.T) {
 
 	c.Seen("key-1", "ses-A")
 	c.Seen("key-1", "ses-A")
+	c.Stored("key-1", "ses-A")
 
-	if c.Len() != 0 {
-		t.Fatalf("Seen should not record entries, got len=%d", c.Len())
+	if n := entryCount(c); n != 0 {
+		t.Fatalf("Seen and Stored should not record entries, got %d", n)
 	}
 }
 
+// Writes and reads of one pair from many goroutines at once race on nothing (the race detector
+// reads it).
 func TestCache_ConcurrentAccess(t *testing.T) {
 	c := New[string](10 * time.Minute)
 	defer c.Stop()
 
 	var wg sync.WaitGroup
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		wg.Add(3)
 		key := "key"
 		session := "ses"
 		go func() {
 			defer wg.Done()
-			c.Record(key, session)
+			c.RecordStored(key, session, uint64(i))
 		}()
 		go func() {
 			defer wg.Done()
@@ -117,83 +117,36 @@ func TestCache_ConcurrentAccess(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			c.Len()
+			entryCount(c)
 		}()
 	}
 	wg.Wait()
 }
 
+// The background sweep drops a pair past its TTL.
 func TestCache_BackgroundCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const ttl = time.Minute
 		c := New[string](ttl)
 		defer c.Stop()
-		c.Record("old", "ses-A")
+		c.RecordStored("old", "ses-A", 5)
+		mustBeStored(t, c, "old", "ses-A", 5)
 
 		time.Sleep(ttl)
 		synctest.Wait()
-		if got := c.Len(); got != 1 {
+		if got := entryCount(c); got != 1 {
 			t.Fatalf("at the TTL boundary, cache length = %d, want 1", got)
 		}
 
-		c.Record("fresh", "ses-A")
+		c.RecordStored("fresh", "ses-A", 6)
 		time.Sleep(ttl)
 		synctest.Wait()
-		if got := c.Len(); got != 1 {
+		if got := entryCount(c); got != 1 {
 			t.Fatalf("after the second tick, cache length = %d, want 1", got)
 		}
-		if !c.Seen("fresh", "ses-A") {
-			t.Fatal("cleanup removed the fresh delivery")
+		if c.Seen("old", "ses-A") {
+			t.Fatal("cleanup retained the expired delivery")
 		}
+		mustBeStored(t, c, "fresh", "ses-A", 6)
 	})
-}
-
-func TestCache_Len(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock[string](10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	if c.Len() != 0 {
-		t.Fatalf("expected 0, got %d", c.Len())
-	}
-
-	c.Record("key-1", "ses-A")
-	c.Record("key-2", "ses-A")
-	c.Record("key-1", "ses-B")
-
-	if c.Len() != 3 {
-		t.Fatalf("expected 3, got %d", c.Len())
-	}
-}
-
-func TestCache_PreDeliveryAttemptDedupe(t *testing.T) {
-	clock := newTestClock()
-	attempts := NewWithClock[string](5*time.Minute, clock.Now)
-	defer attempts.Stop()
-
-	dedupeKey := "publish.abc123"
-	sessionID := "ses-target"
-
-	if attempts.Seen(dedupeKey, sessionID) {
-		t.Fatal("first attempt should not be seen")
-	}
-
-	attempts.Record(dedupeKey, sessionID)
-
-	if !attempts.Seen(dedupeKey, sessionID) {
-		t.Fatal("redelivery should be seen after attempt was recorded")
-	}
-
-	if attempts.Seen("publish.different", sessionID) {
-		t.Fatal("different dedupe_key should not be blocked")
-	}
-
-	if attempts.Seen(dedupeKey, "ses-other") {
-		t.Fatal("same dedupe_key to different session should not be blocked")
-	}
-
-	clock.Advance(5*time.Minute + 1)
-	if attempts.Seen(dedupeKey, sessionID) {
-		t.Fatal("attempt should expire after TTL")
-	}
 }

@@ -76,6 +76,10 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	}
 }
 
+// wraps it, so the leader's 10164 is caught by IsCASConflict's code alone. The delivery
+// ledger's Attempt takes this path after Clear leaves a delete marker. Interest writes and
+// role claims instead update at the revision of the entry they read, including a marker
+// (putInterestAt, readRoleRecordFromLeader); nats.go names that lost race ErrKeyRevisionMismatch.
 func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)

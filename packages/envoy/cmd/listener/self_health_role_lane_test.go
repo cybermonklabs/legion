@@ -47,7 +47,7 @@ type roleLaneHealthRig struct {
 	laneFailures atomic.Int64
 }
 
-func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
+func newRoleLaneHealthRig(t *testing.T, podMachineID string) *roleLaneHealthRig {
 	t.Helper()
 	rig := &roleLaneHealthRig{received: make(chan string, 16), logs: &lockedBuffer{}, busLogs: &lockedBuffer{}}
 	rig.seed, rig.public = testnats.User(t)
@@ -63,11 +63,12 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	t.Cleanup(lane.Close)
 	rig.lane = lane
 
-	client := setupTestNATS(t)
-	deps := openHealthzDeps(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	pod := startReceiverRig(t, testnats.URL(t), podMachineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	pod.awaitState(t, receiveActive, 10*time.Second)
+	deps := openHealthzDeps(t, pod.client, pod.receiver)
 	deps.roleLane = lane
-	rig.client, rig.caches = client, deps.caches
-	rig.get = serveHealthz(deps)
+	rig.client, rig.caches = pod.client, deps.caches
+	rig.get = healthzOver(deps)
 	if code, body := rig.get(); code != http.StatusOK || body["status"] != "healthy" {
 		t.Fatalf("before any grant changes: /healthz = %d %v, want 200 healthy", code, body)
 	}
@@ -88,8 +89,8 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 				}
 				return err
 			},
-			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, deps.caches) },
-			client.Connected,
+			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, pod.client, deps.caches) },
+			pod.client.Connected,
 			nil,
 			func() { rig.terminated.Store(true) },
 			roleLaneProbePeriod,

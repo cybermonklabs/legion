@@ -394,7 +394,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		pullEnded      = "session relay pull ended; restarting at the ack floor"
 		serverShutdown = "409 Server Shutdown"
 	)
-	_, handOverFailed := relayHandOverLines(relayCancelBindingLost)
+	_, handOverFailed := relayHandOverLines(relayCancelTermEnded)
 	server, uri := testnats.Start(t)
 	proxy := testnats.StartProxy(t, uri)
 	rig := newPromptSessionConsumerRig(t, proxy.URL(), proxy.URL())
@@ -410,7 +410,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	}
 	t.Cleanup(func() { relays.stop(ctx) })
 	relays.receiptWait = math.MaxInt64
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	sessionID := "ses_relay_reconnect_" + id.New()
 	standIn := startSessionStandIn(t, uri, sessionID, nil)
 	registerReconnectSession(t, rig, consumerRegistration(sessionID, "epoch-1"))
@@ -457,7 +457,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		proxy.Cut()
 		waitConsumerConnectionEvent(t, rig, from, "envoy nats disconnected")
 		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(bus.RelayReplyDone)})
-		relays.setOwned(false)
+		relays.clearOwned(nil)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
 			return logs, len(linesIn(logs, handOverFailed, map[string]any{"session_id": sessionID})) > 0
@@ -470,7 +470,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		}
 		proxy.Restore()
 		reconnected(t, from)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		requireFrames(t, collect(t, standIn), first, second)
 	}) {
 		return
@@ -481,11 +481,11 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		pulledBefore = len(rig.harness.logs.String())
 		server.Stop(t)
 		waitConsumerConnectionEvent(t, rig, pulledBefore, "envoy nats disconnected")
-		relays.setOwned(false)
+		relays.clearOwned(nil)
 		server.Start(t)
 		reconnected(t, pulledBefore)
 		again := startSessionStandIn(t, uri, sessionID, nil)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		requireFrames(t, collect(t, again), first, second)
 	}) {
 		return

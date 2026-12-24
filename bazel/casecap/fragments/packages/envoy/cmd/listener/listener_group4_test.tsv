@@ -75,6 +75,5 @@
 ["TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect"]	270
 ["TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent"]	270
 ["TestTheStartTimeGaugeIsTheProcessStart"]	270
-["TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable"]	270
 ["TestTheWarningCacheDropsEachAnswerPastItsAge"]	270
 ["TestTheWebhookListenerStoresEachWorkflowRunOnceOnTheCILane"]	270

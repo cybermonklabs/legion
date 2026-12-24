@@ -45,7 +45,7 @@ func (s sessions) Holder(_ context.Context, sessionID string) (session.SessionEn
 	return entry, nil
 }
 
-func (s sessions) LastSeen(sessionID string) int64 { return s.remembered[sessionID] }
+func (s sessions) LastSeen(_ context.Context, sessionID string) int64 { return s.remembered[sessionID] }
 
 var judgedMoment = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 

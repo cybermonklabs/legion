@@ -184,7 +184,7 @@ func confirmedAcross(subject string, before, after connState) error {
 	if !after.connected || after.reconnects != before.reconnects {
 		return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", ErrPublishUnconfirmed, subject)
 	}
-	if sameError(after.lastError, before.lastError) {
+	if SameError(after.lastError, before.lastError) {
 		return nil
 	}
 	if denied := publishDenial(after.lastError, subject); denied != nil {
@@ -202,7 +202,10 @@ func publishDenial(err error, subject string) error {
 	return nil
 }
 
-func sameError(a, b error) bool {
+// SameError reports whether a and b are the same error value. nats.go records each permissions
+// rather than panicking. A caller that reads a connection's last error before and after a request
+// asks it whether the request drew a new one (cmd/listener's bucketRefusal among them).
+func SameError(a, b error) bool {
 	if a == nil || b == nil {
 		return a == b
 	}

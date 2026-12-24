@@ -130,7 +130,7 @@ func (r *productionCounterRig) registrationDeps(t *testing.T) *listenerDeps {
 
 func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool) map[string]int64 {
 	t.Helper()
-	text := metricsScrape(t, met.Handler())
+	text := registryBody(t, met)
 	values := make(map[string]int64, len(productionCounterNames))
 	for field, name := range productionCounterNames {
 		if !strings.Contains(text, "# TYPE "+name+" counter\n") {
@@ -329,5 +329,5 @@ func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 	t.Cleanup(func() {
 		testwait.Returns(t, "the counter rig's session relays to stop", func() { relays.stop(testwait.Context(t)) })
 	})
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 }

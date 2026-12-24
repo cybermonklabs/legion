@@ -200,7 +200,7 @@ func (unclaimedRoles) Holder(context.Context, string) (session.SessionEntry, err
 	return session.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
-func (unclaimedRoles) LastSeen(string) int64 { return 0 }
+func (unclaimedRoles) LastSeen(context.Context, string) int64 { return 0 }
 
 func (f *answersFixture) publishOutbox(t *testing.T) {
 	t.Helper()

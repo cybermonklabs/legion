@@ -33,6 +33,7 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 ## Layout
 
 - `cmd/`: the programs above and the development, test and operator tools.
+  See the [listener run model](cmd/listener/README.md#run-model-an-active-pod-and-standbys) for how one active pod and its standbys share a machine ID.
 
 - `internal/`: the implementation packages, some of which `infra/` imports.
   Packages the daemon imports, such as `listenerwire`, sit at the module's root (`ARCHITECTURE.md`, "Dependency rules").
@@ -377,6 +378,8 @@ The deployment constraints and address-limit caveat below remain outside those c
 
 - `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
   The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
+  The pod readiness probe uses `/healthz` instead, which also checks the active pod's durable consumer and the interest cache's first full read.
+  See [listener readiness](cmd/listener/README.md#readiness-healthz).
 
 - Only Google's Application Load Balancer may front the edge port.
   Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.

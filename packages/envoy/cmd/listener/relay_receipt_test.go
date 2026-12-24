@@ -23,7 +23,7 @@ func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, strin
 	if seam != nil {
 		rig.relays.cfg.publishDeadLetter = seam(rig.relays.cfg.publishDeadLetter)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -63,7 +63,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_relay_receipt_probe", "relay-receipt-probe", "legion-outbox:26"
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -122,7 +122,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.nakDelay = firstDelay
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -278,6 +278,46 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 			t.Fatalf("the receipt was published %d times, want 2: the one the stream refused and the one at the next done", got)
 		}
 		requireReceipt(t, rig, item, id, key, holder, role)
+	})
+	t.Run("a failing receipt cannot retry after handover", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name string
+			left time.Duration
+			lost bool
+			want int
+		}{
+			{name: "still within the bound", left: time.Minute, want: 1},
+			{name: "bound expires while publishing"},
+			{name: "session moves while publishing", left: time.Minute, lost: true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				run := &relayRun{sessionID: "ses_receipt_handover"}
+				var left atomic.Int64
+				left.Store(int64(time.Minute))
+				var relays *sessionRelays
+				rig := newReceiptRelayRig(t, func(_ func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error {
+					return func(context.Context, string, contracts.Envelope, string) error {
+						left.Store(int64(row.left))
+						if row.lost {
+							relays.disown(run)
+						}
+						return natsgo.ErrTimeout
+					}
+				})
+				relays = rig.relays
+				relays.setOwned(&relayTerm{ctx: t.Context(), handedOver: func() time.Duration { return time.Duration(left.Load()) }})
+				item, header, _ := owedFrame("receipt-handover", receiptDaemon, run.sessionID, "legion-outbox:31", true)
+				naks := &nakLadderAcker{}
+				acker := &answerCountingAcker{SessionAcker: naks}
+				retry := relays.settleOwedReceipt(t.Context(), &relayFrame{
+					run: run, item: item, receipt: bus.KeepOf(header).Receipt, acker: acker, delivered: 1,
+				})
+				if got := len(naks.delays); got != row.want || int(acker.answers.Load()) != row.want || retry.IsZero() != (row.want == 0) {
+					t.Fatalf("sent %d naks, %d total answers, retry deadline %v; want %d naks and no other answers", got, acker.answers.Load(), retry, row.want)
+				}
+			})
+		}
 	})
 	t.Run("control: a sender that is not one subject token is told nothing", func(t *testing.T) {
 		t.Parallel()
@@ -447,7 +487,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	var calls atomic.Int32
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -530,7 +570,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 		}
 		return publish(ctx, subject, item, id)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -612,7 +652,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			rig, fake := newRelayRigUnownedOnFakeClock(t)
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			ctx := testwait.Context(t)
@@ -661,7 +701,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			send := func(gap bool, reason bus.RelayGapReason) relayedFrame {
 				t.Helper()
 				frame := &relayFrame{streamID: frameStream, gap: gap, gapReason: reason, reply: whole.msg.Reply}
-				if err := rig.relays.sendFrame(ctx, run, msg, frame); err != nil {
+				if err := rig.relays.sendFrame(ctx, run, msg, frame, rig.relays.pullBound); err != nil {
 					t.Fatalf("send the frame again, gap mark %t: %v", gap, err)
 				}
 				return session.receive(t, 1)[0]

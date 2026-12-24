@@ -233,8 +233,8 @@ judge found a failure. A healthy tick's work can run late and is not itself logg
 after each list has answered ten times past the judge's settle window following the read; a missing
 post-settle answer cannot pass.
 
-- `reread`: registers 300 `old` and 300 `both` sessions. It then recreates the session bucket with
-  changed `both` records and 300 `new` records, then the interest bucket with the same changes.
+- `reread`: registers 300 `old` and 300 `both` sessions. It recreates the interest bucket with
+  changed `both` records and 300 `new` records, then the session bucket with the same changes.
   The last recreate keeps the session bucket's records unchanged. Eight delete markers in each
   new bucket must not appear in either list. Every `old` and `both` row must be listed until the
   read's completed `cache warm-up` line, a delivered row never goes back, and the list is exactly
@@ -1341,8 +1341,10 @@ message that tick had already posted.
 ### Verdict and exit codes
 
 A target **fails** when `/v1/sessions` answers anything but 200 at any tick
-where its `/healthz` answered 200 (whatever its `status`, `starting` included),
-or when it never answers `/v1/sessions` 200 at all. A `/v1` request that times
+where its `/healthz` answered 200 (whatever its `status`: `healthy` or `degraded`,
+as the active task or a standby, and `starting` from a listener build without the delivery
+lease, which answered 200 while it bound its durable), or when it never answers
+`/v1/sessions` 200 at all. A `/v1` request that times
 out (the probe allows 3 s by default, less than Dispatch's 5 s client timeout), or whose
 connection closes or resets without an answer (what Go's `net/http` does after
 a handler panics), is a non-200 answer: `000:timeout`, `000:empty reply`,
@@ -1366,7 +1368,13 @@ bearer), and the verdict names each such outcome with its count.
 A listener from before LEGION-456 keeps `/v1` closed until its durable binds,
 so during a rolling deploy the replacement answers `/healthz` 200 `starting`
 and `/v1` 503 `service starting` for most of a minute and the run exits 1. A
-listener that opens `/v1` once its caches are warm passes.
+listener that opens `/v1` once its caches are warm passes. A listener with the delivery lease
+answers `/healthz` 503 `starting` until it can serve, its interest
+copy's first complete read of its bucket included, even after a warm-up that
+ran out has opened `/v1` before that read, so the probe judges none of its
+starting ticks, and a replacement that waits for the old task's deliveries
+answers 200 `standby` while it serves `/v1`, so it is judged like the task it
+replaces.
 
 The refilling answer is another cause. A listener answers `GET /v1/sessions`
 `503` with `Retry-After: 5` and code `refilling` (`503:envoy: the agent list is
@@ -1375,9 +1383,11 @@ its copy of the session or interest bucket: before its first complete read of
 the bucket (its closed `/v1` start gate gives this route the same answer, and a
 cache warm-up that timed out opens `/v1` on a copy still being read), or once a
 re-read has not completed for longer than its bound (2 minutes, or half the
-bucket's `MaxAge` when that is shorter). Its `/healthz` answers 200 all the
-while, so the target fails: a client that reached it then was refused the list
-(INFRA-261).
+bucket's `MaxAge` when that is shorter). Before the interest copy's first
+complete read its `/healthz` answers 503 `starting`, so the probe judges none
+of those ticks and a refilling answer then fails nothing. From that read on its
+`/healthz` answers 200, a later re-read included, so a refilling answer fails
+the target: a client that reached it then was refused the list.
 
 ## daemon-release-gate.sh
 

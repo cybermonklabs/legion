@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -362,10 +361,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
-	t.Cleanup(dedupeCache.Stop)
-	t.Cleanup(attemptCache.Stop)
+	machineID := "dispatch-" + id.New()
 	met := metrics.New()
 	logger, logs := listenerRigLog(t, "delivery listener")
 	config := listenerDeliveryHandlerConfig{
@@ -374,8 +370,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		registry:               d.registry,
 		sessions:               d.sessions,
 		machineID:              rigMachineID,
-		dedupeCache:            dedupeCache,
-		attemptCache:           attemptCache,
+		ledger:                 testDeliveryLedger(t, d.client.Conn, machineID, "boot-pod-a"),
 		logger:                 logger,
 		messagesReceived:       met.NewCounter("rig_messages_received", "test"),
 		messagesDelivered:      met.NewCounter("rig_messages_delivered", "test"),
@@ -410,15 +405,11 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	for _, configure := range configureRelay {
 		configure(relays)
 	}
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	d.consumers = delivery
-	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config), nil)
-	if err != nil {
-		t.Fatalf("bind the listener's durable consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	d.consumer = durable
+	rig := startReceiverRig(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	d.receiver = rig.receiver
 	return logs
 }
 
@@ -1043,7 +1034,7 @@ func (rig *dispatchRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 }
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig := newDispatchRigOn(t, rigClock{fake: clocktest.New(time.Now())})
 
 	for _, tc := range []struct {
@@ -1093,7 +1084,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		})
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the listener's durable to acknowledge the copy queued for "+tc.session, func() (string, bool) {
-			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.consumer, natsgo.Context(ctx))
+			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.receiver.consumer, natsgo.Context(ctx))
 			if err != nil {
 				return "consumer info: " + err.Error(), false
 			}

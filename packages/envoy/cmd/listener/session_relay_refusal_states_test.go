@@ -72,7 +72,7 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 			}
 			awaitLogLine(t, rig, "listener delivery mode cannot be read unambiguously")
 			awaitFanoutFinished(t, rig, durable, first.Sequence)
-			if got := rig.harness.config.attemptCache.Seen(bus.MsgIDKey(unreadable), relayed); got != tc.wantAttempt {
+			if got := ledgerAttempted(t, rig.harness.config, unreadable.DedupeKey, relayed); got != tc.wantAttempt {
 				t.Fatalf("an attempt record of %s is there: %t, want %t", relayed, got, tc.wantAttempt)
 			}
 
@@ -92,7 +92,7 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 			}
 			awaitFanoutFinished(t, rig, durable, second.Sequence)
 
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			waitForRelayEvent(t, standIn, later)
 			reasons := deliveryExceptionsFor(t, rig.harness.client, exceptions, topic, relayed)
 			if len(reasons) != 1 || reasons[0] != "delivery_failed" {

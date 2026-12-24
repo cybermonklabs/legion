@@ -86,15 +86,15 @@ func (w *causeWire) syncRig(t *testing.T, rig *sessionConsumerRig) int {
 	ctx := testwait.Context(t)
 	return w.sync(t,
 		causeWireConn{"the listener's main connection", func(mark *natsgo.Msg) error { return rig.harness.client.Connection().PublishMsg(mark) }},
-		causeWireConn{"the listener's session-consumer connection", func(mark *natsgo.Msg) error { return rig.deps.consumers.consumers.Publish(ctx, mark) }},
-		causeWireConn{"the test's view of the session consumers", func(mark *natsgo.Msg) error { return rig.consumers.Publish(ctx, mark) }},
+		causeWireConn{"the listener's session-consumer connection", func(mark *natsgo.Msg) error { return rig.deps.consumers.consumers.Publish(ctx, mark, nil) }},
+		causeWireConn{"the test's view of the session consumers", func(mark *natsgo.Msg) error { return rig.consumers.Publish(ctx, mark, nil) }},
 	)
 }
 
 func (w *causeWire) syncConsumer(t *testing.T, consumers *bus.SessionConsumers) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	w.sync(t, causeWireConn{"the secondary listener's session-consumer connection", func(mark *natsgo.Msg) error { return consumers.Publish(ctx, mark) }})
+	w.sync(t, causeWireConn{"the secondary listener's session-consumer connection", func(mark *natsgo.Msg) error { return consumers.Publish(ctx, mark, nil) }})
 }
 
 func (w *causeWire) count(subject string, from, to int) int {

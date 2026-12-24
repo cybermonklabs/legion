@@ -128,7 +128,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 
 					marked := storedRoleClaim(t, reg, role)
 					want := seeded
-					want.HandedBack, want.Revision = true, marked.Revision
+					want.HandedBack, want.Revision, want.Created = true, marked.Revision, marked.Created
 					if marked.Revision == seeded.Revision || !reflect.DeepEqual(marked, want) {
 						t.Fatalf("the claim after the hand-back is %+v (revision %d), want %+v marked handed back and nothing else changed", marked, marked.Revision, seeded)
 					}

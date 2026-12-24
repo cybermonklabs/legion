@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -618,7 +619,7 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 	deadline := fake.Now().Add(legionHandoffGiveUpWindow)
 	answered := make(chan bool, 1)
 	go func() {
-		offered, _ := offerAgentDeliveryToLegion(cfg, message, item, handoffAgent)
+		offered, _ := offerAgentDeliveryToLegion(cfg, message, item, handoffAgent, dedupe.Attempt{})
 		answered <- offered
 	}()
 	defer fake.Set(deadline)
@@ -663,7 +664,30 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 	_ = testwait.Receive(t, "the earlier hand-off to return after the thaw", earlier)
 }
 
-func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
+// Two delivery exceptions of distinct events, to one recipient for one reason, are two reports.
+// Each is published under the Nats-Msg-Id of its own dedupe key, which deliveryExceptionID derives
+// from its event, the recipient and the reason (publishDeliveryException), and a stream dedupes a
+// publish, and refuses one as still in process (bus.ErrDuplicateInProcess), only by its
+// Nats-Msg-Id, so neither is refused under the other's: the stream stores both, and neither
+// listener logs a line. One report raised twice carries one id and is stored once
+// (TestARepeatedDeliveryExceptionCarriesOneIDAndIsStoredOnce). A failure of the same publish, an
+// exception past the server's max payload, is still logged once at ERROR as
+// The first row has two listeners publish their exceptions, one for each event, at once, on the
+// rig's three-copy stream, one through a client of the row's own, whose publish bound and
+// acknowledgement wait heldClient holds, and one through applyDeliveryOutcome on that client, and
+// the stream stores both, under two ids. A window in which a publish is in process is the
+// companion row's, TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored.
+// The row waits until both publishes have returned, which is the fact that the server answered
+// each; then it reads the stream's copies once, since an answered publish is stored when it is
+// answered, so a lost copy fails the count. The headers it checks are those of the two publishes
+// the leader's server was handed (heard). A leader change between the stream receiving a publish
+// and putting it in its log drops that publish, which nothing answers, so the row notes the length
+// of each member's log when it starts, and on a failure logs what each member logged after that
+// mark, where nats-server's "JetStream cluster new stream leader" line names that cause. The rig's
+// two bus clients wait for each request the test needs answered, their stream ensure at each
+// connect among them, until the test's give-up (answeredClient), so no loaded machine ends the
+// rig's setup.
+func TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t, answeredClient(t)...)
 	const topic, recipient, reason = "notifications.team.exception-in-process", "ses_exception_in_process", "delivery_failed"
@@ -672,7 +696,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 		name     string
 		tooLarge bool
 	}{
-		{"raised by two listeners at once", false},
+		{"two events reported by two listeners at once", false},
 		{"past the server's max payload", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -704,6 +728,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				}
 				return
 			}
+			reported := listenerTestEnvelope(topic, "exception-in-process-"+id.New())
 			marks := make([]int, len(rig.cluster.Servers))
 			for i, server := range rig.cluster.Servers {
 				marks[i] = len(server.Log())
@@ -727,26 +752,28 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
+			go func() { other <- publishDeliveryException(client, reported, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)
 				applyDeliveryOutcome(cfg, item, outcome)
 			}()
 			if err := testwait.Receive(t, "the other listener's publish of the exception", other); err != nil {
-				t.Fatalf("the other listener's publish of the exception: %v; want it stored", err)
+				t.Fatalf("the other listener's publish of the exception of %s: %v; want it stored", reported.EventID, err)
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
+			msgIDs := make([]string, 0, 2)
 			for _, msg := range awaitHanded(t, heard, 2) {
-				if msgID := msg.Header.Get(natsgo.MsgIdHdr); msgID != "" {
-					t.Errorf("an exception was published under Nats-Msg-Id %q, want none", msgID)
-				}
+				msgIDs = append(msgIDs, msg.Header.Get(natsgo.MsgIdHdr))
+			}
+			if msgIDs[0] == "" || msgIDs[1] == "" || msgIDs[0] == msgIDs[1] {
+				t.Errorf("the leader was handed the exceptions of %s and %s under Nats-Msg-Id %q and %q, want two ids, one of each event", item.EventID, reported.EventID, msgIDs[0], msgIDs[1])
 			}
 			if got := rig.copies(t, ctx, lane) - before; got != 2 {
-				t.Fatalf("the stream stored %d copies on %s, want 2: each exception is an event of its own", got, lane)
+				t.Fatalf("the stream stored %d copies on %s, want 2: each exception reports an event of its own", got, lane)
 			}
 			if text := strings.TrimSpace(logs.String()); text != "" {
-				t.Fatalf("the exception the stream stored logged lines, want none:\n%s", text)
+				t.Fatalf("the exceptions the stream stored logged lines, want none:\n%s", text)
 			}
 		})
 	}

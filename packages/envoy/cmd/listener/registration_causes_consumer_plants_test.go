@@ -96,6 +96,9 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 	b.hooks.beforeConsumerDelete.set(func(sessionID string) {
 		if sessionID == s.id {
 			c.register(t, s, "the registration that lands between the second listener's read of the deleted entry and its delete of the consumer", wantFullPath)
+			if c.heldPull != nil {
+				c.heldPull()
+			}
 			awaitPulled(t, c.a.consumers, []string{s.id})
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
 			heard, paused = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
@@ -117,7 +120,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		b.hooks.beforeDeleteRepair.set(nil)
 		b.hooks.afterDeleteRepairFence.set(nil)
 	}()
-	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil) {
+	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil, nil) {
 		t.Fatalf("the second listener's delete of the consumer of %s did not reach its repair", s.id)
 	}
 	b.deps.consumers.rewrites.await(ctx)

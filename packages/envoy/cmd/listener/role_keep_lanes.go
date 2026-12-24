@@ -381,6 +381,9 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		return false
 	case roleKeepLaneBusy:
 		s.pause = bus.KeptRoleClaimWindow
+		if faults := cfg.takeoverFaults.faults(); faults.laneBusyPause > 0 {
+			s.pause = faults.laneBusyPause
+		}
 	case roleKeepWorkLeft, roleKeepHolderMoved:
 		s.pause = 0
 	}

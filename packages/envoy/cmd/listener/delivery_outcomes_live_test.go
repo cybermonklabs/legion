@@ -70,10 +70,9 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 		options.Holds = []string{barrierListenerBeforeBind}
 	}
 	l := listenertest.Start(p.t, options)
+	l.WaitForOutput(t, wait)
 	if held {
-		l.Control.AwaitReached(t, 0, initialBindHold(t, l))
-	} else {
-		l.WaitForOutput(t, wait)
+		requireStandbyBeforeBind(t, l)
 	}
 	p.t.Cleanup(func() {
 		if p.t.Failed() {
@@ -1130,7 +1129,7 @@ func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	if got := processSeries(t, p.a, moveSeries(moveMachine)); got != 0 {
 		t.Errorf("A counted %g machine moves, want none: no session moved to it", got)
 	}
-	p.c = p.listener(t, outcomesMachineA, false, `"msg":"subscribe failed, retrying"`)
+	p.c = p.listener(t, outcomesMachineA, false, readyLine)
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.c, fresh, "epoch-1")
 	storeFor(t, p.publisher, contracts.LegacyAgentSubject(fresh), "binding before C binds")
@@ -1210,7 +1209,7 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	p.registerAt(t, p.c, recreated, "epoch-1")
 	requireFrameOf(t, recreatedStand, p.publisher, recreated, "relayed by C before D starts")
 	startedFrom := serverNow(t, p.publisher)
-	p.d = p.listener(t, outcomesMachineA, true, "")
+	p.d = p.listener(t, outcomesMachineA, true, readyLine)
 	startedTo := serverNow(t, p.publisher)
 	p.registerAt(t, p.d, older, "epoch-1")
 	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(recreated), "recreated by C")
@@ -1224,7 +1223,7 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	if info := sessionConsumerInfo(t, p.publisher, older); !info.Created.Before(startedFrom) {
 		t.Fatalf("UNKNOWN: %s's consumer reads created %s, not before D's start (%s)", older, info.Created, startedFrom)
 	}
-	p.e = p.listener(t, outcomesMachineA, true, "")
+	p.e = p.listener(t, outcomesMachineA, true, readyLine)
 	freshStand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.e, fresh, "epoch-1")
 	if info := sessionConsumerInfo(t, p.publisher, fresh); !info.Created.After(startedTo) || info.Delivered.Consumer != 0 {
@@ -1251,13 +1250,13 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	p.c.WaitExit(t, "SIGTERM")
 	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
 	mark := p.d.Control.Seq(t)
+	p.d.Control.AwaitReached(t, 0, initialBindHold(t, p.d))
 	releaseFirstBind(t, p.d)
 	p.d.Control.Await(t, mark, "D's first gain", func(e listenertest.Event) bool { return e.Kind == listenertest.EventGainStart })
 	awaitGainRelays(t, p.d, mark, listed)
 	requireFrameOf(t, freshStand, p.publisher, fresh, "E's new session through D")
 	requireProcessMoves(t, p.d, 0, counted)
-	p.e.Control.Release(t, initialBindHold(t, p.e).ID)
-	p.e.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
+	requireStandbyBeforeBind(t, p.e)
 	requireProcessMoves(t, p.e, 0, 0)
 }
 

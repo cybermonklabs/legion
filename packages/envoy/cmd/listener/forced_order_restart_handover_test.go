@@ -52,7 +52,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
 			return strings.HasPrefix(e.Client, nextOwnerConnection)
 		}))
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	reached := pullRequest.Reached(t)
 	restarted, err := old.consumers.Info(ctx, sessionID)
 	if err != nil {
@@ -62,7 +62,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 		reached, before.Created, restarted.Created, restarted.NumAckPending, restarted.NumWaiting)
 
 	mark := hooks.Mark()
-	old.relays.setOwned(false)
+	old.relays.clearOwned(nil)
 	requireWholeRelayHandOver(t, old, sessionID, framesAtOneInstant)
 	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 	for _, seq := range stored {

@@ -318,12 +318,12 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.keep(t, s)
 	requireRegistrationMemory(t, c.a, 1, "the kept session, before the listener loses its binding")
 
-	c.a.relays.setOwned(false)
+	c.a.relays.clearOwned(nil)
 	awaitRegistrationMemory(t, c.a, 0, "the listener lost its machine's durable binding")
 	c.register(t, s, "a heartbeat while the listener holds no durable binding", wantFullPath)
 	c.register(t, s, "a second heartbeat while the listener holds no durable binding", wantFullPath)
 
-	c.a.relays.setOwned(true)
+	c.a.relays.setOwned(endlessTerm())
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	requireRegistrationMemory(t, c.a, 0, "the listener regained its machine's durable binding, before any heartbeat")
 	c.fullThenUnchanged(t, s, "the listener regained its machine's durable binding")

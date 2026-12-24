@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -23,13 +24,15 @@ var roleClaimRepairGauges = []string{
 	"envoy_role_claim_repair_took_out",
 }
 
-func newHealthzRepairRig(t *testing.T, consumer string) *grantGuardRig {
+func newHealthzRepairRig(t *testing.T, machineID string) *grantGuardRig {
 	t.Helper()
 	rig := newGrantGuardRig(t)
-	bindBoundDurable(t, rig.client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	t.Cleanup(func() { _ = rig.client.JS().DeleteConsumer(bus.Stream, consumer) })
+	t.Cleanup(func() { _ = rig.client.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineID)) })
+	receiving := startReceiverRig(t, rig.client.Conn.ConnectedUrl(), machineID, "pod-a",
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	receiving.awaitState(t, receiveActive, 10*time.Second)
 	rig.deps.caches = listenerCaches(rig.deps.registry, rig.deps.sessions, nil, nil)
-	rig.deps.consumer = consumer
+	rig.deps.receiver = receiving.receiver
 	return rig
 }
 
@@ -130,18 +133,21 @@ func (r *grantGuardRig) loseRoleFromCopy(t *testing.T, role string) store.RoleCl
 }
 
 func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const (
-		consumer = "listener-healthz-role-claim-repair"
-		holder   = "ses_healthz_role_claim_repair"
-		lost     = "healthz-repair-lost"
+		machineID = "healthz-role-claim-repair"
+		holder    = "ses_healthz_role_claim_repair"
+		lost      = "healthz-repair-lost"
 	)
 	surplus := []string{"healthz-repair-surplus-a", "healthz-repair-surplus-b"}
-	rig := newHealthzRepairRig(t, consumer)
+	rig := newHealthzRepairRig(t, machineID)
 
 	restarted := unreadRegistry(t, rig.client, rig.clock)
+	waitFor(t, "the restarted listener's interest copy to complete its first read", func() bool {
+		return restarted.Servable() == nil
+	})
 	unread := reportsOver(&listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions,
-		caches: listenerCaches(restarted, rig.deps.sessions, nil, nil), consumer: consumer})
+		caches: listenerCaches(restarted, rig.deps.sessions, nil, nil), receiver: rig.deps.receiver})
 	answer := unread.health(t, "no whole read of the role claims completed")
 	if reported, _ := answer.body["error"].(string); answer.code != http.StatusOK || answer.body["status"] != "degraded" ||
 		!strings.HasPrefix(reported, "role claim view unavailable: ") {

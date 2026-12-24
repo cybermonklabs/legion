@@ -364,6 +364,85 @@ with_tools_test(
     tools = ["jq"],
 )
 
+_OLD_POD_LIVES_ON_RUN = [
+    "-C",
+    "packages/envoy",
+    "-run",
+    "^TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder$$/^natural$$",
+]
+
+_OLD_POD_LIVES_ON_DATA = [
+    ":forced_order_linked_go_srcs",
+    "//:go_work",
+    "//packages/envoy/cmd/listener:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+# keep
+harness_test(
+    name = "forced_order_old_pod_lives_on_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = _OLD_POD_LIVES_ON_RUN + [
+        "-count",
+        "100",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = _OLD_POD_LIVES_ON_DATA,
+    deadline = 900,
+    env = {"GO_TEST_TIMEOUT": "13m"},
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+[
+    harness_test(
+        name = "forced_order_old_pod_lives_on_stress_%d_test" % part,
+        timeout = "long",
+        src = "forced-order.sh",
+        args = _OLD_POD_LIVES_ON_RUN + [
+            "-count",
+            "400",
+            "./cmd/listener/",
+        ],
+        checkout = True,
+        data = _OLD_POD_LIVES_ON_DATA,
+        deadline = 2700,
+        env = {"GO_TEST_TIMEOUT": "40m"},
+        tags = [
+            "merge-group-placement",
+            "no-sandbox",
+            "requires-network",
+            "x86_64",
+        ],
+    )
+    for part in range(10)
+]
+
+# keep
+with_tools_test(
+    name = "forced_order_selection_test",
+    timeout = "long",
+    args = ["packages/envoy/scripts/forced-order.test.sh"],
+    data = [
+        "forced-order.sh",
+        "forced-order.test.sh",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    deadline = 900,
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
+    ],
+)
+
 # keep
 with_tools_test(
     name = "forced_order_v2_10_29_test",

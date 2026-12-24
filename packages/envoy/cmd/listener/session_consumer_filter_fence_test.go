@@ -96,7 +96,7 @@ func TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead(t *testing.T) {
 			registering.subscribe(t, consumerRegistration(sessionID, "epoch-2", kept, added))
 		})
 	}
-	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil) {
+	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil, nil) {
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 	deleting.deps.consumers.afterRepairPlan = nil
@@ -699,7 +699,7 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 		underTheCorrectivePass()
 	}
 
-	if !rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil) {
+	if !rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil) {
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 	rig.deps.consumers.beforeRepairPlan, rig.deps.consumers.afterRepairPlan = nil, nil

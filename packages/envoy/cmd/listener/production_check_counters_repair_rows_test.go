@@ -133,13 +133,13 @@ func runRepairCounterSite(t *testing.T, site string) {
 	case site == "session reap":
 		_, gone := r.harness.sessions.Windows()
 		r.stamp.Advance(gone + time.Millisecond)
-		if got := r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil) }}); got != 1 {
+		if got := r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil, nil) }}); got != 1 {
 			t.Errorf("reaped %d sessions, want 1", got)
 		}
 	case site == "session reap already created":
 		_, gone := r.harness.sessions.Windows()
 		r.stamp.Advance(gone + time.Millisecond)
-		r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil) }})
+		r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil, nil) }})
 	case strings.HasPrefix(site, "clean stop"):
 		r.request(t, http.MethodDelete, "/v1/sessions/"+id, "")
 		m.awaitDeletes(ctx)
@@ -147,7 +147,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		if err := r.harness.sessions.Delete(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		relays := &sessionRelays{}
+		relays := &sessionRelays{term: endlessTerm()}
 		relays.owned.Store(true)
 		sweep := &sessionConsumerSweep{delivery: m, sessions: r.harness.sessions, deps: r.deps, relays: relays, logger: logging.NewWithWriter("test", io.Discard)}
 		sweep.pass(ctx)
@@ -155,7 +155,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		if err := r.harness.sessions.Delete(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		if !m.deleteConsumer(ctx, r.deps, id, nil) {
+		if !m.deleteConsumer(ctx, r.deps, id, nil, nil) {
 			t.Error("the delete did not reach its repair")
 		}
 	case site == "registration repair writes nothing":

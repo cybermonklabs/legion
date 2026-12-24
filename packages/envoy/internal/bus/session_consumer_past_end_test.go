@@ -304,7 +304,6 @@ func TestAFreshCreatePastTheStreamsEndAnswersClamped(t *testing.T) {
 		"the message stored on the session's agent subject before the create; a consumer created past the stream's end skips it")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
