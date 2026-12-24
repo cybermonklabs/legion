@@ -286,6 +286,11 @@ func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *te
 				write(t, writer, own)
 				recordAll(t, s, listener)
 				write(t, writer, own, foreign)
+				read, _ := recordRunsStored(t, s)
+				if app, held := filed(read); held {
+					t.Errorf("Dispatch's write that kept App %s's run %d beside App %s's newer run filed it among the other Apps' runs of %s under App %s: %+v",
+						row.app, own.CheckRunID, foreignApp, row.name, app, read.ChecksByApp)
+				}
 				recordAll(t, s, foreign)
 				st, _ := recordRunsStored(t, s)
 				if app, held := filed(st); held {
