@@ -3662,6 +3662,8 @@ func EventBody(body string) (string, bool) {
 // embedded so the JSON stays flat, which is the shape every consumer reads.
 type CommentEventPayload struct {
 	Comment
+	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
+
 	BodyTruncated            bool     `json:"body_truncated,omitempty"`
 	ArtifactName             string   `json:"artifact_name"`
 	ProjectKey               string   `json:"project_key,omitempty"`

@@ -21,9 +21,7 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 """
 
-load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//packages/envoy/scripts:defs.bzl", "dispatch_release_source")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -182,13 +180,8 @@ def live_proofs():
         size = "small",
         deadline = 60,
     )
-    dispatch_release_source(
-        name = "owner_previous_source",
-        commit = "d00d0711341df8d9c0551ca3261a506646c8ac75",
-        floor = PINS["FLOOR_COMMIT"],
-        include_pi_shared = True,
-        remote = "https://github.com/cybermonklabs/legion.git",
-    )
+    owner_archive = "@dispatch_owner_source//:source.tar"
+    owner_install = "@dispatch_owner_source//:node_modules.tar"
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",
@@ -197,13 +190,17 @@ def live_proofs():
         driver = "//packages/daemon/internal/daemon:owner_client_binary",
         tools = ["gh", "git", "jq", "tmux"],
         data = [
-            ":owner_previous_source",
+            owner_archive,
+            owner_install,
             "e2e/owner-steps-client.ts",
             "//packages/claude-envoy:owner_client",
             "//packages/contracts:daemon_api_fixtures",
             "//packages/pi-legion:owner_client",
             "//packages/pi-shared:srcs",
         ],
-        env = {"LEGION_E2E_PREVIOUS_CLIENT": _runfile(":owner_previous_source")},
+        env = {
+            "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+            "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+        },
         cli = True,
     )
