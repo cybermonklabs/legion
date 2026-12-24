@@ -583,81 +583,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-test("a child sends the parent escalation without changing a backward move", async () => {
-  const { posted, daemon } = goldenDaemon({
-    "/legion/v1/grants": "grant.json",
-    "/legion/v1/escalations": { status: 202, body: {} },
-    "/legion/v1/phase/backward": "phase-backward.json",
-  });
-  const tool = createLegionTool({
-    pi,
-    daemon,
-    controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
-    handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
-    dispatch: noDispatch,
-    session: () => claimSession("architect", "LEGION-209"),
-  });
-  const issue = "LEGION-209";
-  const reason = "Needs a decision on the deployment";
-  const grantId = "grant-for-one-command";
-  const cases = [
-    { op: "request_backward_move", issue, to: "implementing", reason },
-    { op: "escalate", reason },
-  ];
-  for (const { op, ...args } of cases) {
-    expect((tool.parameters as z.ZodType).safeParse({ op, ...args }).success).toBeTrue();
-    const receipt = op === "escalate" ? { escalation: "recorded" } : {};
-    await expect(
-      tool.execute("", { op, ...args }, undefined, undefined, context())
-    ).resolves.toEqual({
-      content: [{ type: "text", text: JSON.stringify(receipt) }],
-      details: receipt,
-    });
-    if (op === "escalate") {
-      expect(posted.at(-1)).toEqual([
-        "/legion/v1/escalations",
-        { grantId, requestId: expect.any(String), ...args },
-      ]);
-    } else {
-      expect(posted.at(-1)).toEqual(["/legion/v1/phase/backward", { grantId, ...args }]);
-    }
-  }
-});
-
-test("the legion tool lets the daemon resolve an escalation's parent despite the local tree", async () => {
-  const { posted, daemon } = goldenDaemon({
-    "/legion/v1/grants": "grant.json",
-    "/legion/v1/escalations": { status: 202, body: {} },
-  });
-  const actor = claimSession("architect", "LEGION-208");
-  if (actor.kind !== "architect") throw new Error("fixture is not an architect");
-  expect(actor.tree).toBe(actor.issue);
-  const tool = createLegionTool({
-    pi,
-    daemon,
-    controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
-    handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
-    dispatch: noDispatch,
-    session: () => actor,
-  });
-  const reason = "The current parent owns the dependency";
-  await expect(
-    tool.execute("", { op: "escalate", reason }, undefined, undefined, context())
-  ).resolves.toEqual({
-    content: [{ type: "text", text: JSON.stringify({ escalation: "recorded" }) }],
-    details: { escalation: "recorded" },
-  });
-  expect(posted.at(-1)).toEqual([
-    "/legion/v1/escalations",
-    { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
-  ]);
-});
-
-test("architect legion refuses retry_or_escalate without contacting the daemon", async () => {
+test("architect legion refuses escalate and retry_or_escalate without contacting the daemon", async () => {
   const { posted, daemon } = goldenDaemon({
     "/legion/v1/grants": "grant.json",
     "/legion/v1/escalations": { status: 202, body: {} },
@@ -675,31 +601,14 @@ test("architect legion refuses retry_or_escalate without contacting the daemon",
   });
   const ctx = context();
 
-  const reason = "The worker reached its restart limit.";
-  await expect(
-    tool.execute("", { op: "escalate", reason }, undefined, undefined, ctx)
-  ).resolves.toMatchObject({ details: { escalation: "recorded" } });
-  expect(posted).toEqual([
-    [
-      "/legion/v1/grants",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    [
-      "/legion/v1/escalations",
-      { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
-    ],
-  ]);
-
-  const before = posted.length;
-  const retired = await tool.execute(
-    "",
+  for (const parameters of [
+    { op: "escalate", reason: "The worker reached its restart limit." },
     { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" },
-    undefined,
-    undefined,
-    ctx
-  );
-  expect(posted.slice(before).map(([route]) => route)).toEqual([]);
-  expect(retired.isError).toBe(true);
+  ]) {
+    const retired = await tool.execute("", parameters, undefined, undefined, ctx);
+    expect(retired.isError).toBe(true);
+  }
+  expect(posted).toEqual([]);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -3740,7 +3649,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "stop_task",
       "release_children",
       "request_backward_move",
-      "escalate",
       "sign_off",
       "report_defect",
       "submit_review",

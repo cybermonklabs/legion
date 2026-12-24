@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
-  `escalate` now reaches the architect of the parent issue that Dispatch names when the architect calls it, not the controller (entry `20261224030513`, `parent-escalation`).
-  If only a person can decide, the architect opens a Dispatch ask itself; the daemon opens none.
-  Each escalation has a request ID, so retrying that call sends no second copy.
-  HTTP 202 confirms the escalation was queued for delivery. An issue with no parent in Dispatch gets `NO_PARENT`.
+  The daemon no longer serves `POST /legion/v1/escalations` or `POST /legion/v1/stall/stopped` (entry `20261224030513`, `escalate-and-stall-alert-removed`), and queues no escalation for the controller or a parent architect.
+  An architect messages the architect of its parent issue itself; if only a person can decide, it opens a Dispatch ask. The daemon opens no ask.
+  A `worker-restarts-stopped` notice tells the architect to fix the cause before an operator runs `legion claims retry`.
   Root stall watches keep their transcript and log, without sending a daemon alert.
 time: 2026-12-22T10:02:50Z
 custom:

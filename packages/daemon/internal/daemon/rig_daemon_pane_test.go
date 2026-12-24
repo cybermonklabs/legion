@@ -138,7 +138,6 @@ type rigDispatch struct {
 	base, token string
 	cookie      *http.Cookie
 	origin      string
-	present     func(*http.Request)
 }
 
 func (d rigDispatch) call(method, path string, body, into any, want int) error {
@@ -155,9 +154,7 @@ func (d rigDispatch) call(method, path string, body, into any, want int) error {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	if d.present != nil {
-		d.present(request)
-	} else if d.cookie == nil {
+	if d.cookie == nil {
 		request.Header.Set("Authorization", "Bearer "+d.token)
 	} else {
 		request.AddCookie(d.cookie)

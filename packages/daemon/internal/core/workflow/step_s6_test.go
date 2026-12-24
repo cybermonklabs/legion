@@ -496,8 +496,8 @@ func TestLossLimitKeepsNormalEscalationAndClaimRetry(t *testing.T) {
 			t.Fatalf("%s emitted %v (%+v); want the architect's worker-restarts-stopped notice alone", what, got, effects)
 		}
 		if n := effects[0].Notice; n.Kind != NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" || n.Place != 3 || n.Role != Tester ||
-			!strings.Contains(n.Why, "escalate") || !strings.Contains(n.Why, "legion claims retry") {
-			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming escalate and legion claims retry", what, n)
+			strings.Contains(n.Why, "escalate") || !strings.Contains(n.Why, "legion claims retry") {
+			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming legion claims retry and not escalate", what, n)
 		}
 		if len(s.Owed) != 0 || !reflect.DeepEqual(s.Runs, start.Runs) || s.Tasks[0].At != 3 || s.Tasks[0].State != TaskRunning {
 			t.Fatalf("%s left owed %+v, runs %+v and task %+v; want the step open on entry 1 and owed nothing", what, s.Owed, s.Runs, s.Tasks[0])

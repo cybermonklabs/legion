@@ -208,18 +208,6 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	return response.issue(), nil
 }
 
-func (c *HTTPClient) CustodyIssue(ctx context.Context, key string) (Issue, error) {
-	var response issueResponse
-	path := issueReads[0].route + url.PathEscape(key) + issueReads[0].query
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return Issue{}, err
-	}
-	if response.Key != key || response.Project == "" || response.Status == "" {
-		return Issue{}, fmt.Errorf("Dispatch did not return custody fields for %s", key)
-	}
-	return response.issue(), nil
-}
-
 func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
 	var response struct {
 		Children *[]IssueChild `json:"children"`

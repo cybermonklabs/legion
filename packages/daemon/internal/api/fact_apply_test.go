@@ -213,7 +213,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			}}}
 		}},
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/escalations":   {none: "it routes the escalation in its own transaction without applying a fact"},
 		"POST /legion/v1/phase/retry":   {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/gates/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"

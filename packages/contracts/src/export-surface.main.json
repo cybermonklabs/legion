@@ -792,7 +792,6 @@
     "LegionControllerSecretResponse": "schema:tolerant",
     "LegionEmptyResponse": "schema:tolerant",
     "LegionErrorResponse": "schema:tolerant",
-    "LegionEscalateRequest": "schema:strict",
     "LegionFreshSessionResponse": "schema:tolerant",
     "LegionGateRegisterRequest": "schema:strict",
     "LegionGrant": "type",

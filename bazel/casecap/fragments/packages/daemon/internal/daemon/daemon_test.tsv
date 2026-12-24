@@ -646,6 +646,7 @@
 ["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120
 ["TestARetireLookRowMatchesBeforeAndAfterEviction"]	120
 ["TestARetireTaskRowMatchesBeforeAndAfterEviction"]	120
+["TestARetiredArchitectRouteQueuesNothing"]	120
 ["TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod"]	120
 ["TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction"]	120
 ["TestARetiredClaimsVisibilityReadIsRefusedHeldOrEvicted"]	120
@@ -795,7 +796,6 @@
 ["TestAStopOwedToAClaimRunningAgainRecordsTheStopAlone"]	120
 ["TestAStopSupersededByANewerStartNeverActs"]	120
 ["TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart"]	120
-["TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController"]	120
 ["TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree"]	120
 ["TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce"]	120
 ["TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan"]	120
@@ -880,7 +880,6 @@
 ["TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover"]	120
 ["TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds"]	120
 ["TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder"]	120
-["TestAnArchitectsEscalationReachesTheControllerOnce"]	120
 ["TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast"]	120
 ["TestAnAskOfAnIssueAFollowIsOwedForWaitsTheFollowsClock"]	120
 ["TestAnAssignedReviewLaunchesAtTheAssignedHead"]	120

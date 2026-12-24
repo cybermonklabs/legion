@@ -1096,12 +1096,6 @@ type BackwardMove struct {
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
 
-type EscalationCustody struct {
-	Claim    claim.Token
-	NoParent bool
-	Err      error
-}
-
 type RestartPhase struct {
 	Issue        string
 	Role         claim.Role

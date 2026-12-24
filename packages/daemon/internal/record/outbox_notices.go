@@ -64,12 +64,9 @@ func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind == ParentEscalationNotice {
-		return nil
-	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only an addressed parent escalation or a core obligation owner notice does", n.Kind)
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
 		}
 		return nil
 	}

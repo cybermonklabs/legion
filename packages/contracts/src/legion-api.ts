@@ -2081,12 +2081,6 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-export const LegionEscalateRequest = z.strictObject({
-  grantId: nonEmptyString,
-  requestId: z.uuid(),
-  reason: nonEmptyString,
-});
-
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

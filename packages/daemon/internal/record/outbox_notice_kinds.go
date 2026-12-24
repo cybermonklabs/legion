@@ -9,8 +9,6 @@ import (
 
 type NoticeKind string
 
-const ParentEscalationNotice NoticeKind = "parent-escalation"
-
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
