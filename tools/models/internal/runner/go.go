@@ -243,12 +243,22 @@ func goFaultOf(m manifest.Model, name, module, pkg string) bool {
 }
 
 func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest, binary string) (report.Row, error) {
-	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath, binary,
-		"-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run=" + test.Run}
+	env := s.goEnv(m, s.Root, "", depth)
+	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath}
+	runner := env["LEGION_MODELS_GO_EXEC"]
+	delete(env, "LEGION_MODELS_GO_EXEC")
+	if runner != "" && row.Fault == "" {
+		root := env["TEST_SRCDIR"]
+		if !filepath.IsAbs(root) || !filepath.IsLocal(runner) {
+			row.Verdict = noResult("Go case wrapper must be relative to the absolute Bazel runfiles root")
+			return row, nil
+		}
+		argv = append(argv, filepath.Join(root, runner))
+	}
+	argv = append(argv, binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)
 	if test.Parallel > 0 {
 		argv = append(argv, "-test.parallel="+strconv.Itoa(test.Parallel))
 	}
-	env := s.goEnv(m, s.Root, "", depth)
 	env["GO_TEST_WRAP"] = "0"
 	delete(env, "GO_TEST_RUN_FROM_BAZEL")
 	delete(env, "TESTBRIDGE_TEST_ONLY")
@@ -282,6 +292,15 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
+	runner := env["LEGION_MODELS_GO_EXEC"]
+	delete(env, "LEGION_MODELS_GO_EXEC")
+	if err := s.linkLeanBuild(ctx, m, exe, tree, mod, env); err != nil {
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return report.Row{}, interrupted
+		}
+		row.Verdict = noResult(err.Error())
+		return row, nil
+	}
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
 		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
@@ -319,6 +338,14 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goTestCommand(test, "-json", "-run", pattern)
+	if runner != "" && fuzz == "" && row.Fault == "" {
+		root := env["TEST_SRCDIR"]
+		if !filepath.IsAbs(root) {
+			row.Verdict = noResult("Go case wrapper has no absolute Bazel runfiles root")
+			return row, nil
+		}
+		argv = append(argv, "-exec", strconv.Quote(filepath.Join(root, runner)))
+	}
 	if fuzz == "" && test.Parallel > 0 {
 		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
 	}

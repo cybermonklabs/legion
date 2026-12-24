@@ -535,7 +535,7 @@ check "names the fault and the value" \
   "$(contains "$out" "$fault_problem \"bazel-bin/daemon_model_step_go-two\", which is not one")"
 
 fault_defaults
-declared='{"binary":"$(rlocationpath :daemon_model_step_inner)","faults":["go-one","go-two"]}'
+declared='{"binary":"$(rlocationpath :daemon_model_step_inner)","faults":["go-one","go-two"],"import_path":"example.com/daemon/internal/daemon","model":"model","module":"packages/daemon","package":"./internal/daemon","test2json":"$(rlocationpath //bazel/go:test2json)"}'
 extra="$(fault_leg)"$'\n'
 run_check fault_unreadable
 check "the control: exits 1 with a faults list in place of an object" "$(is "$status" 1)"
