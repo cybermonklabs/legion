@@ -30,12 +30,25 @@ import (
 )
 
 const (
-	batchSize           = 100
+	batchSize = 100
+	// dispatchTopicPrefix is the prefix of every owner's topic family: an issue's, a document's
+	// and a project's events are published under it. It is Dispatch's lane, which only Dispatch's
+	// own NATS user may publish on directly. A session on a host user it shares with the host's
+	// listener can still have a message stored there by a stream update, until the host's
+	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
 	documentTopicPrefix = dispatchTopicPrefix + "document."
 	mentionPendingDelay = 2 * time.Second
-	recordTimeout       = 5 * time.Second
-	claimTimeout        = recordTimeout
+	// recordTimeout bounds the write of a batch's or a fallback pass's outcome (recordBatch,
+	// recordFallbackCopies), which a stopping process still makes after its context has ended: one
+	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
+	// (sessionsInARole), each of which a healthy database answers in milliseconds, so a write that
+	// takes longer is left undone, and the batch, or the row, is read again.
+	recordTimeout = 5 * time.Second
+	// claimTimeout bounds the fallback pass's claim (claimFallbackCopies), which runs outside the
+	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
+	// claim it took. It is one statement too, so it is given the bound its pass's write is given.
+	claimTimeout = recordTimeout
 )
 
 type Publisher interface {
@@ -45,31 +58,137 @@ type Publisher interface {
 }
 
 type Deps struct {
-	Store             *store.Store
-	Publisher         Publisher
-	Broker            *events.Broker
-	Listen            func(ctx context.Context) (*pgx.Conn, error)
-	StoodBy           func()
-	RoleClaims        roles.ClaimStore
-	Sessions          roles.SessionLookup
-	KeptLanes         KeptLaneReader
-	PostIssueMessage  func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	Intents           model.RelayFunc
-	IntentStore       *store.Store
-	PublishFailures   *metrics.Counter
-	RoleForwardsHeld  *metrics.Counter
-	Metrics           *metrics.Registry
-	Clock             clock.Clock
-	Logger            *slog.Logger
-	held              *heldCopies
-	clock             func() time.Time
-	holdRead          func()
-	holdLocked        func()
-	lanes             *lanes
-	relaying          *relayingIntents
+	// Store is what the outbox reads and records events through, and its pool is the one the
+	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
+	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
+	// renewal back.
+	Store     *store.Store
+	Publisher Publisher
+	// Broker wakes the outbox for every event this process commits.
+	Broker *events.Broker
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
+	// store.Pool.Listener.
+	Listen func(ctx context.Context) (*pgx.Conn, error)
+	// StoodBy runs each time a standby tries to take the publisher hold and finds it
+	// held by another process. Nil calls nothing.
+	StoodBy func()
+	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
+	// resolveRoleHolders): role claims read from the role bucket and holders read from the
+	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
+	// roles.Buckets for both, reading on Publisher's connection.
+	RoleClaims roles.ClaimStore
+	Sessions   roles.SessionLookup
+	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
+	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
+	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
+	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the same
+	// bus.Client it publishes through, whose grant covers those reads. A nil reader makes no
+	// handover at all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the
+	// listener's next handover of the lane - the role's next claim, a keep, the registration that
+	// makes a session holding the role live again or the claim route's refresh that does, or the
+	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
+	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
+	// of its calls at probeTimeout (boundedKeptLanes).
+	KeptLanes KeptLaneReader
+	// PostIssueMessage posts message, written by actor, a system actor, on the issue
+	// message.IssueKey names, under the id message.ID, and answers the id of the message it
+	// stored: the message that tells the issue's people which events a role did not take within
+	// an hour's window, once each had ended undelivered (postUndeliveredNotes). A post made again
+	// under one id writes no second message. cmd/dispatch passes the API server's own writer of an
+	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
+	// wait.
+	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
+	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
+	// direct message or a broadcast's copy and settles its attempt.
+	Intents model.RelayFunc
+	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
+	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
+	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
+	// pool, which the boot opens before it builds the outbox (store.Pool.OpenRelay), and on its
+	// shared pool where no relay pool is open, as this package's tests run them.
+	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
+	// one statement at a time (store.outboxPoolSize), and the pass runs beside both, so a third
+	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
+	// this package's tests do, whose two stores are one pool.
+	IntentStore *store.Store
+	// PublishFailures counts a destination of a publish attempt that did not reach it, by
+	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
+	// held pending, an event's or an expired copy's, by that holder's state
+	// (countRoleForwardHeld). cmd/dispatch registers both on the process's metrics registry, so a
+	// denied or refused destination shows on /metrics rather than only in the log, and an event
+	// held for a holder that stopped answering is read as the wait it is rather than paging whoever
+	// alerts on publish failures; a mention's fallback copy held so counts as a failure, reason
+	// "holder".
+	PublishFailures  *metrics.Counter
+	RoleForwardsHeld *metrics.Counter
+	// Metrics is the registry New registers the gauges of the fallback copies held behind an
+	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
+	Metrics *metrics.Registry
+	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
+	// arms to the earliest back-off of an unpublished event or of a held fallback copy
+	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
+	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
+	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
+	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
+	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
+	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
+	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
+	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
+	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
+	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
+	// clock below).
+	Clock clock.Clock
+	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
+	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
+	// not read or decode; the INFO line of one it backs off to wait for its role's holder
+	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
+	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
+	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
+	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
+	// is. A test that reads those lines passes one of its own, so it runs beside the others.
+	Logger *slog.Logger
+	// held is the fallback copies this process's passes found waiting behind an earlier event of
+	// their owner, which the gauges read and which logs one WARN for a copy held past
+	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
+	// this package's tests run it - counts and reports nothing.
+	held *heldCopies
+	// clock is the role-forward clock: it judges a resolution's fence and the
+	// stream's acknowledgement (roleForward.forward), and sets the timestamp
+	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
+	// past the forward's fence or acknowledgement window while the forward waits.
+	clock func() time.Time
+	// holdRead, when set, runs inside a holder transaction right after its first, unlocked read of
+	// the publisher hold found the hold this process's (inHolderTransaction), before the
+	// transaction writes anything. A test takes the hold over there, so the transaction's final
+	// lock (lockPublisherHold) must see the takeover and roll back; it is unexported, and nil in
+	// cmd/dispatch.
+	holdRead func()
+	// holdLocked, when set, runs inside a holder transaction right after its final lock of the
+	// publisher hold's row found the hold this process's (lockPublisherHold, inHolderTransaction),
+	// and holds the transaction there, before its commit, until it returns. A test opens a
+	// takeover of the hold while a transaction holds that lock, which no test could time
+	// otherwise; it is unexported, and nil in cmd/dispatch.
+	holdLocked func()
+	// lanes is what the batches of one scan share: the owners they hold in flight, the outbox
+	// pool's one statement at a time, and the wake a released owner gives the scan (Outbox.scan).
+	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
+	// leaves none out of its read and takes no lock.
+	lanes *lanes
+	// relaying is the set of the delivery intents a relay of this outbox runs for now
+	// (relayingIntents), which the outbox's batches and its intent pass share, so neither
+	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
+	// as this package's tests run it - guards nothing.
+	relaying *relayingIntents
+	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
 	afterIntentSend   func(model.DeliveryIntent)
 	afterIntentSettle func(model.DeliveryIntent)
-	wakeIntents       func()
+	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
+	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
+	// frees for the pass). A batch run with none - one by itself, as this package's tests run
+	// it - wakes nothing.
+	wakeIntents func()
 }
 
 func (d Deps) intentStore() *store.Store {
@@ -121,6 +240,54 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
 
+// scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
+// destinations with the batch's followers, authors, recipients and mention deliveries read
+// in the statements loadLookups makes and its role routes' holders read once per role
+// (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
+// chains: the sends of one owner's events to one destination key go one at a time, in id order,
+// each once the one before it reached its destination or was refused for good, and each send of
+// the owner to a key other than its topic family once the owner's earlier topic sends reached that
+// family or were refused for good, while the chains of different owners and destination keys
+// proceed side by side (planChains, sendChains). That is the order a receiver needs and the only
+// one the batch keeps: a session takes an owner's events in id order across its own subject and
+// the owner's topic family it follows, while the sends to different owners or destination keys
+// land in whatever order their answers allow. A send that fails holds back only its own chain,
+// save a topic send, which holds back the owner's later sends to every key, and an event that is
+// not due holds back its owner's later events only from the destinations it has neither reached
+// nor had refused, and from every key while one of them is the topic family. An event whose
+// recipient read failed holds them back too, from every session key its list neither names nor it
+// already reached or refused, until its retry. What an owner came to is written in one statement,
+// and what the owners left at the batch's end came to in one more (recordBatch).
+//
+// A failure is classified once every answer is in. A send that met a lost or replaced connection
+// (bus.ErrUnavailable) is no fault of its event, and its event is released with no attempt
+// counted, to be sent again on the reconnect's wake. A send NATS denied (bus.ErrPublishDenied), did
+// not acknowledge on a connection still current (bus.ErrNotAcknowledged: no acknowledgement in
+// time, no responders, no acknowledgement of a role forward's stored copy), a role route whose
+// holder could not be resolved or is stale (roleForward), or a send that failed some other way
+// backs its event off with the attempt counted and the error recorded. A batch with a send that
+// failed for the connection either way then looks at the connection: a client that has
+// reconnected since the batch began (its connection changed and it is connected again) releases
+// the not-acknowledged events too and keeps the hold, since the resend follows on the
+// reconnect's wake; otherwise a batch a keep of which answered that its handover's probe of the
+// window's connection failed (errHandoverProbeFailed, handOverKept) takes that probe's answer and
+// makes no second one, and every other batch probes its window's connection. A probe that fails -
+// a silent cut on a connection still the window's, or a client not connected - reports NATS
+// lost, which gives the publisher hold up (Outbox), and releases the not-acknowledged events
+// rather than backing them off.
+//
+// The batch runs under hold, the publisher hold: its window is the hold's (Publisher.WindowUntil
+// with the hold's deadline), which checks the deadline before each send and writes nothing past
+// it, answering bus.ErrWindowDeadline. The deadline governs the sends: once one met it the batch
+// sends nothing more and is left unrecorded, since what its remaining sends came to is no longer
+// its to say, so a process that froze past its deadline neither sends nor writes when it
+// resumes. A batch whose sends all went out under the hold records what they came to however
+// long their answers took, the deadline passing while it waited for them included: the hold
+// covers the publish window it opened, and an answer that arrives after it is the answer to a
+// send the hold itself made. The record's back-offs, hold-backs and releases are written only
+// while holder still holds the hold on the database's clock, checked in the statement that
+// writes them (recordBatch), so a holder whose hold went to another process while it waited
+// schedules nothing beside the process that took it.
 func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (batchResult, error) {
 	pending, stopped, excluded, err := readBatch(ctx, deps)
 	if err != nil {
@@ -367,20 +534,56 @@ type outcomeState string
 const (
 	published outcomeState = "published"
 	backedOff outcomeState = "backed_off"
-	blocked   outcomeState = "blocked"
-	released  outcomeState = "released"
+	// blocked: the event reached what it could, and a destination of it waits on an earlier event
+	// of its owner that has not reached it, or a copy of it was held back for a mention still
+	// being sent - a mentioned session's own (destinations.leftToMention), or a role route's,
+	// which waits for the mention its own key comes from (resolveRoleHolders) - or both. It
+	// falls due when the earliest of its blockers does, and mentionPendingDelay after the record
+	// at the latest when a copy waits on a mention, with no attempt counted, and its sends then
+	// follow its blockers'. Nothing failed, and an attempt counts live for no longer than
+	// model.DeliveryClaimLapse after its comment committed, whoever holds it - past that lease a
+	// session's copy becomes a fallback row and the event publishes (publishFallbackCopies), and
+	// the role's copy is kept or forwarded - so waiting on a mention cannot run the event to its
+	// dead-letter count.
+	blocked outcomeState = "blocked"
+	// released: the event was not tried to the end, because NATS was unreachable, the
+	// connection was replaced or the process is stopping, so it is due again at once, with no
+	// attempt counted.
+	released outcomeState = "released"
+	// owedAgain: the event was not due, and the batch read its destinations only to hold its
+	// owner's later events back (planChains); the record writes what it owes now (owed_keys) and
+	// the owner's last_seq the batch read (owed_seq), and nothing of its schedule or its attempts.
+	// A write since its last record - a route that moved, a follower added - already holds a
+	// mention's copy, by moving the owner's last_seq past that record's owed_seq
+	// (model.MentionCopyHolderSQL); this record ends that hold, naming the destination the event
+	// gained, which then holds the copy as it holds the owner's later events.
 	owedAgain outcomeState = "owed_again"
 )
 
 type outcome struct {
-	id        int64
-	state     outcomeState
-	reached   []string
-	refused   []refusedDestination
-	attempts  int
-	failure   string
-	delay     *time.Duration
-	until     *time.Time
+	id    int64
+	state outcomeState
+	// reached is every destination the batch reached, in the order of the event's destinations,
+	// and refused every one NATS refused for good, with its error (sendState refused).
+	reached []string
+	refused []refusedDestination
+	// attempts and failure are the backed-off event's attempt count and why it failed.
+	attempts int
+	failure  string
+	// delay is how long after the record a backed-off event falls due, or a blocked one whose
+	// blocker was backed off by the same batch or whose mention is still being sent; until is when
+	// a blocked one whose blocker was not due falls due, on the database's clock. A blocked event
+	// falls due at the earlier of the two.
+	delay *time.Duration
+	until *time.Time
+	// owed is what the event still owes once the batch settled it (owedKeys), which the record
+	// writes to events.owed_keys when owedKnown is set, and owedSeq the owner's last_seq the
+	// batch's read saw (pendingEvent.ownerSeq), which the record writes to events.owed_seq beside
+	// it, and only beside it. owedKnown is set where the outcome of an event the batch read is
+	// built - settled, or read as a blocker, a row that did not scan among them - and is not for
+	// an event the batch chose and did not read (deferPastWindow), of which nothing is known: the
+	// record leaves that one's owed_keys and owed_seq as they are, null or what an earlier record
+	// wrote.
 	owed      []string
 	owedKnown bool
 	owedSeq   int
@@ -789,9 +992,16 @@ type destinations struct {
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
-	hasIntents     bool
-	intentTargets  []string
-	commentID      string
+	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
+	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
+	// non-intent copies of the comment go on their chain behind the intent and decide
+	// skip/dedupeKey in sendChains. intentTargets are the targets of those intents - the
+	// mentions this event carries - which that decision reads the attempts of, and no other
+	// mention of the comment (decidePostIntentCopy). commentID is the id of the event's comment,
+	// for a comment event that names a mention.
+	hasIntents    bool
+	intentTargets []string
+	commentID     string
 }
 
 func (d *destinations) markPostIntentCopy(dest *destination) {
@@ -1134,7 +1344,10 @@ func eventThread(event model.Event) string {
 type threadLeave struct {
 	left           map[string]bool
 	failedMentions map[string]string
-	dests          *destinations
+	// dests is the destination build the leave was read for, whose mention rule says whether a
+	// mention of the comment decides a session's copy (destinations.mentionDecidesCopy). It is
+	// nil only on the zero value, an event of no thread, which leaves nobody out.
+	dests *destinations
 }
 
 func (leave threadLeave) keeps(sessionID string) bool {

@@ -85,6 +85,20 @@ func testDSN(t *testing.T) string {
 
 var testClones sync.Map
 
+func isTestClone(t *testing.T, dsn string) bool {
+	clone, ok := testClones.Load(t)
+	return ok && clone == dsn
+}
+
+func migrateTestStore(t *testing.T, ctx context.Context, dsn string, st *store.Store) {
+	t.Helper()
+	if !isTestClone(t, dsn) {
+		if _, err := st.Migrate(ctx); err != nil {
+			t.Fatalf("migrate the test store: %v", err)
+		}
+	}
+}
+
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, streamSocket)
@@ -106,6 +120,13 @@ func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
+	}
+	if o.paneLegion == "" && cfg.Runtime.Name == "tmux" {
+		var err error
+		o.paneLegion, err = os.Executable()
+		if err != nil {
+			panic(fmt.Errorf("resolve the test executable for the pane launcher: %w", err))
+		}
 	}
 	if cfg.DispatchTokenBroker && (o.environ == nil || !slices.ContainsFunc(o.environ, func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_URL=") })) {
 		o.environ = sharedScratchBroker().withDaemonIdentity(o.environment())
@@ -344,9 +365,7 @@ func boots(t *testing.T, cfg config.Config) (int, time.Time) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	count, firstBootAt, err := st.Boots(ctx, cfg.Project)
 	if err != nil {
 		t.Fatalf("read the boots: %v", err)
@@ -954,9 +973,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	root := runningRoot(issue, phase.Implementing)
 	const entry = 1
@@ -1137,9 +1154,7 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(30 * time.Second)
@@ -1843,14 +1858,17 @@ func seedLiveTreeOn(t *testing.T, cfg config.Config, repo string) string {
 		t.Fatal(err)
 	}
 	root := cfg.Project + "-1"
-	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	_, err = st.Migrate(context.Background())
-	st.Close()
-	if err != nil {
-		t.Fatalf("migrate the store: %v", err)
+	if !isTestClone(t, cfg.PostgresDSN) {
+		ctx := context.Background()
+		st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+		if err != nil {
+			t.Fatalf("open the store: %v", err)
+		}
+		_, err = st.Migrate(ctx)
+		st.Close()
+		if err != nil {
+			t.Fatalf("migrate the store: %v", err)
+		}
 	}
 	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 		Project: cfg.Project, Tree: root, Title: "a tree on " + repo, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
@@ -2392,14 +2410,25 @@ func workflowNATS(t *testing.T) string {
 func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
+	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != tmux.TakeOverKubernetes {
 		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
 	}
 	for _, block := range []*config.Tmux{nil, {}} {
 		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != "" {
+		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
+	}
+}
+
+func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {
+	t.Parallel()
+	opts := tmuxOptions(config.Config{}, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	if opts.Executable == nil {
+		t.Fatal("tmux has no pane legion executable and would use the daemon executable")
+	}
+	if got, err := opts.Executable(); err != nil || got != "/test/legion" {
+		t.Fatalf("pane executable = %q, %v; want /test/legion", got, err)
 	}
 }
 
@@ -2409,11 +2438,11 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
-	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger(), "/test/legion").DispatchTokenBroker {
 		t.Error("the tmux runtime is not told dispatch_token_broker, which the configuration sets")
 	}
 	cfg.DispatchTokenBroker = false
-	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger(), "/test/legion").DispatchTokenBroker {
 		t.Error("the tmux runtime is told dispatch_token_broker, which the configuration leaves out")
 	}
 }
@@ -2429,10 +2458,10 @@ func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testi
 	broker := cfg
 	broker.DispatchTokenBroker = true
 	const want = "tmux runtime: pane variable AGENT_SECRETS_PANE_REGISTRAR is one the runtime sets on every pane itself"
-	if _, _, err := checkStartWith(broker, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err == nil || !strings.Contains(err.Error(), want) {
+	if _, _, err := checkStartWith(broker, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost(), ""); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("legion config check under dispatch_token_broker answered %v, want the refusal %q", err, want)
 	}
-	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err != nil {
+	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost(), ""); err != nil {
 		t.Errorf("legion config check without dispatch_token_broker answered %v, want a pass", err)
 	}
 }

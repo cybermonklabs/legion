@@ -24,13 +24,15 @@ func DocumentRolePredicate(alias, role string) string {
 
 var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
 
-const gateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
+// IssueGateRoot uses the project prefix of the issue row aliased i. A parent in another
+// project does not remove the issue from its own project's gate.
+const IssueGateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
 // kept for one release: check-narrowings
 const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsStep + `']::text[] then array['` + model.GatedStepSpec + `']::text[] ` +
 	`else array_remove(p.gated_steps, '` + RetiredDecisionsStep + `') end`
 
-const IssueGateSteps = `case when ` + gateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
+const IssueGateSteps = `case when ` + IssueGateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
 
 var GateArtifactsTerms = `
 	with gate_issues as (
@@ -52,7 +54,7 @@ var GateReviews = GateArtifactsTerms + `
 	cross join lateral (
 		select ` + docs.ReviewColumns + `
 		from artifact_reviews
-		where artifact_id = d.id
+		where artifact_id = d.id and ` + docs.CurrentReviewAuthoritySQL + `
 		order by ` + docs.ReviewOrder + `
 		limit 1
 	) latest

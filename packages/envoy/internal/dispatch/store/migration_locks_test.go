@@ -17,6 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
+// up-migration identities from testdata/older_migrations.txt and body digests from
+// testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
+// olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
+// embedded migration in version order over that fixture, keeping SQL rewrites under the same
+// lock checks as new versions. It reads from pg_locks every lock each migration's connection
+// holds on a table or view that
+// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
+// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
+// that long reads hold. The held list is this test's own rule. Each of this change's migrations
+// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
+// selected set without an edit to this test and is held to the held-list check.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -106,7 +118,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		storeClassLastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		lastRestatement: {
+		probeRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		"20261206140000_refs_store_forms_owed": {},
@@ -125,6 +137,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		"20261224033128_refs_one_source_owed": {},
+		"20261224033129_refs_forms_one_source_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
+		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
+		"20261224033130_refs_one_source_seed_cursor": {},
+		// The ask block trigger: create trigger on document_blocks, three times.
+		"20261224033131_document_blocks_asks_refs_forms_trigger": {
+			"document_blocks": {"ShareRowExclusiveLock"},
 		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
@@ -161,6 +184,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261223003600_github_rate_limits_shared_started_at": {
 			"github_rate_limits": {"AccessExclusiveLock"},
+		},
+		"20261224024523_file_text": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
+		"20261224024627_artifact_versions_file_text_trigger": {
+			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
 	}
 
@@ -494,8 +523,11 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		name string
-		old  string
-		now  func(accepting string) string
+		// old is the older release's file of the version, "" where it held none.
+		old string
+		// now is this change's file, given the replaces line that declares old's identity.
+		now func(accepting string) string
+		// kept says the fixture keeps the file; the lock test applies it as pending otherwise.
 		kept bool
 	}{
 		{

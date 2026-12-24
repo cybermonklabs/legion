@@ -87,16 +87,32 @@ func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID strin
 }
 
 var (
-	ErrSeedTreeRefused       = errors.New("the seeded tree is refused")
-	ErrSeedTreeOverContent   = errors.New("the document's live tree is not empty: a tree is seeded only into a document that holds nothing")
+	// ErrSeedTreeRefused refuses the Yjs state SeedStoredVersionForTest is given for a document's
+	// tree: bytes that do not decode, an update that depends on state it does not carry, or a tree
+	// the Proof schema refuses or this build may not create.
+	ErrSeedTreeRefused = errors.New("the seeded tree is refused")
+	// ErrSeedTreeOverContent refuses a tree SeedStoredVersionForTest would write into a document
+	// whose live tree is not empty.
+	ErrSeedTreeOverContent = errors.New("the document's live tree is not empty: a tree is seeded only into a document that holds nothing")
+	// ErrSeedMarkdownUncounted refuses a counted seed with no tree whose markdown renders no tree
+	// (pmdoc.ParseRendering), so it has no tree to count: a form the Proof schema refuses, or
+	// markdown nested past the reader's bounds.
 	ErrSeedMarkdownUncounted = errors.New("the seeded markdown's task items cannot be counted")
-	ErrSeedTaskProgress      = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
+	// ErrSeedTaskProgress refuses a SeedTaskProgress SeedStoredVersionForTest does not know.
+	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
 )
 
 type SeedTaskProgress string
 
 const (
-	SeedCounted   SeedTaskProgress = "counted"
+	// SeedCounted records this build's count and stamp in the version's transaction, the mode
+	// of the form fixtures.
+	SeedCounted SeedTaskProgress = "counted"
+	// SeedUncounted counts nothing: it clears the issue's three count columns together, as the
+	// migration that added them left every row, and leaves the stamp as it stood, absent or naming
+	// the version an earlier count read (clearSeededTaskProgress). The issue is then drift
+	// (TaskProgressDrift) to this build and to every earlier one, whose reconciliation counts it by
+	// its own rule: the fixture of a row in which a process of an earlier build writes the count.
 	SeedUncounted SeedTaskProgress = "uncounted"
 )
 
@@ -546,6 +562,9 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
+// OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact
+// commit position (atPoint, a settlement's stamp read) has returned and before its drain under
+// deliver. nil clears it.
 func (s *Service) OnReadPointDrainForTest(hook func(room string)) {
 	if hook == nil {
 		s.commitHooks.beforeReadPointDrain.Store(nil)
