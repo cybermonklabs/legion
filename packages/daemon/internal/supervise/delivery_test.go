@@ -81,6 +81,39 @@ func TestPendingPhaseTaskIsNotDeliveredAfterA2OwnsTheIssue(t *testing.T) {
 	h.wantPrompts(0)
 }
 
+func TestPendingDesignNewsReachesOnlyAnA1Architect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode  string
+		owned bool
+		want  int
+	}{
+		{mode: "a1", want: 1},
+		{mode: "a2", owned: true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			h := newHarnessOf(t, rootClaim())
+			h.launch()
+			news := newsAloneTask(h.token, 3, 2, "")
+			h.must(news)
+			h.connect()
+			h.register()
+
+			h.m.mu.Lock()
+			h.m.deps.EngineOwnsIssue = func(_ context.Context, issue string) (bool, error) {
+				return tc.owned && issue == rootClaim().Issue, nil
+			}
+			h.m.mu.Unlock()
+			h.ready()
+
+			if sent := h.wantPrompts(tc.want); tc.want == 1 &&
+				(sent[0].DeliveryID != news.ID || !strings.Contains(sent[0].Message, news.Task)) {
+				t.Fatalf("sent %+v, want the queued design news %s", sent, news.ID)
+			}
+		})
+	}
+}
+
 func TestARetiredTasksEntryStaysOnTheClaimAndAResumeLeavesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

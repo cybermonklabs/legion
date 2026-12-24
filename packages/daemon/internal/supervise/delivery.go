@@ -427,7 +427,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
 		return nil
 	}
-	if !p.NewsOnly && m.claim.Issue != "" && m.deps.EngineOwnsIssue != nil {
+	if m.claim.Issue != "" && m.deps.EngineOwnsIssue != nil {
 		if owns, err := m.deps.EngineOwnsIssue(ctx, m.claim.Issue); err != nil || owns {
 			return err
 		}
