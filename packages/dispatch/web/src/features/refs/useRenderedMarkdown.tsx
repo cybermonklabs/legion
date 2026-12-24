@@ -2,7 +2,7 @@ import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/d
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
-  type ReactPortal,
+  type ReactElement,
   type RefObject,
   useContext,
   useLayoutEffect,
@@ -118,7 +118,7 @@ export interface RenderedMarkdown {
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
-  portals: ReactPortal[];
+  portals: ReactElement[];
 }
 
 export type DecorateMarkdown = (element: HTMLElement) => void;
