@@ -18,7 +18,12 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import {
+  issueTabForRoute,
+  parseIssuePath,
+  parseProjectPath,
+  unknownToShell,
+} from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
@@ -187,7 +192,9 @@ export function useMarginSheet(
   const scopeSpecAsks =
     issueRoute !== undefined &&
     owner?.kind === "issue" &&
-    (visibleArtifact !== undefined || issue.isPending);
+    ((issueTabForRoute(issueRoute, visibleArtifact) === "spec" &&
+      (visibleArtifact !== undefined || issue.isPending)) ||
+      (issueRoute.kind === "artifact" && issue.isPending));
   const visibleArtifactId = visibleArtifact?.id;
   const documentCompose =
     visibleArtifactId === undefined ? undefined : composes.get(visibleArtifactId);
