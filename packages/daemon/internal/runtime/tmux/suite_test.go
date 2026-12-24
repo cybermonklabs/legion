@@ -43,12 +43,18 @@ func TestRuntimeSuite(t *testing.T) {
 				r.daemon.mu.Unlock()
 				return spec
 			},
-			AwaitStarted: func(spec runtime.SpawnSpec, loc runtime.Locator) {
-				if backend == runtime.BackendOmp {
-					r.daemon.awaitReady(t, spec.BootToken)
-				} else {
-					standinClaudePID(t, panePid(t, loc), r.workspace(spec.Issue), spec)
-				}
+			AwaitStarted: func(spec runtime.SpawnSpec, loc runtime.Locator) runtime.Backend {
+				pane := panePid(t, loc)
+				pidFile := standinClaudePIDFile(r.workspace(spec.Issue), spec)
+				return testwait.Until(t, "an agent of "+string(spec.Claim)+" to start", func() (runtime.Backend, bool) {
+					if _, ok := readStandinClaudePID(pane, pidFile); ok {
+						return runtime.BackendClaude, true
+					}
+					if _, ok := r.daemon.readyRegistration(spec.BootToken); ok {
+						return runtime.BackendOmp, true
+					}
+					return "", false
+				})
 			},
 		}
 	})
@@ -67,9 +73,13 @@ exec sleep 300
 	return NewClaudeLauncher(ClaudeLaunch{Binary: binary, PluginDir: t.TempDir(), Bun: "/bin/true"})
 }
 
+func standinClaudePIDFile(workspace string, spec runtime.SpawnSpec) string {
+	return filepath.Join(workspace, fmt.Sprintf(".claude-standin-%s-%d.pid", spec.Role, spec.Generation))
+}
+
 func standinClaudePID(t *testing.T, panePID int, workspace string, spec runtime.SpawnSpec) int {
 	t.Helper()
-	path := filepath.Join(workspace, fmt.Sprintf(".claude-standin-%s-%d.pid", spec.Role, spec.Generation))
+	path := standinClaudePIDFile(workspace, spec)
 	return testwait.Until(t, "Claude Code stand-in for "+string(spec.Claim)+" to start", func() (int, bool) {
 		return readStandinClaudePID(panePID, path)
 	})

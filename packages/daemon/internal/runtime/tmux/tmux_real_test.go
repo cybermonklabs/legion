@@ -230,23 +230,25 @@ func (d *fakeDaemon) resolve(bootToken string) (bootClaim, bool) {
 
 func (d *fakeDaemon) awaitReady(t *testing.T, bootToken string) claim.RegisterRequest {
 	t.Helper()
-	var registration claim.RegisterRequest
-	testwait.Eventually(t, "the agent to register and declare ready", func() bool {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		for _, r := range d.registers {
-			if r.BootToken == bootToken {
-				registration = r.RegisterRequest
-				for _, ready := range d.readies {
-					if ready.Secret == r.secret && ready.SessionID == r.SessionID {
-						return true
-					}
-				}
+	return testwait.Until(t, "the agent to register and declare ready", func() (claim.RegisterRequest, bool) {
+		return d.readyRegistration(bootToken)
+	})
+}
+
+func (d *fakeDaemon) readyRegistration(bootToken string) (claim.RegisterRequest, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, r := range d.registers {
+		if r.BootToken != bootToken {
+			continue
+		}
+		for _, ready := range d.readies {
+			if ready.Secret == r.secret && ready.SessionID == r.SessionID {
+				return r.RegisterRequest, true
 			}
 		}
-		return false
-	})
-	return registration
+	}
+	return claim.RegisterRequest{}, false
 }
 
 type streamStub struct {

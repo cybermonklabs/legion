@@ -13,10 +13,12 @@ import (
 
 // Fixture gives each harness its own runtime and test agents. Spec must return
 // the same claim for a role across generations, with a fresh boot token for each.
+// AwaitStarted waits for the agent a spawn started and returns the harness that
+// agent actually is, read from what the runtime launched, not from the request.
 type Fixture struct {
 	Runtime      runtime.Runtime
 	Spec         func(role claim.Role, generation uint64) runtime.SpawnSpec
-	AwaitStarted func(runtime.SpawnSpec, runtime.Locator)
+	AwaitStarted func(runtime.SpawnSpec, runtime.Locator) runtime.Backend
 	CheckFrozen  func(context.Context, runtime.Locator, bool) error
 	StopGrace    time.Duration
 }
@@ -26,9 +28,11 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 	fault := *suiteFault
 	switch fault {
 	case "":
-		checkSuiteControl(t, unfencedFault, "observe reported the wrong live incarnation")
-		checkSuiteControl(t, staleStopFault, "a stop of the replaced incarnation ended")
-	case unfencedFault, staleStopFault:
+		checkSuiteControl(t, unfencedFault, runtime.BackendOmp, "observe reported the wrong live incarnation")
+		checkSuiteControl(t, staleStopFault, runtime.BackendOmp, "a stop of the replaced incarnation ended")
+		checkSuiteControl(t, staleReportFault, runtime.BackendOmp, "observe reported the wrong live incarnation")
+		checkSuiteControl(t, wrongHarnessFault, runtime.BackendClaude, "started harness omp, want claude")
+	case unfencedFault, staleStopFault, staleReportFault, wrongHarnessFault:
 	default:
 		t.Fatalf("unknown runtime suite control fault %q", fault)
 	}
@@ -45,11 +49,15 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 				f.Runtime = &unfencedRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
 			case staleStopFault:
 				f.Runtime = &staleStopRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
+			case staleReportFault:
+				f.Runtime = &staleReportRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
+			case wrongHarnessFault:
+				f.Runtime = &wrongHarnessRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
 			}
 			ctx := testwait.Context(t)
 			first := spawn(t, ctx, f, backend, claim.RoleTester, 1)
 			peer := spawn(t, ctx, f, backend, claim.RoleImplementer, 1)
-			observeLive(t, ctx, f.Runtime, first, peer)
+			observeLive(t, ctx, f.Runtime, f.StopGrace, first, peer)
 
 			stop(t, ctx, f.Runtime, first)
 			awaitStopped(t, ctx, f.Runtime, first)
@@ -60,11 +68,11 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 			awaitStopped(t, ctx, f.Runtime, first)
 			stop(t, ctx, f.Runtime, first)
 			holdAlive(t, ctx, f.Runtime, f.StopGrace, "a stop of the replaced incarnation", next, peer)
-			observeLive(t, ctx, f.Runtime, next, peer)
+			observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
 			if canFreeze {
 				freezeAndThaw(t, ctx, f, freezer, next)
 				holdAlive(t, ctx, f.Runtime, f.StopGrace, "a thaw", next, peer)
-				observeLive(t, ctx, f.Runtime, next, peer)
+				observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
 			}
 		})
 	}
@@ -101,8 +109,11 @@ func spawn(t *testing.T, ctx context.Context, f Fixture, backend runtime.Backend
 	if loc.Claim != spec.Claim || loc.Incarnation == "" {
 		t.Fatalf("spawn %s generation %d: got locator %+v, want claim %s and a nonempty incarnation", role, generation, loc, spec.Claim)
 	}
-	if f.AwaitStarted != nil {
-		f.AwaitStarted(spec, loc)
+	if f.AwaitStarted == nil {
+		t.Fatal("the fixture cannot report which harness its runtime started")
+	}
+	if started := f.AwaitStarted(spec, loc); started != backend {
+		t.Fatalf("spawn %s generation %d started harness %s, want %s", role, generation, started, backend)
 	}
 	return loc
 }
@@ -128,7 +139,9 @@ func awaitStopped(t *testing.T, ctx context.Context, rt runtime.Runtime, loc run
 	})
 }
 
-func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, locators ...runtime.Locator) {
+// observeLive waits for each locator's Alive report, then keeps reading the watch through the
+// runtime's stop grace, so a stale report sent just after the expected ones is still checked.
+func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time.Duration, locators ...runtime.Locator) {
 	t.Helper()
 	watch, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -152,6 +165,21 @@ func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, locators
 			if checkLiveObservation(t, want, obs) {
 				delete(pending, obs.Locator.Claim)
 			}
+		}
+	}
+	settled := time.NewTimer(grace)
+	defer settled.Stop()
+	for observing := true; observing; {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("observe after the live reports: %v", ctx.Err())
+		case <-settled.C:
+			observing = false
+		case obs, ok := <-out:
+			if !ok {
+				t.Fatalf("observe closed within the stop grace after reporting the live locators")
+			}
+			checkLiveObservation(t, want, obs)
 		}
 	}
 	cancel()
