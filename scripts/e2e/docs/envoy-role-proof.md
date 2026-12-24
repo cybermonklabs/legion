@@ -37,7 +37,7 @@ With `-trimpath`, the same files and toolchain give the same program in any scra
 
 ## What it writes
 
-`<out>/architecture.json` holds `check`, `scenario` (`RoleChangeArchitectureCoverage`), the full `base`, `base_tree` and `head`, `base_modules` (see "Against the base"), the inventories `paths`, `edges`, `tests`, `consumers` and `deliveries`, `checker` (the existing checker's exit status and the logs of its output), `rows` (each row's `verdict`, every one of its `findings`, and the `preexisting` findings it does not fail on, see "Against the base") and the run's `verdict`.
+`<out>/architecture.json` holds `check`, `scenario` (`RoleChangeArchitectureCoverage`), the full `base`, `base_tree` and `head`, `base_modules` (see "Against the base"), the inventories `paths`, `edges`, `tests`, `consumers` and `deliveries`, `preexisting_incomplete` (each build whose incomplete inventory is pre-existing, see "The test and helper inventory"), `checker` (the existing checker's exit status and the logs of its output), `rows` (each row's `verdict`, every one of its `findings`, and the `preexisting` findings it does not fail on, see "Against the base") and the run's `verdict`.
 No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
@@ -47,6 +47,7 @@ So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `force
 An extended build (see "The test and helper inventory") leaves its own selection listing as `go-list-rdeps-extended-<build>-<module>.*` and its listing of the tests it reads as `go-list-deps-extended-<build>-<module>.*`, so an extended build that is a declared build too, as `tags=a,b` is where a test file says `//go:build a && b`, overwrites no log of the declared build's listings.
 Its first default-logic reads leave `go-list-logic-extended-<build>-<module>.*`.
 The base's own listings (see "Against the base"), `go-list-logic-<module>.*`, `go-list-deps-<module>.*` and `go-list-deps-<build>-<module>.*` for each other build a test is read in, an extended build's too, and its runs of `forced-order-prepare.sh` leave theirs under those names with `base-` in front.
+The base's listing of a build whose incomplete inventory may be pre-existing (see "The test and helper inventory") and its run of `forced-order-prepare.sh` leave theirs under the same names with `base-compare-` in front.
 `logs/inventory.err` holds the test inventory's progress (see "The reach of a test"), the base's under `base`, and the time each of its phases took at the head and at the base.
 `<out>/run-times.txt` holds how long each step took.
 
@@ -248,7 +249,14 @@ A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GO
   A name that no such file declares adds no tag and leaves a selected directory's inventory incomplete, a finding naming the type checker's errors of it, whatever the extended build reads; a directory that still does not type-check, in the extended build or where no tag was added, is the finding below.
   A directory that a declared build lists only to find its extension, and that no build selects, is inventoried in no build; where that listing holds no package for it, as when its `go list` fails, its extension is unknown, and its inventory is incomplete, as a selected directory's is.
 
-- A file of a directory the default build's listing reads that no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
+- A file of a directory the default build's listing reads that no build satisfies, and one whose build's listing does not compile it, is a finding on the boundary and clock rows, and so is one whose build's listing does not type-check, unless that build's inventory is a pre-existing incomplete one (below).
+
+A build that still does not type-check, including one whose test files use a name no test file declares, is an incomplete inventory, with one exception, a pre-existing incomplete inventory.
+That is a build that a test file's constraint declares, never the default build, whose listing at the head has no fault but that it does not type-check, where every type error is in a file the default build leaves out at the base and at the head, no file whose constraint declares that build in its module, at the base or at the head, is a path of the range's diff, either end of a rename included, and the base's listing of the same build and import paths has no other fault either, and the same complete list of type errors: each error's file relative to its tree, its line and its message.
+A listing does not type-check, and has no other fault, where the type checker finds errors in the packages its directories' test binaries link, and every error `go list` gives it is the compiler's output for one of those packages, headed `# <package>`, as `go list -export` gives a package that does not compile.
+The base's listing runs for this comparison alone, in the base's tree with the head's toolchain, through the base's `go.work` where it uses the module, and its type errors make no module and build one whose base cannot be read.
+A pre-existing incomplete inventory is no finding: none of the build's tests is inventoried or judged, the boundary and clock rows list it in `preexisting`, and `preexisting_incomplete` keeps it, sorted by module and build, with its `module`, its `build` (as `tags=e2e`), its `declaring_files` (the head's files whose constraint declares the build), and both complete lists, `head_type_errors` and `base_type_errors`, each error with its `file`, `line` and `message`.
+Any other incomplete inventory fails its rows.
 
 A file whose build needs the `odatrace` tag builds only against the hooked nats-server that `packages/envoy/scripts/forced-order.sh` prepares, so that build's listings, the selection's and the inventory's, run in the workspace the head tree's own `packages/envoy/scripts/forced-order-prepare.sh` prepares, with no exception.
 For each module whose test files declare the `odatrace` build, the inventory runs that script once, as `bash <head>/packages/envoy/scripts/forced-order-prepare.sh -C <module> -out <dir>` with the `GOWORK` of the module's default listing and `<dir>` a new directory in the run's scratch directory, and keeps its arguments, output, standard error and exit status as `logs/forced-order-prepare-<module>.*`.
@@ -432,7 +440,7 @@ Each round of a fixpoint reads every call it files candidates for, and every cal
 The binary's own fixpoint, which the walks read, takes no candidates.
 A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or whose candidates can start a bubble, and each of those gives the test its own fixpoint.
 
-A finding of no test, such as an incomplete inventory, a directory in no module, or a changed file whose functions cannot be told, fails its row whatever the base holds.
+A finding of no test, such as an incomplete inventory, a directory in no module, or a changed file whose functions cannot be told, fails its row whatever the base holds; a pre-existing incomplete inventory (see "The test and helper inventory") is no finding.
 Where the base's tree cannot be read at all, every piece of the head's evidence fails as new.
 A module and build whose base listing fails gives no base findings: every head finding of it fails, none is listed as pre-existing, and each row it has findings in gets one finding naming the module, the build and why its base cannot be read.
 A test or a package that the base's tree holds, but whose base the run read nothing of, fails the same way, with a finding that names it.

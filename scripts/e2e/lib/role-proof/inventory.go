@@ -62,20 +62,21 @@ const (
 var rowNames = []string{"path", "dependency", "schema", "boundary", "clock", "engine"}
 
 type report struct {
-	Check       string       `json:"check"`
-	Scenario    string       `json:"scenario"`
-	Base        string       `json:"base"`
-	BaseTree    string       `json:"base_tree"`
-	Head        string       `json:"head"`
-	BaseModules []baseModule `json:"base_modules"`
-	Paths       []pathEntry  `json:"paths"`
-	Edges       []edge       `json:"edges"`
-	Tests       []testEntry  `json:"tests"`
-	Consumers   []consumer   `json:"consumers"`
-	Deliveries  []delivery   `json:"deliveries"`
-	Checker     checkerEntry `json:"checker"`
-	Rows        rows         `json:"rows"`
-	Verdict     string       `json:"verdict"`
+	Check                 string             `json:"check"`
+	Scenario              string             `json:"scenario"`
+	Base                  string             `json:"base"`
+	BaseTree              string             `json:"base_tree"`
+	Head                  string             `json:"head"`
+	BaseModules           []baseModule       `json:"base_modules"`
+	Paths                 []pathEntry        `json:"paths"`
+	Edges                 []edge             `json:"edges"`
+	Tests                 []testEntry        `json:"tests"`
+	PreexistingIncomplete []preexistingBuild `json:"preexisting_incomplete"`
+	Consumers             []consumer         `json:"consumers"`
+	Deliveries            []delivery         `json:"deliveries"`
+	Checker               checkerEntry       `json:"checker"`
+	Rows                  rows               `json:"rows"`
+	Verdict               string             `json:"verdict"`
 }
 
 type row struct {
@@ -128,6 +129,10 @@ type runner struct {
 	baseTreeID                string
 	baseModules               []baseModule
 	failed                    map[string]string
+	declared                  map[module]map[goBuild]map[string][]string
+	diffPaths                 map[string]bool
+	compareBase               *runner
+	preexistingBuilds         []preexistingBuild
 }
 
 var phaseNames = []string{"selection", "listing", "type check", "ssa", "fixpoint", "walks", "per-test fixpoints"}
@@ -386,6 +391,12 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	rep.BaseModules = r.baseModules
 	if rep.BaseModules == nil {
 		rep.BaseModules = []baseModule{}
+	}
+	rep.PreexistingIncomplete = slices.SortedStableFunc(slices.Values(r.preexistingBuilds), func(a, b preexistingBuild) int {
+		return cmp.Or(strings.Compare(a.Module, b.Module), strings.Compare(a.Build, b.Build))
+	})
+	if rep.PreexistingIncomplete == nil {
+		rep.PreexistingIncomplete = []preexistingBuild{}
 	}
 	r.progress("calls the binaries' fixpoints reach that reach no callee: %d (base %d)", r.noCallee, r.baseNoCallee)
 	var phases []string

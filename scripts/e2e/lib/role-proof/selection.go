@@ -113,31 +113,35 @@ func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots
 func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
 	out := map[module]map[goBuild]map[string][]string{}
 	for _, file := range r.tree.sources {
-		dir, name := path.Split(file)
-		if !strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		dir = path.Clean(dir)
-		mod, ok := r.moduleOf(dir)
+		mod, build, ok := r.declaredBuild(file)
 		if !ok {
 			continue
 		}
-		if goToolSkips(mod, file) {
-			continue
-		}
-		fb, err := readFileBuild(filepath.Join(r.headTree, filepath.FromSlash(file)), file)
-		if err != nil || fb.ignore || !fb.ok || fb.build == (goBuild{}) {
-			continue
-		}
+		dir := path.Dir(file)
 		if out[mod] == nil {
 			out[mod] = map[goBuild]map[string][]string{}
 		}
-		if out[mod][fb.build] == nil {
-			out[mod][fb.build] = map[string][]string{}
+		if out[mod][build] == nil {
+			out[mod][build] = map[string][]string{}
 		}
-		out[mod][fb.build][dir] = append(out[mod][fb.build][dir], file)
+		out[mod][build][dir] = append(out[mod][build][dir], file)
 	}
 	return out
+}
+
+func (r *runner) declaredBuild(file string) (module, goBuild, bool) {
+	if !strings.HasSuffix(file, "_test.go") {
+		return module{}, goBuild{}, false
+	}
+	mod, ok := r.moduleOf(path.Dir(file))
+	if !ok || goToolSkips(mod, file) {
+		return module{}, goBuild{}, false
+	}
+	fb, err := readFileBuild(filepath.Join(r.headTree, filepath.FromSlash(file)), file)
+	if err != nil || fb.ignore || !fb.ok || fb.build == (goBuild{}) {
+		return module{}, goBuild{}, false
+	}
+	return mod, fb.build, true
 }
 
 func (r *runner) linking(mod module, build goBuild, step string, patterns ...string) (map[string]string, map[string]bool) {
