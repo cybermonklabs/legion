@@ -11,17 +11,10 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// An expression may span lines, as GitHub's reader takes it.
 var ghExpr = regexp.MustCompile(`(?s)\$\{\{.*?\}\}`)
 
-// span is an expression that held lines newlines, put on one line ending at offset at of the
-// text with holes.
 type span struct{ at, lines int }
 
-// stepText follows the `run:` text of a step, run in frame f. GitHub puts each expression's value
-// in that text before the shell reads it, so each expression becomes one word on one line; spans
-// keeps the lines it took, so a line read after it is the file's. A script's text is the shell's
-// as it is: GitHub reads no expression there.
 func (w *Walk) stepText(t string, f frame) {
 	here := f.here()
 	if here == "" {
@@ -70,10 +63,6 @@ func (w *Walk) text(t string, spans []span, f frame) {
 	s.uncalled()
 }
 
-// uncalled reads the body of each function that no call of the text reached, such as a trap's
-// handler or one that another file calls, with no arguments. No call binds what such a body runs,
-// and a runner with no argument would select every file, so each run it starts is listed as not
-// followed.
 func (s *shell) uncalled() {
 	names := make([]string, 0, len(s.funcs))
 	for name := range s.funcs {
@@ -103,8 +92,6 @@ func (s *shell) uncalled() {
 	}
 }
 
-// unparsed lists shell text that does not parse, which the walk cannot follow, with the file and
-// line of the parser's stop and its reason, so that the text is not passed over unseen.
 func (w *Walk) unparsed(f frame, s *shell, err error) {
 	line := f.line
 	var pos syntax.Pos
@@ -126,7 +113,6 @@ func (w *Walk) unparsed(f frame, s *shell, err error) {
 		Args: []string{"bash"}, Files: "shell text not followed: " + at + ": " + why, Why: f.why, Review: true})
 }
 
-// source is one place that sets a variable, at offset pos of the text.
 type source struct {
 	word   *syntax.Word
 	array  *syntax.ArrayExpr
@@ -139,8 +125,6 @@ type source struct {
 	pos    int
 }
 
-// value is what a variable holds: each literal it can hold (one list of words a variant), and
-// whether every source was read.
 type value struct {
 	variants [][]string
 	known    bool
@@ -148,33 +132,25 @@ type value struct {
 }
 
 type shell struct {
-	w       *Walk
-	f       frame
-	src     string
-	funcs   map[string]*syntax.Stmt
-	called  map[string]bool // each function whose body a call of the text has read
-	assigns map[string][]source
-	memo    map[string]*value
-	files   map[string]string
-	quiet   bool
-	// looped holds each array append inside a for loop over words, which the loop's own source
-	// reads one item at a time.
-	looped map[*syntax.Assign]bool
-	// vals holds each variable's value from the assignment the run last reached (decide.go); at is
-	// the offset of the statement it runs. abstract counts the constructs it reads every branch
-	// of, loops the loops it runs pass by pass, and ctl is "continue" while a pass ends early.
+	w        *Walk
+	f        frame
+	src      string
+	funcs    map[string]*syntax.Stmt
+	called   map[string]bool
+	assigns  map[string][]source
+	memo     map[string]*value
+	files    map[string]string
+	quiet    bool
+	looped   map[*syntax.Assign]bool
 	vals     map[string]*value
 	at       int
 	abstract int
 	loops    int
 	ctl      string
-	// line is the file line of the simple command being read.
-	line int
-	// spans are the expressions of a step's text that held newlines (stepText).
-	spans []span
+	line     int
+	spans    []span
 }
 
-// lineOf is the file line of a statement of the text.
 func (s *shell) lineOf(st *syntax.Stmt) int {
 	if st == nil {
 		return s.f.line
@@ -182,8 +158,6 @@ func (s *shell) lineOf(st *syntax.Stmt) int {
 	return s.fileLine(st.Pos())
 }
 
-// fileLine is the file line of a position of the text: in nested text, the line of the statement
-// that holds it.
 func (s *shell) fileLine(p syntax.Pos) int {
 	if s.f.nested || s.f.line == 0 {
 		return s.f.line
@@ -303,8 +277,6 @@ func (s *shell) slice(w *syntax.Word) string {
 	return s.src[start:end]
 }
 
-// hdocBody is a here-document's text as the command reads it: under an unquoted delimiter the
-// shell reads a backslash before $, `, \ and a newline as a quote.
 func (s *shell) hdocBody(r *syntax.Redirect) string {
 	body := s.slice(r.Hdoc)
 	if r.Word != nil && len(r.Word.Parts) == 1 {
@@ -315,9 +287,6 @@ func (s *shell) hdocBody(r *syntax.Redirect) string {
 	return body
 }
 
-// unescape reads a literal's backslashes as the shell does: outside quotes before any character,
-// and in double quotes or an unquoted here-document only before the characters of special. A
-// backslash before a newline joins the lines.
 func unescape(v, special string) string {
 	if !strings.Contains(v, `\`) {
 		return v
@@ -336,16 +305,10 @@ func unescape(v, special string) string {
 	return b.String()
 }
 
-// literal says whether a value names a fixed string: one the walk knows, or a path outside the
-// checkout. A $ that starts no variable or parameter is a character.
 func (s *shell) literal(v string) bool {
 	return s.fixed(v) || isOutside(v)
 }
 
-// lookup reads a variable the text sets: its variants, and whether every source was read. It reads
-// the value the run's last assignment gave, and a variable whose every assignment comes later in
-// the text as not set; in a construct whose every branch it reads, every value its assignments
-// give.
 func (s *shell) lookup(name string) *value {
 	if v, ok := s.vals[name]; ok {
 		return v
@@ -472,7 +435,6 @@ func (s *shell) withVar(name, val string, fn func() string) string {
 	return out
 }
 
-// single is a variable's one literal value.
 func (s *shell) single(name string) (string, bool) {
 	v := s.lookup(name)
 	if v == nil || !v.known || len(v.variants) != 1 || len(v.variants[0]) != 1 {
@@ -488,7 +450,6 @@ func (s *shell) envValue(name string) (string, bool) {
 	return "", false
 }
 
-// param reads a parameter expansion; one that the text does not fix stays as $NAME.
 func (s *shell) param(p *syntax.ParamExp) string {
 	if p.Param == nil {
 		return Hole
@@ -535,8 +496,6 @@ func (s *shell) param(p *syntax.ParamExp) string {
 				return s.word(p.Exp.Word)
 			}
 			if !ok {
-				// A set variable whose value the walk does not know can be empty, so which side
-				// the expansion takes is not known: it stays as written, its default with it.
 				return s.text(p)
 			}
 		case syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
@@ -559,7 +518,6 @@ func (s *shell) param(p *syntax.ParamExp) string {
 	return val
 }
 
-// word reads a word as one string.
 func (s *shell) word(w *syntax.Word) string {
 	if w == nil {
 		return ""
@@ -598,7 +556,6 @@ func (s *shell) part(part syntax.WordPart) string {
 	return Hole
 }
 
-// wordVariants reads a word once for each value of a variable that the text sets more than once.
 func (s *shell) wordVariants(w *syntax.Word) []string {
 	var multi string
 	syntax.Walk(w, func(n syntax.Node) bool {
@@ -619,8 +576,6 @@ func (s *shell) wordVariants(w *syntax.Word) []string {
 	return out
 }
 
-// fields reads a command word as the words it gives: "$@" gives the arguments, an array's
-// "${a[@]}" its elements, and an unquoted expansion the fields it splits into.
 func (s *shell) fields(w *syntax.Word) []string {
 	if len(w.Parts) == 1 {
 		p := w.Parts[0]
@@ -647,8 +602,6 @@ func (s *shell) fields(w *syntax.Word) []string {
 	return s.split(w, s.word(w))
 }
 
-// split gives the fields of a word's value: a word with no quotes that holds an expansion splits
-// on blanks and newlines, as the shell splits it; any other word is one field.
 func (s *shell) split(w *syntax.Word, v string) []string {
 	expands := false
 	for _, p := range w.Parts {
@@ -665,8 +618,6 @@ func (s *shell) split(w *syntax.Word, v string) []string {
 	return strings.Fields(v)
 }
 
-// arrayVariants gives the elements of each value of an array that a lone "${a[@]}" expands, where
-// the text sets the array more than one way; nil for any other word.
 func (s *shell) arrayVariants(w *syntax.Word) [][]string {
 	if len(w.Parts) != 1 {
 		return nil
@@ -683,14 +634,10 @@ func (s *shell) arrayVariants(w *syntax.Word) [][]string {
 	return nil
 }
 
-// allElements says whether an expansion of an array gives every element: ${a[@]} and ${a[*]} do,
-// and an element, the indices and the length are read apart.
 func (s *shell) allElements(pe *syntax.ParamExp) bool {
 	return pe.Index != nil && whole(pe) && !pe.Excl && !pe.Length
 }
 
-// subst reads a command substitution: the script's directory, a directory it changes to, or the
-// repository's root; any other one runs and is a hole.
 func (s *shell) subst(cs *syntax.CmdSubst) string {
 	if v, ok := s.substValue(cs.Stmts); ok {
 		return v
@@ -826,7 +773,6 @@ func (s *shell) stmt(st *syntax.Stmt) result {
 			s.stmts(item.Stmts)
 		}
 	case *syntax.FuncDecl:
-		// command reads the body where a call reaches it, with that call's arguments.
 	case *syntax.TimeClause:
 		if c.Stmt != nil {
 			s.stmt(c.Stmt)
@@ -845,9 +791,6 @@ func (s *shell) stmt(st *syntax.Stmt) result {
 	return unknown
 }
 
-// shiftsUntil reads an option loop, `while [ "$1" != STOP ]; do …; shift …; done` (the test may
-// stand beside others joined by &&, such as [ "$#" -gt 0 ]): the loop ends with the positional
-// arguments starting at STOP, which the walk, reading the body once, cannot count.
 func shiftsUntil(c *syntax.WhileClause) (string, bool) {
 	if c.Until || len(c.Cond) != 1 {
 		return "", false
@@ -898,7 +841,6 @@ func shiftsUntil(c *syntax.WhileClause) (string, bool) {
 	return "", false
 }
 
-// firstArg says whether a word is $1 alone: bare, quoted, or ${1:-} or ${1-} with no default.
 func firstArg(w *syntax.Word) bool {
 	if len(w.Parts) != 1 {
 		return false
@@ -917,7 +859,6 @@ func firstArg(w *syntax.Word) bool {
 	return (pe.Exp.Op == syntax.DefaultUnset || pe.Exp.Op == syntax.DefaultUnsetOrNull) && (pe.Exp.Word == nil || len(pe.Exp.Word.Parts) == 0)
 }
 
-// literalWord is the text of a word that holds no expansion, quoted or not.
 func literalWord(w *syntax.Word) (string, bool) {
 	var b strings.Builder
 	for _, p := range w.Parts {
@@ -949,7 +890,6 @@ func copyEnv(env map[string]string) map[string]string {
 	return out
 }
 
-// heredoc is the body of a here-document fed to a statement.
 func (s *shell) heredoc(st *syntax.Stmt) (string, bool) {
 	if st == nil {
 		return "", false
@@ -996,8 +936,6 @@ func (s *shell) call(c *syntax.CallExpr, st *syntax.Stmt) result {
 	return r
 }
 
-// argVariants reads command words once for each value of a variable that the text sets more than
-// once.
 func (s *shell) argVariants(args []*syntax.Word) [][]string {
 	variants := [][]string{nil}
 	for _, a := range args {
@@ -1029,7 +967,6 @@ var skipWords = map[string]bool{"!": true, "time": true, "exec": true, "command"
 
 var assignWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
-// command follows one simple command.
 func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) result {
 	s.line = s.lineOf(st)
 	if len(argv) > 1 && (argv[0] == "which" || argv[0] == "type" || argv[0] == "hash" || argv[0] == "command" && (argv[1] == "-v" || argv[1] == "-V")) {
@@ -1164,9 +1101,6 @@ func (s *shell) command(argv []string, env map[string]string, st *syntax.Stmt) r
 	return unknown
 }
 
-// callKey is the state that a call's body reads: the function's file, the directory, the
-// arguments, the environment and the value of each variable the body names. Calls of one state
-// read the body alike, so the walk reads it once for them.
 func (s *shell) callKey(argv []string, env map[string]string, body *syntax.Stmt) string {
 	vars := make([]string, 0, len(env))
 	for k, v := range env {
@@ -1197,8 +1131,6 @@ func argvPath(argv []string) string {
 
 var shells = map[string]bool{"bash": true, "sh": true, "zsh": true}
 
-// fed follows a here-document, or a file that the same text wrote from one, that a shell reads,
-// and lists one that another interpreter reads as its code.
 func (s *shell) fed(argv []string, body string, f frame) {
 	switch {
 	case shells[argv[0]]:

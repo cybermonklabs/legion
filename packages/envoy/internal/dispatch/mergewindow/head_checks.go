@@ -5,15 +5,17 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// RequiredHeadChecks is what the merge bot and its window require at a pull request's head: the
-// ruleset's checks, ci-ok first so it is the first refusal, as the bot has always named it, and
-// without the window's check, by either name, and the bot's, which would make readiness circular.
+// RequiredHeadChecks puts the ruleset's whole-CI gate first. The window and bot's own checks
+// are excluded to avoid circular readiness.
 func RequiredHeadChecks(rules []string) []string {
 	checks := make([]string, 0, len(rules))
-	if slices.Contains(rules, "ci-ok") {
-		checks = append(checks, "ci-ok")
+	for _, verdict := range []string{contracts.CIOKJob, contracts.CIJob} {
+		if slices.Contains(rules, verdict) {
+			checks = append(checks, verdict)
+		}
 	}
 	for _, name := range rules {
 		if IsMergeOutputCheck(name) || slices.Contains(checks, name) {

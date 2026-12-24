@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// heldRoutePublisher is the bus as the webhook route sees it, keeping each envelope it publishes.
 type heldRoutePublisher struct {
 	mu        sync.Mutex
 	published []contracts.Envelope
@@ -50,10 +49,6 @@ func (p *heldRoutePublisher) count() int {
 	return len(p.published)
 }
 
-// postHeldRun posts within ctx, through the listener's real webhook route on s, the completed check
-// run 5000 named name of owner/repo at sha that names no pull request, on the head branch branch of
-// a repository whose default branch is main, as GitHub Actions sends one: a run on main is a
-// finished job of the default branch, which the route publishes. It answers the route's status.
 func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.Publisher, owner, repo, sha, name, branch string) int {
 	t.Helper()
 	const secret = "s"
@@ -85,9 +80,6 @@ func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.
 	return rr.Code
 }
 
-// unread makes s the store a listener holds from Open until its copy's first read of the bucket
-// completes: a watcher that has not read the bucket, and a copy and commit index that hold nothing
-// of it yet.
 func unread(t *testing.T, s *Store) {
 	t.Helper()
 	base := s.watcher.KV()
@@ -99,10 +91,6 @@ func unread(t *testing.T, s *Store) {
 	s.mu.Unlock()
 }
 
-// A CI delivery that names no pull request, arriving before the listener's copy of the bucket has
-// read it whole, is refused, so the webhook answers it 503 and the delivery is asked for again,
-// rather than answered 200 for finding no record of its commit while the copy that would name them
-// is still filling. The record of its commit stands as it was.
 func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -118,8 +106,6 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	if !errors.Is(err, kvwatch.ErrRefilling) || len(heads) != 0 {
 		t.Fatalf("RecordHeld before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", heads, err)
 	}
-	// The store's test clock does not end RecordWait, so the route's request is bounded as the
-	// direct call is; without a bound the route waits out its own 75 s answer deadline.
 	route, cancelRoute := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancelRoute()
 	if status := postHeldRun(route, t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x"); status < 300 {
@@ -130,12 +116,8 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	}
 }
 
-// heldWaitKey marks the context a row passes RecordHeld, so heldWaitArm tells RecordHeld's own
-// wait apart from the waits the store's loops bound with the same clock.
 type heldWaitKey struct{}
 
-// heldWaitArm is a store clock that closes armed at the first wait bounded under a context marked
-// heldWaitKey: the moment RecordHeld starts waiting for the copy's first read.
 type heldWaitArm struct {
 	clock.Clock
 	once  sync.Once
@@ -149,10 +131,6 @@ func (c *heldWaitArm) WithTimeout(ctx context.Context, d time.Duration) (context
 	return c.Clock.WithTimeout(ctx, d)
 }
 
-// A CI delivery that names no pull request, arriving after the listener's start while its copy of
-// the bucket is on its first read, waits for that read (RecordWait) and goes onto the record of its
-// commit: a copy is read whole in milliseconds after a start, and a refusal there would send every
-// such delivery of the start's first moments through Dispatch's redelivery sweep.
 func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -164,8 +142,6 @@ func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
 	unread(t, s)
 	fake.Advance(time.Second)
 
-	// The copy's first read starts only once RecordHeld waits for it, so a RecordHeld that does not
-	// wait meets a copy that cannot be served yet.
 	reading := s.watcher
 	done := make(chan struct{})
 	defer close(done)
@@ -186,12 +162,6 @@ func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
 	}
 }
 
-// A record of the commit past its bounds refuses the held run (bus.ErrTooLarge), which is that
-// record's own outcome, as it is on every delivery that record meets: the write goes on to the
-// commit's other records and answers the refusal beside the heads it wrote, which the route logs
-// on the line the webhook-refused alarm counts, and a finished job of the default branch is still
-// published. A redelivery would meet the same refusal, so failing the delivery on it would cost
-// the other records the run, and the job its envelope, for good.
 func TestRecordHeldGoesOnPastARecordPastItsBounds(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -199,9 +169,6 @@ func TestRecordHeldGoesOnPastARecordPastItsBounds(t *testing.T) {
 	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	full := head{"acme", "widgets", "7", heldCommit}
 	other := head{"acme", "widgets", "8", heldCommit}
-	// Checks named at the envelope text cap fill #7's record until a check past its bound is
-	// refused, as one past the record's bound always is (record_bound_test.go); a held run of the
-	// same size is then refused there too, and fits #8's record.
 	name := func(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i) }
 	var refused error
 	for i := range 200 {

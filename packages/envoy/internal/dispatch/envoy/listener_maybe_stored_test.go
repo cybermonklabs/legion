@@ -26,13 +26,6 @@ type listenerAnswer struct {
 	Body       json.RawMessage `json:"body"`
 }
 
-// A send whose publish went out and was never acknowledged may be stored: the listener's send
-// route answers it 503 with the code that says so (listenerwire.CodeMaybeStored), and this client
-// reads it as ErrStoreUnconfirmed, a send that may have landed, and not as one that stored nothing
-// or as a receipt timeout. The control is the listener's 503 for a send whose connection waited to
-// reconnect and never published: no code, no ErrStoreUnconfirmed. Both answers are the listener's
-// own, as cmd/listener's test of this name fixes them in sendMaybeStoredAnswers, served here as
-// the listener wrote them, to a client whose clock stays still.
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
 	var answers map[string]listenerAnswer

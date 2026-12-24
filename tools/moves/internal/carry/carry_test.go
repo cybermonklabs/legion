@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// The caller's GIT_* variables do not change what the carry computes or where it writes:
-// GIT_LITERAL_PATHSPECS would hide every Go file from the import rewrite, and GIT_DIR and
-// GIT_INDEX_FILE would point git at another store and index.
 func TestCarryIgnoresTheCallersGitEnvironment(t *testing.T) {
 	testrepo.Isolate(t)
 	h := newRename(t, branchWork())
@@ -39,9 +36,6 @@ func TestCarryIgnoresTheCallersGitEnvironment(t *testing.T) {
 	checkCarried(t, h.dir, "HEAD")
 }
 
-// A global git configuration that changes merge results does not change the carry's merge: it
-// defines a merge driver that fails every file, named by the repository's own .gitattributes and
-// by a global attributes file, and the carry gives the same tree and exit as an isolated run.
 func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 	testrepo.Isolate(t)
 	history := func(t *testing.T) rename {
@@ -57,8 +51,6 @@ func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 		t.Fatalf("the isolated carry did not carry clean:\n%s", o)
 	}
 	hostile := history(t)
-	// The person's own global configuration, read from $HOME as git reads it by default: the
-	// caller's GIT_CONFIG_GLOBAL is unset, so only the carry's own setting keeps it out.
 	home := t.TempDir()
 	attributes := filepath.Join(home, "hostile.attributes")
 	testrepo.Write(t, home, map[string]string{
@@ -86,10 +78,6 @@ func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 	}
 }
 
-// A global attributes file at git's default location, $XDG_CONFIG_HOME/git/attributes, which git
-// reads with no configuration at all, does not change the carry's merge: it names the built-in
-// binary merge driver for every path, under which plain git merge-tree conflicts on a file both
-// sides edited, and the carry still merges both edits.
 func TestCarryIgnoresTheCallersGlobalAttributes(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{"f.txt": "a\nb\nc\nd\ne\n"})
@@ -113,9 +101,6 @@ func TestCarryIgnoresTheCallersGlobalAttributes(t *testing.T) {
 	}
 }
 
-// checkCarried holds the tree of rev, in the store dir reads, to the rename carried: nothing left
-// under the old directory, the branch's edit and new file at the new one, every import on the new
-// path, the existing caller keeping both its imports, and the doc rewritten.
 func checkCarried(t *testing.T, dir, rev string) {
 	t.Helper()
 	paths := testrepo.Paths(t, dir, rev)
@@ -144,9 +129,6 @@ func checkCarried(t *testing.T, dir, rev string) {
 	}
 }
 
-// A branch that edits a file under the moved directory, adds a file there and adds a caller of
-// the old import path carries clean over the move, and every file and import ends at the new
-// path; an ordinary git merge of the same commits conflicts.
 func TestTransformedBaseCarryRename(t *testing.T) {
 	testrepo.Isolate(t)
 	h := newRename(t, branchWork())
@@ -176,8 +158,6 @@ func TestTransformedBaseCarryRename(t *testing.T) {
 	}
 }
 
-// Two maps in B..U, the second renaming the directory the first made, compose in U's first-parent
-// order, whatever their IDs: the second map's ID is the earlier one.
 func TestTransformedBaseCarryTwoMoveComposition(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -232,7 +212,6 @@ func TestTransformedBaseCarryTwoMoveComposition(t *testing.T) {
 	}
 }
 
-// The rename carried in a jj workspace, colocated and not, gives the tree the git carry gives.
 func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)
@@ -271,8 +250,6 @@ func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 	}
 }
 
-// A normal Git conflict keeps the repository path unchanged in Result and in the work tree, while
-// the report displays it as an ASCII-only literal.
 func TestCarryReportsConflictedPathsAsASCIILiterals(t *testing.T) {
 	testrepo.Isolate(t)
 	const conflicted = "conflicts/name with café.txt"

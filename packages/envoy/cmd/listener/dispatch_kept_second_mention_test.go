@@ -10,26 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A comment that mentions two sessions, both of whose mentions landed and were then recorded
-// failed, is kept by Dispatch's outbox for the role nobody holds under one key, and the session
-// that claims the role next may be either of them. The kept copy carries the lowest session's
-// failed mention (roleFallbackKey in internal/dispatch/outbox/role.go, Dispatch's half of this
-// test, which writes the copy and both mentions' keys into dispatchKeptCopiesFile), so a drain that
-// forwarded it to any other holder with contracts.RoleForwardDedupePrefix in front of a key that
-// host never claimed would show the second mentioned session - whose own mention's send landed -
-// the comment twice.
-//
-// That is the defect TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey holds
-// shut for one mentioned session, one door further out: what the holder's host has already seen
-// is decided by which session claims the role, which no writer of the lane knows when the copy
-// is kept. The copy a holder is handed must therefore carry the key of that holder's own failed
-// mention, whichever of the comment's mentioned sessions claims the role.
-//
-// Measured on the real binaries at 5684c712 (two-mention kept-copy scenario, the comment's
-// mentions of ses-a and ses-r both failed on a receipt timeout and ses-r claiming the role
-// afterwards): ses-r was shown each of 4 comments twice, under
-// agent.ses-r.<comment>:session:ses-r:steer and
-// envoy.role.forward.agent.ses-a.<comment>:session:ses-a:steer.
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -53,7 +33,6 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", stored.Topic)
 	}
 
-	// The second mentioned session, not the first, is the one that claims the role.
 	lane.register(t, second)
 	lane.claim(t, second, role)
 	handed := lane.await(t, 1)
@@ -73,13 +52,6 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		t.Fatalf("the forward was made under %q, want %q, so that the outbox's own handover of this copy and the drain's name one message",
 			handed[0].msgID, want)
 	}
-	// The whole of what that session's host is handed by the listener: this forward under its own
-	// mention's key. Every writer of its agent subject here publishes on the harness's own
-	// connection - the drain, whose stand-in publishes its forward before it records it
-	// (newKeptLaneUnderClaim) - and the drain's walk has ended once it wrote the lane's cursor, so a
-	// marker published there on that connection after it reaches the subscriber after everything
-	// the drain published, and the frames read up to it are all of them (NATS keeps one
-	// connection's publishes in order).
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the drain to write role "+role+"'s cursor past the copy it handed over", func() (bus.StoredKeptRoleCursor, bool) {
 		drained, err := harness.client.ReadKeptRoleCursor(ctx, role)

@@ -65,11 +65,6 @@ func throughProxy(t *testing.T, server *listenerservertest.Server, see func(r *h
 	return front.URL
 }
 
-// TestDispatchClientSendUsesListenerWireContract keeps Dispatch's client and the listener's real
-// send route on the same JSON boundary. In particular, payload is an opaque JSON string on this
-// HTTP API, rather than an embedded JSON value. Dispatch sends on its own identity to the real
-// listener (listenerservertest), which names Dispatch's principal, the one caller whose send may
-// carry source dispatch.
 func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	t.Parallel()
 	server := listenerservertest.Start(t)
@@ -111,11 +106,6 @@ func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	t.Logf("targeted Dispatch send wire: %s", wire)
 }
 
-// TestDispatchClientSendFrameModeIsGuardedEndToEnd proves the listener's guard reads the mode from
-// a real Dispatch client Send call, using the targeted-delivery fixture the wire-contract test uses
-// (delivery.mode "btw"), through the real listener (listenerservertest), not a synthetic minimal
-// payload, so the parsing is proven against production shape. Dispatch sends on its own identity
-// to a listener that names its principal, so the refusal is the guard's and not the source's.
 func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
 	t.Parallel()
 	server := listenerservertest.Start(t)

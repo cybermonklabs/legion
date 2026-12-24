@@ -19,8 +19,6 @@ type PatchApplyFailure struct{ Cause error }
 func (e *PatchApplyFailure) Error() string { return e.Cause.Error() }
 func (e *PatchApplyFailure) Unwrap() error { return e.Cause }
 
-// gitHeaderLines are the extended header lines git diff writes after a "diff --git" line
-// (git-diff(1), "Generating patch text with -p"). Any other line ends that section's header.
 var gitHeaderLines = [][]byte{
 	[]byte("old mode "), []byte("new mode "), []byte("deleted file mode "), []byte("new file mode "),
 	[]byte("copy from "), []byte("copy to "), []byte("rename from "), []byte("rename to "),
@@ -80,8 +78,6 @@ func PatchRenames(patch []byte) ([][2]string, error) {
 	return renames, nil
 }
 
-// headerPath reads a path as git diff writes it in a header line: as it is, or, where it starts
-// with a double quote, in the C-style quoting that Git's unquote_c_style (quote.c) reverses.
 func headerPath(s []byte) (string, error) {
 	if len(s) == 0 || s[0] != '"' {
 		return string(s), nil
@@ -175,8 +171,6 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 		return MergeResult{}, &PatchApplyFailure{Cause: applyErr}
 	}
 	if len(result.Stages) > 0 {
-		// Resolve only the probe index, never the conflict metadata. Later patches need
-		// the applied clean hunks as well as valid source, not Git's marker text.
 		var info bytes.Buffer
 		null := strings.Repeat("0", len(result.Stages[0].OID))
 		for _, p := range result.Conflicted {
@@ -205,8 +199,6 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 	return result, err
 }
 
-// patchProbe retains clean text hunks with Git's input-favoring file merge, without changing
-// the actual conflict stages. Missing or non-regular sides retain the native input entry.
 func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
 	var sides [3]Stage
 	for _, s := range stages {
@@ -248,8 +240,6 @@ func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) 
 	if code != 255 {
 		return "", err
 	}
-	// merge-file rejects binary blobs even with a favor flag. Confirm with Git's
-	// numstat before retaining the input; propagate any other native failure.
 	for _, other := range []string{base, theirs} {
 		stat, statErr := r.Run(ctx, nil, "diff", "--no-ext-diff", "--no-textconv", "--numstat", ours, other)
 		if statErr != nil {

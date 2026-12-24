@@ -11,48 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The case group ci-results-from-record: Dispatch takes a CI job's result for a check's state from
-// the listener's CI record of the head, read through delivery.CIRecords, and never from GitHub.
-// Each row drives one issue of its own, whose Verification document holds k3, a before_merge check
-// whose ci_check names the CI job acme-unit, and its one pull request on liveRepo; every webhook
-// goes to the real listener, and each state is read as Dispatch published it on the broker, as
-// Dispatch's check_states holds it, and as the daemon took it (its store and its engine's line). In
-// every row the stand-in of GitHub's log holds no request attributable to state settlement
-// (settler-requests).
-//
-//   - before-start: #n opens at H; with Dispatch stopped, the terminal success of acme-unit at H
-//     reaches the listener, which records it and is killed before its summary loop settles it, so
-//     no CI event of it reaches the bus. Dispatch starts again, and with the listener still down,
-//     the first state of k3 at H after the start is yes (initial-event). The listener then starts
-//     again.
-//   - record-only: #n opens at H, and acme-unit's one check_run delivery is its terminal success:
-//     the record holds it, the listener settles the head, and k3 at H is published yes (yes).
-//   - late-terminal: #n opens at H and acme-unit's check run starts (in_progress): the state of k3
-//     at H the record publishes then is not yes (no-yes-before-terminal), and for statesHold after
-//     it no yes comes. Then its terminal success arrives at the listener, which settles the head, and
-//     k3 at H is published yes after that settlement (yes-after-settlement).
-//   - former-head: #n opens at H1 while acme-unit runs there, the terminal success of acme-unit at
-//     H2 is recorded, and #n moves from H1 to H2 (synchronize). k3 at H2 is published yes (h2-yes);
-//     k3 at H1 is never published yes, and Dispatch and the daemon hold it not yes
-//     (no-yes-at-h1); once a CI reconcile pass has run past the move and taken up H2 (h2-taken-up),
-//     no request of any maker has read H1 from GitHub (no-read-of-h1). Both of #n's events carry
-//     GitHub's updated_at of more than cireconcile.UnreadGrace ago, so the pass takes each head up
-//     at once, as it takes up a head whose webhooks have had their grace.
-//   - recovered-current: two pull requests whose events are as old (statesBackdated). #c opens at
-//     Hc and no webhook of acme-unit at Hc ever reaches the listener, while GitHub holds its
-//     terminal success: the CI reconcile pass reads Hc from GitHub (recovery-read), writes the run
-//     into the record, the listener settles Hc, and k3 at Hc is published yes after that read and
-//     that settlement and never before the read (current-yes). #e was opened at He with acme-unit
-//     running there before the first row (prepareExpired), and GitHub holds its terminal success
-//     since: the record of He expires (expired), the pass reads He again (expired-recovery-read),
-//     and k3 at He is published yes after that read and a settlement of #e (expired-yes).
-
-// statesCIResultsGroup is the group's name, which CHECK_STATES_E2E_CASES names it by.
 const statesCIResultsGroup = "ci-results-from-record"
 
-// The rows of the group, in the order a run makes them. before-start comes first: it restarts
-// Dispatch, whose new CI reconcile pass has a token the stand-in learns at its first listing, which
-// no head a later row hands the pass can come before.
 var statesCIResultsRows = []string{"before-start", "record-only", "late-terminal", "former-head", "recovered-current"}
 
 func init() {
@@ -62,7 +22,6 @@ func init() {
 	})
 }
 
-// statesCIResultsIssues is each issue of the group, by its row.
 var statesCIResultsIssues = []statesIssueSpec{
 	{row: "before-start", title: "A terminal success held before the settler starts is published at its first pass"},
 	{row: "record-only", title: "A terminal success in the CI record is published yes"},
@@ -72,40 +31,23 @@ var statesCIResultsIssues = []statesIssueSpec{
 	{row: "recovered-current", title: "A current head whose CI record expired is recovered"},
 }
 
-// statesCIJob is the CI job k3 names.
 const statesCIJob = "acme-unit"
 
-// statesCIVerification is the Verification document of every issue of the group: k3, a
-// before_merge check whose ci_check names statesCIJob, so Dispatch takes its state from that job's
-// run in the CI record of each head.
 const statesCIVerification = `:::check{#k3 when="before_merge" ci_check="acme-unit" negative_control="A build whose unit tests fail."}
 The unit tests pass at the head.
 :::
 `
 
-// statesWait bounds each wait for what a row's drive must bring: a state, a settlement, a read.
 const statesWait = 90 * time.Second
 
-// statesHold is how long late-terminal watches for a yes that must not come before the terminal
-// event: well past the listener's debounce (five seconds).
 const statesHold = 10 * time.Second
 
-// statesBackdated is how old GitHub's updated_at is in each pull_request delivery of former-head
-// and recovered-current: past cireconcile.UnreadGrace (ten minutes), the wait the CI reconcile pass
-// leaves a head's own webhooks before it takes the head up, as a delivery GitHub sends late or
-// sends again carries the time of the change it reports.
 const statesBackdated = 11 * time.Minute
 
-// cireconcileInterval is cireconcile.Interval, which this module cannot import: how far a CI
-// reconcile pass moves on the deadline of a head whose record it found still in the bucket
-// (advanceExpiry), whatever interval the process runs its passes at.
 const cireconcileInterval = 5 * time.Minute
 
-// statesRunIDs numbers the check runs of the run, from the run's own base, so no two are one run.
 var statesRunIDs int64
 
-// ciResultsFromRecord makes the group: every row, in statesCIResultsRows, each after the one
-// before whatever it did, and the group's own line.
 func (r *statesProof) ciResultsFromRecord() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesCIResultsGroup)
@@ -126,8 +68,6 @@ func (r *statesProof) ciResultsFromRecord() {
 		if name != "before-start" {
 			continue
 		}
-		// The Dispatch before-start started again has a CI reconcile pass of its own, with a token
-		// of its own: no head is handed that pass before the stand-in knows it.
 		if !r.dispatchStarted.IsZero() {
 			r.github.awaitReconcileToken(r.dispatchStarted, statesWait)
 			r.note("the stand-in of GitHub knows the token of the CI reconcile pass of the Dispatch before-start started again")
@@ -141,7 +81,6 @@ func (r *statesProof) ciResultsFromRecord() {
 	fmt.Printf("ok %s (%ds)\n", statesCIResultsGroup, int(time.Since(started).Seconds()))
 }
 
-// nextRun is a new check run of statesCIJob, in status, with conclusion where it is completed.
 func nextRun(status, conclusion string, started time.Time) statesRun {
 	statesRunIDs++
 	run := statesRun{id: statesRunIDs, name: statesCIJob, status: status, conclusion: conclusion, startedAt: started}
@@ -151,8 +90,6 @@ func nextRun(status, conclusion string, started time.Time) statesRun {
 	return run
 }
 
-// open posts the opened delivery of issue's pull request at head, GitHub's clock of it at updated,
-// and tells the stand-in GitHub holds the pull request there.
 func (r *statesProof) open(issue *statesIssue, head string, updated time.Time) statesPull {
 	pull := issue.pullAt(head, updated)
 	r.github.pull(pull)
@@ -160,11 +97,8 @@ func (r *statesProof) open(issue *statesIssue, head string, updated time.Time) s
 	return pull
 }
 
-// isYes judges a state event.
 func isYes(event statesEvent) bool { return event.state == "yes" }
 
-// awaitState waits up to statesWait for an event of k3 at head of issue read at or after from that
-// want holds, and ends the row at assertion, naming the events it read, where none comes.
 func (r *statesProof) awaitState(issue *statesIssue, head string, from time.Time, after, assertion string, want func(statesEvent) bool) statesEvent {
 	r.t.Helper()
 	deadline := time.Now().Add(statesWait)
@@ -183,9 +117,6 @@ func (r *statesProof) awaitState(issue *statesIssue, head string, from time.Time
 	}
 }
 
-// daemonHoldsYes holds that the daemon took the yes of k3 at head of issue: its store holds yes,
-// and its engine logged that it holds it. It waits up to statesWait, the daemon's intake reading
-// the event off its durable as Dispatch's outbox published it.
 func (r *statesProof) daemonHoldsYes(issue *statesIssue, event statesEvent) {
 	r.t.Helper()
 	deadline := time.Now().Add(statesWait)
@@ -204,8 +135,6 @@ func (r *statesProof) daemonHoldsYes(issue *statesIssue, event statesEvent) {
 	}
 }
 
-// noSettlerRequests holds that the stand-in's log holds no request attributable to state settlement
-// since from, and notes what it holds.
 func (r *statesProof) noSettlerRequests(from time.Time) {
 	r.t.Helper()
 	if settled := r.github.settlement(from); len(settled) > 0 {
@@ -215,7 +144,6 @@ func (r *statesProof) noSettlerRequests(from time.Time) {
 	r.note("read back: the stand-in of GitHub logged no request attributable to state settlement during the row (%s)", r.github.summary(from))
 }
 
-// beforeStart is the row before-start (the group's comment).
 func (r *statesProof) beforeStart() {
 	issue := r.issues["before-start"][0]
 	from := time.Now()
@@ -270,7 +198,6 @@ func (r *statesProof) beforeStart() {
 	r.noSettlerRequests(from)
 }
 
-// recordOnly is the row record-only (the group's comment).
 func (r *statesProof) recordOnly() {
 	issue := r.issues["record-only"][0]
 	from := time.Now()
@@ -295,7 +222,6 @@ func (r *statesProof) recordOnly() {
 	r.noSettlerRequests(from)
 }
 
-// lateTerminal is the row late-terminal (the group's comment).
 func (r *statesProof) lateTerminal() {
 	issue := r.issues["late-terminal"][0]
 	from := time.Now()
@@ -344,7 +270,6 @@ func (r *statesProof) lateTerminal() {
 	r.noSettlerRequests(from)
 }
 
-// isYesAny is whether any of events is a yes.
 func isYesAny(events []statesEvent) bool {
 	for _, event := range events {
 		if isYes(event) {
@@ -354,7 +279,6 @@ func isYesAny(events []statesEvent) bool {
 	return false
 }
 
-// formerHead is the row former-head (the group's comment).
 func (r *statesProof) formerHead() {
 	issue := r.issues["former-head"][0]
 	from := time.Now()
@@ -380,8 +304,6 @@ func (r *statesProof) formerHead() {
 	yes := r.awaitState(issue, h2, from, "the move to H2", "h2-yes", isYes)
 	r.note("read back: %s", yes)
 
-	// The settles of the move and of H2's settlement have run once H2's yes is published; a yes at
-	// H1 would come from one of them.
 	time.Sleep(statesHold)
 	if atH1 := r.bus.statesOf(issue.key, "k3", h1, from); isYesAny(atH1) {
 		r.fail("no-yes-at-h1", "k3 at the former head H1 %.12s was published yes, from H2's success: %s", h1, eventLines(atH1))
@@ -394,8 +316,6 @@ func (r *statesProof) formerHead() {
 	}
 	r.note("read back: k3 at H1 never published yes (%s); Dispatch and the daemon hold it not yes", eventLines(r.bus.statesOf(issue.key, "k3", h1, from)))
 
-	// H2's yes is settled from the head row the move wrote, so a pass that began after it lists that
-	// head among the heads it takes up.
 	r.awaitPassAfter(yes.at)
 	var readSHA *string
 	if err := r.dispatchDB.QueryRow(r.t.Context(), `select ci_read_sha from pull_request_heads where lower(repo) = lower($1) and number = $2`,
@@ -413,8 +333,6 @@ func (r *statesProof) formerHead() {
 	r.noSettlerRequests(from)
 }
 
-// awaitPassAfter waits for a CI reconcile pass that began after from to end (Dispatch's
-// ci_reconcile_passes), the pass that takes up every head an event left unread by then.
 func (r *statesProof) awaitPassAfter(from time.Time) {
 	r.t.Helper()
 	deadline := time.Now().Add(statesWait)
@@ -434,8 +352,6 @@ func (r *statesProof) awaitPassAfter(from time.Time) {
 	}
 }
 
-// statesExpiredPrep is the pull request prepareExpired opened for recovered-current's expired
-// record: its issue, the pull request, its head, and when the record of that head was written.
 type statesExpiredPrep struct {
 	issue   *statesIssue
 	pull    statesPull
@@ -445,10 +361,6 @@ type statesExpiredPrep struct {
 	from    time.Time
 }
 
-// prepareExpired opens recovered-current's second pull request with acme-unit running at its head,
-// before the rows that take the record's lifetime to pass: the in-progress delivery, then the
-// opened delivery (updated_at statesBackdated ago), and GitHub's terminal success of the run, whose
-// webhook never comes. It reads k3's state there once the record holds the run.
 func (r *statesProof) prepareExpired() statesExpiredPrep {
 	issue := r.issues["recovered-current"][1]
 	prep := statesExpiredPrep{issue: issue, head: issue.head("opened"), from: time.Now()}
@@ -467,7 +379,6 @@ func (r *statesProof) prepareExpired() statesExpiredPrep {
 	return prep
 }
 
-// recoveredCurrent is the row recovered-current (the group's comment).
 func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	issue := r.issues["recovered-current"][0]
 	from := time.Now()
@@ -494,7 +405,6 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	r.note("read back: the listener's settlement of #%d, %s after the read, then %s", pull.number, settled[0].at.Sub(read.at).Round(time.Millisecond), yes)
 	r.daemonHoldsYes(issue, yes)
 
-	// The expired record.
 	before := r.bus.statesOf(expired.issue.key, "k3", expired.head, expired.from)
 	if isYesAny(before) {
 		r.fail("expired-yes", "k3 at %.12s was published yes while its run went on: %s", expired.head, eventLines(before))
@@ -502,10 +412,6 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	r.note("k3 at %.12s of %s while its record holds the run in progress: %s", expired.head, expired.issue.key, eventLines(before))
 	gone := r.awaitExpired(expired)
 	r.note("read back: the record of #%d at %.12s left the CI record's bucket, seen %s after its write", expired.pull.number, expired.head, gone.Sub(expired.written).Round(time.Second))
-	// A pass that probes the bucket a moment before the broker drops the record finds it there and
-	// checks again an Interval on (cireconcile's advanceExpiry), so the read may come that much
-	// later. The pass reads no head whose record carries it (the record of a webhook, holding a
-	// run), so any read of He since the preparation is one made after its record went.
 	again := r.awaitRead(expired.head, expired.from, statesWait+cireconcileInterval, "expired-recovery-read")
 	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub again: %s", expired.head, again)
 	yesAgain := r.awaitState(expired.issue, expired.head, again.at, "the CI reconcile pass's read of the expired head", "expired-yes", isYes)
@@ -519,8 +425,6 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	r.noSettlerRequests(expired.from)
 }
 
-// awaitRead waits up to within for the CI reconcile pass's read of head's check runs at or after
-// from, and ends the row at assertion where none comes.
 func (r *statesProof) awaitRead(head string, from time.Time, within time.Duration, assertion string) statesLoggedRequest {
 	r.t.Helper()
 	deadline := time.Now().Add(within)
@@ -538,11 +442,6 @@ func (r *statesProof) awaitRead(head string, from time.Time, within time.Duratio
 	}
 }
 
-// awaitExpired waits for the record of expired's head to leave the CI record's bucket, which its age
-// limit does statesRecordLifetime after the record's last write, and answers when it saw that: the
-// bucket holding no record of the head, or the CI reconcile pass's read of the head, which it makes
-// only once the record that carried the head is gone, and whose write can land between two of
-// these polls.
 func (r *statesProof) awaitExpired(expired statesExpiredPrep) time.Time {
 	r.t.Helper()
 	deadline := expired.written.Add(statesRecordLifetime + statesWait)
@@ -566,7 +465,6 @@ func (r *statesProof) awaitExpired(expired statesExpiredPrep) time.Time {
 	}
 }
 
-// statesBefore is each of events read before at.
 func statesBefore(events []statesEvent, at time.Time) []statesEvent {
 	var out []statesEvent
 	for _, event := range events {

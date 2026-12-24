@@ -30,8 +30,6 @@ func TestDispatchCIFiltersIncludeStatusAndExcludeOtherCopies(t *testing.T) {
 	}
 }
 
-// checkRunAnswer is GitHub's answer to GET /repos/{o}/{r}/check-runs/{id} as the repair publisher
-// hands it on: output.text already removed (lanerepair.Publisher.Read).
 const checkRunAnswer = `{"id":1000001,"name":"merge-window","head_sha":"ec26c3e57ca3a959ca5aad62de7213c562f8c821","status":"completed","conclusion":"success","started_at":"2026-12-19T03:20:00Z","completed_at":"2026-12-19T03:21:00Z","output":{"title":"ok","summary":"all passed"},"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":1000005}}`
 
 func repairInput(reason string) contracts.RepairInput {
@@ -53,8 +51,6 @@ func repairInput(reason string) contracts.RepairInput {
 	}
 }
 
-// payloadMembers decodes an envelope's payload into its members, each kept as the raw bytes the
-// producer wrote.
 func payloadMembers(t *testing.T, item contracts.Envelope) map[string]json.RawMessage {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -64,10 +60,6 @@ func payloadMembers(t *testing.T, item contracts.Envelope) map[string]json.RawMe
 	return members
 }
 
-// TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject: D19's body is GitHub's answer embedded as
-// a raw JSON object, never a JSON string, and absent (no member at all) for read_failed, too_large
-// and phase token; a lost workflow-run end is published as kind workflow_run, reason overdue, with
-// the run id, the attempt and the attempts/{n} answer as body.
 func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
 	t.Parallel()
 	item := contracts.GithubCIRepairEnvelope(repairInput(contracts.RepairOverdue))
@@ -138,9 +130,6 @@ func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
 	})
 }
 
-// TestARepairEnvelopeOfEachReasonValidates: the envelope GithubCIRepairEnvelope builds for each
-// reason passes listenerwire's generated Validate, so its source, dispatch-repair, is in the
-// envelope schema's list.
 func TestARepairEnvelopeOfEachReasonValidates(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{

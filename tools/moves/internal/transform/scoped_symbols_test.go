@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// twoModuleLegs is a legs file keyed by module directory: a header comment, then one section per
-// module, each listing its packages by module-relative path.
 const twoModuleLegs = `# The packages each leg of a Go job runs, by module. Each module lists internal/redact
 # in exactly one leg.
 packages/daemon:
@@ -50,15 +48,10 @@ const twoModuleLegsScript = `def legs(packages):
     return packages + ["packages/daemon/internal/clock"]
 `
 
-// twoModulePaths names the daemon's internal/redact through the daemon's directory with one more
-// segment between it and the key, and through the daemon's module path.
 const twoModulePaths = `packages/daemon/cmd/internal/redact
 github.com/sjawhar/legion/daemon/internal/redact
 `
 
-// twoModuleOtherLegs is a legs file keyed by module directory that also has a top-level key
-// naming no module, with a comment above its first key and a comment line at column 0 inside
-// the envoy section.
 const twoModuleOtherLegs = `# Each section lists internal/redact once.
 packages/daemon:
   daemon-go:
@@ -75,10 +68,6 @@ other:
       - internal/redact
 `
 
-// twoModuleFiles is a tree of two modules, packages/daemon (module
-// github.com/sjawhar/legion/daemon) and packages/envoy (module github.com/sjawhar/envoy), each
-// holding internal/redact, internal/clock and internal/clock/clocktest, with five non-Go files
-// that name those packages.
 func twoModuleFiles() map[string]string {
 	files := map[string]string{
 		".github/legs.yaml":                 twoModuleLegs,
@@ -97,8 +86,6 @@ func twoModuleFiles() map[string]string {
 	return files
 }
 
-// envoyScopedMap moves envoy's internal/redact and internal/clock up a level, with its symbols
-// written relative to the envoy module and scoped to it.
 func envoyScopedMap() manifest.Manifest {
 	targets := []string{".github/legs.yaml", ".github/other-legs.yaml", ".github/workflows/docs-pages.yaml", ".github/scripts/legs.py", ".github/scripts/paths.txt"}
 	return manifest.Manifest{
@@ -112,16 +99,6 @@ func envoyScopedMap() manifest.Manifest {
 	}
 }
 
-// A map whose symbols are scoped to its module rewrites a symbols key only in that module's text:
-// in the legs file's envoy section and nowhere in its daemon section or header, under
-// packages/envoy and not under packages/daemon in a workflow's paths, and in a script where no
-// module's directory or module path comes before it. In this two-module tree, a key whose path
-// passes through the daemon's directory or its module path as whole segments, and through no
-// directory or module path of envoy's, is the daemon's, wherever in the path they stand. In a file
-// keyed by module directory, only the envoy section is rewritten, its column-0 comment included,
-// and neither a section whose key names no module nor the lines above the first key. Its second
-// application changes nothing. A TypeScript file that the specifier pass reads is scoped the same
-// way.
 func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -247,9 +224,6 @@ export { other };`
 	}
 }
 
-// A map whose symbols are scoped to its module is refused (symbols-scope), naming the map, where
-// its sources sit in two modules, where a source sits in no module, and where a source is a
-// module's root or its go.mod, which the map would move.
 func TestRenameRefusesASymbolsScopeWithNoOneModule(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()

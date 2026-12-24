@@ -17,8 +17,6 @@ import (
 
 func TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit(t *testing.T) {
 	t.Parallel()
-	// Supervise can delay the next launch for an hour. The same run must reach the limit
-	// whether its failures are close together or spread across that delay.
 	for _, spacing := range []time.Duration{time.Minute, 61 * time.Minute} {
 		t.Run(spacing.String(), func(t *testing.T) {
 			t.Parallel()
@@ -30,7 +28,6 @@ func TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			// Finish the start rows as the outbox does after it hands the claim its task.
 			deliver := func() int {
 				t.Helper()
 				n := 0

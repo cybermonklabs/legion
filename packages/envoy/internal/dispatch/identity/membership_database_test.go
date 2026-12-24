@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain gives the package's Postgres-backed tests a database each (storetest.Main).
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// fixedDatabaseClock opens a pool whose unqualified now() returns a fixed instant. Its search
-// path puts a schema of the test's own before pg_catalog, so the test can set a database time
-// behind the process clock without letting confirmations age between statements.
 func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Pool {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -39,9 +35,6 @@ func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *stor
 	}).Pool
 }
 
-// A confirmation's age comes from the database. With its clock fixed two hours behind the test's
-// start, a confirmation a minute short of MembershipMaxAge still stands, for the minute it has
-// left, and one a minute past that age lapses. A process clock would see both as lapsed.
 func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 	databaseNow := time.Now().Add(-2 * time.Hour)
 	ctx := testwait.Context(t)

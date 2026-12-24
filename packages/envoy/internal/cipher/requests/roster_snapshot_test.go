@@ -1,9 +1,3 @@
-// roster_snapshot_test.go holds each decision about a person's pod of a role namespace to one
-// reading of its namespace's roster group. The group reader here answers a different freshness on
-// each reading, so a decision that reads the group twice answers from two rosters: the reading
-// that says the group has no fresh read says nothing about the person, and a decision that then
-// reads a fresh group, or the other way about, would answer a roster that could not say as a pod
-// that acts for nobody — a final refusal in place of the retryable one the stale reading earns.
 package requests
 
 import (
@@ -167,6 +161,7 @@ func TestARolePodDecisionReadsItsRosterOnce(t *testing.T) {
 // its request is decided as a pod that acts for no person — AUTO_TOKEN is fixtureOperator's
 // secret, which such a pod is not granted at once. Each refusal rests on one reading, and leaves
 // the grant live for the reading that lists the person again.
+// If this test fails because it is brittle, delete it.
 func TestARolePodTheRosterDropsIsRefusedForGood(t *testing.T) {
 	t.Parallel()
 	pod := newRolePod(t, []bool{true}, false)

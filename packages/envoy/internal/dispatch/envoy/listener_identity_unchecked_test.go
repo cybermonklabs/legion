@@ -17,18 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
-// An identity token the listener reaches no verdict on, because its issuer's key set cannot be
-// read, is answered 503 with Retry-After: 1 and the code identity_unchecked, and not 401: a 401 is
-// the listener's refusal of Dispatch's identity, which Dispatch's client meets by a second try and
-// then, for a call that is no send (a read, an unsubscribe), by the shared token. A send it refused
-// twice fails rather than go out on another credential. This client, holding its account token and
-// the shared token, sends a marked message through the real listener (listenerservertest) to the
-// role's old holder A after B took the role. With the keys unavailable the client makes the send
-// again on its identity token after each Retry-After while its window lasts, never on the shared
-// token, and the send then fails as unavailable, to be retried, and the stream holds no copy for A,
-// for B or on the role's kept lane, the one place a later copy for B comes from. The control is the
-// same send with the keys served: kept for the role, marked, and B receives it once. Each row has
-// its own listener, issuer, sessions and role, so the two run in parallel.
 func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 	t.Parallel()
 	for _, keysServed := range []bool{true, false} {
@@ -54,9 +42,6 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 					statusesMu.Unlock()
 				}
 			})
-			// Moving to each Retry-After's end keeps the retry count independent of machine load.
-			// Each call has no deadline on that clock, which would jump to it and end the call;
-			// the send's context bounds the call instead.
 			tries := clocktest.New(time.Now())
 			tries.MoveAtEachArm(t)
 			client := New(listener, WithAccountTokenFile(server.AccountTokenFile(t)), WithToken(listenerservertest.SharedToken),
@@ -91,10 +76,6 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if len(answers) < 2 || slices.ContainsFunc(answers, func(status int) bool { return status != http.StatusServiceUnavailable }) {
 				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", answers)
 			}
-			// A copy reaches a session's stand-in only from the stream's agent subject of that
-			// session, the one subject Register has its consumer follow, and a copy for the role's
-			// next holder only from the role's kept lane. The listener refused each try before any
-			// route ran, and the send has returned: none of the three holds a copy.
 			for _, session := range []string{a.ID, b.ID} {
 				if stored := server.StoredForSession(t, session, text); stored != 0 {
 					t.Fatalf("the stream holds %d copies of a send the listener could not check on %s's agent subject, want none", stored, session)

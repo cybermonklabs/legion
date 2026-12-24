@@ -14,24 +14,16 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
-// defaultBazelVersion is the tree's Bazel; --bazel-version takes another (9.3.3).
 const defaultBazelVersion = "8.9.0"
 
-// command is one run of a program: its working directory, the variables it adds to the
-// environment, its argv, and the file its standard output goes to (none: the capture's standard
-// error).
 type command struct {
-	dir string
-	// keep, when not nil, replaces the inherited environment with these of its variables alone:
-	// Bazel writes its client's whole environment into the build events (--client_env in the
-	// unstructured command line), and a fixture holds none of the machine's other variables.
+	dir    string
 	keep   []string
 	env    []string
 	args   []string
 	stdout string
 }
 
-// environ is the command's environment.
 func (c command) environ() []string {
 	if c.keep == nil {
 		return append(os.Environ(), c.env...)
@@ -80,21 +72,17 @@ func (c command) String() string {
 	return b.String()
 }
 
-// recorder runs commands and keeps the line of each, so a fixture's command.txt holds every
-// command that made it, setup runs included.
 type recorder struct {
 	stderr io.Writer
 	lines  []string
 }
 
-// note adds a line that is no command (what a step did between commands) to the record.
 func (r *recorder) note(format string, args ...any) {
 	line := "# " + fmt.Sprintf(format, args...)
 	r.lines = append(r.lines, line)
 	fmt.Fprintln(r.stderr, line)
 }
 
-// run runs c and returns its exit status; err is set only when it could not run or was stopped.
 func (r *recorder) run(ctx context.Context, c command) (int, error) {
 	line := c.String()
 	r.lines = append(r.lines, line)
@@ -123,7 +111,6 @@ func (r *recorder) run(ctx context.Context, c command) (int, error) {
 	return 0, nil
 }
 
-// expect runs c and fails unless it exits with the status given.
 func (r *recorder) expect(ctx context.Context, c command, status int) error {
 	got, err := r.run(ctx, c)
 	if err != nil {
@@ -135,13 +122,11 @@ func (r *recorder) expect(ctx context.Context, c command, status int) error {
 	return nil
 }
 
-// write writes the record into dir/command.txt, after a header that says what the fixture is.
 func (r *recorder) write(dir, header string) error {
 	text := "# " + strings.ReplaceAll(strings.TrimSpace(header), "\n", "\n# ") + "\n" + strings.Join(r.lines, "\n") + "\n"
 	return os.WriteFile(filepath.Join(dir, "command.txt"), []byte(text), 0o644)
 }
 
-// freshDir removes dir and makes it again, empty.
 func freshDir(dir string) error {
 	if err := removeAll(dir); err != nil {
 		return err
@@ -149,7 +134,6 @@ func freshDir(dir string) error {
 	return os.MkdirAll(dir, 0o755)
 }
 
-// removeAll removes a tree that Bazel may have left read-only.
 func removeAll(dir string) error {
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -166,7 +150,6 @@ func removeAll(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// copyTree copies the tree at src into dst, keeping each symlink a symlink.
 func copyTree(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -205,7 +188,6 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	// The mode goes with the bytes: a copied workspace's test scripts stay executable.
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
 	if err != nil {
 		return err

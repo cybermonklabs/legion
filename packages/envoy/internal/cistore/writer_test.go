@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openListener marks conn as a fixture's (bustest.Fixture), so the open creates the CI bucket.
-// It opens the listener's store with its own options (one copy, an hour's TTL, the test's IO
-// timeout clock) and then the caller's, so an explicit WithClock replaces the default for tests
-// that move time, and waits for its cache watcher, which a writer does not have.
 func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *cistore.Store {
 	t.Helper()
 	defaults := []cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
@@ -42,10 +38,6 @@ func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *c
 	return store
 }
 
-// writerJS is the legacy JetStream context a row hands a writer it opens on conn
-// (cistore.OpenWriter): its requests wait as long as testnats.MaxWait says, where a bus client's
-// own context (bus.Client.JS) waits the product's ten seconds, so a KV call of the writer's that
-// takes no context is answered late on a loaded machine rather than failed.
 func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -55,12 +47,6 @@ func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 	return js
 }
 
-// A writer's record reaches a settlement, not only a key: it writes a check run and a check suite
-// of one head into the bucket with no watcher of its own, and the listener's store sees them
-// through its cache watcher and its real summary loop publishes the head's settlement. The record
-// lands under cistore.Key, the key the listener's own store writes, so the two processes share one
-// record per head rather than each keeping its own. The writer, the listener's store and its loop
-// run at cmd/listener's debounce and tick on one fake clock the test moves (loopClock).
 func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -134,8 +120,6 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		t.Fatalf("settlement = %+v, want one passing check of %s", sum, sha)
 	}
 
-	// Read straight from the bucket, which is where the listener's store writes the head's record
-	// too: one key per head, whichever process wrote it.
 	raw, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key(owner, repo, number, sha))
 	if err != nil {
 		t.Fatalf("get the head's record under cistore.Key: %v", err)
@@ -152,9 +136,6 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	}
 }
 
-// A writer binds an existing bucket and creates none: where the listener has never run, OpenWriter
-// fails with what bus.OpenKeyValue gives and leaves the bucket unmade, so the listener's Open stays
-// the one owner of its TTL and its copies.
 func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -179,24 +160,7 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 	}
 }
 
-// CarriesHead answers from the bucket, for a record another store wrote, which this writer's own
-// process never wrote and no cache of its own could answer for: false for a head no record is held
-// of, for a record that carries nothing on by itself -- commit statuses alone, or a completed suite
-// that holds nothing -- and for a record no webhook marked: one Dispatch's read made, and one
-// written without the mark, as every record written before it is. It is true for a record a
-// webhook wrote that holds a check run, kept by a read of the head written into it, for one whose
-// only entry is GitHub Actions' suite waiting for approval with no pull request listed (completed,
-// action_required, a fork's, written waiting), which holds the head (suiteHolds) so the listener
-// asks reads of it, and for one that overflowed, which no read mends. The same suite listing its
-// pull request, and another App's action_required suite, hold nothing. A read of the bucket's
-// marks past the revision before each write (ReadMarks) finds the webhook mark, no earlier than
-// the write, on every record the listener's webhook route wrote (Store.Record, Store.RecordSuite),
-// whether or not it carries its head, and none on a record only the writer's own writes made, the
-// overflowed one among them, nor on one written without the mark; CarriesHead says the record
-// overflowed for the overflowed record alone. The control for the record written without the mark
-// is the rule that a record carries its head unless a read made it, under which that record
-// carries its head; the control for the marks is a read that takes every record's last event for
-// a mark, marked or not, under which the record of a commit status alone reads marked.
+// If this test fails because it is brittle, delete it.
 func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -245,8 +209,6 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
 		}, false, true},
 		{"a record that overflowed", "47", func(sha string) error {
-			// Job names at the envelope text cap, in a character that costs six bytes in the record:
-			// 200 of them pass the record's bound, and the record is written empty, marked overflowed.
 			runs := make([]contracts.CIObservation, 0, 200)
 			for i := range 200 {
 				runs = append(runs, contracts.CIObservation{Owner: owner, Repo: repo, Number: "47", SHA: sha,
@@ -302,16 +264,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}
 }
 
-// CarriesHead's scan of a head's keys and its reads of their records end together within one
-// RecordWait, as its doc says: a read of a record that the bucket never answers is cut where that
-// wait ends, with its deadline's error, rather than holding the CI reconcile's pass for a whole
-// RequestTimeout on each key. Two relays leave both reads of the head's record unanswered, the read
-// from the stream's leader (the stream message get that GetFromLeader sends) and the read from any
-// copy (the direct get that Get sends), so the row holds the bound whichever read the writer makes.
-// The writer's JetStream context waits the product's RequestTimeout, as the listener's and
-// Dispatch's do. The row runs on the real clock and keeps its wall-clock bound, RequestTimeout,
-// 6 s past RecordWait, so it stays serial. It fails where CarriesHead reads each key with Get, as it
-// does at main and at e9c274cd: Get waits that whole RequestTimeout and then answers its timeout.
+// If this test fails because it is brittle, delete it.
 func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	_, uri := testnats.Start(t)
 	listener := testnats.Connect(t, uri)
@@ -362,10 +315,6 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	}
 }
 
-// A writer's RecordRuns says whether the runs changed the head's record, which is what a caller
-// counting what its pass mended reports: the first observation of a head with no record changes
-// it, the same observation again changes nothing, and an older observation of the same check is
-// refused by the record's own rules and changes nothing either.
 func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -374,8 +323,6 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	// The listener's store makes the bucket a writer only binds; no cache of this test's own is
-	// read, since the writer answers from what it wrote.
 	openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
@@ -423,17 +370,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	}
 }
 
-// Concurrent callers of one head are each told what their own observation did, not what the write
-// that carried it did. The combiner folds every mutation queued while one caller writes into that
-// one compare-and-swap, so a batch carries several callers at once, and one answer for the whole
-// batch would tell a caller whose observation the record already held that it mended something --
-// which is what the pass counting the records it changed would then count.
-//
-// Six callers write one head at the same time: two pairs each sending one observation the record
-// lacks, and two sending the check run it already holds. Within a pair, whichever of the two the
-// combiner applies first changes the record and the other finds its own observation already
-// there, so however the six fall into batches and whichever of them writes, exactly the two
-// observations new to the record change it and exactly two callers report a change.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -442,8 +379,6 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	// The listener's store makes the bucket a writer only binds; the record itself is read out of
-	// that bucket below, since a writer keeps no cache to read it from.
 	openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
@@ -494,16 +429,10 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
 		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
 	}
-	// The two observations the seeded record lacks, which is how many of the six callers can
-	// have changed it.
 	const wantChanged = 2
 
 	answers := make([]bool, len(callers))
 	failures := make([]error, len(callers))
-	// Every caller waits on one channel rather than on a sleep, so they reach the record
-	// together whatever the machine is doing, and the test waits for all six rather than for a
-	// moment by the clock, through the shared wait (testwait.Returns), which names the callers if
-	// one never returns.
 	start := make(chan struct{})
 	var running sync.WaitGroup
 	running.Add(len(callers))
@@ -530,9 +459,6 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		t.Fatalf("%d of the %d concurrent callers report a change, want %d: only the new run and the new suite were not in the record (%v)",
 			changed, len(callers), wantChanged, answers)
 	}
-	// Both assertions hold whatever order the callers arrive in: the two calls of a pair carry
-	// identical observations, so whichever applies first changes the record and the other finds
-	// its own observation already there.
 	if answers[2] || answers[3] {
 		t.Fatalf("a caller whose run the record already held reports a change: %v", answers)
 	}

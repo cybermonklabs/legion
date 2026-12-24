@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Every key of the listener state bucket, a machine's lease key (ListenerLeaseKey) and the keys
-// under its durable's ledger and hand-back prefixes (ListenerLedgerPrefix, ListenerHandBackPrefix),
-// is a key nats.go takes, whatever the machine id. A durable writes each dot of a dotted id as
-// %2E (ListenerDurable), and nats.go refuses a key holding a '%', so the bucket's spelling writes
-// that '%' as /25, and the dot's escape is /252E there: a token that kept the '%' would leave a
-// machine whose id is a fully qualified host name unable to write or read its lease, its ledger or
-// its hand-back marks. A plain id's keys keep its durable as it is, and an id with an '@', which
-// the durable keeps, has it written as /40. Each full key is put into a bucket and read back, and
-// the dotted id's durable put as a lease key with its '%' as it is, which nats.go must refuse, is
-// the control that the key check this test rests on is live.
 func TestEveryListenerStateKeyIsAKeyNATSTakes(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))

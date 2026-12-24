@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// TestMain sets the package's default -parallel (listenerTestParallelism), and removes the NATS
-// server the package's tests share (testnats.Main), inside cmdtest.Run, which removes the binaries
-// they built in every build.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(listenerTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())

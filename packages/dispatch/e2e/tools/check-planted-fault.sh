@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Apply one patch from the root of the test's private workspace. TypeScript
-# checks the patched program using its incremental record of the clean tree.
 set -euo pipefail
 
 [ "$#" -eq 1 ] || { echo "usage: check-planted-fault.sh <fault.patch>" >&2; exit 2; }

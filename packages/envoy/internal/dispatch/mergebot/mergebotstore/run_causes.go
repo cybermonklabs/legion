@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// RecordRunCause inserts a failed run attempt once; a repeated record keeps the first cause.
 func (s *Store) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, error) {
 	named, tests := c.Named, c.Tests
 	if named == nil {
@@ -29,7 +28,6 @@ func (s *Store) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, 
 	return tag.RowsAffected() == 1, nil
 }
 
-// RunCausesBetween reads repo's failed attempts ending in [from, to), oldest first.
 func (s *Store) RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error) {
 	rows, err := s.pool.Query(ctx, `select repo, run, attempt, group_sha, at, verdict, named, tests, cancelled
   from merge_bot_run_causes where repo = $1 and at >= $2 and at < $3 order by at, run, attempt`, repo, from, to)

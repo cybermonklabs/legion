@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// asksMoveID names the scratch move: internal/asks renamed to internal/modules/asks, with the
-// import of its one caller, api/api.go, rewritten.
 const asksMoveID = "20261201120000-asks"
 
 func asksMove() manifest.Manifest {
@@ -31,11 +29,6 @@ func asksMove() manifest.Manifest {
 	}
 }
 
-// A merged-range run (a merge group, a manual main run) checks each registry entry against its
-// parent, not the whole group's tip against its base. A head run (a pull request, any other run CI
-// names) and a local run still check the whole branch: committing the map before the mechanical
-// move is valid, but adding an unrelated edit after the move is not. Explicit fixture ranges
-// do not read origin/main. A native run with no range uses origin/main and the checkout's head.
 func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -61,23 +54,17 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 
 	move := testrepo.MoveCommit(t, r, mainTip, asksMove())
 	unrelated := commitOn(move, map[string]string{"README.md": "another pull request\n"}, "an unrelated entry")
-	// One commit that holds the move and an edit of README.md: the move's tree staged on main's
-	// tip, and the edit committed with it.
 	testrepo.Git(t, dir, "checkout", "-q", "--detach", move)
 	testrepo.Git(t, dir, "reset", "-q", "--soft", mainTip)
 	mixed := testrepo.Commit(t, dir, map[string]string{"README.md": "edited with the move\n"}, nil, "a move with an unrelated edit")
 	mapText := testrepo.Show(t, dir, move, registry+"/manifest.json") + "\n"
 	editsMerged := commitOn(move, map[string]string{registry + "/manifest.json": mapText + "\n"}, "an edit of a merged map")
 	malformed := commitOn(mainTip, map[string]string{manifest.RegistryDir + "/20261201130000-broken/manifest.json": "{\n"}, "a malformed map")
-	// A move branch made as tools/moves/README.md says: the map committed alone, then the files
-	// the map makes.
 	mapAlone := commitOn(mainTip, map[string]string{registry + "/manifest.json": mapText}, "the map alone")
 	branch := testrepo.MoveCommit(t, r, mapAlone, asksMove())
 	before := commitOn(mainTip, map[string]string{"README.md": "before the move\n"}, "an entry before the move")
 	moveAfter := testrepo.MoveCommit(t, r, before, asksMove())
 	around := commitOn(moveAfter, map[string]string{"README.md": "after the move\n"}, "an entry after the move")
-	// Both maps land in one merge. They were added separately on its second parent, in
-	// the opposite order from their directory names. Each map fails because it excludes only itself.
 	const earlierID = "20261201110000-asks-copy"
 	both := commitOn(branch, map[string]string{
 		manifest.RegistryDir + "/" + earlierID + "/manifest.json": strings.ReplaceAll(mapText, asksMoveID, earlierID),
@@ -94,11 +81,11 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 	asks := []string{asksMoveID}
 	for _, tc := range []struct {
 		name, mode       string
-		originMain, head string   // the range: the base and the commit HEAD names
-		moves            []string // the maps the run checks
-		problem          string   // a path the run's one problem names, or none
-		refusal          string   // the kind of the refusal the run returns instead, or none
-		problems         int      // override the default count of one for problem
+		originMain, head string
+		moves            []string
+		problem          string
+		refusal          string
+		problems         int
 	}{
 		{name: "a merge group of the move's entry and then another pull request's", mode: "merged-range", originMain: mainTip, head: unrelated, moves: asks},
 		{name: "a merge group with unrelated entries before and after the move", mode: "merged-range", originMain: mainTip, head: around, moves: asks},
@@ -161,8 +148,6 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The supplied base is an ancestor only through the second parent, not on the range's
-	// first-parent line. Head validation alone would accept this history with no moves.
 	head, err := r.CommitTree(ctx, nil, mainTip+"^{tree}", []string{mainTip, side}, "a merge\n")
 	if err != nil {
 		t.Fatal(err)
@@ -214,8 +199,6 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	}
 }
 
-// A run that names a mode names its whole range and a mode the check has, and in head mode the
-// head it names is the one the checkout stands on: anything else fails, and checks no map.
 func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -241,8 +224,6 @@ func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	}
 }
 
-// setRange gives a native report fixture its mode and endpoints. With no mode it configures
-// an ordinary native run, which takes its endpoints from the checkout.
 func setRange(t *testing.T, mode, base, head string) {
 	t.Helper()
 	for name, value := range map[string]string{"REGISTRY_MODE": mode, "REGISTRY_BASE_SHA": base, "REGISTRY_HEAD_SHA": head} {
@@ -255,30 +236,39 @@ func setRange(t *testing.T, mode, base, head string) {
 	}
 }
 
-func fixtureProjector(t *testing.T) []string {
+func fixtureProjector(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
-		return []string{runfile(t, "LEGION_REGISTRY_PROJECTOR")}
+		return runfile(t, "LEGION_REGISTRY_PROJECTOR")
 	}
-	source, err := filepath.Abs("../internal/registryinputs/main.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	goExe := "go"
+	exe := ""
 	if runtime.GOOS == "windows" {
-		goExe += ".exe"
+		exe = ".exe"
 	}
-	return []string{filepath.Join(runtime.GOROOT(), "bin", goExe), "run", source}
+	bin := filepath.Join(t.TempDir(), "registryinputs"+exe)
+	cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"+exe), "build", "-o", bin, "../internal/registryinputs")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build the projector: %v\n%s", err, out)
+	}
+	return bin
 }
 
-func projectFixture(t *testing.T, projector []string, dir, mode, base, head string) (check.Report, error) {
+func projectFixture(t *testing.T, projector, dir, mode, base, head string) (check.Report, error) {
 	t.Helper()
 	if mode == "" {
 		mode = "head"
 	}
+	out, err := projectInputs(t, projector, dir, mode, base, head)
+	if err != nil {
+		return check.Report{}, err
+	}
+	return compareProjected(t, out, mode)
+}
+
+func projectInputs(t *testing.T, projector, dir, mode, base, head string) (string, error) {
+	t.Helper()
 	out := t.TempDir()
-	args := append(slices.Clone(projector[1:]), dir, out)
-	cmd := exec.CommandContext(t.Context(), projector[0], args...)
+	cmd := exec.CommandContext(t.Context(), projector, dir, out)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		switch name {
@@ -288,8 +278,13 @@ func projectFixture(t *testing.T, projector []string, dir, mode, base, head stri
 		return false
 	}), "LEGION_BASE_SHA="+base, "REGISTRY_MODE="+mode, "REGISTRY_HEAD_SHA="+head)
 	if log, err := cmd.CombinedOutput(); err != nil {
-		return check.Report{}, fmt.Errorf("read registry comparison: %w: %s", err, log)
+		return "", fmt.Errorf("read registry comparison: %w: %s", err, log)
 	}
+	return out, nil
+}
+
+func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
+	t.Helper()
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
 	if data.State != "base" || data.Mode != mode || data.Entries == nil {
 		t.Fatalf("selector returned state %q and mode %q, want a %s comparison", data.State, data.Mode, mode)
@@ -301,7 +296,7 @@ func projectFixture(t *testing.T, projector []string, dir, mode, base, head stri
 	return compareDeclared(t.Context(), repo, data.Entries)
 }
 
-func matchDeclared(t *testing.T, projector []string, dir, mode, base, head string, native check.Report, nativeErr error) {
+func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native check.Report, nativeErr error) {
 	t.Helper()
 	got, err := projectFixture(t, projector, dir, mode, base, head)
 	if nativeErr != nil || err != nil {
@@ -319,8 +314,6 @@ func matchDeclared(t *testing.T, projector []string, dir, mode, base, head strin
 		actual := got.Problems[i]
 		var mismatch, declaredMismatch *check.RegenerationMismatch
 		if errors.As(want, &mismatch) && errors.As(actual, &declaredMismatch) {
-			// The report on declared data applies maps to tree IDs rather than commit IDs.
-			// Compare the path diagnostics and their order, not the differing headline.
 			_, wantPaths, _ := strings.Cut(mismatch.Error(), ":\n")
 			_, gotPaths, _ := strings.Cut(declaredMismatch.Error(), ":\n")
 			if wantPaths != "" && gotPaths == wantPaths {
@@ -333,8 +326,6 @@ func matchDeclared(t *testing.T, projector []string, dir, mode, base, head strin
 	}
 }
 
-// childTest runs the tests run names in a child of this binary, with none of this run's no-base
-// fact or range inputs and with the variables given, and returns its verbose output.
 func childTest(t *testing.T, run string, env ...string) (string, error) {
 	t.Helper()
 	self, err := os.Executable()
@@ -350,10 +341,6 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 	return string(out), err
 }
 
-// With the no-base fact, CI_COMPARISON_KIND=none, TestRegistryMoves skips and reads no history,
-// whatever range the environment names: stand-ins for git and jj, first on PATH, log every run
-// and fail, and the fact leaves their log empty, where the same test without it runs them. The
-// fact of another value fails the test.
 func TestRegistryMovesWithNoBase(t *testing.T) {
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
 	for _, tool := range []string{"git", "jj"} {

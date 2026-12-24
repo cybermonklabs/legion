@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The stored and returned issue events carry the revision left by their transaction.
 func TestIssueEventsCarryTheRankRevision(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -61,8 +60,6 @@ func TestIssueEventsCarryTheRankRevision(t *testing.T) {
 	}
 }
 
-// A change of the stored rank setting, as the delivery-rank cutover writes it, or a visibility
-// change and its project event commit the same revision.
 func TestProjectEventsCarryTheRankRevision(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

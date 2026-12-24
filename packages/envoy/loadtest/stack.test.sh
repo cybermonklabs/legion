@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Exercise stack.sh with fake Dispatch, Postgres, NATS and curl. No service starts.
-# The harness calls cases by name and stack.sh calls the fake functions.
 # shellcheck disable=SC2329
 set -euo pipefail
 
@@ -11,10 +9,7 @@ trap 'rm -rf -- "$work"' EXIT
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-# Each case has its own root. Source the real commands and replace only their external effects.
 rig() {
-  # LOADTEST_PG_BINDIR keeps every PostgreSQL tool a case fakes inside the case's root, never the
-  # native installation stack.sh selects by default (common.sh, pg_bindir).
   export LOADTEST_ROOT=$work/$1 LOADTEST_GOMAXPROCS=2 LOADTEST_PG_BINDIR=$work/$1/pgbin
   unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
   # shellcheck source=loadtest/stack.sh
@@ -44,7 +39,6 @@ BASH
   pid_of() { printf '123\n'; }
   running() { [ "$1" != dispatch ] || [ -f "$ROOT/launch.env" ]; }
   stop_one() { [ "$1" != dispatch ] || rm -f -- "$ROOT/launch.env"; }
-  # Use the real env and argv without leaving a background process behind.
   spawn() {
     local keep=false
     if [ "$1" = --append ]; then keep=true; shift; fi
@@ -85,7 +79,6 @@ BASH
     esac
   }
 
-  # Polls run immediately; the timeout row advances the real wait_for loop's clock after a poll.
   sleep() { if [ -f "$ROOT/readyz-timeout" ]; then SECONDS=$((SECONDS + 30)); fi; }
 }
 
@@ -99,7 +92,6 @@ launch() { launch_dispatch "$LOGS/dispatch.log" false '' "$BIN/envoy-dispatch" d
 
 case_migrate_step() (
   rig migrate-step
-  # Deliberately fail the help probe to prove the writer's true takes precedence.
   printf '2\n' >"$ROOT/help-exit"
   write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
   jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail 'writer did not record migrate_step=true'
@@ -132,7 +124,6 @@ write_fixture_record() {
   : >"$tree/internal/dispatch/store/migrations/0001_first.up.sql"
   printf 'var other = []subcommand{\n\t{"migrate", unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
     "$table_row" >"$tree/cmd/dispatch/subcommands.go"
-  # The writer only needs the Go version string and the test binary's actual bytes.
   go() { printf '%s: go1.27.3\n' "$2"; }
   write_build_json "$1" "$tree" head tree false '' '' false
 }
@@ -191,8 +182,6 @@ case_readyz_timeout() (
   grep -F "timed out after 30s waiting for Dispatch /readyz; log: $LOGS/dispatch.log" "$ROOT/notes" >/dev/null || fail 'timeout did not name /readyz, its bound and the log'
 )
 
-# The reader rows invoke the real functions and compare the emitted metadata, not a copy of
-# their jq filters. Only external commands and seed work unrelated to the readers are faked.
 case_record_readers() (
   rig "$1"
   local record=$fixtures/$1.json sha commit fixture_migration fixture_versions
@@ -218,7 +207,6 @@ case_record_readers() (
 #!/usr/bin/env bash
 if [ "$1" = build-info ]; then echo 'checkout false'; fi
 BASH
-  # The replay commands in common.sh require every PostgreSQL tool they run to be major 18.
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   cat >"$PGBIN/pg_dump" <<'BASH'
 #!/usr/bin/env bash
@@ -291,7 +279,6 @@ BASH
 run_case() {
   local name=$1 output=$work/output status
   shift
-  # Keep errexit active in case bodies even though we collect failures and run the remaining rows.
   set +e
   (set -e; "$@") >"$output" 2>&1
   status=$?

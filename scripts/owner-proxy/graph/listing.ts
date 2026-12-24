@@ -4,7 +4,6 @@ import type { AskState, GraphOpenItem } from "./source.ts";
 
 export interface GraphWorkItem {
   kind: "graph_items";
-  /** The id every entry of this judgement carries: a fresh one, or the resumed entry's. */
   entry_id: string;
   item: string;
   reason: "new" | "changed" | "resume" | "answered";
@@ -17,16 +16,8 @@ export interface GraphWorkItem {
   answer: AskState | null;
 }
 
-/** Graph judges running at once; the other judge slots stay free for kinds with a short goal. */
 const GRAPH_MAX_RUNNING = 2;
-/** How long one judge may run before its judgement is taken up again. */
 export const GRAPH_JUDGE_LIMIT_MS = 20 * 60 * 1000;
-/**
- * After this many retries of one judgement, the item is listed again only when its record changed
- * or `GRAPH_RETRY_BACKOFF_MS` has passed since its last entry: a judge that cannot settle an item
- * settles it no sooner by being asked every wake, and each judgement costs a model call and an
- * entry in the day's record.
- */
 const GRAPH_RETRY_STREAK = 3;
 const GRAPH_RETRY_BACKOFF_MS = 6 * 60 * 60 * 1000;
 
@@ -37,7 +28,6 @@ const ORDER: Record<GraphWorkItem["reason"], number> = {
   new: 3,
 };
 
-/** Oldest first; an item with no opening date after every dated one. */
 function byOpened(a: string | null, b: string | null): number {
   if (a === b) return 0;
   if (a === null) return 1;
@@ -45,12 +35,6 @@ function byOpened(a: string | null, b: string | null): number {
   return a < b ? -1 : 1;
 }
 
-/**
- * The graph items this wake starts judging. An item is listed when it has no entry, when its
- * record changed since its last verdict (the proxy's own write is not a change), when the ask its
- * last verdict made was answered, or when its judgement stopped (a retry, or a judge past its
- * limit). An unknown write is never listed: the item waits until a later entry settles it.
- */
 export function listGraphWork(input: {
   config: GraphConfig;
   items: readonly GraphOpenItem[];

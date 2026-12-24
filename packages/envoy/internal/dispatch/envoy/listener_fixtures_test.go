@@ -142,7 +142,6 @@ var (
 	frameCreated = time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
 )
 
-// frameJSON is v as Dispatch marshals it.
 func frameJSON(t *testing.T, v any) string {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -152,24 +151,18 @@ func frameJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-// frameIssueEvent is an issue's event as the outbox reads it, its project the issue's
-// (readBatchSQL's coalesce of the event's, the issue's and the artifact's project key).
 func frameIssueEvent(project, typ string, payload any) model.Event {
 	key := project + "-1"
 	return model.Event{ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: typ, Actor: framePerson,
 		Notify: true, CreatedAt: frameCreated, Payload: payload}
 }
 
-// frameDocumentEvent is a project document's event, which names its project and no issue.
 func frameDocumentEvent(project, typ string, payload any) model.Event {
 	artifact := frameDocument
 	return model.Event{ID: 42, ArtifactID: &artifact, Project: project, Seq: 3, Type: typ, Actor: framePerson,
 		Notify: true, CreatedAt: frameCreated, Payload: payload}
 }
 
-// frameAPIEvent is the event the API's targeted-message frame carries (messageEvent,
-// api/messages.go): an issue's event under issueOwner, whose project the event leaves empty, or,
-// for a message on no issue, an event with no owner at all.
 func frameAPIEvent(issue, typ string, payload any) model.Event {
 	if issue == "" {
 		return model.Event{Type: typ, Actor: framePerson, Payload: payload}
@@ -177,9 +170,6 @@ func frameAPIEvent(issue, typ string, payload any) model.Event {
 	return model.Event{IssueKey: &issue, Type: typ, Actor: framePerson, Payload: payload}
 }
 
-// frameMessagePayload is a message as the API's delivery frame carries it
-// (messageReplyThread.payload over the stored message, api/messages.go), to target, on issue (""
-// for none).
 func frameMessagePayload(issue, body, target string) model.MessageEventPayload {
 	stored := model.Message{ID: frameMessage, Author: framePerson, Body: body, Target: &target,
 		CreatedAt: frameCreated, Deliveries: []model.MessageDelivery{}}
@@ -189,8 +179,6 @@ func frameMessagePayload(issue, body, target string) model.MessageEventPayload {
 	return model.MessageEventPayload{Message: stored}
 }
 
-// frameCommentPayload is a comment as a comment.created event carries it, on issue or on the
-// document.
 func frameCommentPayload(issue, body string) model.CommentEventPayload {
 	stored := model.Comment{ID: frameComment, Author: framePerson, Body: body, CreatedAt: frameCreated,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{}}
@@ -203,9 +191,6 @@ func frameCommentPayload(issue, body string) model.CommentEventPayload {
 	return model.CommentEventPayload{Comment: stored, ArtifactName: "spec"}
 }
 
-// routedFrame is the outbox's copy of event to one destination (publisher.go's envelope, then
-// batch.go's routed.Topic = the destination's subject and its dedupe key where it has one), with
-// role as its role mark where it is set.
 func routedFrame(t *testing.T, event model.Event, destination, dedupeKey, role string) string {
 	t.Helper()
 	item := contracts.Envelope{
@@ -224,9 +209,6 @@ func routedFrame(t *testing.T, event model.Event, destination, dedupeKey, role s
 	return frameJSON(t, item)
 }
 
-// sentFrame is the API's send of a targeted frame to the session (comment_delivery.go and
-// message_delivery.go, through the listener's send route: contracts.AgentSendEnvelope of the
-// message Dispatch's client builds), with role as its role mark when the send is for a role.
 func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, role string) string {
 	t.Helper()
 	frame := frameJSON(t, struct {
@@ -243,10 +225,11 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 
 // edgeVerdictFrames are the frames the listener's edge frame rule and private rule judge
 // (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject,
-// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation, edge_withheld_log_test.go,
+// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation,
+// TestTheEdgeRequiresBothProjectsOfAChildEvent, edge_withheld_log_test.go,
 // edge_notice_isolation_test.go, private_frames_test.go and private_scope_test.go in cmd/listener),
 // each by its row's name: every kind Dispatch sends an issue's or a document's event to a session
-// by, built as Dispatch builds it.
+// by, and the outbox's copy of a child's event on its parent's subject, built as Dispatch builds it.
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
@@ -304,6 +287,17 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	frames["a Dispatch event of PRIV whose issue key is INFRA's"] = routedFrame(t, contradictory, own, "", "")
 	frames["a Dispatch event naming neither a project nor an issue"] = routedFrame(t,
 		frameAPIEvent("", "comment.created", frameCommentPayload("", "no project")), own, "", "")
+	for _, kind := range contracts.DispatchChildEventTypes() {
+		for _, c := range []struct{ project, child string }{{"PRIV", "OTHER-2"}, {"PRIV", "PRIV-2"}, {"ALPHA", "PRIV-2"}} {
+			payload := map[string]any{contracts.DispatchChildKeyField: c.child}
+			if kind == contracts.DispatchChildStatus {
+				payload["from"], payload["to"] = "todo", "in_progress"
+			}
+			parent := c.project + "-1"
+			frames[kind+" on "+parent+", naming the child "+c.child] = routedFrame(t,
+				frameIssueEvent(c.project, kind, payload), contracts.DispatchIssueSubject(c.project, parent, kind), "", "")
+		}
+	}
 
 	conversation := func(change func(*model.MessageEventPayload)) string {
 		payload := frameMessagePayload("", "Look at the build.", target)
@@ -426,10 +420,6 @@ func listenerEvents(t *testing.T) map[string]string {
 	}
 }
 
-// queuedCopyMessage is the message of the copy Dispatch queues itself for a session no store of
-// the listener's holds (internal/dispatch/api's queuedEnvelope): the message SendInput's
-// EnvelopeMessage builds from the input listenerSendInput builds for a person's steer to the
-// session, its idempotency key the message's id and its mode, its frame the attempt's.
 func queuedCopyMessage() queuedMessage {
 	const target, messageID, mode = "ses_dispatch_queued_impl", "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5b", "steer"
 	input := SendInput{
@@ -464,8 +454,6 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 	})
 }
 
-// jsonKeysOf is every key encoding/json writes for a value of the struct type of, embedded
-// structs' keys among them.
 func jsonKeysOf(of reflect.Type) []string {
 	var keys []string
 	for index := range of.NumField() {

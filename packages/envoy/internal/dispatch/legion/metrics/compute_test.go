@@ -908,8 +908,9 @@ func TestAnAdmittedIssueHoldingASlotIsDesignAndOneHoldingNoneIsQueue(t *testing.
 	}
 }
 
-// TestAnObservedStepIsOnItsRolesBar: an issue the sampler observed at `step`, where a role the
-// deployment defines works a step of its task, puts those hours on that role's bar, the role the
+// TestAnObservedStepIsOnItsRolesBar: an issue the sampler observed at `step`, where a role its plan
+// or its repository's .legion/roles defines works a step of its task, puts those hours on that
+// role's bar, the role the
 // daemon reports as the issue's `stepRole` (legion.FieldStepRole), and on no other: the checker's
 // two hours here are the checker's, the implementer keeps its implementing and its retro, and the
 // bars still add up to the work time. Before it, `step` was on no bar, and those hours on none.
@@ -936,7 +937,8 @@ func TestAnObservedStepIsOnItsRolesBar(t *testing.T) {
 
 // TestAnObservedStepIsASendBackOnlyWhenItsRunReturned: a move from `step` to implementing is a
 // send-back only when the step failed and returned its task (StepRun.Returned). A step of a role
-// the deployment defines that stands before the implementer moves to implementing when it
+// the plan or the repository's .legion/roles defines that stands before the implementer moves to
+// implementing when it
 // passes, a forward move, and the observed phases cannot tell the two apart: only the run can.
 // Before it, the observed half of sentBackOnce read the designer's pass as a send-back, while its
 // fallback half answered false for the same history.
@@ -984,8 +986,8 @@ func TestAnObservedStepIsASendBackOnlyWhenItsRunReturned(t *testing.T) {
 	}
 }
 
-// TestAStepBeforeObservationsIsOnItsRolesBar: before observations a step of a role the deployment
-// defines is read from its run (Issue.Runs), since its role writes no handoff and the workflow
+// TestAStepBeforeObservationsIsOnItsRolesBar: before observations a step of a role the issue's
+// plan defines is read from its run (Issue.Runs), since its role writes no handoff and the workflow
 // writes `in_progress` as the step starts: that status, which reads as a send-back to
 // implementing when it follows `testing`, is the step's own while the run is open
 // (Issue.stepStatus). It lands a quarter hour after the run's start here, as the daemon's status
@@ -1040,7 +1042,7 @@ func TestAStepBeforeObservationsIsOnItsRolesBar(t *testing.T) {
 	}
 }
 
-// TestAStepRolesBarCountsEveryFinishedIssueOfTheWindow: the bar of a role the deployment defines
+// TestAStepRolesBarCountsEveryFinishedIssueOfTheWindow: the bar of a role the issue's plan defines
 // runs its median over every finished issue of the window, as every other bar does (the spec's
 // metric 2: "an issue no worker of that role touched counts as zero hours"), and not over the
 // issues that worked its step. Two of the four issues below work the checker's step, for two hours

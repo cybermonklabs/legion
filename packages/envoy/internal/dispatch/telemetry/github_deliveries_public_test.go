@@ -11,21 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// namedRepositoryVersion is the migration that gives events.github_deliveries the repository each
-// row names (named_repository) and makes events.github_deliveries_public keep a row by it.
 const namedRepositoryVersion = 20261222123001
 
-// mainGithubDeliveriesPublic is events.github_deliveries_public as main's migration
-// 20261217065554_events_store made it: a row is kept by its repository alone, so a row whose
-// repository is empty passes the private filter.
 const mainGithubDeliveriesPublic = `CREATE OR REPLACE VIEW events.github_deliveries_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * FROM events.github_deliveries
 WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
     AND repository NOT IN (SELECT repository FROM events.private_repositories)`
 
-// githubLaneRows are envelopes of GitHub's lane as the rows of events.bus_in the reader inserts,
-// in JSONEachRow.
 func githubLaneRows(t *testing.T, envelopes ...contracts.Envelope) string {
 	t.Helper()
 	var rows strings.Builder
@@ -47,10 +40,6 @@ func githubLaneRows(t *testing.T, envelopes ...contracts.Envelope) string {
 	return rows.String()
 }
 
-// ciCopyOf is the copy GitHub's lane carries of a CI delivery of event from the repository named
-// fullName (contracts.GithubCICopy), GitHub's body whole, with delivery and event id id; with
-// marked, the marker that stands for that copy past the hub's max payload
-// (contracts.GithubCICopyMarker) in its place.
 func ciCopyOf(t *testing.T, event, fullName, id string, marked bool) contracts.Envelope {
 	t.Helper()
 	owner, name, _ := strings.Cut(fullName, "/")
@@ -74,8 +63,6 @@ func ciCopyOf(t *testing.T, event, fullName, id string, marked bool) contracts.E
 	return copied
 }
 
-// pullRequestOf is the listener's envelope of a pull request #7 opened in the repository named
-// fullName, with delivery and event id id.
 func pullRequestOf(fullName, id string) contracts.Envelope {
 	owner, name, _ := strings.Cut(fullName, "/")
 	return contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: id, EventID: id, Body: map[string]any{
@@ -85,21 +72,6 @@ func pullRequestOf(fullName, id string) contracts.Envelope {
 	}})
 }
 
-// legion_reader reads no GitHub row of a private project's repository through
-// events.github_deliveries_public, a CI delivery's copy and the marker that stands for one among
-// them, and no GitHub row that names no repository. A copy is GitHub's body whole and a marker
-// names its repository as a string, so neither has the listener's repo, and
-// events.github_deliveries holds each with an empty repository. PV, private, names Acme/Private,
-// which GitHub writes in its own case; PB, public, names acme/public. The store is first migrated
-// as main was before the fix (telemetry.MigrateBefore), with events.github_deliveries_public as
-// main made it, and holds: a check suite's copy and a check run's copy marker of each repository,
-// a pull request of each from the listener, and an installation's event, which names no
-// repository. Control on that schema: legion_reader reads the private repository's copy and
-// marker, and the installation's event, and not its pull request.
-// After the fix's migration the same rows, written before it, and a copy and a marker of each
-// repository written after it, read as: each row's named_repository is its repository, from the
-// payload where the row has none, in lower case; legion_reader reads the public repository's rows
-// alone.
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
@@ -109,9 +81,6 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	}
 	t.Logf("the store before the fix: migrations %v", applied)
 	store.GrantReaders(t)
-	// The view as main's 20261217065554_events_store made it. A migration below the fix's version
-	// that makes the view as the fix does (20261222101353_github_repository_ids) is in the set on a
-	// branch that holds both, so the control sets main's view itself.
 	if err := store.Client(telemetrytest.Admin).Exec(ctx, mainGithubDeliveriesPublic); err != nil {
 		t.Fatalf("control: make events.github_deliveries_public as main made it: %v", err)
 	}
@@ -126,9 +95,6 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 		"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
 		"repositories": []any{map[string]any{"id": float64(5), "full_name": "Acme/Private"}},
 	}})
-	// insert writes envelopes into events.bus_in, the table the reader inserts into, as login: the
-	// admin before the fix, since the reader's login is made when the store's reader starts
-	// (store.Migrate), and the reader's own login after it.
 	insert := func(login telemetry.Login, envelopes ...contracts.Envelope) {
 		t.Helper()
 		if err := store.Client(login).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+githubLaneRows(t, envelopes...)); err != nil {

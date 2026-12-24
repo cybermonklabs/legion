@@ -301,11 +301,6 @@ func (r *roleRig) keptCopyNamed(t *testing.T, role, eventID string) contracts.En
 	})
 }
 
-// An event Dispatch routes to a role no session holds reaches the role's next holder, once: the
-// outbox keeps the copy on that role's kept lane rather than counting the route reached with
-// nothing sent, which is the one path such an event has to a session. The copy carries the envelope
-// Dispatch published, on its own role topic and under its own key. The listener's half of this test
-// has its drain hand that copy to the session that claims the role afterwards.
 func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -323,14 +318,6 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}})
 }
 
-// heldRoleComment writes a comment on the issue key names that mentions sessionID - the session the
-// issue's route resolved to when the comment was written, so the comment suppresses that route for
-// it - with the attempt its sender died with in flight: pending under a claim that lapsed, which
-// Dispatch's delivery sweep resends and the outbox waits no longer on (model.MentionResumedSQL), so
-// the outbox holds the route's copy as a comment_fallback_copies row rather than publishing it. It
-// appends the comment.created event as Dispatch's API appends it, and returns the comment's id,
-// that event and the dedupe key the mention's send goes under, which is the key the held copy
-// carries (contracts.AgentSendDedupeKey).
 func heldRoleComment(t *testing.T, database *store.Store, broker *events.Broker, key, role, sessionID string) (string, model.Event, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -367,7 +354,6 @@ func heldRoleComment(t *testing.T, database *store.Store, broker *events.Broker,
 	return commentID, event, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
 }
 
-// heldFallbackCopies is how many comment_fallback_copies rows the comment has at destination.
 func heldFallbackCopies(t *testing.T, database *store.Store, commentID, destination string) int {
 	t.Helper()
 	var rows int
@@ -379,12 +365,6 @@ func heldFallbackCopies(t *testing.T, database *store.Store, commentID, destinat
 	return rows
 }
 
-// dueHeldCopy makes the comment's held copy due at once, and wakes the running outbox, when a
-// fallback pass has held it back for the mention's attempt (mentionPendingDelay), and does nothing
-// to a copy that is due already, settled, or claimed by a pass under way, whose record is fenced on
-// that claim. The wake is a notify on the channel the outbox listens on (api.EventsChannel, which
-// every event commit announces): it starts the outbox's next scan, whose fallback pass reads the
-// attempt afresh.
 func dueHeldCopy(t *testing.T, database *store.Store, commentID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -404,18 +384,6 @@ func dueHeldCopy(t *testing.T, database *store.Store, commentID string) {
 	}
 }
 
-// A copy Dispatch held for a role route, whose mention of a session failed, is kept for the role
-// under the mention's own key: the outbox's fallback pass finds the role unclaimed and keeps the
-// copy on that role's kept lane, under the key of the failed mention of the session the route
-// resolved to (publishFallbackCopies, roleForward.keep). The listener's half of this test has its
-// drain forward that copy to that very session, once it claims the role, under that key alone.
-//
-// The outbox publishes the comment's event with the route's copy held back for the mention still
-// being resent; the resend then fails for good, so the next fallback pass publishes that copy,
-// which for a role route means keeping it for the role's next holder. The failure is a write the
-// outbox is not woken by, and the pass that held the copy back left it waiting out the mention
-// wait, so the copy is made due and the outbox woken (dueHeldCopy), again whenever a pass that read
-// the attempt before the failure holds it back once more.
 func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -453,13 +421,6 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}, Keys: map[string]string{"mention": mentionKey}})
 }
 
-// failedRoleComment writes a comment on the issue key names that mentions two sessions, each
-// mention's send having landed and then been recorded failed - a receipt timeout, which is what a
-// listener that answers past Dispatch's send window leaves - so each session's host holds the
-// comment under that mention's own key already. The issue's route resolved to the first of them
-// when the comment was written, so the comment names that route suppressed by it, and a failed
-// mention suppresses nothing: the event's own publish carries the role route. It returns the
-// event, and the dedupe key each mention's send went under.
 func failedRoleComment(t *testing.T, database *store.Store, broker *events.Broker, key, role, first, second string) (model.Event, string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -501,12 +462,6 @@ func failedRoleComment(t *testing.T, database *store.Store, broker *events.Broke
 	return event, sendKey(first), sendKey(second)
 }
 
-// A comment that mentions two sessions, both of whose mentions landed and were then recorded
-// failed, is kept for the role nobody holds under one key, and the session that claims the role
-// next may be either of them: the kept copy carries the lowest session's failed mention
-// (roleFallbackKey, role.go). The listener's half of this test has the second mentioned session
-// claim the role, and its drain forward that copy under that session's own mention's key, which
-// this half names beside the copy. The outbox itself sends the second mentioned session no copy.
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -529,13 +484,6 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	if kept.DedupeKey != firstKey {
 		t.Fatalf("the kept copy carries %q, want the first mentioned session's failed mention's key %q", kept.DedupeKey, firstKey)
 	}
-	// A session the comment only mentions is no destination of the outbox's: the outbox sends a
-	// session the event's copy only as the issue's route or claimant, an author of the thread or
-	// document the comment is on, or a follower of its ask (selectEventDestinations, publisher.go),
-	// and the second mentioned session is none of them. So its host is handed the comment by the
-	// listener's drain forward of the kept copy alone (the listener's half), beside the mention's
-	// own send. The outbox marks the event published once every copy it sends is stored, so the
-	// stream holds any such copy by now.
 	if stored, err := rig.client.NextStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(second), 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("%s's agent subject holds %s (%v), want nothing: the outbox sends a session the comment only mentions no copy, so its host is handed the comment by the drain's forward under %q alone",
 			second, stored.Data, err, secondKey)
@@ -543,19 +491,6 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}, Keys: map[string]string{"first": firstKey, "second": secondKey}})
 }
 
-// A copy Dispatch's outbox keeps on a lane the listener's drain has already walked is handed over
-// past the cursor that drain wrote. The two writers of a role's kept lane read one cursor body
-// (bus.KeptRoleCursor, bus.Client.ReadKeptRoleCursor): the listener's half of this test shows that
-// its drain, having handed over the first copy, writes the cursor at that copy's sequence with no
-// claim under way, and this half writes that cursor for the first copy the outbox kept here, as the
-// drain does, and has the outbox's own handover read it, find the copy it has just kept to be the
-// first past it, and forward it to the session holding the role.
-//
-// A cursor the outbox read as zero - a tag that drifted, a body of its own - would find the first
-// copy at the head of the lane instead, whose dedupe key is another's, and the handover would
-// decline and leave this copy to the listener's sweep, minutes later. The claim is made on the
-// buckets under the second keep, as a claim that lands between the batch's resolution of the role
-// and its keep does, so the outbox's handover is the one path the copy has to the holder.
 func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -580,7 +515,6 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
-	// The role is claimed under the second keep the outbox makes, on the buckets alone.
 	deps := rig.deps()
 	deps.Publisher = claimedUnderTheKeep(rig.client, func() {}, func() {
 		if err := rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().UnixMilli()}); err != nil {
@@ -627,8 +561,6 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	if handed.KeptAt == nil {
 		t.Fatal("the copy reached the holder with no kept_at, want the time the outbox kept it")
 	}
-	// The handover reads the cursor and leaves it alone: the drain stays its only writer, and both
-	// copies stay on the lane for a holder that claims later.
 	after, err := rig.client.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor after the handover: %v", role, err)

@@ -47,13 +47,11 @@ type repo struct {
 	main string
 }
 
-// newRepo is a repository whose main is the base every Go move here starts from.
 func newRepo(t *testing.T) repo {
 	t.Helper()
 	return newRepoOf(t, baseFiles())
 }
 
-// newRepoOf is a repository whose main holds files.
 func newRepoOf(t *testing.T, files map[string]string) repo {
 	t.Helper()
 	dir := testrepo.Init(t, files)
@@ -73,7 +71,6 @@ func loaded(t *testing.T, x repo, head string) manifest.Loaded {
 	return m
 }
 
-// commitOn commits tree on parents and returns the commit.
 func commitOn(t *testing.T, x repo, tree string, parents ...string) string {
 	t.Helper()
 	c, err := x.r.CommitTree(context.Background(), nil, tree, parents, "commit\n")
@@ -83,7 +80,6 @@ func commitOn(t *testing.T, x repo, tree string, parents ...string) string {
 	return c
 }
 
-// edit is tree with each file of files set to its content.
 func edit(t *testing.T, x repo, tree string, files map[string]string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -102,9 +98,6 @@ func edit(t *testing.T, x repo, tree string, files map[string]string) string {
 	return out
 }
 
-// A move's head equals its map applied to its base on its write set, and changes nothing else:
-// a move made by the map passes; one that hand-edits a file the map writes, edits a file outside
-// the map's writes, or whose map writes outside its own writes fails.
 func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -149,11 +142,6 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 	}
 }
 
-// A TypeScript move's map test holds the moved files and the importers its map rewrites at once:
-// the move of web/src/features/shell to web/src/lib/shell made by its own map passes, with the
-// specifier of web/src/main.ts rewritten and other/app.ts, which the map does not read, left as
-// it is. The same move whose map also reads other/**, and so rewrites other/app.ts, which its
-// writes do not hold, fails, naming that importer.
 func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
 	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
@@ -200,9 +188,6 @@ func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
 	}
 }
 
-// A move map mismatch is distinct from history that cannot identify one base: unrelated
-// histories, a shallow checkout hiding shared history and a criss-cross history preserve their
-// history-specific refusals and recovery advice.
 func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -297,10 +282,6 @@ func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T)
 	})
 }
 
-// After main moved on and added a file under the move's source directory and a caller of the old
-// path, a move that took main by applying its map again to main's tree (the merge of main into
-// the move, parents the move then main) passes against its merge base with main, which is main's
-// commit, not its first parent. One that took main by an ordinary merge fails.
 func TestMoveRegeneratesAfterForwardMerge(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -330,8 +311,6 @@ func TestMoveRegeneratesAfterForwardMerge(t *testing.T) {
 	}
 }
 
-// A merged map is never edited: a branch that edits it or adds a file under its directory fails,
-// and one that deletes its whole directory, adds a map of its own or edits other files passes.
 func TestMergedMoveMapImmutability(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -374,9 +353,6 @@ func TestMergedMoveMapImmutability(t *testing.T) {
 	}
 }
 
-// A file split whose map names a joiner holds the split of its base to the join: a move made by
-// the map passes its map test, and one whose shipped joiner gives back other bytes than the
-// shared file of the move's base is refused as malformed-split, which is no regeneration mismatch.
 func TestMoveMapTestRefusesAJoinerThatDoesNotGiveTheBaseBack(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()

@@ -1,42 +1,19 @@
-// The represented case of results-many-heads.sh (scripts/e2e/docs/results-many-heads.md): the one
-// definition of its pull requests, checks and results, of the fake GitHub's seed, and of what a
-// whole read of them must answer. The seed writes it through Dispatch's routes, and every cell is
-// judged against the manifest the seed writes from it. Every name and commit here is synthetic.
-//
-// Its sizes are a large issue's: ten open pull requests in three repositories (four of the issue's
-// own repository, three in each of two linked ones), 196 merged and 36 closed pull requests in the
-// own repository, and six checks that hold 630 results at 516 distinct commits (529 at 515, 50 at
-// 40, 38 at 37, 7 at 4, 4 at 4 and 2 at 2), with commits repeated across sibling checks. Of the
-// ten, the own repository's #404 is announced by no `pull_request` envelope: its head is the
-// commit of recorded results, the commit-pulls answer of that commit names it, its title, body and
-// branch name no issue, and its commit message names the issue, so only the results read's
-// discovery and attribution make it one of the ten. Beside the six checks the issue has a check
-// whose pass is at a head a push left behind, one whose pass at a head is retracted, one whose
-// passes are at earlier heads of closed pull requests only, one CI proves from runs at the heads,
-// an `after_merge` and a `default_branch` check, and empty checks to make 34. A second issue of
-// the same project has merged pull requests only, as far as Dispatch's envelopes tell it, and one
-// open pull request that only the discovery of one historical result's commit reveals.
-
-/** The project both issues are in, which resolves to the own repository. */
 export const project = "RMH";
 export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
 const linkB = "acme/many-heads-linked-b";
 export const repos = [own, linkA, linkB] as const;
 
-/** The installation the fake answers for each repository; a token names it (`ghs_fake_<id>`). */
 export const installations: Readonly<Record<string, number>> = {
   [linkA]: 802,
   [linkB]: 803,
   [own]: 801,
 };
 
-/** The check run the CI-proved check names (`ci_check`), which passes at every open head. */
 const ciRun = "proof";
 
 export type IssueRole = "main" | "merged_only";
 
-/** A deterministic 40-hex commit for a label. */
 function sha(label: string): string {
   return new Bun.CryptoHasher("sha1").update(`results-many-heads:${label}`).digest("hex");
 }
@@ -46,7 +23,6 @@ export interface Pull {
   readonly repo: string;
   readonly number: number;
   readonly state: "open" | "merged" | "closed";
-  /** Whether the seed publishes the pull request's `pull_request` envelope. */
   readonly announced: boolean;
   readonly head: string;
   readonly head_ref: string;
@@ -56,8 +32,6 @@ export interface Pull {
   readonly commit_messages: readonly string[];
   readonly merge_commit?: string;
   readonly merged_at?: string;
-  /** The heads the pull request had before its current one: GitHub's `commits/{sha}/pulls` names
-   *  the pull request for each of them, as for its head. */
   readonly history: readonly string[];
 }
 
@@ -66,11 +40,8 @@ const at = (minutes: number) => new Date(epoch + minutes * 60_000).toISOString()
 const historyOf = (label: string, count: number) =>
   Array.from({ length: count }, (_, index) => sha(`${label}-history-${index}`));
 
-/** Every pull request of the case, `key` the main issue's key and `mergedOnlyKey` the second's. */
 export function pullsOf(key: string, mergedOnlyKey: string): Pull[] {
   const pulls: Pull[] = [];
-  // The own repository's three announced open pull requests, each on a branch that names the
-  // issue; #401 has the history the unannounced #404 leaves out, so the history stays 486 commits.
   for (const [index, number] of [401, 402, 403].entries()) {
     pulls.push({
       announced: true,
@@ -87,7 +58,6 @@ export function pullsOf(key: string, mergedOnlyKey: string): Pull[] {
       updated_at: at(10_000 + number),
     });
   }
-  // The unannounced open pull request: only its commit message names the issue, as a trailer.
   pulls.push({
     announced: false,
     body: "Carries a shared piece of the cache.",
@@ -102,7 +72,6 @@ export function pullsOf(key: string, mergedOnlyKey: string): Pull[] {
     title: "Shared cache piece",
     updated_at: at(10_404),
   });
-  // 196 merged, the first 130 with two earlier heads and the rest with one.
   for (let index = 0; index < 196; index++) {
     const number = 1001 + index;
     pulls.push({
@@ -122,7 +91,6 @@ export function pullsOf(key: string, mergedOnlyKey: string): Pull[] {
       updated_at: at(index * 10 + 1),
     });
   }
-  // 36 closed without a merge, which are no basis; the first five had one earlier head each.
   for (let index = 0; index < 36; index++) {
     const number = 1201 + index;
     pulls.push({
@@ -140,8 +108,6 @@ export function pullsOf(key: string, mergedOnlyKey: string): Pull[] {
       updated_at: at(5_000 + index),
     });
   }
-  // Two linked repositories, three open pull requests each, which the issue's external links
-  // claim: their branches, titles and bodies name no issue.
   for (const [repo, numbers, tag] of [
     [linkA, [501, 502, 503], "linked-a"],
     [linkB, [601, 602, 603], "linked-b"],
@@ -163,8 +129,6 @@ export function pullsOf(key: string, mergedOnlyKey: string): Pull[] {
       });
     }
   }
-  // The second issue: three merged pull requests, #2003 the last to merge, and an open one no
-  // envelope announces, whose earlier head is the commit of one of the issue's results.
   for (const [index, number] of [2001, 2002, 2003].entries()) {
     pulls.push({
       announced: true,
@@ -204,9 +168,7 @@ export interface CheckPlan {
   readonly issue: IssueRole;
   readonly id: string;
   readonly when: "before_merge" | "after_merge" | "default_branch";
-  /** The check run a CI-proved check names, which no role records a result for. */
   readonly ci?: string;
-  /** The `pass_stands.answer` a healthy default read gives, or null where only the oracle says. */
   readonly pass: "yes" | "no" | null;
 }
 
@@ -219,7 +181,6 @@ const historyChecks = [
   "h-view-scope",
 ] as const;
 
-/** Every check of both issues, each issue's in its document's order. */
 function checksOf(): CheckPlan[] {
   const main = (id: string, pass: "yes" | "no" | null, extra: Partial<CheckPlan> = {}) => ({
     id,
@@ -238,7 +199,6 @@ function checksOf(): CheckPlan[] {
     main("c-left-behind", "no"),
     main("c-retracted", "no"),
     main("c-closed", "no"),
-    // What CI derives at each head is the oracle's to say; the manifest holds its bases and subjects.
     main("c-ci", null, { ci: ciRun }),
     main("c-after", null, { when: "after_merge" }),
     main("c-default", null, { when: "default_branch" }),
@@ -256,27 +216,20 @@ export interface PlannedResult {
   readonly commit: string;
   readonly repo: string;
   readonly verdict: "pass" | "fail";
-  /** Where the result's commit stands in a healthy default read: at a basis, at another commit,
-   *  or null where only the oracle says. */
   readonly stands: "at_basis" | "other_commit" | null;
-  /** The seed retracts this result once every result is recorded. */
   readonly retract?: boolean;
 }
 
-/** The pull request repo#number of pulls; one the case does not hold throws. */
 function pullOf(pulls: readonly Pull[], repo: string, number: number): Pull {
   const found = pulls.find((each) => each.repo === repo && each.number === number);
   if (found === undefined) throw new Error(`no pull request ${repo}#${number}`);
   return found;
 }
 
-/** The results in the order the seed records them; the newest at a commit decides there. */
 export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   const ofIssue = pulls.filter((each) => each.issue === "main");
   const open = ofIssue.filter((each) => each.state === "open");
   const merged = ofIssue.filter((each) => each.state === "merged");
-  // Every earlier head of the issue's open and merged pull requests, 486 of them; the closed ones'
-  // earlier heads are only c-closed's.
   const history = ofIssue
     .filter((each) => each.state !== "closed")
     .flatMap((each) => each.history.map((commit) => ({ commit, repo: each.repo })));
@@ -289,25 +242,17 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   ) => out.push({ check, commit: at.commit, issue: "main", repo: at.repo, stands, verdict });
   const head = (each: Pull) => ({ commit: each.head, repo: each.repo });
 
-  // h-selectors: 529 results at 515 commits. Every earlier head (486), 14 of them failed first
-  // and then passed, the final heads of 20 merged pull requests, and a pass at nine of the ten
-  // open heads: none at the unannounced #404, so no pass of it stands, and a read that misses that
-  // head reads a pass it must not.
   for (const commit of history.slice(0, 14)) add("h-selectors", commit, "other_commit", "fail");
   for (const commit of history) add("h-selectors", commit, "other_commit");
   for (const each of merged.slice(0, 20)) add("h-selectors", head(each), "at_basis");
   for (const each of open.filter((one) => one.announced))
     add("h-selectors", head(each), "at_basis");
 
-  // h-root: 50 results at 40 commits. 30 earlier heads of merged pull requests, ten of them twice,
-  // and a pass at every open head, #404's among them, the result whose commit only discovery
-  // places.
   const rootHistory = history.filter((commit) => commit.repo === own).slice(120, 150);
   for (const commit of rootHistory) add("h-root", commit, "other_commit");
   for (const commit of rootHistory.slice(0, 10)) add("h-root", commit, "other_commit");
   for (const each of open) add("h-root", head(each), "at_basis");
 
-  // h-deletes: 38 results at 37 earlier heads, #402's and seven of linked-a #501's.
   const deletes = [
     ...pullOf(pulls, own, 402).history.map((commit) => ({ commit, repo: own })),
     ...pullOf(pulls, linkA, 501).history.map((commit) => ({ commit, repo: linkA })),
@@ -315,8 +260,6 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   for (const commit of deletes) add("h-deletes", commit, "other_commit");
   add("h-deletes", deletes[0] ?? { commit: "", repo: own }, "other_commit");
 
-  // h-app-edit: 7 results at 4 commits: three earlier heads, each failed then passed, and a pass
-  // at #401's head.
   const appEdit = pullOf(pulls, own, 403)
     .history.slice(0, 3)
     .map((commit) => ({ commit, repo: own }));
@@ -324,20 +267,16 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   for (const commit of appEdit) add("h-app-edit", commit, "other_commit");
   add("h-app-edit", head(pullOf(pulls, own, 401)), "at_basis");
 
-  // h-grants: 4 results at 4 earlier heads of linked-b #601.
   for (const commit of pullOf(pulls, linkB, 601).history.slice(0, 4)) {
     add("h-grants", { commit, repo: linkB }, "other_commit");
   }
 
-  // h-view-scope: a pass at #401's head beside a fail at #402's.
   add("h-view-scope", head(pullOf(pulls, own, 401)), "at_basis");
   add("h-view-scope", head(pullOf(pulls, own, 402)), "at_basis", "fail");
 
-  // c-left-behind: a pass at the head #401 had before its last push.
   const leftBehind = pullOf(pulls, own, 401).history.at(-1) ?? "";
   add("c-left-behind", { commit: leftBehind, repo: own }, "other_commit");
 
-  // c-retracted: a pass at every open head, and the one at #402's retracted after.
   for (const each of open) {
     out.push({
       check: "c-retracted",
@@ -350,17 +289,13 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
     });
   }
 
-  // c-closed: a pass at each earlier head of the five closed pull requests that had one.
   for (const each of ofIssue.filter((one) => one.state === "closed" && one.history.length > 0)) {
     add("c-closed", { commit: each.history[0] ?? "", repo: own }, "other_commit");
   }
 
-  // c-after and c-default: a pass at a merge commit the default branch holds.
   add("c-after", { commit: pullOf(pulls, own, 1196).merge_commit ?? "", repo: own }, null);
   add("c-default", { commit: pullOf(pulls, own, 1100).merge_commit ?? "", repo: own }, null);
 
-  // m-final, of the second issue: a pass at the final head of its last merge, and a pass at the
-  // earlier head of the open pull request no envelope announced.
   const finalHead = pullOf(pulls, own, 2003).head;
   const revealing = pullOf(pulls, own, 2010).history[0] ?? "";
   out.push(
@@ -384,8 +319,6 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   return out;
 }
 
-/** The counts the six history checks are built to: each check's results and distinct commits,
- *  the six together, and every planned result of both issues. */
 export interface Cardinality {
   readonly all_results: number;
   readonly distinct_commits: number;
@@ -412,12 +345,6 @@ function cardinalityOf(results: readonly PlannedResult[]): Cardinality {
   };
 }
 
-/** The fake GitHub's whole seed for the three repositories (PUT /__fixture/repos). In the
- *  `record` phase, while the seed records results, no commit-pulls answer names a pull request
- *  the seed announces nothing for, and those commits are held as bare commits instead: a
- *  recorded result reads the commit's pull requests through, and would otherwise teach Dispatch
- *  the head that only the results read must find. The `read` phase is the whole seed, every
- *  cell's. */
 export function githubSeedOf(
   pulls: readonly Pull[],
   phase: "record" | "read"
@@ -488,7 +415,6 @@ export function githubSeedOf(
   return seed;
 }
 
-/** The normalized `pull_request` envelope's flat payload for one announced pull request. */
 export function envelopeOf(pull: Pull): Record<string, string> {
   const payload: Record<string, string> = {
     action: pull.state === "open" ? "opened" : "closed",
@@ -511,7 +437,6 @@ export function envelopeOf(pull: Pull): Record<string, string> {
   return payload;
 }
 
-/** The verification.md of one issue: its checks, each serving the spec's one requirement. */
 export function verificationOf(key: string, issue: IssueRole): string {
   const blocks = checksOf()
     .filter((check) => check.issue === issue)
@@ -531,7 +456,6 @@ export function verificationOf(key: string, issue: IssueRole): string {
   return `How ${key} is proved.\n\n${blocks.join("\n")}`;
 }
 
-/** One open head a whole read of the main issue must name as a basis and a subject. */
 export interface OpenHead {
   readonly repo: string;
   readonly number: number;
@@ -539,13 +463,10 @@ export interface OpenHead {
   readonly announced: boolean;
 }
 
-/** One result the seed recorded, with what a healthy default read must say of it. */
 export interface RecordedResult extends PlannedResult {
   readonly id: string;
 }
 
-/** What the seed writes and every cell reads: the issues, the read-phase seed, the expectations
- *  of a whole read, and the keys each fault cell sets its fault on. */
 export interface Manifest {
   readonly issue: string;
   readonly merged_only_issue: string;
@@ -567,21 +488,15 @@ export interface Manifest {
     readonly revealing_commit: string;
   };
   readonly targets: {
-    /** commit_pulls of the commit whose discovery names the unannounced #404. */
     readonly unannounced_head: string;
-    /** pull_commits of #404, its attribution's read. */
     readonly unannounced_commits: string;
-    /** commit_pulls of the five earlier heads of closed pull requests. */
     readonly closed_history: readonly string[];
-    /** check_runs of #401's head. */
     readonly ci_head: string;
-    /** commit_pulls of the commit whose discovery reveals the second issue's open head. */
     readonly merged_only_revealing: string;
   };
   readonly cardinality: Cardinality;
 }
 
-/** The manifest of a seeded case, given the keys and the ids the record route gave each result. */
 export function manifestOf(key: string, mergedOnlyKey: string, ids: readonly string[]): Manifest {
   const pulls = pullsOf(key, mergedOnlyKey);
   const planned = resultsOf(pulls);

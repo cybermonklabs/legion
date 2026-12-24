@@ -17,9 +17,6 @@ type Head struct {
 
 func (h Head) String() string { return h.Owner + "/" + h.Repo + "@" + h.SHA }
 
-// problem names what keeps h from being a head GitHub can name, "" for none. Each part is one
-// or more ASCII letters, digits, '-', '_' and '.', the characters of GitHub's owners, repository
-// names and SHAs, on which Segment is lossless.
 func (h Head) problem() string {
 	for _, part := range []struct{ name, value string }{{"owner", h.Owner}, {"repository", h.Repo}, {"head SHA", h.SHA}} {
 		if part.value == "" {
@@ -54,9 +51,6 @@ const (
 	RunPending    RunStatus = "pending"
 )
 
-// rank orders a check run's statuses by its source (CompareRun): every status before the run
-// starts, then in progress, then completed. A status GitHub does not document ranks as one before
-// the start.
 func (s RunStatus) rank() int {
 	switch s {
 	case RunInProgress:
@@ -79,49 +73,25 @@ func (s RunStatus) known() bool {
 // CheckRun is one check run of a head, as the record holds it: GitHub's fields of the run and the
 // record's own facts of it (Unresolved, Held, Read, Seq).
 type CheckRun struct {
-	ID    int64 `json:"id"`
-	AppID int64 `json:"app_id"`
-	// AppSlug is the slug of the GitHub App that created the run.
-	AppSlug    string     `json:"app_slug"`
-	Name       string     `json:"name"`
-	Status     RunStatus  `json:"status"`
-	Conclusion Conclusion `json:"conclusion,omitempty"`
-	// StartedAt and CompletedAt are GitHub's times of the run; CompletedAt is zero until it
-	// completes.
-	StartedAt   time.Time `json:"started_at,omitzero"`
-	CompletedAt time.Time `json:"completed_at,omitzero"`
-	// URL is the run's page on GitHub (its html_url).
-	URL          string `json:"url"`
-	CheckSuiteID int64  `json:"check_suite_id"`
-	// WorkflowEvent is the event of the workflow run of the run's suite, "" for a suite that has
-	// none.
-	WorkflowEvent string `json:"workflow_event,omitempty"`
-	// Output is the run's output title and summary, cut together to OutputRunes (CutOutput).
-	Output Output `json:"output"`
-	// Unresolved says that two completed observations of the run differ and no read answer has
-	// settled them (CompareRun): an unresolved run never passes.
-	Unresolved bool `json:"unresolved,omitempty"`
-	// Held says the record knows the run by its id, name, status, conclusion, URL and the times
-	// and App id it holds, but not by its other fields: a run the build before this contract wrote
-	// with no App slug, output, suite or workflow event. A zero field of a held run is unknown, not
-	// GitHub's empty value, and a held time matches any (CompareRun). A read answer gives it every
-	// field; until then no revision carries it, and its head's record is not complete.
-	Held bool `json:"held,omitempty"`
-	// Read is the read answer the record took this state of the run from, nil for an observation
-	// a webhook or a writer's own read gave.
-	Read *ReadPoint `json:"read,omitempty"`
-	// Seq is the record sequence of the version that took this state of the run, 0 for a run the
-	// record has not taken yet. A read answer settles each completed state taken at or before its
-	// boundary (CompareRun).
-	Seq uint64 `json:"seq,omitempty"`
-	// Epoch is the epoch Seq counts in, where a store numbers its versions by a stream's
-	// sequence: the stream's created time in microseconds since the Unix epoch, which a stream
-	// created again moves on as it numbers its messages from 1 again. A position is the pair,
-	// epoch first (CompareRun); 0 where the store numbers versions in one epoch alone.
-	Epoch int64 `json:"epoch,omitempty"`
+	ID            int64      `json:"id"`
+	AppID         int64      `json:"app_id"`
+	AppSlug       string     `json:"app_slug"`
+	Name          string     `json:"name"`
+	Status        RunStatus  `json:"status"`
+	Conclusion    Conclusion `json:"conclusion,omitempty"`
+	StartedAt     time.Time  `json:"started_at,omitzero"`
+	CompletedAt   time.Time  `json:"completed_at,omitzero"`
+	URL           string     `json:"url"`
+	CheckSuiteID  int64      `json:"check_suite_id"`
+	WorkflowEvent string     `json:"workflow_event,omitempty"`
+	Output        Output     `json:"output"`
+	Unresolved    bool       `json:"unresolved,omitempty"`
+	Held          bool       `json:"held,omitempty"`
+	Read          *ReadPoint `json:"read,omitempty"`
+	Seq           uint64     `json:"seq,omitempty"`
+	Epoch         int64      `json:"epoch,omitempty"`
 }
 
-// problem names what keeps run from being a check run a revision carries, "" for none.
 func (run CheckRun) problem() string {
 	switch {
 	case run.ID <= 0:
@@ -172,7 +142,6 @@ func CutOutput(title, summary string) Output {
 	return Output{Title: title, Summary: summary}
 }
 
-// headRunes is value cut to its first limit characters, and how many of limit it left unused.
 func headRunes(value string, limit int) (string, int) {
 	count := 0
 	for i := range value {
@@ -209,7 +178,6 @@ func (s StatusState) known() bool {
 // Status is one commit status of a head, keyed within the record by its context: the newest
 // status of that context in any state, pending included (CompareStatus).
 type Status struct {
-	// ID is GitHub's id of the status.
 	ID           int64       `json:"id"`
 	Context      string      `json:"context"`
 	State        StatusState `json:"state"`
@@ -220,7 +188,6 @@ type Status struct {
 	CreatorID    int64       `json:"creator_id"`
 }
 
-// problem names what keeps status from being a commit status a revision carries, "" for none.
 func (status Status) problem() string {
 	switch {
 	case status.Context == "":
@@ -237,8 +204,6 @@ func (status Status) problem() string {
 	return ""
 }
 
-// problem names what keeps r from being a record a revision carries, "" for none: its head, each
-// check run and each status, each run id and each context once.
 func (r Record) problem() string {
 	if reason := r.Head.problem(); reason != "" {
 		return reason

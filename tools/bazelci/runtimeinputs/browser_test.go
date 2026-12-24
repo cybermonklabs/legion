@@ -11,10 +11,6 @@ import (
 
 const browserImage = "example/browser@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-// browserFixture makes the checkout a shard job leaves before its run: the contracts it builds and
-// the two generated files, a PostgreSQL directory and each tool, one of them a symlink to another.
-// It also holds what a job built outside Bazel before this layout, a web dist and the stacks'
-// binaries, which no identity may read.
 func browserFixture(t *testing.T) Browser {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -52,7 +48,6 @@ func browserFixture(t *testing.T) Browser {
 	}
 }
 
-// browserIdentity is the service's images and settings as runtime-inputs browser prints them.
 func browserIdentity(t *testing.T, b Browser) string {
 	t.Helper()
 	images, settings, err := BrowserService(b)

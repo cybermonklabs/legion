@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// In a bot repository the window judges every open pull request (mergebot.View, the evaluator's
-// LoadEveryWindowSnapshot), and the bot's group holds the ones the window judged before alone: an
-// unapproved #2 gets a verdict, and the print-mode group records #1 and leaves nothing out for #2.
-// A bot that builds its group from every admission records #2 left out as not approved.
 func TestMergeBotRecordsNoLeftOutEntryForAnUnapprovedPullRequest(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -70,7 +66,6 @@ func TestMergeBotGroupUsesTheClaimedIssueAndNotAMention(t *testing.T) {
 	w.h.GitHub.Edit(11444, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 	w.h.Settle(11444, head)
 	w.h.Approve(11444, head)
-	// #1's broad issue and exact linked issue have different ranks and results.
 	w.h.Exec(`update pull_request_heads set issue_key = 'ACME-2' where repo = $1 and number = 1`, mergewindowtest.Repo)
 	attributor := delivery.NewAttributor()
 	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {

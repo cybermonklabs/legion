@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// "On main" is one per-task fact, R7's two ways at once (onMain). A task whose own pull request is
-// open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
-// as every rule of merged work reads it. Each case runs with the fact and again without it, the
-// control: the case and its control differ in that field alone. The copy is Cores/Workflow (onMain,
-// Types.lean's passedHeadOnMain).
-
-// onMainFact sets, or clears, the fact on each task of s named in ids.
 func onMainFact(s State, on bool, ids ...string) State {
 	s.Tasks = slices.Clone(s.Tasks)
 	for i := range s.Tasks {
@@ -28,16 +21,13 @@ func TestOnMainTable(t *testing.T) {
 	t.Parallel()
 	implTest := []LineStep{msImplStep("i"), msTestStep}
 	for _, c := range []struct {
-		name string
-		// start is the state with every own pull request open; the fact is set on the tasks of on.
-		start State
-		on    []string
-		event Event
-		// want is the dump with the fact, control the dump without it.
+		name    string
+		start   State
+		on      []string
+		event   Event
 		want    []string
 		control []string
 	}{
-		// Row 7: an attester fails a done input whose work a person merged to main.
 		{name: "a_failure_naming_only_work_on_main_is_refused",
 			start: msNoFailed(PullRequestOpen, PullRequestOpen), on: []string{"a", "c"},
 			event: NewReport(200, msTReport()),
@@ -52,7 +42,6 @@ func TestOnMainTable(t *testing.T) {
 				"evidence a<-t pass", "evidence c<-t pass",
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
-		// Sites 2a and 3: a task's own tester fails it where its work is on main.
 		{name: "an_own_testers_failure_of_work_on_main_is_refused",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
@@ -62,8 +51,6 @@ func TestOnMainTable(t *testing.T) {
 				"evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice",
 				"effect end_step task=m result=failed returnedTo=1"}},
-		// Row 8: a linked request for changes that names only work on main writes no fail and tells
-		// the reviewer once.
 		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer",
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), []PullRequest{msLinkedRejected}),
 			on:    []string{"a"},
@@ -78,17 +65,8 @@ func TestOnMainTable(t *testing.T) {
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
 				"evidence a<-c fail",
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
-		// Site 1, the settle's stale join, reads no on-main fact: it rejoins an attester on main as main
-		// does (merged_stands_table's site1 cases).
-		// Site 5, a passed task's own pull request event before its line's end, reads no on-main fact
-		// either: a passed task holds no completion, on main or not (the review of
-		// cybermonklabs/legion#11055, F1), as merged_stands_table's site5_passed_open_moves_nothing and
-		// site5_control_running_open state.
-		// The merge's gate of a task whose read lacks an input: on main it opens, and the move into the
-		// merge takes no merge, since the task's own pull request is open (takesMergeAtMove), so its
-		// merger's start is owed as usual (the copy's OnMainProbe trace).
 		{name: "the_merge_gate_of_a_task_on_main_opens",
-			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
+			start: mergedGateAt(mergedGateLacking, PullRequestOpen, mergedGatePull(PullRequestOpen)),
 			on:    []string{"m"},
 			event: NewSettle(300),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
@@ -98,11 +76,6 @@ func TestOnMainTable(t *testing.T) {
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open"}},
-		// The settle's Reviewing hold: x implements and waits for attestation at its review, approved at
-		// another head than its own pull request's; on main its wait is not held for the review. The settle's
-		// next pass finds x passed and asks the ancestry read of its head (finishAttested). Off main the
-		// approval waits, and the settle asks whether only merges of main lead from its head to the pull
-		// request's (read_forward).
 		{name: "the_reviewing_hold_of_a_task_on_main_is_not_held",
 			start: msWaitingOpen("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
@@ -110,14 +83,12 @@ func TestOnMainTable(t *testing.T) {
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0", "effect read_forward"}},
-		// returnsLacking: c passed, and its read of its own head lacks its input a.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",
 			start: ownHeadReadPlan(ownHeadLacking, PullRequestOpen), on: []string{"c"}, event: NewSettle(100),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=0", "effect owe_task task=c place=1", "effect open"}},
-		// rejoinsUnread: t attests, passed, with no run whose read could be asked.
 		{name: "a_passed_attester_on_main_with_no_run_is_not_rejoined",
 			start: unreadAttester(false), on: []string{"t"}, event: NewSettle(100),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
@@ -142,7 +113,6 @@ func TestOnMainTable(t *testing.T) {
 	}
 }
 
-// msWaitingOpen is msWaitingAt with the task's own pull request open at pullHead.
 func msWaitingOpen(id string, line []LineStep, at int64, pullHead string, row Row) State {
 	s := msWaitingAt(id, line, at, pullHead, row)
 	s.PullRequest.State = PullRequestOpen
@@ -440,8 +410,6 @@ func TestLackingReadWaitsForVerifyingDespiteOldFrameAssumptions(t *testing.T) {
 	start := State{Generation: 3, Attests: true, LastEffect: 70, Tasks: []Task{a, c, v},
 		Runs: []Run{{Task: "c", Place: 1, Role: Implementer, Claim: "c-impl", Entry: 1, Given: true}}}
 
-	// The old frame assumptions exclude unread returns, rejoins, stale passes and forward reads
-	// for every task. Each own-head read stands, so none is unreadable.
 	for _, task := range start.Tasks {
 		if !readStands(start, task) || unreadable(start, task) {
 			t.Fatalf("fixture: %s must have a standing own-head read and not be unreadable", task.ID)

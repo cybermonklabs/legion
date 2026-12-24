@@ -28,22 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// update is this package's one -update flag: the fixture tests that -run names write their
-// fixture rather than compare with it. TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone
-// rewrites the two record fixtures under packages/contracts/fixtures/dispatch-events, which the
-// contracts' schemas read (dispatch-workflow-events.test.ts), and the tests of
-// listener_kept_copies_test.go rewrite the listener's fixture keptCopiesFixture.
 var update = flag.Bool("update", false, "rewrite the fixture of each test -run names rather than compare with it: packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, or packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json")
 
-// recordFixtures is the directory of the two record fixtures, from this package's directory.
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
-// recordIssueKey is the issue every record below is about: an issue of project TT, whose Legion
-// daemon writes as session legion-daemon:TT, the project of the key by the daemon's own rule.
 const recordIssueKey = "TT-1"
 
-// recordWrite puts body to path as the Legion daemon of project TT writes its records: over the
-// shared agent token, which proves no session, with the daemon's session named in the body.
 func recordWrite(t *testing.T, handler http.Handler, path string, body map[string]any) {
 	t.Helper()
 	body["actor"] = map[string]any{"kind": "session", "id": "legion-daemon:TT"}
@@ -61,9 +51,6 @@ func recordWrite(t *testing.T, handler http.Handler, path string, body map[strin
 	}
 }
 
-// The writes of one run of recordIssueKey through Dispatch's own routes, each setting fields of
-// its record and so appending one record event: the default plan, the start of the tester's
-// step 3, its end, failed and sent back to step 1, and the owner's version 2 of the plan.
 const (
 	recordPlanID = "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
 	recordStepID = "7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d"
@@ -98,7 +85,6 @@ func writeRecordedRun(t *testing.T, handler http.Handler) {
 	})
 }
 
-// recordRow is one record event's row: its id, type and owner columns.
 type recordRow struct {
 	id      int64
 	typ     string
@@ -107,7 +93,6 @@ type recordRow struct {
 	summary string
 }
 
-// recordRowsOf is every record event whose payload names issue, oldest first.
 func recordRowsOf(t *testing.T, database *store.Store, issue string) []recordRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -131,14 +116,6 @@ func recordRowsOf(t *testing.T, database *store.Store, issue string) []recordRow
 	return recorded
 }
 
-// Each record write goes out once, on its record subject alone - notifications.dispatch.record.
-// <PROJECT>.<KEY>.<type> - and on no issue subject, no route, no claimant and no author, though
-// the issue has a route and a session's claim: the row is one no issue owns, and the event is
-// quiet and notifies nobody. The event it carries states the issue as issue_key and project, its
-// own row's id, and seq 0, and carries the record as the route wrote it, with a summary that
-// names the run, its result and the step a failed run returned its task to. Under -update it
-// writes the two record fixtures the contracts' schemas read; otherwise it holds them to what it
-// published, but for each event's id and created_at, which no two runs share.
 func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -224,9 +201,6 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 			t.Fatalf("the event on %s is %+v, want event %d, a quiet %s of issue %s in project TT at seq 0 that notifies nobody",
 				message.Subject, published, row.id, row.typ, recordIssueKey)
 		}
-		// A reader of the bus that builds the envelope from the event as it carries it (Envelope),
-		// as the event store's dispatch-outbox route does, gets this very message on this subject
-		// alone.
 		var carried model.Event
 		if err := json.Unmarshal([]byte(envelope.Payload), &carried); err != nil {
 			t.Fatalf("decode the event of %s as a model.Event: %v", message.Subject, err)
@@ -261,9 +235,6 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	}
 }
 
-// holdRecordFixture writes the events captured under -update to the record fixture name,
-// indented, and otherwise requires the committed fixture to hold the same events but for each
-// event's id and created_at.
 func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	t.Helper()
 	path := filepath.Join(recordFixtures, name)
@@ -303,10 +274,6 @@ func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	}
 }
 
-// A row no issue owns whose payload has a record's shape, naming an issue Dispatch holds, is no
-// record unless its type is one of model.RecordEventTypes: the outbox reads it as every other
-// ownerless row, and settles it with no destination and no back-off, so nothing reaches the
-// record family.
 func TestARecordShapedEventOfAnotherTypeIsNotARecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -341,13 +308,8 @@ func TestARecordShapedEventOfAnotherTypeIsNotARecord(t *testing.T) {
 	}
 }
 
-// A record row a batch holds in flight is read by no batch beside it: its lane key, the record
-// lane prefix and its id, is one of the owners that batch took, and the read leaves it alone until
-// the lane is given back, so the row is sent once.
 func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 	t.Parallel()
-	// A row never tried is read through readBatchSQL's fresh part, and a row already backed off
-	// and due again through its retried part: each part leaves a row whose lane is in flight alone.
 	for _, tc := range []struct {
 		name      string
 		backedOff bool
@@ -413,8 +375,6 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 	}
 }
 
-// A step.recorded's changed carries the names the store writes (workflowstore), which the outbox's
-// module may not import, so stepSummary spells them itself: this holds its spelling to the store's.
 func TestAStepSummaryReadsChangedAsTheStoreNamesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -434,10 +394,6 @@ func TestAStepSummaryReadsChangedAsTheStoreNamesIt(t *testing.T) {
 	}
 }
 
-// envelope builds no envelope for a record row whose type is no record type
-// (model.RecordEventTypes), whatever readBatchSQL's join gave it: such a row would otherwise go out
-// on the record family under a type no reader of it expects. A row of a record type is built, on
-// its record subject.
 func TestARecordRowOfAnotherTypeHasNoEnvelope(t *testing.T) {
 	t.Parallel()
 	record := &recordIssue{key: recordIssueKey, project: "TT"}

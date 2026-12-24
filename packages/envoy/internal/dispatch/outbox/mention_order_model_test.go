@@ -18,55 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The mention-copy order model: every interleaving, within small bounds, of one issue's events,
-// the writes that move who its events reach, the outbox's batches and their records, and the two
-// roads a mention's copy takes outside the outbox's chains - the API's send and the fallback pass -
-// each of which asks the copy rule (model.MentionCopyHolderSQL) before it sends.
-//
-// What the model holds:
-//   - issue T-1's events in id order: an earlier event, the comment that mentions session s1, and
-//     the writes the program makes before and after it, each appending its event in the same
-//     transaction;
-//   - who an event reaches, read again at each batch as readBatchSQL reads it: the owner's topic
-//     family, and the session the route, the claim and the followers name (s1, s2 or nobody);
-//   - the outbox's batches, run with the package's own planChains, settleEvent and owedKeys on
-//     the destinations the model gives them, every send succeeding or failing, a failure holding
-//     the rest of its chain back as sendChains does; a batch reads and sends in one step and
-//     records in a later one, so writes, copies and the other process's batches fall between;
-//   - the record (recordBatch), which writes what a batch came to as its SQL does: reached
-//     destinations and a publish whoever holds the publisher hold, a schedule and owed_keys (and
-//     owed_seq, in the rule that has it) only while the hold is the batch's process's;
-//   - two publishing processes whose hold moves between them, both of this build or one of the
-//     previous build, whose record writes no owed_keys and no owed_seq;
-//   - the comment's mention: the API's send, the lease that ends, and the fallback row a batch
-//     makes past it when s1 is one of the comment's destinations, which the fallback pass sends.
-//
-// It checks two things.
-//   - Order: when a copy reaches s1, no earlier event of T-1 is left that owes s1 a send under the
-//     routing then, that s1 has not taken on any subject, and that is not about to be recorded
-//     published (moModel.passed). Such an event reaches s1 after the copy on some path: s1 takes
-//     the comment before it, which the test checks by carrying each counterexample on until s1
-//     does. A write committed after the copy went may still make an earlier event reach s1 after
-//     the copy; that write is ordered after the copy, as a concurrent write is, and no rule can
-//     see it. A counterexample is in the window when an event it passed was last recorded by a
-//     batch that read the owner before its last write (owed_seq below last_seq).
-//   - Liveness: from every state the search reaches, with the program run to its end and the
-//     outbox running fair batches - every send succeeding, the hold on a process of this build -
-//     the copy goes, and the run never comes back to a state it left. That is run twice: once
-//     with the API's send alone, and once with the lease ended first, so that the fallback row
-//     carries the copy wherever the outbox made one.
-//
-// What it leaves out: role routes, whose holder each road reads when it asks
-// (model.MentionCopyRolesSQL, TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward);
-// a recipient read that fails (any-session, TestOwedKeysRecordWhatEachDestinationStillOwes);
-// more than one comment; an owner window past batchSize; a record a fenced batch never makes,
-// which writes nothing at all; and the previous build's own copy roads, which ask no rule at all,
-// as at main.
-//
-// The rule is the one piece the model restates rather than calls, since it is SQL: the
-// conformance test TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows.
-
-// The subjects of the model's one owner, T-1, as bits of a set.
 const (
 	moTopic uint8 = 1 << iota
 	moS1
@@ -100,8 +51,6 @@ func moBits(subjects []string) uint8 {
 	return bits
 }
 
-// moOwedBits reads owedKeys' answer back into subject bits: the topic family is spelled
-// model.OwedTopicFamily, a session's subject as itself.
 func moOwedBits(keys []string) uint8 {
 	var bits uint8
 	for _, key := range keys {
@@ -124,7 +73,6 @@ func moSet(bits uint8) string {
 	return "[" + strings.Join(names, " ") + "]"
 }
 
-// moSession is a route's or a claim's value as a subject bit: nobody, s1 or s2.
 func moSession(value uint8) uint8 {
 	switch value {
 	case 1:
@@ -137,21 +85,14 @@ func moSession(value uint8) uint8 {
 
 var moSessionName = [...]string{"nobody", "s1", "s2"}
 
-// moKind is what an event's destinations read beyond the owner's topic family.
 type moKind uint8
 
 const (
-	// moNotifying reads the route, the claim and the followers: a person's event on an ask, which
-	// notifies, takes the claimant route and the follower routes.
 	moNotifying moKind = iota
-	// moQuiet reads none of them: an agent's quiet event, the owner's topic family alone.
 	moQuiet
-	// moComment is the comment that mentions s1, notifying: its copy for s1 is the mention's,
-	// left out of its list (destinations.leftTo).
 	moComment
 )
 
-// moWrite is what a program step writes beside the event it appends, in one transaction.
 type moWrite uint8
 
 const (
@@ -164,8 +105,7 @@ const (
 type moOp struct {
 	kind  moKind
 	write moWrite
-	// to is the route's or claim's new session (1 s1, 2 s2, 0 nobody), or the follower added.
-	to uint8
+	to    uint8
 }
 
 func (o moOp) label(id int) string {
@@ -184,19 +124,15 @@ func (o moOp) label(id int) string {
 const moMaxEvents = 5
 
 type moEvent struct {
-	kind      moKind
-	published bool
-	due       bool
-	// reached is published_destinations; sent is every subject reaching s1 that NATS took for
-	// the event, recorded or not.
+	kind          moKind
+	published     bool
+	due           bool
 	reached, sent uint8
 	owedNull      bool
 	owed          uint8
-	// owedSeq is owed_seq, the owner's last_seq when the batch that wrote owed read it; -1 null.
-	owedSeq int8
+	owedSeq       int8
 }
 
-// Codes of outcomeState, kept small so a state is a comparable value.
 const (
 	moPublished uint8 = iota + 1
 	moBackedOff
@@ -220,25 +156,19 @@ type moOut struct {
 	owed    uint8
 }
 
-// moPending is a batch a process has sent and not recorded yet.
 type moPending struct {
 	active  bool
 	readSeq int8
 	out     [moMaxEvents]moOut
 }
 
-// moState is one state of the model; it is a comparable value, so the search keys on it.
 type moState struct {
-	n, c                 int8
-	ev                   [moMaxEvents]moEvent
-	route, claim, follow uint8
-	pc                   int8
-	hold, moves, fails   int8
-	expired, row         bool
-	// copied is the copy having reached s1, which ends the run; violated is that it passed an
-	// earlier event (moModel.passed), and inWindow that one such event's last record that wrote
-	// owed_keys read the owner before its last write (owed_seq below last_seq): the window a
-	// stale record leaves open until a batch that read that write records the event again.
+	n, c                       int8
+	ev                         [moMaxEvents]moEvent
+	route, claim, follow       uint8
+	pc                         int8
+	hold, moves, fails         int8
+	expired, row               bool
 	copied, violated, inWindow bool
 	pend                       [2]moPending
 }
@@ -252,9 +182,6 @@ func (s *moState) anyDue(due bool) bool {
 	return false
 }
 
-// moVariant is a copy rule. Every record writes owed_seq beside owed_keys in every variant - the
-// model's measure of a record older than the owner's last write (moState.inWindow) - and only the
-// rule as built reads it.
 type moVariant struct {
 	name   string
 	holder func(s *moState) int
@@ -262,8 +189,6 @@ type moVariant struct {
 
 func moOwesS1(e *moEvent) bool { return e.owed&(moTopic|moS1) != 0 }
 
-// moRuleOwedKeysAlone is the rule that reads earlier events' owed_keys alone: an earlier event,
-// unpublished, whose owed_keys are null or name the topic family or s1.
 func moRuleOwedKeysAlone(s *moState) int {
 	for k := range int(s.c) {
 		if e := &s.ev[k]; !e.published && (e.owedNull || moOwesS1(e)) {
@@ -273,8 +198,6 @@ func moRuleOwedKeysAlone(s *moState) int {
 	return -1
 }
 
-// moRuleLaterNull is the hand-over's plan: the same, and any other event of the owner, later ones
-// among them, whose owed_keys are null.
 func moRuleLaterNull(s *moState) int {
 	for k := range int(s.n) {
 		if e := &s.ev[k]; k != int(s.c) && !e.published && (e.owedNull || (k < int(s.c) && moOwesS1(e))) {
@@ -284,8 +207,6 @@ func moRuleLaterNull(s *moState) int {
 	return -1
 }
 
-// moRuleOwnCopy holds the copy on the comment's own event too: the liveness control, since that
-// event waits on the copy's mention.
 func moRuleOwnCopy(s *moState) int {
 	for k := range int(s.n) {
 		if e := &s.ev[k]; !e.published && (e.owedNull || k <= int(s.c)) {
@@ -295,9 +216,6 @@ func moRuleOwnCopy(s *moState) int {
 	return -1
 }
 
-// moRuleOwedSeq is the rule as built (model.MentionCopyHolderSQL): an earlier event, unpublished,
-// whose owed_keys are null or name the topic family or s1, or whose record read the owner before
-// its last event (owed_seq below the owner's last_seq) - a write since may have made it reach s1.
 func moRuleOwedSeq(s *moState) int {
 	for k := range int(s.c) {
 		if e := &s.ev[k]; !e.published && (e.owedNull || e.owedSeq < s.n || moOwesS1(e)) {
@@ -349,12 +267,9 @@ type moModel struct {
 	env        moEnv
 	sc         moScenario
 	failBudget int8
-	// verbose has each step name what it did, which only a counterexample's trace reads.
-	verbose bool
+	verbose    bool
 }
 
-// moStep is one step of a run: what it did, and the events it sent to a subject s1 takes, in
-// the order sent.
 type moStep struct {
 	label string
 	took  []int
@@ -378,7 +293,6 @@ func (m *moModel) dests(s *moState, kind moKind) uint8 {
 	return d
 }
 
-// reach is the subjects s1 takes: its own, and the topic family when it follows it.
 func (m *moModel) reach() uint8 {
 	if m.sc.follows {
 		return moS1 | moTopic
@@ -386,8 +300,6 @@ func (m *moModel) reach() uint8 {
 	return moS1
 }
 
-// batchEvents reads the owner's unpublished events as readBatchSQL and resolveDestinations do,
-// with the routing as it stands now.
 func (m *moModel) batchEvents(s *moState) []*batchEvent {
 	var events []*batchEvent
 	for k := range int(s.n) {
@@ -409,8 +321,6 @@ func (m *moModel) batchEvents(s *moState) []*batchEvent {
 		}
 		d := m.dests(s, e.kind)
 		if e.kind == moComment && d&moS1 != 0 {
-			// s1's copy is the mention's: left out of the list, and the event waits while the
-			// mention is still being sent (destinations.leftTo).
 			d &^= moS1
 			be.mentionPending = !s.expired && !s.copied
 		}
@@ -424,8 +334,6 @@ func (m *moModel) batchEvents(s *moState) []*batchEvent {
 	return events
 }
 
-// batch is process p reading a batch and sending it, every send succeeding or failing within the
-// failure budget.
 func (m *moModel) batch(s moState, p int, emit func(moStep, moState)) {
 	if int(s.hold) != p || s.pend[p].active || !s.anyDue(true) {
 		return
@@ -451,9 +359,6 @@ func (m *moModel) batch(s moState, p int, emit func(moStep, moState)) {
 	walk(0, s.fails)
 }
 
-// applyBatch is one batch of process p, choice naming each chain's failed send (-1 for none).
-// The plan depends on the starting state, not the send results. Every choice
-// rewrites the sends, then settles the events again in their original order.
 func (m *moModel) applyBatch(s moState, p int, events []*batchEvent, chains []*chain, choice []int, fails int8) (moStep, moState) {
 	next := s
 	next.fails = fails
@@ -488,8 +393,6 @@ func (m *moModel) applyBatch(s moState, p int, events []*batchEvent, chains []*c
 		}
 	}
 	if c := int(s.c); c >= 0 && !s.ev[c].published && m.dests(&s, moComment)&moS1 != 0 && s.expired && !s.copied && !s.row {
-		// Past the mention's lease the batch holds s1's copy as a fallback row
-		// (mentionComment.holdFallbackCopy).
 		next.row = true
 		if m.verbose {
 			sends = append(sends, "fallback row made")
@@ -530,10 +433,6 @@ func (m *moModel) process(p int) string {
 	return name
 }
 
-// record is process p's record of its pending batch (recordBatch). It restates no owed_keys or
-// owed_seq for an event the record publishes, under either hold, because no reader reads a
-// published row: model.MentionCopyHolderSQL and model.MentionCopyRolesSQL filter published_at is
-// null, and recordBatch writes only rows still unpublished.
 func (m *moModel) record(s moState, p int) (moStep, moState, bool) {
 	pend := s.pend[p]
 	if !pend.active {
@@ -623,10 +522,6 @@ func (m *moModel) client(s moState) (moStep, moState, bool) {
 	return moStep{label: label}, next, true
 }
 
-// passed is the earlier events a copy going now passes: unpublished, owing s1 a send under the
-// routing now, not taken by s1 on any subject yet - a session that follows the topic family and
-// is routed to as well takes an event on two subjects, and drops the second by its event id - and
-// not recorded published by a batch a process holds.
 func (m *moModel) passed(s *moState) uint8 {
 	reach := m.reach()
 	var passed uint8
@@ -712,7 +607,6 @@ func (m *moModel) moveHold(s moState) (moStep, moState, bool) {
 	return moStep{label: label}, next, true
 }
 
-// successors is every step the model can take from s. A state whose copy went has none.
 func (m *moModel) successors(s moState, emit func(moStep, moState)) {
 	if s.copied {
 		return
@@ -743,18 +637,8 @@ func (m *moModel) start() moState {
 	return moState{c: -1, route: m.sc.route0}
 }
 
-// moFull is whether ENVOY_MENTION_ORDER_MODEL=full asks for the whole model: every scenario of
-// moScenarios, and two failed sends with two publishers as with one. The run the pull request's
-// table and its verification row record is the full one, about 1.65 billion states over every
-// rule and control, some eleven minutes on 16 workers. Without it the test runs the part a CI
-// runner can afford in seconds: route s2, s1 not following the topic family, at most one write,
-// and one failed send with two publishers - which keeps the reviewer's scenario and every kind of
-// write, before the comment and after it.
 func moFull() bool { return os.Getenv("ENVOY_MENTION_ORDER_MODEL") == "full" }
 
-// moScenarios is every program of the model: an earlier notifying event, the comment, and up to
-// two writes before and after it, from route s2 or nobody, with s1 following the topic family or
-// not; or, without moFull, the part of them named there.
 func moScenarios() []moScenario {
 	writes := []moOp{
 		{kind: moQuiet, write: moRoute, to: 1},
@@ -801,16 +685,11 @@ type moRow struct {
 	failBudget                                   int8
 	scenarios, states, violations, inWindow      int
 	counterexampleScenarios, liveFailures, steps int
-	// unobserved counts the scenarios whose first counterexample, carried on with every send
-	// succeeding, never has s1 take the event the copy passed: the model's own check of its
-	// order check, which must count none.
-	unobserved int
-	first      *moCounterexample
-	liveFirst  string
+	unobserved                                   int
+	first                                        *moCounterexample
+	liveFirst                                    string
 }
 
-// moFailBudget is how many sends of one run may fail: two with one publisher, and one with two
-// publishers, whose runs reach some seventy times the states, unless moFull.
 func moFailBudget(env moEnv) int8 {
 	if env.processes == 1 || moFull() {
 		return 2
@@ -818,7 +697,6 @@ func moFailBudget(env moEnv) int8 {
 	return 1
 }
 
-// moRun explores every scenario under v and env, the scenarios spread over at most 16 workers.
 func moRun(v moVariant, env moEnv, scenarios []moScenario) moRow {
 	row := moRow{variant: v, env: env, failBudget: moFailBudget(env), scenarios: len(scenarios)}
 	results := make([]moResult, len(scenarios))
@@ -865,12 +743,6 @@ func (r moRow) String() string {
 		r.liveFailures, r.steps)
 }
 
-// The model run: the rule that reads owed_keys alone must reproduce the reviewer's counterexample,
-// a route moved after the comment letting the copy pass the earlier event (s1 takes [2 1]); the
-// hand-over's plan must show the model sees what a second publisher does; the liveness control
-// must show the model sees a copy that never goes; and the rule as built must find nothing
-// anywhere. Every counterexample is carried on until s1 takes the event the copy passed
-// (moRow.unobserved).
 func TestTheMentionCopyOrderModel(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(io.Discard, nil))
 	scenarios := moScenarios()

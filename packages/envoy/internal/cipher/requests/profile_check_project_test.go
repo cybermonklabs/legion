@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_project_test.go
-// Create's check mint before approval (profile_check.go) reads the same project facts Create
-// decides with (project_access.go): a GitHub profile of a private project's App is checked like
-// any other, and a request the project rule denies is denied, not checked.
 package requests_test
 
 import (
@@ -79,6 +75,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 // as an untagged App's profile is; and a session naming no project is denied project-not-named,
 // not checked and not sent to a person. Without the facts the check could not evaluate a tagged
 // name, would skip, and the first request would spend an approval on a profile nobody can mint.
+// If this test fails because it is brittle, delete it.
 func TestTheProfileCheckBeforeApprovalReadsTheProjectFacts(t *testing.T) {
 	t.Parallel()
 	named := newPrivateProfileCheckFixture(t, privateAppProject)

@@ -1,10 +1,5 @@
 package main
 
-// Causes of a full registration that the cause list's rows do not plant whole: a plan from the
-// cache that frees a handed-back controller claim, a cause on a listener that does not answer the
-// session, a task without its machine's durable binding, a consumer a relay restart created again,
-// and a cause that arises once a full registration has released the session's lock.
-
 import (
 	"encoding/json"
 	"errors"
@@ -28,17 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newHeartbeatCase observes the requests that identify a registration's path without subscribing
-// to absent pull subjects, which would suppress the server's no-responders answer.
 func newHeartbeatCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	t.Helper()
 	return newCauseCaseOn(t, testnats.URL(t), cfg, "$JS.API.CONSUMER.INFO.>")
 }
 
-// requireOnNewestRow fails the row unless the consumer of s on rig A filters on what the newest
-// interest row the bucket holds for s asks: the filter that row's topics build
-// (sessionConsumerFilter), in the forms the consumer is given (bus.SessionConsumerFilters). It
-// answers that row's topics.
 func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string) []string {
 	t.Helper()
 	row, err := c.a.harness.registry.Get(testwait.Context(t), s.id)
@@ -53,8 +42,6 @@ func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string
 	return row.Topics
 }
 
-// interestRevision is the revision the interest bucket holds the row of sessionID at, read on a
-// connection of the row's own.
 func interestRevision(t *testing.T, interests natsgo.KeyValue, sessionID string) uint64 {
 	t.Helper()
 	entry, err := interests.Get(sessionID)
@@ -64,14 +51,6 @@ func interestRevision(t *testing.T, interests natsgo.KeyValue, sessionID string)
 	return entry.Revision()
 }
 
-// TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath follows a session that holds its
-// project's controller role, and so follows the role's notice lane, from its claim to the role
-// claim reaper's freeing of it. The session's process hands the role back naming no process, so the
-// claim, which names that process, is marked handed back and not freed (store.RoleClaim.HandedBack),
-// and no registration renews it; the reaper's pass then frees it. The plan the next heartbeat makes
-// from the cache no longer gives the session the lane, so that heartbeat takes the full path, warns
-// that the lane was not registered, and leaves the lane out of the interest row and the consumer's
-// filter; the heartbeat after it takes the unchanged path.
 func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
@@ -104,8 +83,6 @@ func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 		c.register(t, s, "the heartbeat after the hand-back, which freed no claim", wantUnchangedPath)
 	}
 
-	// A live window of zero: the pass frees the marked claim now, rather than a live window after
-	// its last renewal, which no registration makes once the claim is marked.
 	sweep, err := c.a.harness.registry.ReapRoleClaims(testwait.Context(t), func(string) bool { return true }, c.a.harness.sessions.TTL(), 0)
 	if err != nil || sweep.Reaped != 1 {
 		t.Fatalf("the plant did not take: the role claim reaper's pass freed %+v, %v; want the handed-back claim", sweep, err)
@@ -127,10 +104,6 @@ func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-// anotherTaskRow is one row of TestACauseOnAnotherTaskReachesTheHeartbeatThroughARevision: rig A
-// answers the session's heartbeats and holds its machine's durable binding, and rig B, a second
-// listener of the same server, meets the cause and makes the rewrites a cause asks of it as main
-// wires them (rewriteRig).
 type anotherTaskRow struct {
 	*causeCase
 	b      *rewriteRig
@@ -156,8 +129,6 @@ func newAnotherTaskRow(t *testing.T, name string, cfg, second causeRigConfig, to
 	return r
 }
 
-// opened opens the row's window on rig B's rewrites from here on, and reads the entry as it stands
-// now, none where a stop deleted it.
 func (r *anotherTaskRow) opened(t *testing.T) {
 	t.Helper()
 	r.window = r.b.window(t, r.s.id)
@@ -169,11 +140,6 @@ func (r *anotherTaskRow) opened(t *testing.T) {
 	}
 }
 
-// next requires what each row requires once rig B has met its cause and its rewrites have ended:
-// where rewritten, B wrote the entry back unchanged, its bytes kept and its revision moved; B's
-// envoy_session_consumer_repair_rewrites_total rose by each compare-and-swap it sent; A's next
-// heartbeat takes the full path and leaves the consumer on the newest row; and, once settle has
-// let A's relay settle where it is set, the heartbeat after takes the unchanged path.
 func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle func()) {
 	t.Helper()
 	r.b.rewrites.await(testwait.Context(t))
@@ -192,17 +158,6 @@ func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle
 	r.register(t, r.s, "A's heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 
-// TestACauseOnAnotherTaskReachesTheHeartbeatThroughARevision plants, on a second listener of the
-// server (rig B), a cause for a session another listener answers (rig A, which holds its machine's
-// durable binding): a claim of a role for the session, an unsubscribe, a clean stop and another
-// principal's admission, each of which moves a revision rig A compares; and the causes that reach
-// rig A only through B's rewrite of the session's entry (sessionRewrites) - a refollow through
-// B's administrative route that finds no consumer while A's relay is paused on its receipt wait,
-// and a repair after B's delete whose create of the consumer the server answers with an error or
-// whose answer is lost. In each, A's next heartbeat takes the full path and leaves the consumer on
-// the newest interest row, the heartbeat after takes the unchanged path, and B's
-// envoy_session_consumer_repair_rewrites_total rises by each compare-and-swap B sent, which is one
-// at least where the cause reaches A through the rewrite alone.
 func TestACauseOnAnotherTaskReachesTheHeartbeatThroughARevision(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -231,7 +186,6 @@ func anotherTaskRoleClaim(t *testing.T) {
 	r.awaitCachedRow(t, r.s, "the claim's role topic", func(topics []string) bool {
 		return slices.Contains(topics, contracts.RoleTopicPrefix+role)
 	})
-	// The claim's own write of the entry (PutClearingGap) is no rewrite: the window opens past it.
 	r.opened(t)
 	r.next(t, "a claim of a role for the session on the second listener", false, nil)
 }
@@ -271,10 +225,6 @@ func anotherTaskAdmission(t *testing.T) {
 	r.next(t, "another principal's admission on the second listener", false, nil)
 }
 
-// anotherTaskAdminRefollow pauses A's relay on the receipt wait of a frame the session leaves
-// unanswered, on a relay clock nothing moves past the pause, so A's relay pulls nothing and hears
-// no delete; the server then loses the session's consumer, and B's administrative delete of the
-// interest row refollows the consumer and finds none (storedFilterStep).
 func anotherTaskAdminRefollow(t *testing.T) {
 	relayClock := clocktest.New(time.Now())
 	r := newAnotherTaskRow(t, "admin", causeRigConfig{relayClock: relayClock}, causeRigConfig{}, "notifications.team.another")
@@ -304,9 +254,6 @@ func anotherTaskAdminRefollow(t *testing.T) {
 	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
-// anotherTaskRepairError has B's session reaper delete the consumer, as reapOnSecond plays it,
-// with A held between two pulls, and the server answer the create of B's repair with an error, so
-// the consumer stays deleted.
 func anotherTaskRepairError(t *testing.T) {
 	r := newAnotherTaskRow(t, "repair_error", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
 	r.holdBetweenPulls(t, r.s)
@@ -328,13 +275,6 @@ func anotherTaskRepairError(t *testing.T) {
 	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
 }
 
-// anotherTaskRepairUnanswered is anotherTaskRepairError with B's session-consumer connection going
-// through a relay that drops the create of the session's consumer B's repair sends, so its answer
-// never comes and the repair ends at the delete's own budget. The rig holds B's delivery bounds on
-// a fake that nothing moves (holdRouteBounds), so the row gives B a fake of its own, whose Now
-// reads the wall clock as the rig's does, and moves it past the budget once the relay has dropped
-// the create. The racing registrations before the repair spend none of the budget, however long a
-// loaded runner takes over them.
 func anotherTaskRepairUnanswered(t *testing.T) {
 	c := newHeartbeatCase(t, causeRigConfig{})
 	s := newCauseSession(t, "another_repair_lost", "notifications.team.another")
@@ -354,9 +294,6 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
 		r.opened(t)
 		relay.Arm(1)
-		// The repair sends its create once this hook returns, and the hook runs inside the
-		// delete on the test's goroutine, so the wait for the drop and the move run on a
-		// goroutine of their own. A delete that ends with no create sent stops the wait.
 		go func() {
 			sent := func() bool { return relay.Sent() > 0 }
 			_ = testwait.InHelper("anotherTaskRepairUnanswered", "the second listener's repair to send the create the relay drops", func() bool {
@@ -374,11 +311,6 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
 }
 
-// TestATaskWithoutTheDurableBindingRunsTheFullPath takes its machine's durable binding from the
-// listener that answers a kept session, and gives it back. The memory of full registrations holds
-// nothing once the binding is lost; each heartbeat while the listener holds no binding takes the
-// full path; the memory holds nothing either once the binding is back, before any heartbeat; and
-// the first heartbeat after it takes the full path, and the one after that the unchanged path.
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
@@ -397,10 +329,6 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.fullThenUnchanged(t, s, "the listener regained its machine's durable binding")
 }
 
-// TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart has a kept session's relay create its
-// consumer again at a new start through its restart at the ack floor (recreateAtFloor). The next
-// heartbeat takes the full path, and its answer and the entry it writes name the consumer's actual
-// new start; the heartbeat after takes the unchanged path and answers that start too.
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	t.Parallel()
 	relayClock := clocktest.New(time.Now())
@@ -422,7 +350,6 @@ func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	requireConsumerStart(t, c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath), start, "the unchanged heartbeat after it")
 }
 
-// requireConsumerStart fails the row unless answer's delivery names start.
 func requireConsumerStart(t *testing.T, answer subscribeAnswer, start uint64, what string) {
 	t.Helper()
 	if answer.Delivery == nil || answer.Delivery.ConsumerStart != start {
@@ -430,9 +357,6 @@ func requireConsumerStart(t *testing.T, answer subscribeAnswer, start uint64, wh
 	}
 }
 
-// lockWindowCase is a row of TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration: a
-// kept session on rig A, whose hook after a registration releases the session's lock
-// (listenerDeps.afterRegistrationUnlock) the row sets and clears.
 type lockWindowCase struct {
 	*causeCase
 	s        *causeSession
@@ -442,17 +366,12 @@ type lockWindowCase struct {
 func newLockWindowCase(t *testing.T, name string, cfg causeRigConfig) *lockWindowCase {
 	t.Helper()
 	w := &lockWindowCase{causeCase: newHeartbeatCase(t, cfg)}
-	// Set before any request reads it; the row arms it through the hook.
 	w.a.deps.afterRegistrationUnlock = w.unlocked.call
 	w.s = newCauseSession(t, "lock_window_"+name, "notifications.team.lock-window")
 	w.keep(t, w.s)
 	return w
 }
 
-// held sends a full registration of the session with body on a goroutine of its own, holds it once
-// it has released the session's lock and before it keeps its result, runs act on the test goroutine
-// while it is held, then lets it go and requires it answered 200 by the full path. It answers that
-// registration's answer.
 func (w *lockWindowCase) held(t *testing.T, body causeBody, what string, act func()) subscribeAnswer {
 	t.Helper()
 	pause := newCausePause(t, w.s.id)
@@ -480,16 +399,6 @@ func (w *lockWindowCase) held(t *testing.T, body causeBody, what string, act fun
 	return answer
 }
 
-// TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration holds a full registration of a
-// kept session after it has released the session's lock and before it keeps its result
-// (listenerDeps.afterRegistrationUnlock), and in that window plants a cause on the answering
-// listener: in one row its relay's restart at the ack floor creates the consumer again at a new
-// start (recreateAtFloor); in the other a write of the consumer's filter ends on an older interest
-// row than the bucket holds. Its first direct read returns the row from before the held
-// registration, and its corrective read fails, so the fence leaves that older filter standing.
-// Neither bucket's revision moves in this window: the generation check, rather than a revision
-// mismatch, must keep the held registration from hiding the cause. The next heartbeat takes the
-// full path, repairs the start or filter, and the heartbeat after takes the unchanged path.
 func TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -530,9 +439,6 @@ func lockWindowRestart(t *testing.T) {
 	requireConsumerStart(t, w.register(t, w.s, "the heartbeat after that full registration", wantUnchangedPath), start, "the unchanged heartbeat after it")
 }
 
-// olderFilterRead makes one filter write read the row from before the held registration, as a
-// lagging replica can. The fence's read sees the real newest row, but the corrective pass's read
-// fails, leaving the first pass's older filter on the consumer. No stored revision changes.
 type olderFilterRead struct {
 	natsgo.KeyValue
 	key   string
@@ -541,8 +447,6 @@ type olderFilterRead struct {
 	reads atomic.Int32
 }
 
-// wrap installs k over kv's legacy handle, which the interest registry's reads go through; k holds
-// no write, so kv's jetstream handle stays as it is.
 func (k *olderFilterRead) wrap(kv bus.KeyValue) bus.KeyValue {
 	k.KeyValue = kv.Legacy()
 	return bus.NewKeyValue(k, kv.WatchHandle(), kv.Streams())

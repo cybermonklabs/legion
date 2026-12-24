@@ -11,19 +11,12 @@ import (
 	"testing"
 )
 
-// testdata/ci-targets/selection-50334728723.json is the selection.json of run 50334728723, a
-// dispatch of ci.yaml that named test-arm64. Its targets job ran in attempt 1; attempt 2 re-ran a
-// failed leg, so that leg's reports are attempt 2's while the selection stays attempt 1's. It is
-// reduced with `jq '{run_id, run_attempt, head_sha, route, started, complete}'`, which drops each
-// leg's labels.
 const (
 	namedRun    = 50334728723
 	namedCommit = "df79f90433a37fd0d5e8de2266fffc596557b9c0"
-	// The head and the merge commit of pull-request run 50217221485 of #10283: GITHUB_SHA, which
-	// its event fields and its selection.json record, is the merge commit.
-	pullHead  = "eea88d108bd5cf0919ca289b87334ff1cfd04e6b"
-	pullMerge = "6e59b834f8317b0b82cc3887aaa19d1f2aa3f874"
-	baseSHA   = "70d2847fd6d92bc0b93432e9c403bd136dbba113"
+	pullHead    = "eea88d108bd5cf0919ca289b87334ff1cfd04e6b"
+	pullMerge   = "6e59b834f8317b0b82cc3887aaa19d1f2aa3f874"
+	baseSHA     = "70d2847fd6d92bc0b93432e9c403bd136dbba113"
 )
 
 func readNamedSelection(t *testing.T) *appliedSelection {
@@ -44,8 +37,6 @@ func provenanceManifest() *proofManifest {
 	}
 }
 
-// validRunsManifest is a runs-recorded manifest that validate accepts, with the head report head-r
-// and the base report base-r, each of suite test-arm64.
 func validRunsManifest() *proofManifest {
 	m := provenanceManifest()
 	m.Schema, m.Repository, m.Profile = 1, proofRepository, "runs-recorded-v1"
@@ -61,8 +52,6 @@ func validRunsManifest() *proofManifest {
 	return m
 }
 
-// oneJobDispatch is the row of a dispatch of ci.yaml naming test-arm64, on a branch at commit, in
-// attempt 2, with run 50334728723's recorded selection bound to that commit.
 func oneJobDispatch(t *testing.T, side, commit string) *runRecord {
 	t.Helper()
 	applied := readNamedSelection(t)
@@ -73,8 +62,6 @@ func oneJobDispatch(t *testing.T, side, commit string) *runRecord {
 		Applied: applied}
 }
 
-// pullRequestRun is the row of the pull request's own run at its head, checked out at its merge
-// commit, supplying reports of test-x86_64.
 func pullRequestRun() *runRecord {
 	number := int64(10283)
 	return &runRecord{RunID: 50217221485, Attempt: 1, Side: "head", Event: "pull_request", Commit: pullHead, Suites: []string{"test-x86_64"},
@@ -126,7 +113,6 @@ func TestSelectionProblemsAcceptAOneJobDispatchOfEachSide(t *testing.T) {
 			r.Applied.Started = []string{"test-x86_64"}
 			return r
 		}},
-		// ci-route.sh compares the ref in the shell, so refs/heads/Main is a branch other than main.
 		{"the head on refs/heads/Main", func() *runRecord {
 			r := oneJobDispatch(t, "head", namedCommit)
 			r.Selection.ref = "refs/heads/Main"
@@ -150,8 +136,6 @@ func TestSelectionProblemsRefuseEveryOtherDispatch(t *testing.T) {
 		change func(t *testing.T, r *runRecord)
 		want   []string
 	}{
-		// A dispatch whose recorded selection ran a route other than the named one, as a pull
-		// request's selection, although it started only the suite.
 		{"a dispatch whose selection is not the named route", func(t *testing.T, r *runRecord) {
 			r.Applied.Route = "pull_request"
 		}, []string{"route pull_request, not named"}},
@@ -214,7 +198,6 @@ func TestSelectionProblemsRefuseAPullRequestRunOnEachSide(t *testing.T) {
 	}
 }
 
-// suiteReport is a report of suite test-arm64.
 func suiteReport(name string) preparedReport {
 	return preparedReport{input: reportInput{Name: name}, source: sourceInput{JobName: "test-arm64 (4)"}}
 }
@@ -314,7 +297,6 @@ func TestReportSuiteIsTheJobWithoutItsMatrixSuffix(t *testing.T) {
 	}
 }
 
-// writeMember writes an artifact member's content to a new file and returns its path.
 func writeMember(t *testing.T, content []byte) string {
 	t.Helper()
 	name := filepath.Join(t.TempDir(), "member.json")

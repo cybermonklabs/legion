@@ -197,6 +197,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222023259_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
+		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
+		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
+		// upsert.
+		"20261222194400_github_rate_limits_shared_until": {
+			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20261222194902_agent_token_scopes_settings": {
+			"agent_tokens": {"AccessExclusiveLock"},
+		},
+		"20261223003600_github_rate_limits_shared_started_at": {
+			"github_rate_limits": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

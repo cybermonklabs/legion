@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test", "go_test_part")
 
-# CI's sandbox option lines enter the test environment as LEGION_TEST_SANDBOX.
-# The default network option lives in the workspace rc, not in that digest.
 go_test(
     name = "sandboxcanary_test",
     size = "small",
@@ -11,7 +9,6 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
-# The same probe without block-network checks the workspace default independently.
 go_test_part(
     name = "default_network_canary_test",
     of = "sandboxcanary_test",

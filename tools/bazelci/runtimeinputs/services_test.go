@@ -171,7 +171,6 @@ func TestDuplicateExtrasFailBeforeInspect(t *testing.T) {
 			t.Errorf("got %v, want the duplicate name", err)
 		}
 	}
-	// The Python encoder allows the same extra name to provide both its image and settings.
 	if _, _, err := Services(nil, nil, object(t, extraImages), object(t, extraSettings)); err != nil {
 		t.Fatal(err)
 	}
@@ -351,5 +350,4 @@ func TestParseObjectUnicodeIdentities(t *testing.T) {
 	}
 }
 
-// The Python encoder's exact canonical projection of postgresInspect, natsInspect and the extras.
 const pythonSettingsCanonical = `{"schema":1,"settings":{"bazel-remote":{"big":12345678901234567890,"command":["--max_size=5"],"limits":{},"proxy":null,"ratio":0.25},"nats":{"command":null,"entrypoint":null,"environment":[],"healthcheck":{},"resources":{"CapAdd":["SYS_PTRACE"],"CapDrop":null,"CpuPeriod":1500000000.0,"CpuQuota":-1,"Memory":9007199254740993,"MemorySwap":null,"NanoCpus":1500000000,"PidsLimit":null,"Privileged":true,"ReadonlyRootfs":null,"SecurityOpt":["seccomp=unconfined"],"ShmSize":null},"user":null,"working_directory":""},"postgres":{"command":["postgres","-c","fsync=off"],"entrypoint":["docker-entrypoint.sh"],"environment":["GREETING=caf\u00e9 \u2603 \ud83d\ude00 <&>","LANG=en_US.utf8","PATH=/usr/local/bin:/usr/bin","POSTGRES_PASSWORD=postgres","lower=after-upper"],"healthcheck":{"Interval":1000000000,"Retries":30,"Test":["CMD-SHELL","pg_isready"],"Timeout":5000000000},"resources":{"CapAdd":null,"CapDrop":null,"CpuPeriod":0,"CpuQuota":0,"Memory":0,"MemorySwap":0,"NanoCpus":0,"PidsLimit":null,"Privileged":false,"ReadonlyRootfs":false,"SecurityOpt":null,"ShmSize":67108864},"user":"","working_directory":""}}}`

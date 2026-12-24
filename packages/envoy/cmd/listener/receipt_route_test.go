@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts: the publish route marks a role
-// message's keep with the sender's ask for receipts (Envoy-Keep-Receipts, bus.Keep.Receipts) for a
-// publish on a Legion daemon's own broker token that names the daemon's own session as its sender
-// (daemonSendsAsItself), and for no other: every forward and kept copy of the message then owes a
-// receipt, and its dead letter carries the daemon's key. Each row publishes to a role nobody holds,
-// so the message is kept on the role's lane (202), and reads the kept copy's headers. The controls
-// are the shared bearer naming the daemon's session, which any caller of the route can name, and
-// an agent's token naming its own session: neither copy asks.
 func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -54,22 +46,9 @@ func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
 	}
 }
 
-// TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward: a Legion daemon's notice core ends
-// a notice at the receipt its recipient's session sends once it takes the message, so the publish
-// route's forward to a live holder must carry the receipt it owes in its headers: the relay that
-// hands the frame to the holder's session reads it there (bus.KeepOf, sessionRelays) and stores it
-// on the daemon's report subject at the session's done, which the relay receipt tests show for a
-// frame that carries one. The receipt is named for the role and the forward's own Nats-Msg-Id, so
-// the stream holds one per message and holder, and it carries the key the daemon gave the message,
-// which the notice core maps it back by. The controls owe none: the shared bearer naming the
-// daemon's session and an agent's token naming its own session ask for no receipts
-// (daemonSendsAsItself), and the daemon's publish with keep false is one the route never keeps for
-// the role's next holder, so no dead letter or receipt is owed for it.
 func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
-	// A forward to a live holder first reads the route's own confirmation record
-	// (roleSend.settledBeforeForward), which main wires and the broker rig leaves out.
 	rig.deps.confirmed = newConfirmedRecord(t)
 	const (
 		daemonToken = "access-token-of-the-live-receipt-daemon"
@@ -79,7 +58,6 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
 	rig.broker.Says(agentToken, sessionAnswer(agent, "ada@example.com", rig.caller.JKT()))
 	keepNone := false
-	// Each row has a key of its own, so no row's send reads as a repeat of another's.
 	for _, row := range []struct {
 		name, token, sender, role, holder, key string
 		keep                                   *bool
@@ -121,10 +99,6 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 	}
 }
 
-// publishForReceipts sends body to the publish route under the broker token token, or, when token is
-// empty, under the shared bearer on the listener that requires it and takes broker tokens beside it
-// (rig.daemon): the bearer every caller of that listener holds, which a row presents to name a
-// daemon's session without the daemon's token.
 func publishForReceipts(t *testing.T, rig *brokerRig, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	if token != "" {

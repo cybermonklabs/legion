@@ -12,13 +12,6 @@ import (
 
 func init() { addTourSteps("rewrite-define", rewriteDefineTourSteps) }
 
-// rewriteDefineTourSteps are the route tour's steps of a person's Rewrite and Define and of the
-// reader's words: a Rewrite of an ask, the draft stream of an ask with no run in progress, which
-// answers its end frame at once, a Define of words in an ask, the read of one definition and of
-// the caller's definitions, and the read of a reader's words. A repeat of the Rewrite under its
-// Idempotency-Key is answered the first answer and starts no second run, and a repeat of the
-// Define the stored definition, with no second model call: the replays subtest holds both, by the
-// answer and by the events.
 func rewriteDefineTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	return []tourStep{
@@ -66,8 +59,6 @@ func rewriteDefineTourSteps() []tourStep {
 	}
 }
 
-// definition is alice's Define of `tour` in an ask of the tour's own, answering the definition's
-// id.
 func (tour *routeTour) definition(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/definitions", map[string]any{

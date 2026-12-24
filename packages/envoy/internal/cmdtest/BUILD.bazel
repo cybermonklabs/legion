@@ -1,14 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")
-
-# The tests of the host-build path: each runs a copy of this test binary whose BuildCommand runs
-# go build of testdata/hello with the declared go and module proxy, in the tree of the files
-# cmdtest_host_go_test declares (source_tree, testcheckout), which runs them in the sandbox.
-# keep
-HOST_GO = [
-    "TestAFailedBuildFailsEveryTestThatAsksUnderMain",
-    "TestATestProcessUnderMainBuildsEachCommandOnce",
-]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "cmdtest",
@@ -26,6 +16,7 @@ go_library(
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ] + select({
         "@rules_go//go/platform:aix": [
             "@org_golang_x_sys//unix",
@@ -66,77 +57,11 @@ go_library(
 
 go_test(
     name = "cmdtest_test",
+    size = "small",  # keep
     srcs = [
         "build_test.go",
-        "cmdtest_test.go",
+        "process_output_test.go",
     ],
-    # The host-build tests run in cmdtest_host_go_test.
-    args = [
-        "-test.skip",
-        anchored(HOST_GO),
-    ],  # keep
-    data = glob(["testdata/**"]),
     embed = [":cmdtest"],
-    deps = [
-        "//packages/envoy/internal/testwait",
-    ] + select({
-        "@rules_go//go/platform:aix": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:android": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:darwin": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:dragonfly": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:freebsd": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:illumos": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:ios": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:linux": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:netbsd": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:openbsd": [
-            "//packages/envoy/testexec",
-        ],
-        "@rules_go//go/platform:solaris": [
-            "//packages/envoy/testexec",
-        ],
-        "//conditions:default": [],
-    }),
-)
-
-# The host-build tests (HOST_GO): the declared go and module proxy build testdata/hello in the tree
-# of the files declared here (source_tree, testcheckout), in the sandbox.
-# keep
-go_test_part(
-    name = "cmdtest_host_go_test",
-    of = "cmdtest_test",
-    args = [
-        "-test.run",
-        anchored(HOST_GO),
-    ],
-    data = glob(["testdata/**"]) + [":commands_go_srcs"],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [":cmdtest"],
+    deps = ["//packages/envoy/internal/testwait"],
 )

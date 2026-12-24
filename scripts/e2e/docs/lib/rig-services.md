@@ -17,5 +17,3 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 - `scratch_legion_config` prints the `legion.yaml` keys every scratch rig's daemon takes: the run's project, port, store, state directory, Oh My Pi, Envoy, NATS and Dispatch with `dispatch_token_broker`, the design gate off, `admission_cap: 1` and `worker_wakes_per_minute: 0`.
 
 - `scratch_pane_env [NAME=VALUE...]` prints the `runtime.tmux.pane_env` block: the run's mark (`LEGION_E2E_RUN`), the four XDG base directories under the state directory, and each `NAME=VALUE` given, each value quoted by `jq`.
-
-`lib/claude-backend-choices.test.ts` runs `start_docker_postgres` through `start_postgres` against a stand-in `docker` and exercises `start_scratch_dispatch`, `scratch_legion_config` and `scratch_pane_env` through the Claude proof's service and config tests.

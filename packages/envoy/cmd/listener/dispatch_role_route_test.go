@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// This file is the listener's half of the check c-dispatch-role-route: Dispatch's sends for a
-// route to a role, as Dispatch's envoy client makes them (dispatchFramesFile), to the real
-// listener behind its real API auth. Dispatch's half, its API's sends through the listener's own
-// binary (listenerservertest), is the test of the same name in internal/dispatch/api. Here the
-// listener behind its API auth takes the role mark from Dispatch's principal alone; the rows that
-// need the listener's own clocks, its auth's other credentials or its wake reports are here, and
-// the reply routes' rows are TestAReplyToARoleRouteAttemptComesFromTheRolesHolder in the same
-// package.
-
 // roleRouteListener is the cold listener of rig behind apiAuth, as Dispatch reaches it: the shared
 // token, a projected-token verifier over a local issuer admitting Dispatch's account and one other
 // service's, and broker tokens over a stub broker. It returns that listener, its issuer, the stub
@@ -52,20 +43,10 @@ func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIss
 	}, v1Routes(t, rig.cold))
 	return listener, issuer, broker, ciphertokentest.NewCaller(t)
 }
-
-// Dispatch sends for a route to role R whose holder is past the live window go to the holder's own
-// session, marked with R. The rows of c-dispatch-role-route that need the listener's own hand are
-// here, each with the sends Dispatch's envoy client makes: (2) the holder that comes back is handed
-// what it missed by its new registration, (5) only Dispatch's own principal marks a send, and the
-// listener takes its refreshed token, (8) a send for R after R's claim is gone keeps nothing and
-// reports R's wake, and (9) a send asking connected_only, whose claim names another session, keeps
-// nothing.
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
 
 	t.Run("(2) no takeover, the holder continues: it receives each once", func(t *testing.T) {
-		// A rig of this row's own keeps other rows' unanswered frames from satisfying its
-		// receipt-deadline witness and leaves their relay retries on the real clock.
 		relayClock := clocktest.New(time.Now())
 		rig := newListenerRig(t, nil, func(relays *sessionRelays) {
 			relays.clock = relayClock
@@ -83,9 +64,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			}
 		}
 
-		// End the unanswered frame's receipt wait, then hold the relay's pause timer. Opening
-		// the replacement subscription cannot let the old epoch send again: only the new
-		// epoch's registration can end this pause, by cancelling the old run (sessionRelays.apply).
 		expireReceiptWait(t, relayClock)
 		testwait.Until(t, "the offline relay to pause on the held clock", func() (int, bool) {
 			pauses := len(edgeSessionLogLines(rig.deliveryLog.String(), "INFO", relayPausedPrefix, holder.id))
@@ -127,13 +105,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Fatalf("a send with role from Dispatch's principal: status %d body %s, want 200", accepted.Code, accepted.Body.String())
 		}
 
-		// A listener of the row's own whose verifier judges a token's exp on a clock the row moves
-		// (oidc.NewWithKeysOn). Dispatch's send presents the token its file holds; the file is then
-		// rewritten with a new token, as the kubelet rewrites a projected token before it expires,
-		// which Dispatch reads for its next send (its half of this row), and the verifier's clock is
-		// moved past the first token's exp, so the listener refuses that token and takes the rotated
-		// one. Each of the two sends is Dispatch's for the role, and the holder receives each once,
-		// marked.
 		verifierClock := clocktest.New(time.Now())
 		keys, err := oidc.NewKeys(testwait.Context(t), issuer.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
@@ -185,8 +156,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 		t.Cleanup(func() { _ = wakes.Unsubscribe() })
 
-		// The role's claim is deleted, as the reaper deletes a released pod's, between Dispatch's
-		// lookup of the role and its send.
 		claims, err := rig.warm.client.JS().KeyValue(bus.RoleClaimBucket)
 		if err != nil {
 			t.Fatalf("open the role bucket: %v", err)

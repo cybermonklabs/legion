@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
-	issue, err := scanIssue(ctx, tx.QueryRow(ctx, string(issueByKeySQL), key))
+	issue, err := scanIssue(tx.QueryRow(ctx, string(issueByKeySQL), key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -36,12 +36,16 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 	return issues, nil
 }
 
-// LiveIssues is every record of project that is not finished, by key: each not in phase done, each
-// set back to todo (a done root a person re-admits, a parked child of a live tree), and each done
-// one that still holds a slot, which the next release of slots frees. The first two are the
-// issues_live index's predicate (0062), so the read grows with the project's unfinished records,
-// which admission's cap bounds, and never with the done records a project keeps for good; the
-// last comes through the slots, which the cap bounds too.
+func (s *Postgres) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	issues, err := queryIssues(ctx, tx, string(projectIssuesSQL), project)
+	if err != nil {
+		return nil, fmt.Errorf("list issues: %w", err)
+	}
+	return issues, nil
+}
 func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -53,9 +57,6 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 	return issues, nil
 }
 
-// PublicationIssues is every issue of project that Dispatch does not show as done, with each done
-// root that an unfinished issue of its tree still names: the issues the daemon's boot publishes
-// a design-gate verdict for, and the roots whose rows that verdict reads.
 func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -67,8 +68,6 @@ func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project str
 	return issues, nil
 }
 
-// IssuesOf is the record of each of keys that is an issue of project, by key; a key with no record
-// is left out. No keys read nothing.
 func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error) {
 	if len(keys) == 0 {
 		return []Issue{}, nil
@@ -80,8 +79,6 @@ func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys
 	return issues, nil
 }
 
-// IssuesByKey is the record of each of keys, whatever its project, by key; a key with no record is
-// left out. No keys read nothing.
 func (s *Postgres) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]Issue, error) {
 	if len(keys) == 0 {
 		return []Issue{}, nil
@@ -93,15 +90,6 @@ func (s *Postgres) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([
 	return issues, nil
 }
 
-// AncestorsOf is the record of each of keys and of every issue above it on the chain of recorded
-// parents, by key order, for the issues of project; a key with no record contributes nothing. No
-// keys read nothing.
-//
-// The chain is walked in the database, in one query whatever its depth, because its callers walk
-// it under the one fact lock every fact takes (intake.ApplyFact): a read per step would cost a
-// round trip per level on every pass (the pass rule on admit's Admission.Apply). The walk carries
-// only the key and the parent, and the records are read once at the end; `union` is what ends it,
-// since a chain that loops back on itself derives nothing new on its second turn.
 func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -127,7 +115,6 @@ func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) 
 	return issues, nil
 }
 
-// queryIssues is every issue record query selects with args, in its order.
 func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Issue, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -136,7 +123,7 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(ctx, rows)
+		issue, err := scanIssue(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -145,14 +132,6 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 	return issues, rows.Err()
 }
 
-// SlottedIssues is the record of each issue of project that holds an admission slot, in slot order
-// (index, then issue), in one read: what admission judges when it releases the slots a fact has
-// finished with (admit's releaseSlots), on every pass (the pass rule on admit's Admission.Apply)
-// and under the one fact lock. The slots table is shared by every project's daemon, so another
-// project's slot is left out here rather than by the caller, and no issue of another project, and
-// no issue holding no slot, is read at all. It selects issueColumns itself, so it reads every
-// column scanIssue scans: the slots join is a derived table whose columns are renamed, so no
-// column of issueColumns is ambiguous.
 func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -164,7 +143,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(ctx, rows)
+		issue, err := scanIssue(rows)
 		if err != nil {
 			return nil, fmt.Errorf("read a slotted issue of project %s: %w", project, err)
 		}
@@ -198,17 +177,12 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// handedOffRow is one run handedOffSQL lists at implementing, with the pull request identity the
-// run stores. Either identity column missing means no pull request, as in scanRun.
 type handedOffRow struct {
 	HandedOff
 	prRepo   *string
 	prNumber *int
 }
 
-// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest.
-// Its batched queries retain the stored task, run and pull request identities; standing comes from
-// StandingOfTask, never the copy of the issue's phase or hold.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -227,7 +201,7 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		var one handedOffRow
 		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts,
 			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys)
-		issue, err := scanIssue(ctx, scanThen{row: rows, after: after})
+		issue, err := scanIssue(scanThen{row: rows, after: after})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
@@ -235,8 +209,6 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
-		// Only step places reach this read, so the task's retro/merge policy cannot change its
-		// standing here. Use the same task-standing rule as the workflow and completion route.
 		steps := make([]plan.Step, len(roles))
 		for i, role := range roles {
 			steps[i] = plan.Step{Role: role, Key: keys[i]}
@@ -284,7 +256,6 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	return handedOff, nil
 }
 
-// scanThen is row with after scanned from the columns that follow the ones a Scan names.
 type scanThen struct {
 	row   scanner
 	after []any
@@ -294,9 +265,6 @@ func (s scanThen) Scan(dest ...any) error {
 	return s.row.Scan(append(dest, s.after...)...)
 }
 
-// TreeMembersRun takes the workflow's statuses and the two phases from their one statement
-// (OutOfWorkflowStatuses, InWorkflow's phase.Done, phase.Admitted) as parameters rather than
-// spelling them into the select.
 func (s *Postgres) TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error) {
 	var run bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issues
@@ -315,7 +283,7 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(ctx, rows)
+		issue, err := scanIssue(rows)
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s: %w", tree, err)
 		}
@@ -327,9 +295,6 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 	return issues, nil
 }
 
-// RepoNote is what the daemon last said on a Dispatch issue about its repository: the resolved
-// repository the issue showed then ("" for none) and the note posted, so an event that resolves the
-// same way posts nothing again.
 type RepoNote struct {
 	Issue        string
 	ResolvedRepo string

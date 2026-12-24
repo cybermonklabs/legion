@@ -91,7 +91,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		},
 	}
 
-	// Stored values alone: no line.
 	_, stored := grantOf(t, m, enr, key, "read the stored token", "SECOND_TOKEN")
 	if _, err := m.Values(t.Context(), stored, enr, ReleaseCall{}); err != nil {
 		t.Fatalf("Values(SECOND_TOKEN): %v", err)
@@ -157,7 +156,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			t.Errorf("the log holds a minted token whole: %q", token)
 		}
 	}
-	// The control: the same search, over the same capture, finds a token once one is logged.
 	m.Log.Info("a line that holds a token, written on purpose", "token", acmeToken)
 	if !strings.Contains(loggedText(capture), acmeToken) {
 		t.Fatal("the search finds no token in a log that holds one, so its finding none above says nothing")

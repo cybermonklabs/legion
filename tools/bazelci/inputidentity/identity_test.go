@@ -99,7 +99,6 @@ func TestEveryASCIICharacter(t *testing.T) {
 }
 
 func TestFileNamesWithSurrogateescape(t *testing.T) {
-	// The Python fixture used os.fsdecode on these bytes, then canonical and identity.
 	value := map[string]any{
 		"a\xff": "\xed\xa0\x80", "a\ue000": 2, "aé": 3, "a😀": 4, "a\x80": 5, "a\ufffd": 6,
 	}

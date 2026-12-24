@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// replayBase is the base of a replaying client's requests, which never reach a network.
 const replayBase = "https://replay.invalid"
 
 // ReplayName is the file of dir that answers a GET of path (with its query), as the client sends

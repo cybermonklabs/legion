@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// claimFailures is a workflow handler that keeps every failure fact applied through it, so a test
-// reads the fact the daemon built rather than the notice the engine writes from it.
 type claimFailures struct {
 	mu   sync.Mutex
 	seen []intake.ClaimFailed
@@ -37,17 +35,6 @@ func (h *claimFailures) applied() []intake.ClaimFailed {
 	return append([]intake.ClaimFailed(nil), h.seen...)
 }
 
-// A notice of a failed claim can only name what the fact carries, and the workflow engine holds
-// neither the claim nor the deployment's limits: it reads both off the fact alone. So the fact a
-// real machine's failure applies must carry the cause the site that failed the claim chose, the
-// four counters that failure left on it and the three limits those counters run out against, not
-// the sentence alone.
-//
-// The failure here is a real one: an agent that registers on a plugin contract this daemon does
-// not speak is relaunched onto the current plugin, and the relaunches run out (supervise's
-// staleRegistration), which fails the claim under stale_plugin with its launch failures at the
-// limit. The hook the fact travels is the daemon's own, as the boot's attach wires it
-// (claimDurableState, applyTerminal), limits included.
 func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -74,9 +61,6 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
-	// The first stale registration is relaunched uncharged, the second charges one launch
-	// failure, and the third reaches the limit of two and fails the claim. Each is refused, which
-	// is what the agent is told and no part of what the daemon applies.
 	for range 3 {
 		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
 			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
@@ -103,11 +87,6 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	}
 }
 
-// A failed phase worker's claim does not hold the issue. When the workflow owes the step's entry
-// again (worker_lost), it uses RequestRetry. That retry keeps the claim's one-hour launch failure
-// count. At launch_failure_limit, the supervisor holds the launch (WakeLaunchHeld,
-// launchFailureHoldLine) without failing the claim again, so it sends no second failure to the
-// workflow and the architect gets no second worker-died notice.
 func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -145,7 +124,6 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	}
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
 
-	// The workflow's start of the entry it owes again: its own retry, which no person asked.
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: planner}); err != nil {
 		t.Fatalf("the workflow's retry of the failed planner: %v", err)
 	}

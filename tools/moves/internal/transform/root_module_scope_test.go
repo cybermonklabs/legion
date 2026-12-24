@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// A root Go module's "." key opens a module section just as a nested module's
-// directory does. The next top-level key ends that section.
 func TestRenameScopesRootModuleSymbolsToItsYAMLSection(t *testing.T) {
 	testrepo.Isolate(t)
 	const target = ".github/legs.yaml"

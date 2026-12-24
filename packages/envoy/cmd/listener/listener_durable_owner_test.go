@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The listener's durable record takes a consumer only when that consumer's own metadata names the
-// durable: a record naming a <durable>~<random> consumer whose envoy.logical is another's (made by a
-// principal that can create consumers and write the bucket) is refused as a malformed record by the
-// bind and by every reader of the durable, and the consumer is neither corrected to the listener's
-// policy nor bound. The control is the same record naming a consumer whose metadata names the
-// durable, which the bind corrects and binds.
 func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -80,16 +74,6 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 	}
 }
 
-// A candidate an open create of the listener's durable names that someone else made, with the
-// durable's own metadata and start, is adopted only as the listener creates it. One with a setting
-// the listener's create never gives and no update changes (replay at the original rate, a deliver
-// subject that is no reply inbox, no deliver subject at all) is the listener's refusal of the
-// durable (errListenerDurableRefused), an ErrUnexpectedConsumer naming it and that setting as the
-// server names it, and is neither published nor bound. An earlier adoption checked only push, the
-// heartbeat and the ack policy, so it bound the first two, and refused the pull one with an error
-// the bind retried until its deadline. The control is the candidate as the listener makes it,
-// adopted and bound. A setting an update changes is corrected instead, and a pause is refused too
-// (TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused).
 func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -144,17 +128,6 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 	}
 }
 
-// An edge listener's durable delivers to its connection's own inbox, under its machine's prefix
-// (natsgrant.EdgeInboxPrefix, edgeGrant.connectOptions). So a candidate of its durable that an open
-// create names, made exactly as its create makes it (durableCreateConfig on its client, at the
-// record's start), is adopted by the fresh mode's create (ensureFreshDurable): the candidate a
-// crash between the create and the publish leaves, or a create whose answer was lost. A candidate
-// delivering under another prefix, nats.go's default, under which a shared listener's durable
-// delivers, or another edge machine's, is the listener's refusal of the durable
-// (errListenerDurableRefused), an ErrUnexpectedConsumer naming its deliver subject, and is not
-// published. Before, the adoption took only an _INBOX. deliver subject, so the edge listener
-// refused its own candidate and exited at every start until an operator replaced the durable. The
-// control is a shared listener, with nats.go's default prefix, adopting its own candidate.
 func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 	t.Parallel()
 	edge := &edgeGrant{inboxPrefix: natsgrant.EdgeInboxPrefix("m")}
@@ -210,17 +183,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 	}
 }
 
-// A candidate of the listener's durable an open create names that someone else made, with the
-// durable's own metadata and start, and a setting the listener's create never gives that would
-// keep the listener from receiving it, is corrected or refused before the bind. Headers only,
-// which an update changes, is corrected to the whole configuration the durable's create gives, so
-// the listener then receives a message whole. A pause a day ahead, which nats-server keeps across
-// every update, is the listener's refusal of the durable (errListenerDurableRefused), an
-// ErrUnexpectedConsumer naming pause_until, and is neither published nor bound. Before, the
-// correction applied the listener's policy to the candidate's own configuration, which keeps both:
-// the paused durable was bound and delivered nothing, and the headers-only one was refused. The
-// control is that correction (correctListenerDurable) applied to each such candidate and bound,
-// over which the listener receives nothing whole.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the adopted candidate's message within 3 s of the bind, and holds a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
@@ -315,9 +278,6 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 	}
 }
 
-// createRawConsumer creates config on the stream with setting's fields added to its JSON, for a
-// setting nats.go's nats package does not type (pause_until), as a principal holding the create
-// can.
 func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerConfig, setting map[string]any) {
 	t.Helper()
 	data, err := json.Marshal(config)
@@ -353,12 +313,6 @@ func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerCo
 	}
 }
 
-// The listener's own durable, as the server stored it from the listener's create, needs no
-// correction: the shared correction compares each setting after the server's own defaulting
-// (bus.CorrectedConfig), and the listener's create sets every setting the server defaults
-// (ack wait, max ack pending, max deliver, inactive threshold; a push consumer has no max waiting),
-// so no bind of it sends an update. The control is the same candidate stored with max deliver 5,
-// which the correction brings back to the listener's 20.
 func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)

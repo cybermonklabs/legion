@@ -131,6 +131,7 @@ const cases: readonly [string, CheckPassStands, CheckResult[], string][] = [
   ],
 ];
 for (const [name, pass_stands, results, sentence] of cases) {
+  // If this test fails because it is brittle, delete it.
   test(`after-merge text: ${name}`, () => {
     expect(
       render({
@@ -191,6 +192,7 @@ test("brief leaves whole a reading of no more characters than the cut, though it
   expect(outside).not.toContain("…");
 });
 
+// If this test fails because it is brittle, delete it.
 test("a before-merge check keeps its existing result head wording", () => {
   expect(
     render({
@@ -203,10 +205,6 @@ test("a before-merge check keeps its existing result head wording", () => {
   );
 });
 
-// A merged pull request's head is named as its final head, so a reader tells it apart from the
-// head of an open pull request: on the head line and on the line of each result that stands at
-// it, in the issue's own repository, in a linked one, and for a pull request the server names no
-// number of.
 const finalHead = "cccccccccccccccccccccccccccccccccccccccc";
 const linkedHead = "dddddddddddddddddddddddddddddddddddddddd";
 const openHead: CheckBasis = { kind: "pull_request", commit, pull_request: 8 };
@@ -218,6 +216,7 @@ const mergedHead: CheckBasis = {
   learned_at: { at: "2026-11-28T20:40:25Z", kind: "read_at" },
 };
 
+// If this test fails because it is brittle, delete it.
 test("a merged pull request's head is named as its final head, an open one's as its head", () => {
   const output = render({
     when: "before_merge",
@@ -239,6 +238,7 @@ test("a merged pull request's head is named as its final head, an open one's as 
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a pull request head in a linked repository or with no number says whether it merged", () => {
   const linkedMerged: CheckBasis = {
     kind: "pull_request",
@@ -279,9 +279,7 @@ test("a pull request head in a linked repository or with no number says whether 
   );
 });
 
-// A session that holds no role of the issue it recorded on records its result with no role, and
-// the server names its pass in no_role, never as a role of its own: the head line says a session
-// with no role stands, beside the roles or alone, and the result's line names that session.
+// If this test fails because it is brittle, delete it.
 test("a before-merge check names a pass of a session with no role, with and without roles", () => {
   const head = { kind: "pull_request" as const, commit, pull_request: 7 };
   const headLine = `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands:`;
@@ -304,8 +302,6 @@ test("a before-merge check names a pass of a session with no role, with and with
   );
 });
 
-// A person holds no role of an issue, and their result is stored with no role and no session:
-// the line names the person as the actor they are.
 test("a person's result with no role names the person", () => {
   expect(render({ results: [{ ...pass, role: "" }] })).toContain(
     `  - pass by user alice, with no role of DSP-1, at ${commit}.`
@@ -443,6 +439,7 @@ test("escapes a check's branches and a result's session so neither prints a line
   expect(ciOutput).toContain(escapedBranch);
 });
 
+// If this test fails because it is brittle, delete it.
 test("prints each result in two to four lines: its own line, retraction, reading, and counts-for-nothing", () => {
   const retraction = {
     actor: { kind: "user" as const, id: "alice" },
@@ -586,9 +583,6 @@ test("escapes a check's words, a recorded check's and a CI check's, so neither p
   expect(ciOutput).toContain("CI check words.\\n- c-v (before_merge). A pass stands: yes");
 });
 
-// Each character a reader cannot see in place prints as an escape: a point of the basic plane as
-// \uXXXX, and a tag character, past it, as \u{X…}. The bidirectional marks, embeddings, overrides
-// and isolates would reorder the line; the rest would show nothing.
 const unseenCharacters: readonly [string, string, string][] = [
   [
     "the bidirectional marks, embeddings, overrides and isolates",

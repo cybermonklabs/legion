@@ -84,7 +84,6 @@ func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
-	// The route's commit wakes the fan-out worker, which this rig does not run: its pass is run here.
 	if _, err := delivery.FanOutDeploys(context.Background(), rig.database.Pool, events.NewBroker()); err != nil {
 		t.Fatalf("fan the deploy out: %v", err)
 	}

@@ -1,5 +1,3 @@
-// An unparseable peer reply can echo the session's CONNECT, including its broker token. A parse
-// error carries those bytes, so printing the full error would expose the token.
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -49,7 +47,6 @@ describe("a peer that is no nats-server", () => {
           const connect = /CONNECT (\{.*?\})\r\n/.exec(String(data))?.[1];
           if (connect === undefined) return;
           received.push(connect);
-          // The CONNECT back as a line that is no protocol op.
           socket.write(`${connect}\r\n`);
         },
       },
@@ -66,9 +63,6 @@ describe("a peer that is no nats-server", () => {
       admissions: () => ({ count: 0, dialedAt: undefined }),
       authenticator: () => ({ auth_token: token, sig: "the-proof" }),
     };
-    // The garbage reply leaves the dial waiting on its handshake timer, which nats.js's timers,
-    // held, leave to the row: it runs that timer once nats.js's reader loop has printed at the
-    // reply it could not parse, so what it printed there is in.
     const nats = holdNatsTimers();
     capture();
     try {
@@ -92,7 +86,6 @@ describe("a peer that is no nats-server", () => {
       Object.assign(console, originals);
       peer.stop(true);
     }
-    // The row can fail for the leak: the peer was sent the token.
     expect(received.join("\n")).toContain(token);
     expect(printed.join("\n")).not.toContain(token);
   });

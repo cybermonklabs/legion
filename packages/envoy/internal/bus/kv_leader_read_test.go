@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// leaderReadBucket opens bucket on a connection of its own and answers the server's URL with it,
-// so a row can open a second connection to the same server and read the wire.
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -35,12 +33,6 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	return uri, kv
 }
 
-// requestFor is the next message the subscription holds whose subject names stream, waited for up
-// to wait, and nil where none came: the requests of the other rows sharing this server, and of
-// this row's own setup, name another stream and are passed over. A row waiting for a request that
-// must come gives the test binary's deadline less testwait's margin (testwait.Remaining), so a
-// request a loaded machine sends late is still read; one showing a request is absent gives
-// noRequestFor.
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {
 	t.Helper()
 	deadline := time.Now().Add(wait)
@@ -62,20 +54,46 @@ func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.D
 	}
 }
 
-// noRequestFor is the quiet wait requestFor's absence takes: long enough for a request already
-// sent to reach this subscriber, since the read that would have sent it has already answered.
-const noRequestFor = 500 * time.Millisecond
+func requestBeforeMarker(t *testing.T, sender, observer *nats.Conn, sub *nats.Subscription, stream string) *nats.Msg {
+	t.Helper()
+	awaitRequestMarker(t, sender, observer)
+	ctx := testwait.Context(t)
+	pending, _, err := sub.Pending()
+	if err != nil {
+		t.Fatalf("count observed requests before the marker: %v", err)
+	}
+	for range pending {
+		msg, err := sub.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("read a queued request before the marker: %v", err)
+		}
+		if strings.Contains(msg.Subject, stream) {
+			return msg
+		}
+	}
+	return nil
+}
 
-// A Get of a key is a direct get, which nats-server answers from any copy of the bucket's stream
-// that is 90% caught up, and the leader-answered read is the stream message get of the bucket's
-// own stream, which the stream's leader alone answers. That difference is the whole of what
-// GetFromLeader buys, so this row pins which request each read sends, read off the wire from a
-// second connection subscribed to both API subjects.
-//
-// Which request is sent is as close as a single-node server allows: it holds one copy of every
-// stream, elects it leader and cannot be made to lag, so no row here can watch a follower answer
-// a direct get for a key it has not applied yet. Who answers each request is nats-server's, and
-// it turns on nothing but the subject the request was sent to.
+func awaitRequestMarker(t *testing.T, sender, observer *nats.Conn) {
+	t.Helper()
+	marker := nats.NewInbox()
+	barrier, err := observer.SubscribeSync(marker)
+	if err != nil {
+		t.Fatalf("subscribe to the wire marker: %v", err)
+	}
+	defer func() { _ = barrier.Unsubscribe() }()
+	ctx := testwait.Context(t)
+	if err := observer.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the wire marker subscription: %v", err)
+	}
+	if err := sender.Publish(marker, nil); err != nil {
+		t.Fatalf("send the wire marker after the observed publishes: %v", err)
+	}
+	if _, err := barrier.NextMsgWithContext(ctx); err != nil {
+		t.Fatalf("read the wire marker: %v", err)
+	}
+}
+
 func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_leader_wire"
@@ -113,11 +131,10 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if want := "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + "." + key; direct.Subject != want {
 		t.Errorf("Get(%s) sent %s, want %s", key, direct.Subject, want)
 	}
-	if sent := requestFor(t, streamMsgGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.owner.Connection(), watcher.Connection(), streamMsgGets, stream); sent != nil {
 		t.Errorf("Get(%s) sent %s too, want the direct get alone", key, sent.Subject)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	if _, err := kv.GetFromLeader(ctx, key); err != nil {
 		t.Fatalf("GetFromLeader(%s): %v", key, err)
@@ -132,20 +149,15 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if want := `"last_by_subj":"$KV.` + bucket + "." + key + `"`; !strings.Contains(string(leader.Data), want) {
 		t.Errorf("GetFromLeader(%s) asked %s, want it to carry %s: the newest message on the key's subject", key, leader.Data, want)
 	}
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.owner.Connection(), watcher.Connection(), directGets, stream); sent != nil {
 		t.Errorf("GetFromLeader(%s) sent %s, want no direct get at all: a copy that is behind answers one", key, sent.Subject)
 	}
 }
 
-// The leader-answered read speaks Get's vocabulary: a key the bucket holds answers that key's
-// value and revision, a key it does not hold and one whose newest message is a delete or a purge
-// marker are nats.ErrKeyNotFound, and a key no read may name is refused with the error Get
-// refuses it with, word for word, before anything is sent.
 func TestTheLeaderReadAnswersAKeyAsGetDoes(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_leader_answers"
 	_, kv := leaderReadBucket(t, bucket)
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 
 	revision, err := kv.Put("ses_live", []byte("live"))
@@ -199,12 +211,6 @@ func TestTheLeaderReadAnswersAKeyAsGetDoes(t *testing.T) {
 	}
 }
 
-// The leader-answered latest read answers what GetLatest answers, from the stream's leader: a key
-// the bucket holds answers its value and revision, a key whose newest message is a delete or a
-// purge marker answers nats.ErrKeyNotFound with that marker's revision, the revision a write that
-// lands only over it is conditioned on, and a key that never held an entry answers revision 0.
-// Control: with the marker read as no entry at all, as GetFromLeader reports it, the deleted and
-// purged keys answer revision 0 and the row fails.
 func TestTheLeaderLatestReadAnswersAKeyAsGetLatestDoes(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_leader_latest"
@@ -247,19 +253,11 @@ func TestTheLeaderLatestReadAnswersAKeyAsGetLatestDoes(t *testing.T) {
 	}
 }
 
-// The newest-message read answers a key's markers where GetFromLeader answers not found: a delete
-// or a purge marker, as its operation, at the sequence the stream stores it at. That includes a
-// marker the server stored as its answer to a direct get of another key's marker, which carries
-// that marker's Nats-Sequence header ahead of its own: a direct get of the copy reports the
-// source's sequence, the control here, and a write fenced on that is refused at every attempt. A
-// put is answered as GetFromLeader answers it, and a key the stream holds no message for is
-// nats.ErrKeyNotFound.
 func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_leader_newest"
 	_, kv := leaderReadBucket(t, bucket)
 	conn := kv.Streams().Conn()
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 
 	put, err := kv.Put("ses_live", []byte("live"))

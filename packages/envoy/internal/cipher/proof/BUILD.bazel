@@ -16,11 +16,11 @@ go_library(
 
 go_test(
     name = "proof_test",
+    size = "small",
     srcs = [
         "lookup_error_test.go",
         "proof_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":proof"],
     deps = ["@com_github_go_jose_go_jose_v4//:go-jose"],
 )

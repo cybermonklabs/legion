@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows every run of the subcommand reads: two Dispatch sign-ins of one person, one approved
-// with a scope and one with none, a third whose credential has expired with its tokens still
-// live, and a machine login, which is no sign-in. Each holds one access token and one refresh
-// token of its own.
 const seedDispatchSignIns = `
 insert into credential_requests (id, body, kind, approver, code, expires_at, dispatch_scopes) values
 	('rec-sign-in-person', 'body', 'launcher_credential', 'ada@example.com', 'BCDF-GHJK', now() + interval '15 minutes', '{person}'),
@@ -34,20 +30,6 @@ insert into oauth_refresh_tokens (signature, request_id, credential_id, request,
 	select 'refresh-' || c.key_thumbprint, 'request-' || c.key_thumbprint, c.id, '{}', true, now() + interval '7 days' from launcher_credentials c;
 `
 
-// TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens runs the REAL compiled broker's
-// subcommand against the real Postgres, with BROKER_DATABASE_URL as its whole environment beside
-// PATH: the database here takes the URL's own password, so the subcommand needs no other broker
-// setting. It has the broker revoke every launcher credential whose dispatch_scopes is not null,
-// the one approved with no scope and the expired one among them, and end each one's OAuth tokens,
-// which is what the step is for, each audit row naming the broker's own actor
-// (enroll.DispatchSignInsActor) since no person decided it; the machine login on the same database
-// keeps its row and its live tokens. A second run finds nothing left and says so.
-//
-// Controls, in the test: the machine login's row and tokens, which fail the run where the
-// subcommand revokes by any rule wider than "dispatch_scopes is not null"; the sign-ins' tokens,
-// which stay active where a revoke writes revoked_at itself instead of going through enroll's
-// endCredential; and a run with no BROKER_DATABASE_URL, which must refuse rather than report a
-// clean sweep of a database it never opened.
 func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -118,9 +100,6 @@ func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T)
 	}
 }
 
-// runRevokeDispatchSignIns runs the broker binary's revoke-dispatch-signins with
-// BROKER_DATABASE_URL and PATH as its whole environment — no sign-in, secret store or public URL
-// setting — requires the exit code wantExit, and answers everything it printed.
 func runRevokeDispatchSignIns(t *testing.T, binary, databaseURL string, wantExit int) string {
 	t.Helper()
 	ran := runAtStart(t, "broker "+revokeDispatchSignInsCommand, binary,
@@ -132,8 +111,6 @@ func runRevokeDispatchSignIns(t *testing.T, binary, databaseURL string, wantExit
 	return out
 }
 
-// exitCodeOf is the exit code a finished command's error carries, 0 for one that succeeded; any
-// other failure to run the binary fails t.
 func exitCodeOf(t *testing.T, err error) int {
 	t.Helper()
 	var exitErr *exec.ExitError

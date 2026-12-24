@@ -117,11 +117,6 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	}
 	s.settle(ctx, sweepDormantEnrollments, err)
 	now := time.Now()
-	// The pending-requests sweep: the overdue expire, and on a broker with BROKER_SIGNIN=off the
-	// denial of every request a broker with sign-in on left or leaves pending
-	// (Machine.denyUndecidable), each one's session woken once with the state it reached. The
-	// denial is fenced: behind the committed policy head it denies nothing and answers no error.
-	// One sweep, so a failure of either is one run of failures.
 	expired, err := s.Machine.expirePending(ctx, now)
 	denied, deniedErr := s.Machine.denyUndecidable(ctx, now)
 	s.settle(ctx, sweepPendingRequests, errors.Join(err, deniedErr))
@@ -142,13 +137,6 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted expired browser sessions", "count", deleted)
 	}
-	// The placeholders of a revoked or expired grant, which the table would otherwise keep for
-	// as long as the grant row lives. Deleting them is safe at the moment the grant ends,
-	// whatever still holds one: every read of a placeholder checks its grant's liveness first
-	// (AirlockConnection), so such a placeholder already opens nothing, and the only thing the
-	// rows still do is answer a 407 a little more slowly. A deleted grant takes its rows with
-	// it through the foreign key's on delete cascade; this is for the far commoner grant that
-	// ends without being deleted.
 	deleted, err = s.Machine.deleteSpentPlaceholders(ctx)
 	s.settle(ctx, sweepEndedGrantPlaceholders, err)
 	if err == nil && deleted > 0 {

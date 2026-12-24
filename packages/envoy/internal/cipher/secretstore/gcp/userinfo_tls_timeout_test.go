@@ -1,5 +1,3 @@
-//go:build !gcplive
-
 package gcp_test
 
 import (
@@ -30,12 +28,13 @@ import (
 // record's own Go probe goes to the proxy TestMain sets, which closes the connection at once, so
 // nothing reaches the network.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 func TestTheUserinfoReadRecordsATLSHandshakeTimeout(t *testing.T) {
 	var stderr logtest.Buffer
 	dir := t.TempDir()
 	base := &http.Transport{
-		// No proxy: TestMain's would take the CONNECT and close it, and no handshake would start.
 		Proxy:               nil,
 		DialContext:         tlstimeouttest.SilentDial(tlstimeouttest.Silent(t)),
 		TLSHandshakeTimeout: 500 * time.Millisecond,

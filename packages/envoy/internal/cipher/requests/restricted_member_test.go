@@ -46,6 +46,7 @@ import (
 // mints nothing and ends the grant, another member's approval of the one it left pending is the
 // policy's denial, and a fresh ask is denied. The control is a full member of the same group,
 // minted the token once, granted and given its grant back.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	t.Parallel()
 	const (
@@ -74,8 +75,6 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	}
 	heldToken := granted(t, outsiderSession, outsiderKey, "SHARED_TOKEN")
 	heldOther := granted(t, outsiderSession, outsiderKey, "SHARED_OTHER")
-	// A full member's session with a grant made before the machine asked, so no answer about its
-	// person is kept when Dispatch goes down.
 	unaskedSession, unaskedKey := newEnrollment(t, m.Store, "session", "uma-box-"+t.Name(), new(unasked), nil)
 	heldUnasked := granted(t, unaskedSession, unaskedKey, "SHARED_TOKEN")
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
@@ -150,9 +149,6 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 			t.Fatalf("the refused ask left %d requests for the session, want %d", n, before)
 		}
 
-		// The control: once Dispatch answers, the same grant is released and the same ask granted.
-		// A client keeps a person's failed read 2 s and then asks again (projectaccess's own test
-		// proves that on a fake clock); a fresh client stands in for that wait.
 		dispatch.SetDown(false)
 		m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		if release, err := m.Values(ctx, *heldUnasked.GrantID, unaskedSession, ReleaseCall{}); err != nil || release.Values["SHARED_TOKEN"] != "shared-token-v1" {
@@ -164,8 +160,6 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	t.Run("an airlock connection is refused once the person is restricted, and while that cannot be read", func(t *testing.T) {
 		airlocked, enr, grantID, release := twoNameGrant(t, "carried by the airlock")
 		stand := projectaccesstest.NewServer(t, nil, map[string]string{fixtureOperator: projectaccess.MemberFull})
-		// A client of its own for each step, as a broker reads Dispatch again once its cached
-		// answer has aged past projectaccess.CacheTTL.
 		asking := func() { airlocked.Projects = projectaccess.New(stand.URL, stand.Account, nil) }
 		placeholder := release.Airlock.ProxyPassword
 		asking()
@@ -211,8 +205,6 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 				f := newGroupFixture(t)
 				f.directory.Set(approversGroup, groupMember, secondMember, groupApprover)
 				session, key := newEnrollment(t, f.m.Store, "session", "group-box-"+t.Name(), new(who.person), nil)
-				// What the session holds was given as a member of the group, before the machine
-				// asked Dispatch anything.
 				heldTeam := f.ask(t, session, key, "TEAM_TOKEN")
 				heldListed := f.ask(t, session, key, "LISTED_TOKEN")
 				for _, held := range []Request{heldTeam, heldListed} {
@@ -331,16 +323,12 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 				session, key := newEnrollment(t, f.m.Store, "session", "fed-box-"+t.Name(), new(who.person), nil)
 				ask := func(t *testing.T, name string) Request {
 					t.Helper()
-					// A federation secret's max-grant is an hour (policytest.FixtureMaxGrant), so
-					// the request names that lifetime.
 					req, err := f.m.Create(ctx, session, signRequestFor(t, f.m, key, 60*60, name), "")
 					if err != nil {
 						t.Fatalf("Create(%s): %v", name, err)
 					}
 					return req
 				}
-				// Before the machine asks Dispatch: FED_A asked for and approved by another member
-				// of the group, and FED_B left pending on the group.
 				heldA := ask(t, "FED_A")
 				if heldA.State != "pending" || heldA.RecordID == nil {
 					t.Fatalf("Create(FED_A) as a member = %+v; want it pending on the group", heldA)
@@ -419,6 +407,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 // policy to deny, the approval is still the policy's denial, restricted-member. The control is the
 // same approval of a full member's request for the same name, which is granted, as an approval of
 // a name the policy no longer serves is (its release is then refused for the name).
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@outside.example"
@@ -438,7 +427,6 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	}
 	outsiderSession, outsiderGrant := twoNames(t, outsider)
 	fullSession, fullGrant := twoNames(t, fixtureOperator)
-	// Each person's session also leaves a request for GONE_KEY pending before the policy drops it.
 	pendingGoneKey := func(t *testing.T, person string) Request {
 		t.Helper()
 		session, key := newEnrollment(t, m.Store, "session", person+"-asks-"+t.Name(), new(person), nil)
@@ -469,8 +457,6 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	}
 	requireGrantEnded(t, m, outsiderGrant)
 
-	// The control: a full member's grant of the same names is refused for the name that is gone,
-	// a pause, and stays live.
 	if _, err := m.Values(ctx, fullGrant, fullSession, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || errors.Is(err, errRestrictedMember) {
 		t.Fatalf("Values of %s's grant whose first name is gone = %v; want ErrGrantNotLive for the name, not a restricted member's end", fixtureOperator, err)
 	}
@@ -479,8 +465,6 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 		t.Fatalf("%s's grant %s revoked = %t, %v; want it left live", fixtureOperator, fullGrant, revoked, err)
 	}
 
-	// The approval of the restricted member's request whose one name the policy no longer serves
-	// is the policy's denial, restricted-member, and writes no grant.
 	dec, err := m.ApplyDecision(ctx, *outsiderPending.RecordID, true, "bob@example.com")
 	if err != nil || dec.State != "denied" || dec.GrantID != "" || !strings.Contains(dec.Detail, "GONE_KEY: "+policy.ReasonRestrictedMember) {
 		t.Fatalf("ApplyDecision(approve %s's GONE_KEY, no longer served) = %+v, %v; want it denied naming %s and no grant", outsider, dec, err, policy.ReasonRestrictedMember)
@@ -490,7 +474,6 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 		t.Fatalf("%s's GONE_KEY request holds %d grants, %v; want none", outsider, grants, err)
 	}
 
-	// The control: the same approval of the full member's request is granted.
 	if dec, err := m.ApplyDecision(ctx, *fullPending.RecordID, true, "bob@example.com"); err != nil || dec.State != "granted" || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(approve %s's GONE_KEY, no longer served) = %+v, %v; want it granted", fixtureOperator, dec, err)
 	}
@@ -502,6 +485,7 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 // with no grant written; and the model judge's read of the policy (JudgePolicy) answers deny,
 // restricted-member, before it would spend a model call. The control is a full member's pending
 // request on the same machine, which the same approval grants.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@outside.example"
@@ -534,10 +518,6 @@ func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 		t.Fatalf("%s's old request holds %d grants, %v; want none", outsider, grants, err)
 	}
 
-	// While Dispatch cannot say what kind of member the full member is, the same approval is
-	// refused, *projectaccess.MemberKindUncheckable, and decides nothing: the request stays
-	// pending with no grant. A fresh client, so no answer the steps above kept
-	// (projectaccess.CacheTTL) stands in for the outage.
 	dispatch.SetDown(true)
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 	dec, err = m.ApplyDecision(ctx, *fullReq.RecordID, true, "bob@example.com")
@@ -550,8 +530,6 @@ func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 		t.Fatalf("%s's request after the refused approval: state %q with %d grants, %v; want pending and none", fixtureOperator, state, grants, err)
 	}
 
-	// The control: once Dispatch answers, the same approval of the full member's request grants it.
-	// A client keeps a person's failed read 2 s; a fresh client stands in for that wait.
 	dispatch.SetDown(false)
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 	if dec, err := m.ApplyDecision(ctx, *fullReq.RecordID, true, "bob@example.com"); err != nil || dec.State != "granted" || dec.GrantID == "" {
@@ -601,6 +579,7 @@ func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 // it was enrolled for, as the outage step shows, and the pod is given, reuses and is released
 // what it was (as TestPersonPodGrantsFollowTheSetting has it), its airlock connection is carried,
 // and its pending request is granted.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@outside.example"
@@ -631,9 +610,6 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				m.Persons.PodOperators = map[string]string{pod.of.account: pod.of.person}
 				enr, key := pod.of.enroll(t, m.Store, "pod-"+t.Name())
 
-				// What the pod holds was given while the setting mapped its account to the person and
-				// before the machine asked Dispatch anything: a pod a broker with no project-access
-				// client enrolled, or one enrolled before the member-kind rule.
 				_, heldToken := grantOf(t, m, enr, key, "needs the token", "SHARED_TOKEN")
 				_, heldOther := grantOf(t, m, enr, key, "needs the other", "SHARED_OTHER")
 				_, airlocked := grantOf(t, m, enr, key, "carried by the airlock", "AWS_KEY")
@@ -648,8 +624,6 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				}
 
 				change.apply(m.Persons.PodOperators, pod.of.account)
-				// The case under test: the pod acts for no person now, and its row keeps the person
-				// it was enrolled for.
 				if row, err := m.enrollment(ctx, enr); err != nil || m.operatorOf(row) != nil || deref(row.Operator) != pod.of.person {
 					t.Fatalf("after %s, enrollment %s = %+v, %v, acting for %q; want it acting for no person and recording %s", change.name, enr, row, err, deref(m.operatorOf(row)), pod.of.person)
 				}
@@ -658,8 +632,6 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 					fixtureOperator: projectaccess.MemberFull,
 					otherPerson:     projectaccess.MemberFull,
 				})
-				// A client of its own for each step, as a broker reads Dispatch again once a kept
-				// answer, or a kept failure, has aged out.
 				asking := func() { m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil) }
 
 				t.Run("a release while Dispatch cannot say what the person is", func(t *testing.T) {

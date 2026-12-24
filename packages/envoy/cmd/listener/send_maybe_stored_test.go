@@ -47,15 +47,6 @@ type sentAnswer struct {
 	Body       map[string]any `json:"body"`
 }
 
-// A send whose publish went out and was never acknowledged may be stored: the send route answers
-// 503 with the code that says so (listenerwire.CodeMaybeStored), which Dispatch's client reads as a
-// send that may have landed (ErrStoreUnconfirmed), and not as one that stored nothing: the test of
-// this name in internal/dispatch/envoy has the client read the answers this one holds to
-// sendMaybeStoredAnswers. The relay sees the publish leave the listener's NATS connection but
-// withholds it, so no acknowledgement can arrive. The control disconnects that connection before
-// the send: the listener waits to reconnect and never publishes, and answers 503 with no code. The
-// send budget ends both waits. Each send is the one Dispatch makes on its own identity, to a
-// listener that names Dispatch's principal (dispatchsListener).
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
@@ -156,11 +147,6 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	})
 }
 
-// sendAsDispatch posts the send Dispatch's client makes of one message to target, its body the
-// wire type that client sends (listenerwire.SendRequest), through mux, d's routes, behind the API
-// auth of a listener that names Dispatch's principal, on Dispatch's own identity
-// (dispatchsListener), and answers the route's answer as sendMaybeStoredAnswers holds it. drive
-// advances the listener while the send waits on it.
 func sendAsDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) sentAnswer {
 	t.Helper()
 	routes, token := dispatchsListener(t, d, mux)
@@ -256,23 +242,11 @@ func writeSentAnswers(t *testing.T, answers map[string]sentAnswer) {
 	}
 }
 
-// A publish whose first send went unanswered and whose resend the full stream refused is both
-// bus.ErrUnacknowledged and bus.ErrStreamFull (bus.sendStored), and a kept role-route send whose
-// keep's publish went unacknowledged reaches the 503 wrapped (keepRoleSend): either may have stored
-// the message, so its 503 carries listenerwire.CodeMaybeStored. So does a send or a topic publish
-// the stream refused as in process under an earlier publish until its request ended, which
-// publishHeld publishes again past each refusal (publishPastInProcess), since the stream may store
-// that earlier publish yet, and one whose resend the stream answered a duplicate
-// (bus.StoredAck.Resent) whose copy could not be read back: that copy may be this request's own,
-// stored by the first send. The controls are a full stream that sent nothing, a keep that stored
-// nothing, and a first send's duplicate whose copy could not be read, which carry no code.
 func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T) {
 	t.Parallel()
 	unacknowledged := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed"))
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
-	// inProcessUntilEnded is the error publishHeld answers a publish the stream refuses as in
-	// process on every send until the request's context ends.
 	inProcessUntilEnded := func() error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "in process"}, "notifications.team.in-process", bus.PublishDedupePrefix+uuid.NewString())
 		var err error
@@ -290,8 +264,6 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		})
 		return err
 	}
-	// unread is the error publishHeld answers a duplicate verdict at sequence 7, a resend's where
-	// resent is set, whose read finds the subject's next message at 8 and so no copy at 7.
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}

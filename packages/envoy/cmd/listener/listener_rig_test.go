@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -38,35 +40,16 @@ import (
 // make (dispatchFramesFile).
 
 const (
-	// rigMachineID is the machine both listeners and every session of these tests run on, as the
-	// rest of the package's tests spell it: a session entry must carry this id for this machine's
-	// listener to relay it.
-	rigMachineID = "test-machine"
-	// rigDispatchPrincipal is Dispatch's own service account, the principal the listener takes a
-	// role mark from (ENVOY_DISPATCH_PRINCIPAL).
+	rigMachineID         = "test-machine"
 	rigDispatchPrincipal = "system:serviceaccount:dispatch:example-dispatch"
-	// rigSharedToken is the listener's shared bearer, ENVOY_API_TOKEN.
-	rigSharedToken = "listener-shared-token"
-	// dispatchRigAgentWait is the delivery listener's agent wait (ENVOY_UNPLACEABLE_RETRY_WINDOW,
-	// a minute in production): a copy for a session with no record waits this long before its wake
-	// is reported. The wait is the NATS server's redelivery delay (NakWithDelay), which no clock of
-	// this module reaches, so the rig passes a short one; a row reads it only as a lower bound of
-	// when the wake is stored, which a slow machine can only make later.
+	rigSharedToken       = "listener-shared-token"
 	dispatchRigAgentWait = 200 * time.Millisecond
 )
 
-// useDispatchPrincipal names principal as Dispatch's on d, as main.go sets it from
-// ENVOY_DISPATCH_PRINCIPAL: the one verified principal whose sends may carry a role mark or the
-// source dispatch.
 func useDispatchPrincipal(d *listenerDeps, principal string) {
 	d.dispatchPrincipal = principal
 }
 
-// dispatchsListener is the listener Dispatch sends through: it names Dispatch's principal on d
-// (useDispatchPrincipal) and answers routes, d's, behind the API auth of a projected-token issuer
-// that proves it. It returns that listener and a token the issuer minted for the principal,
-// Dispatch's identity as cmd/dispatch reads it from ENVOY_ACCOUNT_TOKEN_FILE. Every Dispatch send
-// carries source dispatch, which a listener takes from that principal alone.
 func dispatchsListener(t *testing.T, d *listenerDeps, routes http.Handler) (http.Handler, string) {
 	t.Helper()
 	useDispatchPrincipal(d, rigDispatchPrincipal)
@@ -75,7 +58,6 @@ func dispatchsListener(t *testing.T, d *listenerDeps, routes http.Handler) (http
 	return listener, issuer.token(t, rigDispatchPrincipal)
 }
 
-// v1Routes is d's /v1 mux, with no API auth in front of it.
 func v1Routes(t *testing.T, d *listenerDeps) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -83,25 +65,6 @@ func v1Routes(t *testing.T, d *listenerDeps) *http.ServeMux {
 	return mux
 }
 
-// stillRouteListeners is trailingListenersOn on a fake session clock of its own, with both
-// listeners' routes on that clock too (onStillClock), and so the warm one's registration consumer
-// calls once its delivery starts (startListenerDelivery): a fake that stands where it was made
-// until a row moves it, so no budget or read bound a route times on that clock ends a request
-// because the machine is slow, the send route's budget (listenerSendRequestBudget) and the publish
-// route's role delivery window (publishDeliveryWindow) among them. A bound a route times on the
-// wall clock (GET /v1/sessions' read bound) runs as it does in production. A row that asserts one
-// of the bounds on the fake gives the listener a fake of its own and moves it; trailingListeners
-// leaves the routes on the real clock.
-//
-// The bus client both listeners share (trailingListenersOn) waits for the stream's
-// acknowledgement of each stored publish on a clocktest.Fake of its own that nothing moves
-// (bus.WithPublishAcknowledgementClock), in place of the wall clock's publishBound, so a stored
-// publish on it - either listener's, and the delivery's startListenerDelivery runs over the warm
-// one - ends when the stream answers or its caller's own bound ends, and never because the machine
-// is slow. The agent delivery's wake report is what needs it (storeAgentWake): its one attempt is
-// bounded on the delivery configuration's still fake (trailingListenersOn), so with this wait it
-// ends by no clock, and an acknowledgement the stream sends late is waited for rather than sending
-// the copy back to be reported again (TestDispatchQueuesATargetedMessageForASessionNoStoreHolds).
 func stillRouteListeners(t *testing.T) (warm, cold *listenerDeps, sessionClock *clocktest.Fake) {
 	t.Helper()
 	sessionClock = clocktest.New(time.Now())
@@ -112,15 +75,12 @@ func stillRouteListeners(t *testing.T) (warm, cold *listenerDeps, sessionClock *
 	return warm, cold, sessionClock
 }
 
-// listenerRigLogger writes the listener's own log lines into the test's output, but only when the
-// test fails: a passing test would otherwise print a delivery log nobody reads.
 func listenerRigLogger(t *testing.T, name string) *logging.Logger {
 	t.Helper()
 	logger, _ := listenerRigLog(t, name)
 	return logger
 }
 
-// listenerRigLog is listenerRigLogger answering also the lines written, for a test that reads them.
 func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.LockedBuffer) {
 	t.Helper()
 	lines := &cmdtest.LockedBuffer{}
@@ -132,65 +92,39 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 	return logging.NewWithWriter("test", lines), lines
 }
 
-// startListenerDelivery runs the listener's own delivery loop over d: the durable JetStream
-// subscription main binds, and the relay of the session consumers main starts beside it. A frame
-// stored through /v1/messages/send is then relayed to the session's own consumer exactly as the
-// listener relays it, so a delivery is observed where the agent would receive it rather than in a
-// log line. It answers the delivery log, for a test that reads its lines, and names the durable in
-// d.consumer, as main does, for a test that reads what it acknowledged.
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logger, logs := listenerRigLog(t, "delivery listener")
 	config := listenerDeliveryHandlerConfig{
-		client:      d.client,
-		forwardRole: startRoleForward(d.client, clock.Real()),
-		registry:    d.registry,
-		sessions:    d.sessions,
-		machineID:   rigMachineID,
-		// The delivery config resolves the entry from its own sessions field and hands it to
-		// session.Resolve, which holds no registry of its own.
-		dedupeCache:       dedupeCache,
-		attemptCache:      attemptCache,
-		logger:            logger,
-		messagesReceived:  met.NewCounter("rig_messages_received", "test"),
-		messagesDelivered: met.NewCounter("rig_messages_delivered", "test"),
-		messagesNAKed:     met.NewCounter("rig_messages_naked", "test"),
-		deliveryDuration:  met.NewHistogram("rig_delivery_duration", "test", metrics.DefaultBuckets),
-		// A copy for a session with no record - the copy Dispatch queues for a session no store
-		// holds - waits once for the rig's agent wait, as main.go's waits for its minute, and then
-		// its agent wake is reported here. Every other copy in these tests is for a session with
-		// a record, which no wait touches.
+		client:                 d.client,
+		forwardRole:            startRoleForward(d.client, clock.Real()),
+		registry:               d.registry,
+		sessions:               d.sessions,
+		machineID:              rigMachineID,
+		dedupeCache:            dedupeCache,
+		attemptCache:           attemptCache,
+		logger:                 logger,
+		messagesReceived:       met.NewCounter("rig_messages_received", "test"),
+		messagesDelivered:      met.NewCounter("rig_messages_delivered", "test"),
+		messagesNAKed:          met.NewCounter("rig_messages_naked", "test"),
+		deliveryDuration:       met.NewHistogram("rig_delivery_duration", "test", metrics.DefaultBuckets),
 		unplaceableRetryWindow: dispatchRigAgentWait,
-		// The set every handler built from one config shares; main.go builds one for the whole
-		// process and passes it through deliveryConfig, so a durable rebound after a flap draws on
-		// the budget its predecessor held rather than opening a second one.
-		deferredUnplaceable: newUnplaceableDeferrals(dispatchRigAgentWait),
-		// The guards two drains of one role take inside one listener, which main.go keeps one set
-		// of for the process. This rig needs one because the handler refuses a config without
-		// it; nothing here keeps a role message.
-		roleKeepDrains: newRoleKeepGuards(),
-		followedWakes:  &followedWakeMemo{},
-		// The handler's bounds and pauses run on the clock d's routes give their handovers.
-		clock: d.delivery.clock,
-		// The listener's clock, and its dead letter's and expiry notice's publishes, as main.go sets them.
-		now:                 time.Now,
-		publishDeadLetter:   d.client.PublishStoredAs,
-		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAckKeptFor,
-		// Whether the rig's NATS user holds the session consumers' calls: the answer of the
-		// session delivery opened below, set there as main.go sets it.
-		consumerGrant: &consumerGrantAnswer{},
+		deferredUnplaceable:    newUnplaceableDeferrals(dispatchRigAgentWait),
+		roleKeepDrains:         newRoleKeepGuards(),
+		followedWakes:          &followedWakeMemo{},
+		clock:                  d.delivery.clock,
+		now:                    time.Now,
+		publishDeadLetter:      d.client.PublishStoredAs,
+		publishExpiryNotice:    d.client.PublishKeptCopyExpiry,
+		keepPublish:            d.client.PublishStoredAckKeptFor,
+		consumerGrant:          &consumerGrantAnswer{},
 	}
-	// The role lane's forwards run off the handler, as main.go wires them (wireRoleForwarder).
 	config = wireTestRoleForwarder(t, config)
-	// The connection carries the threshold the listener's own windows derive, as main opens it
-	// (inactiveThresholdFor): nothing here waits one out, but no rig creates a consumer under a
-	// threshold the deployment would not.
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)},
 		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.logger)
 	if err != nil {
@@ -198,25 +132,16 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	}
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
-	// A registration's consumer calls are bounded on the clock d's routes run on
-	// (sessionDelivery.clock), as a test that holds the registration route's bounds on a fake
-	// hands them the same fake: the real clock for d on the real clock. Set before the relays
-	// start.
 	delivery.clock = d.clock
 	config.consumerGrant.set(delivery.holdsConsumerGrant)
 	relays, err := startSessionRelays(delivery, config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	// The relays stop within the shared wait's bound: a relay still running there is warned of
-	// in the delivery log, which a failed test prints.
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
-	// Configure before ownership can start relay runs: they read these fields without locks.
 	for _, configure := range configureRelay {
 		configure(relays)
 	}
-	// This listener holds the machine's durable binding, which is what makes it relay the
-	// sessions it registered (sessionRelays.setOwned).
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
@@ -229,7 +154,6 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	return logs
 }
 
-// recordsFor is the records among records that name sessionID.
 func recordsFor(records []deliveryRecord, sessionID string) []deliveryRecord {
 	var found []deliveryRecord
 	for _, record := range records {
@@ -240,7 +164,6 @@ func recordsFor(records []deliveryRecord, sessionID string) []deliveryRecord {
 	return found
 }
 
-// roleOf is the role mark of the first of frames, "" when there is none.
 func roleOf(frames []relayedFrame) string {
 	if len(frames) == 0 {
 		return ""
@@ -349,18 +272,12 @@ func dispatchsRequest(t *testing.T, name, target, role, text, authorize string) 
 	return request
 }
 
-// rigSession is a registered session on consumer delivery, with a stand-in of its own on the
-// session's relay subject: the NATS consumer a plugin holds, which records every frame the
-// listener relays to it (startSessionStandIn, session_relay_test.go).
 type rigSession struct {
 	id      string
 	title   string
 	standIn *sessionStandIn
 }
 
-// register registers sessionID through the warm listener on consumer delivery, with a stand-in of
-// its own taking its frames. A registration of a session that ran before, the same id coming back,
-// is one too.
 func (rig *listenerRig) register(t *testing.T, sessionID, title string) *rigSession {
 	t.Helper()
 	standIn := startSessionStandIn(t, rig.nats, sessionID, answerDone)
@@ -385,8 +302,6 @@ func (rig *listenerRig) register(t *testing.T, sessionID, title string) *rigSess
 	return &rigSession{id: sessionID, title: title, standIn: standIn}
 }
 
-// registerSession is register of a session the listener Dispatch asks has not seen: a rig whose
-// cold cache already held the session would prove nothing of that listener's read-through.
 func (rig *listenerRig) registerSession(t *testing.T, sessionID, title string) *rigSession {
 	t.Helper()
 	registered := rig.register(t, sessionID, title)
@@ -396,8 +311,6 @@ func (rig *listenerRig) registerSession(t *testing.T, sessionID, title string) *
 	return registered
 }
 
-// endSession removes a session from the bucket, as its plugin does when the agent stops. Nothing
-// is left for any listener to read.
 func (rig *listenerRig) endSession(t *testing.T, sessionID string) {
 	t.Helper()
 	if err := rig.warm.sessions.Delete(context.Background(), sessionID); err != nil {
@@ -405,16 +318,12 @@ func (rig *listenerRig) endSession(t *testing.T, sessionID string) {
 	}
 }
 
-// awaitFrame waits for the next frame the listener relayed to this session, as the envelope its
-// consumer carried.
 func (s *rigSession) awaitFrame(t *testing.T) string {
 	t.Helper()
 	frame := testwait.Receive(t, "a frame to reach "+s.id+"'s own consumer", s.standIn.frames)
 	return string(frame.msg.Data)
 }
 
-// claim has sessionID claim role outright through the warm listener's claim route, as a session's
-// plugin does.
 func (rig *listenerRig) claim(t *testing.T, sessionID, role string) {
 	t.Helper()
 	if recorder := postRoleClaim(roleSetHandler(rig.warm, rigMachineID, rig.warm.delivery.logger), sessionID, role, "", false); recorder.Code != http.StatusOK {
@@ -422,10 +331,6 @@ func (rig *listenerRig) claim(t *testing.T, sessionID, role string) {
 	}
 }
 
-// crash stops a session as a process that died does: its relay subscription goes with its
-// connection, and its registration ages past the live window of the rig's session clock, which
-// both listeners judge it by, with nothing else of it changed, so the listener still holds its
-// consumer and the role's claim still names it.
 func (rig *listenerRig) crash(t *testing.T, s *rigSession) {
 	t.Helper()
 	s.standIn.close()
@@ -451,8 +356,6 @@ func (rig *listenerRig) crash(t *testing.T, s *rigSession) {
 	}
 }
 
-// stored is every message the stream holds on subject, in stream order, read through the warm
-// listener's client.
 func (rig *listenerRig) stored(t *testing.T, subject string) []bus.StoredMessage {
 	t.Helper()
 	stored, err := readStored(testwait.Context(t), rig.warm.client, subject)
@@ -462,10 +365,6 @@ func (rig *listenerRig) stored(t *testing.T, subject string) []bus.StoredMessage
 	return stored
 }
 
-// nothingStoredFor fails the test when the stream holds a copy on s's agent subject. The listener
-// relays a session only what the stream holds on that subject (sessionRelays), and Dispatch's send
-// stores there through the listener's send route, so a stream that holds nothing there for a send
-// that committed nothing is a session that was sent nothing and will be sent nothing.
 func (rig *listenerRig) nothingStoredFor(t *testing.T, s *rigSession) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(s.id)
@@ -475,13 +374,6 @@ func (rig *listenerRig) nothingStoredFor(t *testing.T, s *rigSession) {
 	}
 }
 
-// nothingRelayedTo fails the test when a frame has reached s's stand-in, proving the absence with
-// a marker rather than a window: no frame may reach the stand-in before a marker stored on s's
-// agent subject (relayedBeforeMarker). s's consumer follows its agent subject in each form, the
-// project forms (contracts.AgentSubject) beside the legacy one (bus.SessionConsumerFilters), so
-// every copy the stream held for s on any of them when the marker was stored reaches the
-// stand-in before the marker. The stream holds the marker on s's legacy agent subject from then
-// on, so nothingStoredFor reads that subject before this.
 func (rig *listenerRig) nothingRelayedTo(t *testing.T, s *rigSession) {
 	t.Helper()
 	if frames := rig.relayedBeforeMarker(t, s, "relay-marker-"); len(frames) != 0 {
@@ -491,12 +383,6 @@ func (rig *listenerRig) nothingRelayedTo(t *testing.T, s *rigSession) {
 	}
 }
 
-// relayedBeforeMarker stores a marker envelope on s's legacy agent subject, its dedupe key prefix
-// prefix (storeMarker), and answers every frame that reached s's stand-in before the marker, in
-// the order they reached it, each waited for through the shared wait. The listener relays a
-// session's consumer in stream order (sessionRelays), so every copy the stream held on a subject
-// s's consumer follows when the marker was stored is among them: what reached s is read by a
-// later action rather than a window.
 func (rig *listenerRig) relayedBeforeMarker(t *testing.T, s *rigSession, prefix string) []relayedFrame {
 	t.Helper()
 	marker := rig.storeMarker(t, s, prefix)
@@ -510,9 +396,6 @@ func (rig *listenerRig) relayedBeforeMarker(t *testing.T, s *rigSession, prefix 
 	}
 }
 
-// storeMarker stores a marker envelope on s's legacy agent subject through the warm listener's
-// client, its dedupe key prefix and a new id, and answers it, for a caller that reads s's frames up
-// to the marker (relayedBeforeMarker).
 func (rig *listenerRig) storeMarker(t *testing.T, s *rigSession, prefix string) contracts.Envelope {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(s.id)
@@ -523,12 +406,6 @@ func (rig *listenerRig) storeMarker(t *testing.T, s *rigSession, prefix string) 
 	return marker
 }
 
-// heard waits through the shared wait until a copy of each of texts has reached s, then reads
-// what else reached s by a later action rather than a window: the frames that reach s before a
-// marker stored on s's agent subject (relayedBeforeMarker). s's consumer follows its agent subject
-// alone (registerSession has it follow no topic), so every copy the stream held for s when the
-// marker was stored reaches s before the marker. It answers the frames read that carry each of
-// texts and of watched, by the text each carries; a frame that carries none of them is passed over.
 func (rig *listenerRig) heard(t *testing.T, s *rigSession, texts []string, watched ...string) map[string][]relayedFrame {
 	t.Helper()
 	all := slices.Concat(texts, watched)
@@ -558,8 +435,6 @@ func (rig *listenerRig) heard(t *testing.T, s *rigSession, texts []string, watch
 	return frames
 }
 
-// receivedOnce reports, with Errorf so a row's later checks still run, each of texts that did not
-// reach s exactly once, and each copy that does not carry role as its mark when role is set.
 func receivedOnce(t *testing.T, s *rigSession, role string, frames map[string][]relayedFrame, texts ...string) {
 	t.Helper()
 	for _, text := range texts {
@@ -574,10 +449,6 @@ func receivedOnce(t *testing.T, s *rigSession, role string, frames map[string][]
 	}
 }
 
-// requireNotKept fails the test unless answer is the listener's answer to a send marked with role
-// that kept nothing: 404, code role_not_kept (listenerwire.CodeRoleNotKept, spelled here so the row
-// also runs against a listener that predates the code, and fails there on it), reason unclaimed,
-// its error saying why.
 func requireNotKept(t *testing.T, answer *httptest.ResponseRecorder, role string) {
 	t.Helper()
 	var refusal struct {
@@ -592,8 +463,6 @@ func requireNotKept(t *testing.T, answer *httptest.ResponseRecorder, role string
 	}
 }
 
-// listenerSend is one POST /v1/messages/send made straight to the listener Dispatch calls, as a
-// Dispatch send with role set, presenting authorize; connectedOnly asks for a running session.
 func listenerSend(handler http.Handler, target, role, key, authorize string, connectedOnly bool) *httptest.ResponseRecorder {
 	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"from %s","payload":"{}","idempotency_key":%q,"role":%q,"connected_only":%t}`, target, key, key, role, connectedOnly)
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body))
@@ -607,8 +476,25 @@ func listenerSend(handler http.Handler, target, role, key, authorize string, con
 	return recorder
 }
 
-// refusedForRole fails the test unless response is the 403 naming the field role.
 func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	requireRefusalNaming(t, what, response.Code, response.Body.String(), http.StatusForbidden, "role")
+}
+
+func accountTokenFile(t *testing.T, token string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "dispatch-account-token")
+	rotateAccountToken(t, path, token)
+	return path
+}
+
+func rotateAccountToken(t *testing.T, path, token string) {
+	t.Helper()
+	next := path + ".next"
+	if err := os.WriteFile(next, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatalf("write the account token: %v", err)
+	}
+	if err := os.Rename(next, path); err != nil {
+		t.Fatalf("replace the account token: %v", err)
+	}
 }

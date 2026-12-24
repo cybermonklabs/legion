@@ -16,18 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// clickhouseCodeStore sends every statement of a run to one replica, the first address the store
-// URL's host resolves to, so each of the run's reads sees what the run read and wrote before it on
-// one server. It uses the same HTTP client as the store's migrations.
 type clickhouseCodeStore struct {
-	client *telemetry.Client
-	// replicas is a client of each address the host resolves to, the pinned one first: the store's
-	// headless Service resolves to every replica, so settle reaches each of them, and refuses the
-	// run where they are not every replica Keeper registers.
+	client   *telemetry.Client
 	replicas []replicaClient
-	// quorum is the insert_quorum of each insert of a run's result: every replica of
-	// events.code_tips, as settle reads it. 0 until settle has.
-	quorum int
+	quorum   int
 }
 
 type replicaClient struct {
@@ -35,13 +27,8 @@ type replicaClient struct {
 	client  *telemetry.Client
 }
 
-// runTables are the tables a run writes its result to, in the order it writes them: its removals,
-// its lines, and last its tip, the commit marker. Each insert into them reaches every replica
-// before the next is sent.
 var runTables = []string{"code_removals", "code_line_versions", "code_tips"}
 
-// newClickhouseCodeStore pins a run to the first of the addresses endpoint's host resolves to. A
-// host that is an address, or that resolves to one, is one replica.
 func newClickhouseCodeStore(ctx context.Context, endpoint string, login telemetry.Login) (*clickhouseCodeStore, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Hostname() == "" {
@@ -59,8 +46,6 @@ func newClickhouseCodeStore(ctx context.Context, endpoint string, login telemetr
 	return store, nil
 }
 
-// replicaAddresses answers host's addresses, sorted: its IPv4 addresses where it has any, since a
-// name such as localhost answers one server under both families, and else its IPv6 ones.
 func replicaAddresses(ctx context.Context, host string) ([]string, error) {
 	if address, err := netip.ParseAddr(host); err == nil {
 		return []string{address.String()}, nil
@@ -88,15 +73,6 @@ func replicaAddresses(ctx context.Context, host string) ([]string, error) {
 	return slices.Compact(addresses), nil
 }
 
-// settle readies the store for a run to stamp. First it reads which replica answers at each address
-// the host resolves to, and refuses the run unless they are every replica Keeper registers for
-// events.code_tips, each at one address: a replica the run does not reach escapes the kill below,
-// and an insert of the run's result must reach them all. Then it ends every statement of the job's
-// login still running on each replica, killing it and reading again: an insert of an earlier run
-// whose client went away keeps running and can still commit after a sync. A statement that
-// survives the kill refuses the run. Last it syncs the pinned replica's copy of each table a run
-// writes, so the stamps read next hold every part any replica logged, a stopped run's part still
-// waiting for its quorum included; a sync that fails or times out refuses the run.
 func (s *clickhouseCodeStore) settle(ctx context.Context) error {
 	quorum, err := s.coverReplicas(ctx)
 	if err != nil {
@@ -116,13 +92,9 @@ func (s *clickhouseCodeStore) settle(ctx context.Context) error {
 	return nil
 }
 
-// replicaNames reads, on one server, the name of its replica of events.code_tips and every replica
-// of the table Keeper registers, live or not: replica_is_active's keys.
 const replicaNames = `SELECT replica_name, mapKeys(replica_is_active) AS registered FROM system.replicas
 WHERE database = 'events' AND table = 'code_tips'` + jsonRows
 
-// coverReplicas reads replicaNames at each address, and answers how many replicas Keeper registers
-// where the addresses reach each of them once and no other; else an error naming the mismatch.
 func (s *clickhouseCodeStore) coverReplicas(ctx context.Context) (int, error) {
 	var registered []string
 	at := map[string]string{}
@@ -161,11 +133,8 @@ func (s *clickhouseCodeStore) coverReplicas(ctx context.Context) (int, error) {
 	return len(registered), nil
 }
 
-// runningStatements reads the statements of the job's login that run on a replica, but itself.
 const runningStatements = `SELECT query_id FROM system.processes WHERE user = currentUser() AND query_id != queryID()` + jsonRows
 
-// endEarlierStatements kills each statement of the job's login running on replica, and answers an
-// error naming those that still run after the kill.
 func endEarlierStatements(ctx context.Context, replica replicaClient) error {
 	running := func() ([]string, error) {
 		rows, err := rowsOf[struct {
@@ -196,8 +165,6 @@ func endEarlierStatements(ctx context.Context, replica replicaClient) error {
 	return nil
 }
 
-// newestStamp reads events.code_run_stamps on the pinned replica after settle synced it: no
-// select_sequential_consistency, since it reads every part, a stopped run's included.
 func (s *clickhouseCodeStore) newestStamp(ctx context.Context, repository string) (int64, error) {
 	rows, err := queryRows[struct {
 		Newest int64 `json:"newest_ms"`
@@ -209,9 +176,6 @@ WHERE repository = `+quote(repository)+jsonRows)
 	return rows[0].Newest, nil
 }
 
-// insert sends one insert. Into a table of runTables it goes with insert_quorum of every replica,
-// one at a time (insert_quorum_parallel = 0), so it answers success only once every replica holds
-// the part, and a later insert of the run is never visible before it.
 func (s *clickhouseCodeStore) insert(ctx context.Context, table string, body []byte) error {
 	settings := "deduplicate_insert = 'disable'"
 	if slices.Contains(runTables, table) {
@@ -228,12 +192,8 @@ func (s *clickhouseCodeStore) insert(ctx context.Context, table string, body []b
 
 const jsonRows = " FORMAT JSONEachRow"
 
-// committedRows ends a read of the runs' committed result: select_sequential_consistency reads no
-// part whose quorum is still pending, and refuses a replica that lacks a part a quorum confirmed.
 const committedRows = " SETTINGS select_sequential_consistency = 1" + jsonRows
 
-// columns reads system.columns, which holds a table's or a view's columns only for a login that
-// may use it, so a missing grant reads as a missing table, as the run would meet it.
 func (s *clickhouseCodeStore) columns(ctx context.Context, tables []string) (map[string][]string, error) {
 	rows, err := queryRows[struct {
 		Table   string   `json:"table"`
@@ -265,8 +225,6 @@ WHERE repository = `+quote(repository)+` ORDER BY read_at DESC, tip DESC LIMIT 1
 	return rows[0], nil
 }
 
-// storedPulls keeps a committed run's rows, those whose stamp has a code_tips row, before LIMIT 1
-// BY chooses each pull request's newest.
 func (s *clickhouseCodeStore) storedPulls(ctx context.Context, repository string) ([]storedPull, error) {
 	return queryRows[storedPull](ctx, s, `SELECT pull_request, merge_commit, toUnixTimestamp64Milli(merged_at) AS merged_ms,
     head_branch, login, issue_keys, trailer_keys, gone
@@ -287,7 +245,6 @@ WHERE repository IN (`+quotedList(names)+`)`+jsonRows)
 	return rows[0], nil
 }
 
-// mergedPulls needs no FINAL: a message stored twice is two equal rows, and LIMIT 1 BY keeps one.
 func (s *clickhouseCodeStore) mergedPulls(ctx context.Context, names []string) ([]pullMessage, error) {
 	return queryRows[pullMessage](ctx, s, `SELECT number, merge_commit_sha, head_ref, author, title, body, toBool(body_truncated) AS body_truncated
 FROM events.github_pull_messages
@@ -296,8 +253,6 @@ ORDER BY received_at DESC
 LIMIT 1 BY number`+jsonRows)
 }
 
-// commitPulls reads the repository's rows whole, not those of a run's commits: an IN list of every
-// commit a run reads can pass the server's query size.
 func (s *clickhouseCodeStore) commitPulls(ctx context.Context, repository string) ([]commitPullRow, error) {
 	return queryRows[commitPullRow](ctx, s, `SELECT commit, pull_request, head_branch, login, issue_keys, trailer_keys
 FROM events.code_commit_pulls
@@ -310,7 +265,6 @@ func queryRows[T any](ctx context.Context, s *clickhouseCodeStore, sql string) (
 	return rowsOf[T](ctx, s.client, sql)
 }
 
-// rowsOf sends sql, a statement that answers JSONEachRow, through client and decodes each row.
 func rowsOf[T any](ctx context.Context, client *telemetry.Client, sql string) ([]T, error) {
 	body, err := client.Query(ctx, sql)
 	if err != nil {

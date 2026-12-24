@@ -13,26 +13,14 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { issueIsUnread } from "./UnreadDot";
 
 export interface IssueFiltersState {
-  /** The project's `?label=` values (every one required, case-insensitively). */
   readonly labels: readonly string[];
   readonly search: string;
   readonly needsYou: boolean;
   readonly unread: boolean;
-  /** Only issues an agent could pick up: nobody has claimed them, or the server would hand the
-   *  claim to the next agent that asks (`claimIsTakeable`) - its holder has gone, or has missed
-   *  its heartbeats for longer than the claim's grace. A holder that has missed its heartbeats
-   *  inside that grace keeps the issue, and the server refuses the take, so it stays out of
-   *  this list (dispatch://INFRA-392). */
   readonly unclaimed: boolean;
-  /** Why the Unclaimed filter cannot tell which claims are takeable while it is on: the agent
-   *  list is `refilling`, or its read failed (`unreachable`). Until it can, every session's
-   *  claim counts as held - no claim is called free from a list that did not answer - and the
-   *  control row says so. `undefined` while the filter is off or the list is current or loading. */
   readonly unclaimedUnchecked: "refilling" | "unreachable" | undefined;
-  /** Only issues with no parent: the Board's Roots only. */
   readonly roots: boolean;
   readonly activeFilterCount: number;
-  /** The Board's chips, one per narrowing that is on, as `filterChips` draws them. */
   readonly activeFilters: FilterChip[];
   readonly setLabels: (next: string[]) => void;
   readonly setSearch: (next: string) => void;
@@ -40,12 +28,9 @@ export interface IssueFiltersState {
   readonly setUnclaimed: (next: boolean) => void;
   readonly setUnread: (next: boolean) => void;
   readonly setRoots: (next: boolean) => void;
-  /** Whether `issue` passes every active filter. */
   readonly matches: (issue: IssueSummary, lastReadSequence: number) => boolean;
 }
 
-/** The sessions holding a claim among `issues`: the ones the Unclaimed filter and the Claimed by
- *  filter's free facet judge before a row is drawn, so the registry read names every one. */
 export function claimHolders(issues: readonly IssueSummary[]): readonly string[] {
   return issues.flatMap((issue) =>
     issue.claim?.actor.kind === "session" ? [issue.claim.actor.id] : []
@@ -54,9 +39,6 @@ export function claimHolders(issues: readonly IssueSummary[]): readonly string[]
 
 const NO_ISSUES: readonly IssueSummary[] = [];
 
-/** The project page's own parameters, under the names they have always had. A module-level
- *  constant: `useAddressFields` memoizes what it reads on this object's identity, so a spec
- *  built in a render would hand every render new arrays. */
 const ISSUE_FILTER_PARAMS = {
   label: repeatedParam(),
   "needs-you": flagParam(),
@@ -66,15 +48,6 @@ const ISSUE_FILTER_PARAMS = {
   roots: flagParam(),
 };
 
-/**
- * The project page's issue filters, read from and written to the URL - `?label=` (repeatable),
- * `?q=`, `?needs-you=1`, `?unread=1`, `?unclaimed=1`, `?roots=1` - so the control row and the
- * issues table share one filter state and a filtered view survives a reload. Every write replaces
- * the history entry, as the label filter always has. The table's own `?status=` column filter is
- * its business, not this hook's, and Roots only is the Board's: the table does not read it.
- * `listed` is the issues `matches` judges: while the Unclaimed filter is on, the registry read
- * names every one's claim holder, drawn or not.
- */
 export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): IssueFiltersState {
   const [params, setParams] = useAddressFields(ISSUE_FILTER_PARAMS);
   const labels = params.label;

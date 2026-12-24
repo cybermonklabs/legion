@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// deployedSubjects is the subject list a deployment of the stream carries here: one subject no
-// binary of this checkout compiles, so a caller that reconciled the stream is seen doing it
-// whatever this binary's own list holds.
 var deployedSubjects = []string{"notifications.legion.>", "notifications.publishonly.>"}
 
-// deployStream creates ENVOY_NOTIFICATIONS as a deployment left it: the subjects above, and
-// retention and duplicate windows no binary of this checkout would install.
 func deployStream(t *testing.T, uri string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -51,9 +46,6 @@ func streamConfig(t *testing.T, js nats.JetStreamContext) nats.StreamConfig {
 	return info.Config
 }
 
-// A caller that only publishes or only tails - natstail, the MCP bridge, envoy-dispatch's
-// operator commands - owns nothing on the bus it reaches, so its connect leaves the shared
-// stream's configuration exactly as the deployment that owns it left it (LEGION-249).
 func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -75,8 +67,6 @@ func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 	}
 }
 
-// The same caller against a server with no stream creates none: a scratch NATS is not a tool's to
-// lay out, and a stream it created would stand in for the one the owner configures.
 func TestConnectCreatesNoStream(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

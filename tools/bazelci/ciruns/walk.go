@@ -55,9 +55,6 @@ func NewWalk(g *Graph) *Walk {
 	return w
 }
 
-// frame is where a piece of text runs. file holds the text, and line is the file's line of the
-// text's first line; in nested text, such as a -c string, a heredoc or a package script, line is
-// that of the statement that holds it, and every statement reports it.
 type frame struct {
 	cwd    string
 	ctx    []string
@@ -93,7 +90,6 @@ func join(dir, p string) string {
 	return path.Clean(dir + "/" + p)
 }
 
-// norm reads a path word against a directory, "" for an absolute path or one above the root.
 func norm(dir, tok string) string {
 	tok = strings.Trim(tok, `'"`)
 	if strings.HasPrefix(tok, "/") || tok == "" {
@@ -135,7 +131,6 @@ func (w *Walk) firstLine(p string) string {
 	return line
 }
 
-// runnable says whether a file can run by itself: a script extension, a #! line or mode 100755.
 func (w *Walk) runnable(p string) bool {
 	return hasExt(p, scriptExt) || strings.HasPrefix(w.firstLine(p), "#!") || w.g.Modes[p] == "100755"
 }
@@ -181,9 +176,6 @@ func (w *Walk) scripts(d string) map[string]string {
 
 var ghTest = regexp.MustCompile(`(\.test\.|_test\.|/testdata/|/fixtures?/)`)
 
-// add follows a file that a command runs where it is a shell script: in the caller's working
-// directory, with the caller's environment and the arguments the caller gave it. A test under
-// .github/ is a test's own, and each script is read at most 8 times.
 func (w *Walk) add(file string, f frame, args []string) {
 	if strings.Contains(file, "/node_modules/") || strings.HasPrefix(file, ".github/") && ghTest.MatchString(file) || !w.IsShell(file) {
 		return
@@ -241,7 +233,6 @@ func (w *Walk) packageScript(pdir string, ok bool, name, why string, f frame, ex
 	}
 }
 
-// lineOf is the line of text on which needle first appears, 0 where it does not.
 func lineOf(text, needle string) int {
 	at := strings.Index(text, needle)
 	if at < 0 {
@@ -250,8 +241,6 @@ func lineOf(text, needle string) int {
 	return strings.Count(text[:at], "\n") + 1
 }
 
-// review lists inline code that an interpreter other than a shell runs, which the walk does not
-// read, with the file and line that hold it.
 func (w *Walk) review(words []string, f frame, line int) {
 	at := f.file
 	if line > 0 {
@@ -277,8 +266,6 @@ var ansiC = strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\t", `\t`)
 
 var variable = regexp.MustCompile(`\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|` + Hole)
 
-// outside are the prefixes of a path outside the checkout: the runner's temporary directory, its
-// tool cache and a home directory.
 var outside = []string{"$RUNNER_TEMP", "${RUNNER_TEMP}", "$HOME", "${HOME}", "$TMPDIR", "${TMPDIR}", "/tmp/", "$RUNNER_TOOL_CACHE", "${RUNNER_TOOL_CACHE}", "~/"}
 
 func isOutside(tok string) bool {
@@ -295,7 +282,6 @@ func builtFromVariable(tok string) bool {
 	return (strings.Contains(tok, "$") || strings.Contains(tok, Hole)) && !isOutside(tok)
 }
 
-// variablePath gives the tracked files that a path with variables can name, by wildcard.
 func (w *Walk) variablePath(tok string, dirs []string) []string {
 	tok = strings.Trim(tok, `'"`)
 	rx := w.pattern(tok)
@@ -327,8 +313,6 @@ func (w *Walk) variablePath(tok string, dirs []string) []string {
 	return sortedSet(hits)
 }
 
-// pattern reads a path with variables as the paths it can name: each variable is a wildcard, a
-// leading one any directory; nil for a path with no literal file name.
 func (w *Walk) pattern(tok string) *regexp.Regexp {
 	if rx, ok := w.patterns[tok]; ok {
 		return rx

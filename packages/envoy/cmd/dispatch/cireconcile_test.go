@@ -21,14 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The process reads the listener's CI record bucket through two readers that main wires over its
-// one publisher client (ciRecordReaders): the merge window reconcile's, which reads the one key a
-// head's identity builds as it always has, and the check states settler's (api.Deps.CIRecords),
-// which reads a head under every case spelling of its repository's name. Each row writes one
-// record, as the listener's webhook route writes it, under a name that differs from the one the
-// head is asked under, and reads it through both readers over a client built as main builds its
-// publisher, on a NATS of its own: the settler's reader answers the record, and the merge window's
-// answers no record, with no error. A process that wired one reader for both fails a row here.
 func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing.T) {
 	t.Parallel()
 	_, natsURL := testnats.Start(t)
@@ -42,8 +34,6 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 		askedOwner, askedRepo   string
 		number                  string
 	}{
-		// The webhook keys the record under GitHub's case, and Dispatch stores the repository
-		// lower-cased.
 		{name: "a spelling that differs in case alone", storedOwner: "Acme", storedRepo: "Widgets", askedOwner: "acme", askedRepo: "widgets", number: "70"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -143,8 +133,6 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"ci-ok","id":901,"conclusion":"success"}]`)}, "")
 	}()
 	testwait.Receive(t, "the intake's CI lookup to reach the proxy", gate.Held())
-	// The bounded lookup starts after the journal's request. Its timeout proves the
-	// journal's request was held past a full reconcile attempt before the proxy lets it through.
 	if _, found, err := startup.windowReconcileRecords.Head(readCtx, owner, repo, "7", sha); found || !nettimeout.InChain(err) || readCtx.Err() != nil {
 		t.Fatalf("bounded CI lookup: found %t, error %v, parent error %v; want only the lookup to time out", found, err, readCtx.Err())
 	}

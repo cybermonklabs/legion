@@ -11,9 +11,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// Rows that Terms of the order rank orders come by rank, then by creation time where ranks tie,
-// then by key as bytes where both tie, and its descending terms read the same rows exactly
-// backwards. Every other order has no terms of its own: the listing writes it.
 func TestTermsOrderRowsByRankThenCreationThenKey(t *testing.T) {
 	t.Parallel()
 	for _, keys := range []Keys{{}, {Sort: SortStatus}, {Sort: SortStatus, Descending: true}} {
@@ -24,7 +21,6 @@ func TestTermsOrderRowsByRankThenCreationThenKey(t *testing.T) {
 	database := storetest.Open(t)
 	read := func(keys Keys) []string {
 		t.Helper()
-		// The rows as the issues table holds them: rank in the C collation its column carries.
 		rows, err := database.Pool.Query(context.Background(), `select i.key from (
 			select rank collate "C" as rank, created_at, key from (values
 				('N', timestamptz '2026-01-01 00:00:01+00', 'AA-1'),

@@ -1,8 +1,6 @@
 """Repositories for the declared test tools and the existing pinned Bun install."""
 
 def _bun_checkout_impl(rctx):
-    # @bun_deps already performs the frozen, script-free install. Its package.json
-    # is the existing public binding; no projected manifest or second install is needed.
     root = rctx.path(rctx.attr.install).dirname
     rctx.watch_tree(root)
     workspaces = rctx.read(root.get_child("workspaces.txt")).splitlines()
@@ -11,9 +9,6 @@ def _bun_checkout_impl(rctx):
         if root.get_child(workspace + "/node_modules").exists:
             members.append(workspace + "/node_modules")
 
-    # An archive is a runfile of the actual install bytes, not a glob that follows
-    # node_modules' workspace links recursively. bun-checkout.sh writes it in the one canonical
-    # form that its publisher also verifies an existing install in.
     if rctx.which("tar") == None:
         fail("bun_checkout requires GNU tar")
     result = rctx.execute(

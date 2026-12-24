@@ -25,21 +25,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
 	}
 	weekBeforeRun := workflowRun{ID: 4000, Event: "merge_group", HeadSHA: "earlier-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-3 * 24 * time.Hour)}
-	// Runs of ci.yaml that are no group run: a pull request's in each week and a push to main in the
-	// window. The cancelled rule counts group runs only.
 	otherRuns := []workflowRun{
 		{ID: 3999, Event: "pull_request", HeadBranch: "feature", HeadSHA: "pr-a", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(-2 * 24 * time.Hour)},
 		{ID: 9000, Event: "pull_request", HeadBranch: "feature", HeadSHA: "pr-b", Attempt: 1, Status: "completed", Conclusion: "cancelled", CreatedAt: fixture.From.Add(2 * time.Hour)},
 		{ID: 9001, Event: "push", HeadBranch: "main", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(3 * time.Hour)},
 	}
-	// #4, ranked lowest, was created two days before the window and is ready all through it, left
-	// out beyond_size, and does not merge: the collection reads its facts, and reads the groups back
-	// to the day before its creation, where the earliest group, older, is at or before it. It is a
-	// layer of stack 41, based on the layer below's branch, whose trunk is main, which GitHub's
-	// stack object gives: its merge target is main.
 	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 4, Head: goalHead(4), Base: "legion/ACME-0", Stack: &goalStack{Number: 41, Trunk: "main"}, CreatedAt: time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)})
-	// #6, merged into another branch in the window with no merge commit on main: GitHub's merged
-	// search lists it, and it is in no group, so it is outside the count and no candidate.
 	stackedAt := fixture.From.Add(4 * time.Hour)
 	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 6, Head: goalHead(6), Base: "legion/ACME-1", CreatedAt: fixture.From.Add(-time.Hour), MergedAt: &stackedAt, MergeCommitSHA: "elsewhere-6"})
 	waiting := goalLeftOut{Number: 4, Head: goalHead(4), Reason: "beyond_size", Rank: goalRankOf(4, 3, "a3")}
@@ -48,11 +39,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Groups[i].Judgement++
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
-	// goal runs in a checkout whose origin/main holds a squash commit for each merge the stand-in's
-	// searches list, the week before's and the window's, and a tip past the window's end. Below the
-	// week before: #88, merged 30 seconds before its start, within the walk's minute of slack, so no
-	// boundary; #89, merged two hours before it, the walk's boundary; and #87, nine days before the
-	// window, which the walk never reads. Its root commit is a month older, past the walk's floor.
 	type commit = struct {
 		subject string
 		at      time.Time
@@ -67,14 +53,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			history = append(history, commit{fmt.Sprintf("work (#%d)", pr.Number), *pr.MergedAt})
 		}
 	}
-	// Main reached the window's merges in their number order: #3, the staging's last member, last.
 	slices.SortStableFunc(history, func(a, b commit) int { return a.at.Compare(b.at) })
 	history = append(history, commit{"a direct push", fixture.From.Add(3 * 24 * time.Hour)})
 	repo := goalGitRepo(t, history)
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", repo)
-	// Each merge into main's merge commit is its squash commit in the repository: the facts, the
-	// journal's layers and the stand-in's answers name those commits. The stand-in answers
-	// GET /repos/{repo}/commits/{sha}/pulls with the pull request each commit merged.
 	type mergeOf struct {
 		number int
 		at     time.Time
@@ -104,60 +86,37 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	for old, sha := range renamed {
 		original[sha] = old
 	}
-	// #1's merge was intended the evening before it was confirmed, so the journal serves its unit on
-	// both days and the collection keeps it once.
 	fixture.Journal[0].IntendedAt = fixture.Journal[0].IntendedAt.Add(-8 * time.Hour)
 	runs := append(append(slices.Clone(fixture.Runs), weekBeforeRun), otherRuns...)
 	jobs := slices.Clone(fixture.Landed[0].Evidence.Jobs)
 	jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
 
 	type liveFault struct {
-		// pullsFail, when set, is a commit whose commits/pulls route answers 502, or "*" for every commit.
-		pullsFail string
-		// pullFails, when set, is the pull request whose facts the stand-in answers 500.
-		pullFails int
-		// mergedFact, when set, is #3's merged_at in its own facts while GitHub's merged search still
-		// lists it in the window.
-		mergedFact *time.Time
-		// stackUnread, when set, makes GraphQL answer an error for #4's stack.
-		stackUnread bool
-		// evidenceFails, when set, makes the staging run 201's attempt 1 answer 404,
-		// rerun makes the run's latest attempt 2, and recordsFail makes the main-record listing answer
-		// 500.
+		pullsFail                         string
+		pullFails                         int
+		mergedFact                        *time.Time
+		stackUnread                       bool
 		evidenceFails, rerun, recordsFail bool
 		saturated                         bool
-		// lowOn, when set, is the GitHub path whose first response says lowLeft calls of the core
-		// budget remain, at or under goalBudgetFloor, until its reset at lowReset; heldReads counts the
-		// core reads that reach the stand-in after that response and before the reset.
-		lowOn, lowLeft string
-		lowReset       time.Time
-		searchLeft     int
-		searchReset    time.Time
-		takeSearch     bool
-		// tokenLife, when set, is how many GitHub requests each token from --github-token-command serves
-		// before it expires: a request with an expired token, or with none, draws a 401, which expired
-		// counts.
-		tokenLife int64
+		lowOn, lowLeft                    string
+		lowReset                          time.Time
+		searchLeft                        int
+		searchReset                       time.Time
+		takeSearch                        bool
+		tokenLife                         int64
 	}
 	type liveReading struct {
 		goalReplay
-		// pullsCalls counts the commits read through GET /repos/{repo}/commits/{sha}/pulls.
-		pullsCalls int64
-		// stackReads counts the stacks read through GraphQL.
+		pullsCalls         int64
 		stackReads         int64
 		heldReads, expired int64
 		lowServed          bool
 		searchRefusals     int
 	}
-	// Share only the read-only fixture. Each invocation has its own HTTP server, counters and
-	// budgets so no failure, request or token from one case can affect the next.
 	live := func(t *testing.T, fault liveFault, extra ...string) liveReading {
 		t.Helper()
 		var pullsCalls, stackReads, heldReads, expired atomic.Int64
 		var lowServed atomic.Bool
-		// The stand-in sends GitHub's rate headers as GitHub does: the search budget's, a limit of 30,
-		// on /search/issues (goalSearchBudget), and the core budget's on every other GitHub read, with a
-		// reset an hour on.
 		var search goalSearchBudget
 		if fault.searchLeft != 0 {
 			search.set(fault.searchLeft, fault.searchReset, fault.takeSearch)
@@ -169,8 +128,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			path := r.URL.Path
-			// Each GitHub read names REST API version 2022-11-28, whose pull requests carry
-			// merge_commit_sha; a later version leaves the key out of every pull request.
 			if version := r.Header.Get("X-GitHub-Api-Version"); !strings.HasPrefix(path, "/api/v2/") && version != "2022-11-28" {
 				t.Errorf("GitHub read %s names API version %q, not 2022-11-28", r.URL, version)
 			}
@@ -207,8 +164,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			switch {
 			case path == "/search/issues":
-				// One day of merges: merged:<start>..<last second>, inclusive; base:main leaves out a
-				// merge into another branch, as GitHub does.
 				q := r.URL.Query().Get("q")
 				_, window, _ := strings.Cut(q, "merged:")
 				window, _, _ = strings.Cut(window, " ")
@@ -255,7 +210,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				t.Errorf("unexpected pull request %s", path)
 				http.NotFound(w, r)
 			case path == "/graphql":
-				// GitHub's stack object on a pull request: null for one in no stack.
 				stackReads.Add(1)
 				var request struct {
 					Query     string `json:"query"`
@@ -277,8 +231,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"stack": stack}}}})
 			case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/pulls"):
-				// The merged pull request whose merge commit the first-parent commit is, as GitHub
-				// answers it; a commit no pull request merged answers none.
 				pullsCalls.Add(1)
 				sha := strings.TrimSuffix(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/pulls")
 				if fault.pullsFail != "" && (fault.pullsFail == sha || fault.pullsFail == "*") {
@@ -289,7 +241,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				if m, ok := commitPulls[sha]; ok {
 					pulls = append(pulls, map[string]any{"number": m.number, "merged_at": m.at, "merge_commit_sha": sha, "base": map[string]string{"ref": m.base}})
 					if m.number == 1 {
-						// An open pull request whose head holds the commit too, which goal leaves out.
 						pulls = append(pulls, map[string]any{"number": 4, "merged_at": nil, "merge_commit_sha": nil, "base": map[string]string{"ref": "legion/ACME-0"}})
 					}
 				}
@@ -311,8 +262,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
 			case path == "/api/v2/merge-bot/journal":
-				// A unit is served on each day the bot wrote it, intended, posted or confirmed, as the
-				// route serves it.
 				day := r.URL.Query().Get("day")
 				rows := []goalJournalRow{}
 				for _, row := range fixture.Journal {
@@ -339,8 +288,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
 			case path == "/repos/acme/widgets/actions/runs/700":
 				_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
-			// Staging run 201: the bot judged attempt 1, the fixture's evidence. With rerun set, a re-run
-			// made attempt 2 the run's latest, and attempt 1's failed-target files may be gone.
 			case path == "/repos/acme/widgets/actions/runs/201":
 				latest := fixture.Landed[0].Evidence.Run
 				if fault.rerun {
@@ -364,7 +311,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			case path == "/repos/acme/widgets/git/commits/"+landedC, path == "/repos/acme/widgets/git/commits/staged-c":
 				_, _ = fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
 			case strings.HasPrefix(original[strings.TrimPrefix(path, "/repos/acme/widgets/git/commits/")], "landed-"):
-				// An earlier merge of the staging holds part of its tree, not the tested one.
 				_, _ = fmt.Fprintf(w, `{"tree":{"sha":"tree-%s"}}`, original[strings.TrimPrefix(path, "/repos/acme/widgets/git/commits/")])
 			default:
 				t.Errorf("unexpected request %s", r.URL)
@@ -382,8 +328,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			expired: expired.Load(), lowServed: lowServed.Load(), searchRefusals: search.refusals(),
 		}
 	}
-	// The job-minutes come from job-minutes.sh's file for the run's two windows, read and recorded
-	// whole; a file that cannot be read is UNKNOWN in the report and gates nothing.
 	minutes := filepath.Join(t.TempDir(), "job-minutes.json")
 	minutesFile := goalJobMinutesFor(&goalRecord{Repo: "acme/widgets", From: fixture.From, Days: 2}, nil)
 	if err := os.WriteFile(minutes, minutesFile, 0o600); err != nil {
@@ -407,9 +351,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		if len(collected.Runs) != 1400 {
 			t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
 		}
-		// The merged searches carry no base: #6, merged into another branch, is listed and its facts
-		// read. GraphQL gives the stacks of the two based off main whose merge commits main's history
-		// does not hold: #4, a layer of stack 41 on main, and #6, in no stack.
 		numbers := make([]int, len(collected.PullRequests))
 		for i, pr := range collected.PullRequests {
 			numbers[i] = pr.Number
@@ -422,27 +363,18 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			collected.PullRequests[0].StackRead || g.stackReads != 2 {
 			t.Fatalf("collected %+v after %d stack reads; want #4 a layer of stack 41 on main and #6 in no stack, each read, and no other read", collected.PullRequests, g.stackReads)
 		}
-		// goal reads who merged each pull request from the facts it fetches: each recorded merged_by and
-		// merged_by_type are GitHub's merged_by.login and merged_by.type.
 		for _, pr := range collected.PullRequests {
 			i := slices.IndexFunc(fixture.PullRequests, func(f pullRequest) bool { return f.Number == pr.Number })
 			if i < 0 || pr.MergedBy != fixture.PullRequests[i].MergedBy || pr.MergedByType != fixture.PullRequests[i].MergedByType {
 				t.Fatalf("#%d recorded merged_by %q of type %q; GitHub's facts give %+v", pr.Number, pr.MergedBy, pr.MergedByType, fixture.PullRequests[max(i, 0)])
 			}
 		}
-		// The journal's rows are recorded once each, and the landing is linked through them to its
-		// staging: the staging's last merge, #3's commit, carries the evidence.
 		if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != landedC {
 			t.Fatalf("collected journal %+v and landings %+v; want the %d rows once each and one landing of staging %s at %s", collected.Journal, collected.Landed, len(fixture.Journal), fixture.Stagings[0].ID, landedC)
 		}
-		// The evidence is staging run 201's attempt 1, the attempt the bot judged.
 		if ev := collected.Landed[0].Evidence; ev.Run.Attempt != 1 || len(ev.FailedTargets) != 1 || ev.FailedTargets["31"] == nil {
 			t.Fatalf("collected evidence %+v; want staging run 201's attempt 1 and its one failed-target file", ev)
 		}
-		// The walk reads every commit from the newest committed before the window's end down to its
-		// boundary, #89's commit, which merged two hours before the week before: #88 above it, within
-		// the minute of slack, but neither #87 nor the root below it, nor the direct push past the
-		// window's end.
 		if collected.MainHistory == nil || collected.MainHistory.Ref != "origin/main" || len(collected.MainHistory.Commits) != len(history)-3 || collected.MainHistory.ReadError != "" {
 			t.Fatalf("recorded main history %+v; want origin/main's %d squash commits", collected.MainHistory, len(history)-3)
 		}
@@ -450,8 +382,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		if last := collected.MainHistory.Commits[len(collected.MainHistory.Commits)-1]; subjects[last.SHA] != 89 {
 			t.Fatalf("recorded main history ends at %+v; want the boundary, #89's commit", last)
 		}
-		// Each of those commits is read once through GET /repos/{repo}/commits/{sha}/pulls, and carries
-		// the pull request whose merge commit it is.
 		for _, c := range collected.MainHistory.Commits {
 			if !c.PullsRead || c.PullsError != "" || len(c.Pulls) != 1 || c.Pulls[0].Number != subjects[c.SHA] || c.Pulls[0].MergeCommitSHA != c.SHA {
 				t.Fatalf("recorded commit %+v; want GitHub's answer of #%d with that merge commit", c, subjects[c.SHA])
@@ -484,7 +414,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	t.Run("unknown main ref", func(t *testing.T) {
-		// A main ref the checkout does not hold makes the run UNKNOWN naming it, and so does its replay.
 		noRef := filepath.Join(t.TempDir(), "goal-no-ref.json")
 		g := live(t, liveFault{}, "--job-minutes-file", minutes, "--main-ref", "origin/nothing", "--record", noRef)
 		if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: main's first-parent history at origin/nothing cannot be read") || strings.Contains(g.stdout, "PASS") {
@@ -502,16 +431,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	t.Run("unreadable pull request", func(t *testing.T) {
-		// A pull request whose facts cannot be read makes the collection UNKNOWN naming it, never a
-		// verdict on the others.
 		g := live(t, liveFault{pullFails: 2})
 		if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: #2 not read: GitHub GET /repos/acme/widgets/pulls/2: HTTP 500") || strings.Contains(g.stdout, "PASS") {
 			t.Fatalf("#2's facts unreadable: exit=%d stdout=%s stderr=%s", g.code, g.stdout, g.stderr)
 		}
 	})
 	t.Run("unreadable commit", func(t *testing.T) {
-		// A first-parent commit whose pull request cannot be read leaves merges a day unplaced: the run
-		// is UNKNOWN naming the commit, never a count without it.
 		g := live(t, liveFault{pullsFail: landedC})
 		if g.code != 3 ||
 			!strings.Contains(g.stderr, "UNKNOWN: commit "+landedC[:12]+" (committed 2026-12-09T07:00:00Z) on main's first-parent history at origin/main: its pull request could not be read: GitHub GET /repos/acme/widgets/commits/"+landedC+"/pulls: HTTP 502") ||
@@ -520,8 +445,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	t.Run("all commits unreadable", func(t *testing.T) {
-		// With every commits/pulls answer failing the walk finds no boundary: it stops at the root,
-		// committed before its floor a week before the week before, unread, and the history is UNKNOWN.
 		g := live(t, liveFault{pullsFail: "*"})
 		if g.code != 3 ||
 			!strings.Contains(g.stderr, "UNKNOWN: main's first-parent history at origin/main holds no commit whose pull request merged before the week before's start") ||
@@ -530,8 +453,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	t.Run("unreadable main records", func(t *testing.T) {
-		// A main-record listing that cannot be read is given to the landing: its week's failed-test
-		// rule is UNKNOWN naming it, and the run goes on.
 		g := live(t, liveFault{recordsFail: true})
 		if g.code != 3 ||
 			!strings.Contains(g.stderr, "have no readable evidence: the main records cannot be read: GitHub GET /repos/acme/widgets/actions/artifacts") ||
@@ -540,17 +461,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	t.Run("unreadable stack", func(t *testing.T) {
-		// A pull request based off main whose stack GraphQL cannot answer leaves its merge target
-		// unknown: the run is UNKNOWN naming it.
 		g := live(t, liveFault{stackUnread: true})
 		if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: #4's stack not read: GitHub GraphQL: incomplete response") || strings.Contains(g.stdout, "PASS") {
 			t.Fatalf("#4's stack unread: exit=%d stdout=%s stderr=%s", g.code, g.stdout, g.stderr)
 		}
 	})
 	t.Run("unreadable staging run", func(t *testing.T) {
-		// A landing whose staging run cannot be read (HTTP 404) leaves the week's failed-test rule
-		// UNKNOWN naming it, and the collection goes on: the median, the floor, the backlog and the
-		// cancellations are judged and printed still.
 		g := live(t, liveFault{evidenceFails: true})
 		if g.code != 3 ||
 			!strings.Contains(g.stderr, "UNKNOWN: the week's failed-test rule is UNKNOWN: staging "+fixture.Stagings[0].ID+"'s merges #1, #2, #3 have no readable evidence: ") ||
@@ -564,9 +480,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	t.Run("staging run retried", func(t *testing.T) {
-		// A staging run whose latest attempt is not 1, attempt 1 failed and a re-run passed, leaves the
-		// week's failed-test rule UNKNOWN naming it, since GitHub deletes a re-run job's earlier
-		// artifacts; the other rules are judged and printed still.
 		g := live(t, liveFault{rerun: true})
 		if g.code != 3 ||
 			!strings.Contains(g.stderr, "have no readable evidence: staging run 201's latest attempt is 2; the bot judged attempt 1, whose failed-target files a re-run may have deleted") ||
@@ -579,9 +492,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 		}
 	})
-	// GitHub's merged search lists #3 in the window while its own facts give no merge time in it:
-	// merged_at null, or an hour before the window. Each is UNKNOWN naming #3, never a verdict
-	// that drops it or reads it as not merged.
 	for _, tc := range []struct {
 		name string
 		fact time.Time
@@ -597,9 +507,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 		})
 	}
-	// Each bulk GitHub read holds at the shared core budget: once one response of it says 4999 calls
-	// remain, or exactly 5000, at or under goalBudgetFloor, no core read reaches the stand-in until
-	// the reset that response names, 2 seconds on. Then the run goes on, reads everything and passes.
 	for _, tc := range []struct{ path, left string }{
 		{"/repos/acme/widgets/pulls/1", "5000"},
 		{"/repos/acme/widgets/actions/workflows/ci.yaml/runs", "4999"},
@@ -620,11 +527,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 		})
 	}
-	// The searches keep to GitHub's search budget, which every session on the identity shares. With
-	// 2 calls left before its reset, the third search waits for the reset rather than being refused;
-	// when another session takes the calls left after the first search, the second is refused and
-	// sent again after the reset. Both runs pass. A search response's calls left, 30 at most, never
-	// stop the core reads.
 	for _, tc := range []struct {
 		name        string
 		left        int
@@ -642,10 +544,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		})
 	}
 	t.Run("token command renews expired tokens", func(t *testing.T) {
-		// With --github-token-command every GitHub request carries the token the command gave, and a
-		// token that has served 10 requests expires with a 401: the run takes a new token from the
-		// command each time, sends the refused request again and passes, and neither its output nor its
-		// record holds a token.
 		command, tokenRuns := goalTokenScript(t)
 		tokenRecord := filepath.Join(t.TempDir(), "goal-token.json")
 		g := live(t, liveFault{tokenLife: 10}, "--job-minutes-file", minutes, "--github-token-command", command, "--record", tokenRecord)

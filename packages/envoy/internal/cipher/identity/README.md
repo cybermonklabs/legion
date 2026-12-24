@@ -35,8 +35,8 @@ Each provider is two things, and nothing else in the module names it:
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
 4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
    the others: CI runs it as it runs every test target a change reaches, with nothing to add
-   elsewhere. Each of these targets runs
-   `go vet -tags cipher_no_<kind>` over `./cmd/cipherd/`, `./cmd/cipher/`, `./cmd/cipher-helper/`,
+   elsewhere. Each target checks nogo findings from its `cipher_no_<kind>` build of `./cmd/cipherd/`,
+   `./cmd/cipher/`, `./cmd/cipher-helper/`,
    `./internal/cipher/...` and `./internal/cipherclient/...`. Such a build reads none of that
    provider's variables, so a value set for one is ignored, and an account of that kind in a
    setting is refused as an account of no form this build reads (`boot.AccountFormError`), which

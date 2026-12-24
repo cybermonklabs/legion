@@ -1,4 +1,3 @@
-/** Coalesces reads into the next frame so editor updates do not force a layout per transaction. */
 export function createFrameRead(read: () => void) {
   let frame: number | undefined;
   const run = () => {

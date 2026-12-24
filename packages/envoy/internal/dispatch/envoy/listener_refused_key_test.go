@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
-// The listener's GET /v1/registry/<session_id> answers a live session whose id the interest bucket
-// refuses as a key 200 with no roles and its topics the empty list (cmd/listener's
-// TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses, which holds the route's answer
-// and its log line). An earlier listener stored session ids past this one's write bound
-// (listenerservertest.LegacySessionIDs); the unreadable one is past the interest bucket's get bound,
-// and a direct bucket write can also store an id outside nats.go's key alphabet, `ses:bad`.
-// Dispatch's envoy client reads a 413 or 400 from that route as a session that cannot exist
-// (ErrNotFound), so it is asked through the real listener's route (listenerservertest): it must
-// find each session.
 func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T) {
 	t.Parallel()
 	const invalidKey = "ses:bad"

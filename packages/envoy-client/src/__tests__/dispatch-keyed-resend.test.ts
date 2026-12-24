@@ -3,18 +3,10 @@ import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient, type DispatchWriteRetry } from "../dispatch-http";
 
-// Every Dispatch that carries `b1c42d1d7d` runs its keyed layer on every keyed route
-// (`keyedWrites`, packages/envoy/internal/dispatch/api/request_keys.go): it stores a keyed write once and
-// answers a repeat under the same key with the first write's answer. So a keyed write whose answer
-// was lost after Dispatch stored it is sent again under its key, and lands once, whatever `/healthz`
-// answers: the client asks it nothing first.
-
 const ISSUE_COMMENTS = "/api/v1/issues/DSP-1/comments";
 
-/** A port nothing on this host listens on, so a connection to it is refused. */
 const REFUSED = "http://127.0.0.1:1";
 
-/** Dispatch's `/healthz` answer on a build that runs the keyed layer. */
 const KEYED_LAYER_HEALTH = { ok: true, db: true, nats: true, idempotency_keys: true };
 
 const comment = { body: "Shipped.", actor: { kind: "session" as const, id: "session-1" } };
@@ -25,15 +17,8 @@ afterEach(() => {
   for (const made of opened.splice(0)) made.stop();
 });
 
-/** A stored comment as the comment route answers it: the route's least answer with its id, issue
- *  and body, since the client reads a write's 2xx into the row its route answers. */
 type Comment = Record<string, unknown>;
 
-/**
- * The keyed comment store the two Bun stand-ins below keep. Like Dispatch's keyed layer, a request
- * under a key it holds replays the stored comment and any other key stores a new comment. Each
- * request it takes is recorded in `posts`, stored or not.
- */
 function keyedStore() {
   const comments: Comment[] = [];
   const posts: { key: string | null; stored: boolean }[] = [];
@@ -41,7 +26,6 @@ function keyedStore() {
   return {
     comments,
     posts,
-    /** The replay of the comment `request`'s key holds, else the comment `request` stores. */
     async take(
       request: Request
     ): Promise<
@@ -72,10 +56,8 @@ function keyedStore() {
   };
 }
 
-/** A keyed comment store whose first answer is held until the client cuts the attempt off. */
 function keyedDispatch() {
   const { comments, posts, take } = keyedStore();
-  // Requests held unanswered; the row's cleanup answers each, once its client has gone.
   const held: (() => void)[] = [];
   let served = 0;
   const hold = (): Promise<Response> => {
@@ -108,7 +90,6 @@ function keyedDispatch() {
     },
   });
   const url = `http://127.0.0.1:${server.port}`;
-  // Every request the client makes to /healthz, wherever it is sent.
   const asked: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname } = new URL(String(input));
@@ -126,10 +107,6 @@ function keyedDispatch() {
   };
 }
 
-/**
- * The production pacing, with a clock that moves only when the client pauses, and a silence bound
- * of 200 ms, a real timer, so a cut-off attempt costs the row that much and no more.
- */
 function pacing(): DispatchWriteRetry {
   let clock = 0;
   return {
@@ -179,15 +156,6 @@ describe("a keyed write whose answer was lost after Dispatch stored it", () => {
   }, 20_000);
 });
 
-/**
- * A release rolling out, as a keyed write meets it: the first request under a key is stored and
- * its answer replaced by a gateway's 502 page; the second request, whatever its key, reaches the
- * older build, which has no route for it (`404 NOT_FOUND`, "no route for …") and stores nothing;
- * every later request reaches the newer build's keyed layer, which answers a key it holds with the
- * stored answer and stores a key it does not hold as a new comment. Its `/healthz` answers that
- * the keyed layer runs, so a client that asks it before it resends after the 502 (as main's did)
- * sends the write again and reaches the no-route retry, which is what the rows judge.
- */
 function rollingDispatch() {
   const { comments, posts, take } = keyedStore();
   const server = Bun.serve({
@@ -226,9 +194,6 @@ function rollingDispatch() {
 }
 
 describe("a keyed write stored, then answered 502, then answered with no route", () => {
-  // The case: the 502 is asked again under the key and meets the older build's 404 with no route,
-  // so the client sends the request again once the wait for the newer build is over. That repeat
-  // is the same write, under its first key, and Dispatch answers it with the comment it stored.
   test("case: the no-route retry sends it again under its first key, and it lands once", async () => {
     const dispatch = rollingDispatch();
     const client = new DispatchClient(dispatch.url, bearerCredential("secret"), fetch, {
@@ -257,13 +222,6 @@ describe("a keyed write stored, then answered 502, then answered with no route",
 
 const ISSUE_ARTIFACTS = "/api/v1/issues/DSP-1/artifacts";
 
-/**
- * The same release rolling out, on the multipart upload route: the first upload under a key is
- * stored and answered with a gateway's 502 page, the second meets the older build's 404 with no
- * route, and every later one reaches the keyed layer, which replays the upload a key holds and
- * stores one it does not. Its `/healthz` answers that the keyed layer runs, as the comment rig's
- * does. Each attempt's bytes are kept, so a row tells one encoding of the form from another.
- */
 function rollingUploads() {
   const posts: { key: string | null; stored: boolean; bytes: string }[] = [];
   const answers = new Map<string, unknown>();
@@ -318,8 +276,6 @@ function rollingUploads() {
 }
 
 describe("a multipart upload stored, then answered 502, then answered with no route", () => {
-  // The case: the form is encoded once and keyed once, outside the no-route retry, so every
-  // attempt is the same bytes under the first key, and the upload lands once.
   test("case: the no-route retry sends the same bytes under its first key, and it lands once", async () => {
     const dispatch = rollingUploads();
     const client = new DispatchClient(dispatch.url, bearerCredential("secret"), fetch, {

@@ -1,6 +1,3 @@
-// edge_audience_test.go holds which of a broker's addresses a stored session request is read
-// back by: the origin of its own address in any spelling, and never its edge's, since the edge
-// opens machine logins and nothing else (record.VerifyStoredRequestObject).
 package requests
 
 import (

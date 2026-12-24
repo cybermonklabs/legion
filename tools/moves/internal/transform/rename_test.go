@@ -61,10 +61,6 @@ func gofmtClean(t *testing.T, name, content string) {
 	}
 }
 
-// The file_rename transform moves every path under a source directory, a file the map's base did
-// not have included; rewrites the import of the old path and of a package below it, leaving the
-// file gofmt clean; rewrites a text file's mention of the old path at a path boundary only; and
-// refuses an occupied destination and a kind no file has registered.
 func TestRenameTransform(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -207,9 +203,6 @@ func TestRenameTransform(t *testing.T) {
 	})
 }
 
-// A non-Go target's mention of a file the tree holds beside the moved directory, asks.go beside
-// asks/, names that file, not the directory, and is left alone; a mention of a file under the
-// directory is rewritten.
 func TestRenameTransformLeavesASiblingFilesNameAlone(t *testing.T) {
 	testrepo.Isolate(t)
 	r, dir, tree := repo(t, map[string]string{

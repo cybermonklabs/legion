@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// A CallerLog full of callers lets a caller it does not hold through on each request without
-// remembering it, and says so (remembered false), so a line that must reach a caller at most once
-// a window is never written for it, while the previous-token line, which writes on due alone, is
-// written on each request. A held caller stays limited, the log never holds more than its bound,
-// and the sweep a window on makes room for the caller.
 func TestACallerLogAtItsBoundRemembersNoNewCaller(t *testing.T) {
 	var log CallerLog
 	start := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
@@ -42,7 +37,6 @@ func TestACallerLogAtItsBoundRemembersNoNewCaller(t *testing.T) {
 		t.Errorf("a held caller within its window: due %t, remembered %t, want not due and remembered", due, remembered)
 	}
 
-	// A window on, the sweep clears every caller whose window has passed, which makes room.
 	later := start.Add(callerLogWindow)
 	if due, remembered := due("one-past-the-bound", later); !due || !remembered {
 		t.Errorf("the caller past the bound a window on: due %t, remembered %t, want both true", due, remembered)

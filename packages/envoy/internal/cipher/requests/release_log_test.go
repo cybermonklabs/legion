@@ -191,13 +191,9 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 // the cut leaves no prefix of itself behind. (The values below are fixtures, not credentials.)
 func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 	t.Parallel()
-	// Each value opens with eight bytes no other line of the log or the rows holds, a test's
-	// name included, since what the rows and the log must not hold is those eight bytes.
 	const storedValue = "v7c1e9a2-stored-0123456789abcdef"
 	const mintedToken = "ghs_m4t9k0123456789abcdefghij"
 
-	// hidden fails t when the grant's rows or the log hold the first eight bytes of probe: the
-	// value, or the part of it that is the secret.
 	hidden := func(t *testing.T, m *Machine, grantID, logged, probe string) {
 		t.Helper()
 		rows, err := json.Marshal(grantUsedDetails(t, m, grantID))
@@ -244,8 +240,6 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: command}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
-		// The token is the document's secret; the document's other strings, such as the
-		// permission it grants, are no value of it and are left as written.
 		want := []string{"gh", "api", "-H", "Authorization: token [redacted]", "-f", "permission=write", "repos/ada/widgets"}
 		if got := loggedCommandOf(t, m, grantID); !reflect.DeepEqual(got, want) {
 			t.Errorf("the row's command = %q, want %q", got, want)
@@ -262,8 +256,6 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 			t.Fatalf("Values = %+v, %v; want the airlock's placeholder", first, err)
 		}
 		held := first.Airlock.Names["AUTO_TOKEN"].Value
-		// A second release of the grant hands out the same placeholder, which a command written
-		// after the first can hold.
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"curl", "-u", "x:" + held}}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
@@ -278,7 +270,6 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 		capture := captureRecords(m)
 		retag(t, m, policytest.Secret("STORED_KEY", fixtureOperator, policy.TierAgent, storedValue))
 		_, grantID := grantOf(t, m, enr, key, "call the API", "STORED_KEY")
-		// The value starts eight bytes before the 256th: clipping first would keep those eight.
 		argument := strings.Repeat("a", 248) + storedValue
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"echo", argument}}); err != nil {
 			t.Fatalf("Values: %v", err)

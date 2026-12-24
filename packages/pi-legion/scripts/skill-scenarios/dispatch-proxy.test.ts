@@ -18,7 +18,6 @@ setDefaultTimeout(60_000);
 const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
 
-/** The run's project, and the project and keys the planted recording was captured under. */
 const RUN_PROJECT = WORLD_PROJECT.key;
 const CAPTURED = "SRPLANT7";
 const KEY_MAP: Record<string, string> = {
@@ -28,14 +27,10 @@ const KEY_MAP: Record<string, string> = {
   [`${CAPTURED}-2`]: worldIssueKey(42),
 };
 
-/** JSON as Go's encoder writes a body: `<` and `&` escaped, and a newline at the end. */
 function goJson(value: unknown): string {
   return `${JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("&", "\\u0026")}\n`;
 }
 
-/** A plans answer of the captured shape, under `project` with its issues mapped by `key`. A
- *  reason names `<project>-12`, a key the map does not hold that starts with one it holds, which
- *  must stay as it is. */
 function plansAnswer(project: string, key: (n: number) => string, planIds: readonly string[]) {
   return {
     project,
@@ -75,11 +70,9 @@ function plansAnswer(project: string, key: (n: number) => string, planIds: reado
 
 interface Recording {
   readonly answerFile: string;
-  /** `plans-answer.source`, beside the answer, where the proxy reads it. */
   readonly sourceFile: string;
 }
 
-/** Plants the recorded answer and its `plans-answer.source`. */
 function plantRecording(dir: string): Recording {
   const planIds = [randomUUID(), randomUUID(), randomUUID()];
   const raw = goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds));
@@ -95,8 +88,6 @@ function plantRecording(dir: string): Recording {
   return { answerFile, sourceFile };
 }
 
-/** Waits for the proxy's `listening on` line and answers its URL, or throws with its stderr when
- *  it exits first. */
 async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<string> {
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
@@ -117,7 +108,6 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   }
 }
 
-/** Starts the proxy with CLI options, then stops it after `body`. */
 async function withProxy(
   dir: string,
   upstream: string,
@@ -138,7 +128,6 @@ async function withProxy(
   }
 }
 
-/** Every line of the proxy's log, each held to C1's shape, without its time. */
 function logged(log: string) {
   return readFileSync(log, "utf8")
     .trim()
@@ -149,8 +138,6 @@ function logged(log: string) {
     });
 }
 
-/** The exit, stdout and stderr of a proxy started with `recording`, which it must refuse before it
- *  listens. Its upstream is never reached. */
 function startRefused(recording: Recording) {
   const result = Bun.spawnSync(
     [
@@ -172,8 +159,6 @@ function startRefused(recording: Recording) {
   };
 }
 
-// Catches: a proxy that starts on a recording that is no JSON, whose plans read it would answer
-// with a body the CLI cannot read, or that refuses it for another reason than what it is.
 test("a recording that is not JSON stops the proxy before it listens, naming it", () => {
   const recording = plantRecording(freshDir());
   const raw = "plans answer begin\nnot a body\n";

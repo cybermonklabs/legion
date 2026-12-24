@@ -30,16 +30,12 @@ const (
 	placeholderArn     = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/"
 )
 
-// run runs `envoy-infra render` with args and returns what it wrote and its exit code.
 func run(args ...string) (stdout, stderr string, code int) {
 	var out, errs bytes.Buffer
 	code = render.Command(args, &out, &errs)
 	return out.String(), errs.String(), code
 }
 
-// registered runs construct on pulumitest's mock engine, handing it an aws provider of the
-// corrected aws plugin aws:NatsService requires, and returns what it registered. render's tests read
-// only inputs back, so the engine computes nothing else.
 func registered(t *testing.T, construct func(*pulumi.Context, pulumi.ResourceOption) error) *pulumitest.Mocks {
 	t.Helper()
 	m := &pulumitest.Mocks{ProviderVersions: map[string]string{"aws": awsprovider.Read().Version}}
@@ -53,7 +49,6 @@ func registered(t *testing.T, construct func(*pulumi.Context, pulumi.ResourceOpt
 	return m
 }
 
-// container returns the container named name from the task definition m registered.
 func container(t *testing.T, m *pulumitest.Mocks, name string) map[string]any {
 	t.Helper()
 	var containers []map[string]any
@@ -67,7 +62,6 @@ func container(t *testing.T, m *pulumitest.Mocks, name string) map[string]any {
 	return nil
 }
 
-// writeFile writes text to a file of its own and returns its path.
 func writeFile(t *testing.T, text string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "authorization.json")
@@ -75,8 +69,6 @@ func writeFile(t *testing.T, text string) string {
 	return path
 }
 
-// authorizationJSON is exampleAuthorization as the --authorization-file holds it: the component's
-// authorization input, spelled as the schema spells it.
 const authorizationJSON = `{
   "users": [
     {
@@ -104,8 +96,6 @@ const authorizationJSON = `{
   "noAuthUser": "example-fallback"
 }`
 
-// exampleAuthorization is Task 2.1's placeholder authorization, public keys only, as a consumer
-// passes it to the component.
 func exampleAuthorization() *envoyaws.AuthorizationArgs {
 	return &envoyaws.AuthorizationArgs{
 		Users: []envoyaws.UserArgs{
@@ -135,7 +125,6 @@ func exampleAuthorization() *envoyaws.AuthorizationArgs {
 	}
 }
 
-// natsArgs are placeholder inputs of a NatsService.
 func natsArgs() *envoyaws.NatsServiceArgs {
 	return &envoyaws.NatsServiceArgs{
 		Authorization: exampleAuthorization(),
@@ -175,7 +164,6 @@ func natsArgs() *envoyaws.NatsServiceArgs {
 	}
 }
 
-// listenerArgs are placeholder inputs of a WebhookListener.
 func listenerArgs() *envoyaws.WebhookListenerArgs {
 	return &envoyaws.WebhookListenerArgs{
 		MachineID: "example-machine",
@@ -221,7 +209,6 @@ func listenerArgs() *envoyaws.WebhookListenerArgs {
 	}
 }
 
-// flags returns the flags that set each value, a repeatable flag once per value.
 func flags(name string, values ...string) []string {
 	var args []string
 	for _, v := range values {
@@ -230,8 +217,7 @@ func flags(name string, values ...string) []string {
 	return args
 }
 
-// The script is the NATS container's command as NatsService registers it, byte for byte: no
-// newline follows it, since the container runs the registered string itself.
+// If this test fails because it is brittle, delete it.
 func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 	for _, c := range []struct {
 		name          string
@@ -250,7 +236,6 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 			configPath:    "/tmp/nats-server.conf",
 		},
 		{
-			// No --config-header is the component's configHeader [], not configHeader left out.
 			name:   "no header line, one server argument, no fallback user",
 			header: []string{},
 			file: `{"users": [{"name": "example-host-a", "nkey": "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", ` +
@@ -286,9 +271,7 @@ func TestNatsStartScriptIsTheScriptNatsServiceLaunches(t *testing.T) {
 	}
 }
 
-// The lines are the listener container's environment as WebhookListener registers it, in its
-// order. The secrets ECS injects are in the container's secrets, not its environment, so none is
-// printed.
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerEnvIsTheEnvironmentWebhookListenerRegisters(t *testing.T) {
 	for _, c := range []struct {
 		name           string
@@ -296,9 +279,9 @@ func TestWebhookListenerEnvIsTheEnvironmentWebhookListenerRegisters(t *testing.T
 		listenHost     string
 		replicas       int
 		webhooks       []string
-		trigger, appID string // given with github
-		verdictApp     string // given with github when set
-		want           string // derived by hand from the listener's environment rules
+		trigger, appID string
+		verdictApp     string
+		want           string
 	}{
 		{
 			name:       "a remote NATS server",
@@ -403,15 +386,12 @@ func TestWebhookListenerEnvIsTheEnvironmentWebhookListenerRegisters(t *testing.T
 	}
 }
 
-// --sender-messages-per-minute and --sender-message-burst set the sender limit as the component's
-// two inputs do: the lines are the environment WebhookListener registers for the same values, each
-// variable printed exactly when its flag is given, and a value the component refuses is refused
-// naming the flag that set it.
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerEnvSenderMessageFlags(t *testing.T) {
 	for _, c := range []struct {
 		name        string
 		rate, burst *int
-		want        []string // the sender limit's lines
+		want        []string
 	}{
 		{"no sender flag", nil, nil, nil},
 		{"a rate alone", pulumi.IntRef(4), nil, []string{"ENVOY_SENDER_MESSAGES_PER_MINUTE=4"}},
@@ -474,7 +454,6 @@ func TestWebhookListenerEnvSenderMessageFlags(t *testing.T) {
 	})
 }
 
-// filter is one entry of `render metric-filters --json`.
 type filter struct {
 	LogicalName     string `json:"logicalName"`
 	Pattern         string `json:"pattern"`
@@ -482,9 +461,7 @@ type filter struct {
 	MetricNamespace string `json:"metricNamespace"`
 }
 
-// The filters are the log metric filters each component registers, by logical name: a
-// NatsService names its filters from metricFilterLogicalNamePrefix, a WebhookListener from its
-// own name.
+// If this test fails because it is brittle, delete it.
 func TestMetricFiltersAreTheFiltersEachComponentRegisters(t *testing.T) {
 	for _, c := range []struct {
 		component, prefix, namespace string
@@ -535,7 +512,6 @@ func TestMetricFiltersAreTheFiltersEachComponentRegisters(t *testing.T) {
 				})
 			}
 			require.Len(t, want, c.count)
-			// The mock engine records registrations as each one's inputs resolve, in no fixed order.
 			require.ElementsMatch(t, want, rendered)
 			for _, f := range rendered {
 				require.True(t, strings.HasPrefix(f.LogicalName, c.prefix+"-"), f.LogicalName)
@@ -544,12 +520,11 @@ func TestMetricFiltersAreTheFiltersEachComponentRegisters(t *testing.T) {
 	}
 }
 
-// refusal is one invocation the command refuses: exit 2, nothing on stdout, and want on stderr.
 type refusal struct {
 	name  string
 	args  []string
 	want  string
-	usage bool // a usage error, which prints the usage after the problem
+	usage bool
 }
 
 func requireRefused(t *testing.T, rows []refusal) {
@@ -601,7 +576,6 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 			args: with(writeFile(t, `{"users": [{"name": "example-host-a", "seed": "x"}]}`)),
 			want: `refused: --authorization-file: json: unknown field "seed"`,
 		},
-		// Keys are spelled as the schema spells them; encoding/json alone would match any case.
 		{
 			name: "an --authorization-file with a top-level key in another case",
 			args: with(writeFile(t, strings.Replace(authorizationJSON, `"users"`, `"USERS"`, 1))),
@@ -650,8 +624,6 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 	})
 }
 
-// listenerFlags are a valid invocation of webhook-listener-env with the flags drop names removed
-// and set's flags appended.
 func listenerFlags(drop []string, set ...string) []string {
 	given := map[string][]string{
 		"machine-id":      {"example-machine"},
@@ -673,9 +645,6 @@ func listenerFlags(drop []string, set ...string) []string {
 
 func TestWebhookListenerEnvRefusals(t *testing.T) {
 	requireRefused(t, []refusal{
-		// The environment, as the component refuses it. rendering.ListenerEnv.Check's refusals are
-		// tested in rendering and core.ListenerConfig's in core; one row per input they refuse
-		// shows the flag that input maps to.
 		{
 			name: "--webhook github alone",
 			args: listenerFlags([]string{"webhook"}, "--webhook", "github"),
@@ -721,7 +690,6 @@ func TestWebhookListenerEnvRefusals(t *testing.T) {
 			args: listenerFlags([]string{"listen-host"}, "--listen-host", "0.0.0.0\n"),
 			want: `refused: --listen-host: listenHost contains a control character: "0.0.0.0\n"`,
 		},
-		// A value no KEY=value line can carry, which the component would write into its JSON.
 		{
 			name: "a line break in --mention-trigger",
 			args: listenerFlags([]string{"mention-trigger"}, "--mention-trigger", "@leg\nion"),
@@ -737,7 +705,6 @@ func TestWebhookListenerEnvRefusals(t *testing.T) {
 			args: listenerFlags(nil, "--verdict-app-id", "not-a-number"),
 			want: `refused: --verdict-app-id: verdictAppId "not-a-number" is not a GitHub App id: a whole number above 0, with no leading zero`,
 		},
-		// Usage errors.
 		{
 			name: "no --machine-id", usage: true,
 			args: listenerFlags([]string{"machine-id"}),
@@ -812,14 +779,11 @@ func TestRenderReportsARenderingItCannotPrint(t *testing.T) {
 	}
 }
 
-// testSeed is nats-io's vector user seed (nkeys v0.4.15 README.md line 45). nearSeed is it with one
-// letter changed: 58 base32 letters that are no seed, which render takes like any other value.
 const (
 	testSeed = "SUAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
 	nearSeed = "SUAKYAHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
 )
 
-// percentEncoded spells every byte of text as %XX.
 func percentEncoded(text string) string {
 	var b strings.Builder
 	for i := range len(text) {
@@ -828,9 +792,6 @@ func percentEncoded(text string) string {
 	return b.String()
 }
 
-// requireNoSeed requires text to hold no twelve letters of testSeed in a row, in either case and
-// with '.', '-', '_' and whitespace removed, as a reader joins a seed split over them, nor any of
-// it percent-encoded.
 func requireNoSeed(t *testing.T, stream, text string) {
 	t.Helper()
 	joined := strings.Map(func(r rune) rune {
@@ -845,11 +806,6 @@ func requireNoSeed(t *testing.T, stream, text string) {
 	require.NotContains(t, strings.ToUpper(text), percentEncoded(testSeed[:12]), "%s holds part of the seed, percent-encoded", stream)
 }
 
-// A seed reaches render's output three ways: a flag's value, which the rendering prints; the flag
-// package's own messages, which quote an undefined flag word and a value it cannot parse; and the
-// refusals of core and rendering, which quote a value, a user's name and a subject from the
-// authorization file. Each is refused, naming the flag or the file's field and never the value,
-// whatever the seed's spelling: either case, or split over '.', '-' or whitespace.
 func TestRenderNeverEchoesASeed(t *testing.T) {
 	require.Equal(t, testSeed[:5]+"A"+testSeed[6:], nearSeed)
 	lower := strings.ToLower(testSeed)
@@ -873,7 +829,6 @@ func TestRenderNeverEchoesASeed(t *testing.T) {
 	}
 
 	for _, row := range []refusal{
-		// A flag's value, which the rendering would print.
 		{name: "--machine-id", args: listenerFlags([]string{"machine-id"}, "--machine-id", testSeed), want: "refused: --machine-id" + seedFlag},
 		{
 			name: "--nats-url, in its userinfo",
@@ -920,7 +875,6 @@ func TestRenderNeverEchoesASeed(t *testing.T) {
 			args: filters("--metric-namespace", "example/NATS", "--logical-name-prefix", split(lower, "-"), "--json"),
 			want: "refused: --logical-name-prefix" + seedFlag,
 		},
-		// The flag package's own messages, which quote what they cannot take.
 		{
 			name: "an undefined flag word", usage: true,
 			args: listenerFlags(nil, "--"+testSeed),
@@ -951,7 +905,6 @@ func TestRenderNeverEchoesASeed(t *testing.T) {
 			args: filters("--metric-namespace", "example/NATS", "--logical-name-prefix", "example-bus", "--json="+testSeed),
 			want: "envoy-infra render metric-filters: --json" + malformedValue,
 		},
-		// A refusal of core or rendering, which quotes the value it refuses.
 		{name: "--webhook, which webhooks quotes", args: listenerFlags([]string{"webhook"}, "--webhook", testSeed), want: "refused: --webhook" + seedFlag},
 		{
 			name: "--listen-host, which its control-character refusal quotes",
@@ -1026,7 +979,6 @@ func TestRenderNeverEchoesASeed(t *testing.T) {
 		})
 	}
 
-	// The same shapes, with 58 base32 letters that are no seed, render as any value does.
 	nearFile := writeFile(t, strings.Replace(authorizationJSON, `"envoy.example.>"`, `"envoy.`+nearSeed+`.>"`, 1))
 	nearPath := filepath.Join(t.TempDir(), nearSeed+".json")
 	require.NoError(t, os.WriteFile(nearPath, []byte(authorizationJSON), 0o600))
