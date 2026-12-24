@@ -24,7 +24,7 @@ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
-MOCK_SYNTAX = re.compile(r"\bmock\b|\\u")
+MOCK_SYNTAX = re.compile(r"\b(?:mock|jest|vi)\b|\\u")
 IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
 REGISTRATION = re.compile(
     r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
@@ -38,7 +38,7 @@ VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", 
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
-    ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv", "tsconfig.json",
+    ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv", "tsconfig.json", "jsconfig.json",
 ))
 
 
@@ -237,13 +237,18 @@ class Tree:
             self._texts.update(self.read(missing))
         return {path: self._texts[path] for path in paths}
 
-    def nearest_config(self, directory):
+    def nearest_configs(self, directory):
         if directory not in self._nearest_configs:
-            config = posixpath.join(directory, "tsconfig.json")
-            self._nearest_configs[directory] = (
-                config if config in self.paths else self.nearest_config(posixpath.dirname(directory)) if directory else None
+            paths = tuple(path for name in ("tsconfig.json", "jsconfig.json")
+                          if (path := posixpath.join(directory, name)) in self.paths)
+            self._nearest_configs[directory] = paths or (
+                self.nearest_configs(posixpath.dirname(directory)) if directory else ()
             )
         return self._nearest_configs[directory]
+
+    def config_at(self, directory):
+        paths = self.nearest_configs(directory)
+        return self.config(paths[0]) if len(paths) == 1 else (paths, None, {}, bool(paths))
 
     def config(self, path, parents=()):
         if path is None:
@@ -286,7 +291,7 @@ class Tree:
             return list(dict.fromkeys(self.module_files(posixpath.normpath(posixpath.join(directory, specifier)))))
         if specifier.startswith(("bun:", "node:")):
             return None
-        _, base_url, aliases, unknown = self.config(self.nearest_config(directory))
+        _, base_url, aliases, unknown = self.config_at(directory)
         if unknown:
             return []
         found = []
@@ -319,7 +324,7 @@ class Tree:
             specifiers = IMPORT.findall(text)
             modules = set().union(*(self.candidates(path, specifier) or () for specifier in specifiers))
             if any(not specifier.startswith((".", "node:", "bun:")) for specifier in specifiers):
-                modules.update(self.config(self.nearest_config(posixpath.dirname(path)))[0])
+                modules.update(self.config_at(posixpath.dirname(path))[0])
             self._imports[path] = modules
         return {path: self._imports.get(path, set()) for path in paths}
 
@@ -736,6 +741,11 @@ def source_selector(directory, words):
     return selects
 
 
+def source_problems(path, before, after, changed):
+    prior = () if path in changed and path != "bazel/bun/case-caps.ts" else before
+    return sorted(set(after).difference(prior))
+
+
 def effective(calls, command_default, target):
     timeout = command_default
     for call in calls:
@@ -1022,7 +1032,7 @@ def check(graph, scratch, base):
         files = head_files | old_files
         manifest_paths = {path for path in files if path.rsplit("/", 1)[-1] in manifests}
         selected = manifest_paths | {path for path in files if SOURCE.search(path)
-                                     or fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "tsconfig*.json")}
+                                     or fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "[tj]sconfig*.json")}
         if str(EXCEPTIONS) not in old_files:
             selected.update(_TABLE_HEAD_FILES)
         base_texts = git_files(base, selected & old_files)
@@ -1153,11 +1163,7 @@ def check(graph, scratch, base):
                 comparisons = direct
             elif comparisons:
                 comparisons = {max(comparisons, key=lambda command: command[1])}
-            new_problems = set(current["problems"]) - set(prior["problems"])
-            if path in changed and path != "bazel/bun/case-caps.ts":
-                new_problems.update(problem for problem in current["problems"]
-                                    if problem.endswith("a Bun registration is used as a value, so its timeout is UNKNOWN"))
-            problems.extend(new_problems)
+            problems.extend(source_problems(path, prior["problems"], current["problems"], changed))
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,

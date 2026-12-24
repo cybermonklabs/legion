@@ -104,7 +104,7 @@ def compare_all(pairs, sources):
         heads = (trees[f"head{index}"], trees[f"base{index}"])
         rev = f"head{index}"
         modeled = modeled_wrappers(heads[0], scanned, ids[rev], given, rev)
-        problems = current["problems"]
+        problems = bun_timeouts.source_problems(FILE, prior["problems"], current["problems"], changed)
         compare_sources(
             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
             opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE),
@@ -460,6 +460,73 @@ def every_registration_form_is_read_or_unknown():
     ]
 
 
+@pairs
+def helper_can_be_changed_at_runtime():
+    body = 'test("slow", () => {}, limit(1000));'
+    return [(IMP, IMP + helper + body) for helper in (
+        "function limit(ms: number) { const unused = (ms = 600_000); return ms; }\n",
+        'function limit(ms: number) { return ms; }\neval("limit = () => 600_000");\n',
+    )]
+
+
+@pairs
+def config_paths_can_shadow_a_workspace_export():
+    base = {
+        FILE: LIMITED.replace("./limits", "@fx/limits"),
+        "package.json": '{"workspaces": ["limits"]}',
+        "limits/package.json": '{"name":"@fx/limits","exports":"./index.ts"}',
+        "limits/index.ts": "export const LIMIT = 30_000;",
+        "test/shadow.ts": "export const LIMIT = 600_000;",
+        "test/other/@fx/limits.ts": "export const LIMIT = 600_000;",
+        "test/base-options.json": '{"compilerOptions":{"paths":{"@fx/*":["./*"]}}}',
+    }
+    remap = '{"compilerOptions":{"paths":{"@fx/limits":["./shadow.ts"]}}}'
+    extended = {**base, "test/tsconfig.json": '{"extends":"./base-options.json"}'}
+    return [(base, {**base, **edits}) for edits in (
+        {"test/tsconfig.json": remap},
+        {"test/jsconfig.json": remap},
+        {"test/tsconfig.json": "{}", "test/jsconfig.json": remap},
+        {"test/jsconfig.json": '{"compilerOptions":{"baseUrl":"./other"}}'},
+    )] + [(extended, {**extended, "test/base-options.json":
+                     '{// remap\n"compilerOptions":{"paths":{"@fx/*":["./shadow.ts",],},},}'})]
+
+
+@pairs
+def indirect_mock_makes_the_imported_value_unknown():
+    base = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30_000;"}
+    return [(base, {**base, FILE: LIMITED.replace("{ test }", "{ test, mock }").replace('test("b"', call + 'test("b"')})
+            for call in (
+                'mock.module.call(mock, "./limits", () => ({ LIMIT: 600_000 }));\n',
+                'const k = "module"; (mock as any)[k]("./limits", () => ({ LIMIT: 600_000 }));\n',
+                '(Bun as any).jest(import.meta.path).mock.module("./limits", () => ({ LIMIT: 600_000 }));\n',
+                'Reflect.get(mock, "module")("./limits", () => ({ LIMIT: 600_000 }));\n',
+            )]
+
+
+@pairs
+def wrapper_must_pass_through_modeled_arguments():
+    caller = "test/caller.test.ts"
+    direct = 'import { rowWaits } from "./control.test";\nrowWaits(30_000);\n'
+    base = {FILE: ROW_WAITS, caller: direct}
+    return [
+        (base, {FILE: ROW_WAITS.replace("rowBoundMs: number", "rowBoundMs: number = 600_000"),
+                caller: direct.replace("30_000", "")}),
+        (GATE, GATE.replace("    test:", "    slow:")),
+        (base, {**base, caller: 'import * as rw from "./control.test";\n' + direct + 'rw.rowWaits(600_000);\n'}),
+    ]
+
+
+@pairs
+def preexisting_opaque_registration_does_not_hide_new_rows():
+    source = IMP + 'const execTest = group === "exec" ? test : undefined;\nexecTest?.("a", () => {});\n'
+    setup = 'import { hostGate } from "./host-tools";\nconst gate = hostGate();\ngate.test("a", () => {});\n'
+    base = {FILE: setup, "test/host-tools.ts": GATE}
+    return [
+        (source, source + 'execTest?.("slow", () => {}, 600_000);'),
+        (base, {**base, FILE: setup + "console.log(gate.missing);"}),
+    ]
+
+
 WORKER_DIRECTORY = "packages/pi-legion"
 WORKER = 'import {isParallelWorker as worker} from "@legion/test-fixtures/deadline";'
 WORKER += 'import {setDefaultTimeout} from "bun:test"; if (worker()) { setDefaultTimeout(60000); }'
@@ -787,113 +854,59 @@ class BunTimeoutTest(TestCase):
         return err.getvalue(), out.getvalue(), walk.called
 
     def test_helper_can_be_changed_at_runtime(self):
-        for helper in (
-            "function limit(ms: number) { const unused = (ms = 600_000); return ms; }\n",
-            'function limit(ms: number) { return ms; }\neval("limit = () => 600_000");\n',
-        ):
-            with self.subTest(helper=helper):
-                source = IMP + helper + 'test("slow", () => {}, limit(1000));'
-                err, _, _ = self.check_change({}, {FILE: source}, [(FILE,)])
-                self.assertIn("timeout is UNKNOWN: limit(1000)", err)
+        for problems in self.results["helper_can_be_changed_at_runtime"]:
+            self.assert_unknown(problems, 1, "its file changed")
 
-    def test_tsconfig_paths_can_shadow_a_workspace_export(self):
-        base = {
-            FILE: LIMITED.replace("./limits", "@fx/limits"),
-            "package.json": '{"workspaces": ["limits"]}',
-            "limits/package.json": '{"name":"@fx/limits","exports":"./index.ts"}',
-            "limits/index.ts": "export const LIMIT = 30_000;",
-            "test/shadow.ts": "export const LIMIT = 600_000;",
-            "test/base-options.json": '{"compilerOptions":{"paths":{"@fx/*":["./*"]}}}',
-        }
-        for edits in (
-            {"test/tsconfig.json": '{"compilerOptions":{"paths":{"@fx/limits":["./shadow.ts"]}}}'},
-            {"test/tsconfig.json": '{"extends":"./base-options.json"}',
-             "test/base-options.json": '{// remap\n"compilerOptions":{"paths":{"@fx/*":["./shadow.ts",],},},}'},
-        ):
-            with self.subTest(edits=edits):
-                err, _, _ = self.check_change(base, edits, [(FILE,)])
-                self.assertIn(f"{FILE}:3: Bun row", err)
-                self.assertTrue("timeout is UNKNOWN" in err or "rose from 30000 to 600000" in err, err)
-        extended = {**base, "test/tsconfig.json": '{"extends":"./base-options.json"}'}
-        err, _, _ = self.check_change(
-            extended, {"test/base-options.json": '{"compilerOptions":{"paths":{"@fx/*":["./shadow.ts"]}}}'}, [(FILE,)],
-        )
-        self.assertIn(f"{FILE}:3: Bun row", err)
-        self.assertTrue("timeout is UNKNOWN" in err or "rose from 30000 to 600000" in err, err)
+    def test_config_paths_can_shadow_a_workspace_export(self):
+        for problems in self.results["config_paths_can_shadow_a_workspace_export"]:
+            self.assert_unknown(problems, 1, "which the check cannot resolve to one file")
 
     def test_indirect_mock_makes_the_imported_value_unknown(self):
-        base = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30_000;"}
-        for call in (
-            'mock.module.call(mock, "./limits", () => ({ LIMIT: 600_000 }));\n',
-            'Reflect.apply(mock.module, mock, ["./limits", () => ({ LIMIT: 600_000 })]);\n',
-        ):
-            with self.subTest(call=call):
-                source = LIMITED.replace("{ test }", "{ test, mock }").replace('test("b"', call + 'test("b"')
-                err, _, _ = self.check_change(base, {FILE: source}, [(FILE,)])
-                self.assertIn("timeout is UNKNOWN: LIMIT", err)
+        for problems in self.results["indirect_mock_makes_the_imported_value_unknown"]:
+            self.assert_unknown(problems, 1, "its file changed")
 
     def test_wrapper_can_only_pass_through_arguments_the_reader_models(self):
-        waits = "test/row-waits.ts"
-        gate = "test/host-tools.ts"
-        direct = 'import { rowWaits } from "./row-waits";\nrowWaits(30_000);\n'
-        for name, base, edits in (
-            ("default", {FILE: IMP + direct, waits: ROW_WAITS},
-             {FILE: IMP + direct.replace("30_000", ""), waits: ROW_WAITS.replace("rowBoundMs: number", "rowBoundMs: number = 600_000")}),
-            ("factory", {FILE: IMP}, {
-                gate: GATE.replace("    test:", "    slow:"),
-                FILE: 'import { hostGate } from "./host-tools";\nconst { slow } = hostGate();\nslow("slow", () => {}, 600_000);\n',
-             }),
-            ("namespace", {FILE: IMP + direct, waits: ROW_WAITS},
-             {FILE: IMP + 'import * as rw from "./row-waits";\n' + direct + 'rw.rowWaits(600_000);\n'}),
-        ):
-            with self.subTest(name=name):
-                err, _, _ = self.check_change(base, edits, [(FILE,)])
-                self.assertIn("timeout is UNKNOWN", err)
+        default, factory, namespace = self.results["wrapper_must_pass_through_modeled_arguments"]
+        self.assert_unknown(default, 1, "its file changed")
+        self.assert_unknown(factory, 1, "its file changed")
+        self.assert_unknown(namespace, 1, "a file that calls it changed: test/caller.test.ts")
 
     def test_preexisting_opaque_registration_does_not_hide_new_rows(self):
-        source = IMP + 'const execTest = group === "exec" ? test : undefined;\nexecTest?.("a", () => {});\n'
-        err, _, _ = self.check_change(
-            {FILE: source}, {FILE: source + 'execTest?.("slow", () => {}, 600_000);'}, [(FILE,)],
-        )
-        self.assertIn("a Bun registration is used as a value, so its timeout is UNKNOWN", err)
+        alias, unrelated = self.results["preexisting_opaque_registration_does_not_hide_new_rows"]
+        self.assertTrue(alias[0].endswith("a Bun registration is used as a value, so its timeout is UNKNOWN"), alias)
+        self.assertEqual(unrelated, [])
 
-        setup = 'import { hostGate } from "./host-tools";\nconst gate = hostGate();\ngate.test("a", () => {});\n'
-        err, _, _ = self.check_change(
-            {FILE: setup, "test/host-tools.ts": GATE}, {FILE: setup + "console.log(gate.missing);"}, [(FILE,)],
-        )
-        self.assertEqual(err, "")
-
-    def test_changed_mock_reaches_other_test_files_of_its_command(self):
-        sibling, helper, limits = "test/sibling.test.ts", "test/setup.ts", "test/limits.ts"
+    def test_scope_walk_skips_go_and_checks_command_mocks_after_source_changes(self):
+        sibling, helper, separate = "test/sibling.test.ts", "test/setup.ts", "test/separate.test.ts"
         source = 'import { mock } from "bun:test";\n'
-        mock = source + 'mock.module("./limits", () => ({ LIMIT: 600_000 }));\n'
-        base = {FILE: LIMITED, sibling: 'test("sibling", () => {});', limits: "export const LIMIT = 30000;"}
-        cases = (
-            ("sibling", base, {sibling: mock + base[sibling]}, [(FILE, sibling)], True),
-            ("imported", {**base, sibling: 'import "./setup";\n' + base[sibling], helper: ""},
-             {helper: mock}, [(FILE, sibling)], True),
-            ("separate", base, {sibling: mock + base[sibling]}, [(FILE,), (sibling,)], False),
-            ("unrelated", base, {sibling: mock.replace("./limits", "node:fs") + base[sibling]}, [(FILE, sibling)], False),
-        )
-        for name, before, edits, commands, refused in cases:
-            with self.subTest(name=name):
-                err, _, _ = self.check_change(before, edits, commands)
-                if refused:
-                    self.assertIn(f"{FILE}:3: Bun row", err)
-                    self.assertIn("timeout is UNKNOWN", err)
-                else:
-                    self.assertEqual(err, "")
-
-    def test_non_bun_change_skips_the_source_walk(self):
-        base = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30000;"}
-        err, out, walked = self.check_change(base, {"test/store.go": "package store"}, [(FILE,)])
+        base = {
+            FILE: LIMITED + 'import { IMPORTED } from "./imported";\ntest("imported", () => {}, IMPORTED);\n'
+                  'import { UNRELATED } from "./unrelated";\ntest("unrelated", () => {}, UNRELATED);\n',
+            sibling: 'import "./setup";\ntest("sibling", () => {});',
+            separate: LIMITED,
+            helper: "",
+            "test/limits.ts": "export const LIMIT = 30000;",
+            "test/imported.ts": "export const IMPORTED = 30000;",
+            "test/unrelated.ts": "export const UNRELATED = 30000;",
+        }
+        commands = [(FILE, sibling), (separate,)]
+        err, out, walked = self.check_change(base, {"test/store.go": "package store"}, commands)
         self.assertEqual(err, "")
         self.assertIn("no launch inputs or registration sources changed", out)
         self.assertFalse(walked)
 
-        err, _, walked = self.check_change(base, {"test/limits.ts": "export const LIMIT = 600000;"}, [(FILE,)])
+        err, _, walked = self.check_change(base, {
+            sibling: source + base[sibling] + '\nmock.module("./limits", () => ({ LIMIT: 600_000 }));'
+                     '\nmock.module("node:fs", () => ({}));',
+            helper: source + 'mock.module("./imported", () => ({ IMPORTED: 600_000 }));',
+            separate: base[separate] + "\n",
+        }, commands)
         self.assertTrue(walked)
-        self.assertIn("timeout rose from 30000 to 600000 ms", err)
+        self.assertEqual(len(err.splitlines()), 2, err)
+        self.assertIn(f"{FILE}:3: Bun row", err)
+        self.assertIn(f"{FILE}:5: Bun row", err)
+        self.assertIn("timeout is UNKNOWN: LIMIT", err)
+        self.assertIn("timeout is UNKNOWN: IMPORTED", err)
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}
