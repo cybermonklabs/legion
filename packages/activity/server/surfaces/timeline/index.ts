@@ -243,7 +243,7 @@ export function routes({
                 "role_not_in_scope",
                 "The role is not in this issue and window."
               );
-            const measures = read.sessionMeasures(sessions.slice(0, pageSize));
+            const measures = read.sessionMeasures(issue, sessions.slice(0, pageSize));
             return {
               receipt: read.coverage({ issue, role }),
               sessions: page.page(
@@ -258,7 +258,7 @@ export function routes({
                   return {
                     ...row,
                     startedAt: iso(row.startedAt),
-                    endedAt: row.endedAt === null ? null : iso(row.endedAt),
+                    endedAt: iso(row.endedAt),
                     evidence: sessionRowSchema.shape.evidence.parse(JSON.parse(row.evidence)),
                     buckets,
                     timeByState,

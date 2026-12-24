@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
-import { type ComponentProps, createElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type ComponentProps, createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Receipt } from "../../../../shared/contract";
 import { Inspector, type Target } from "./inspector";
 import { activeEffortLabel, classifiedWaitingLabel, measured, workCoverageLabel } from "./present";
+
+// The inspector starts its session's transcript read through the page's query client.
+const render = (element: ReactElement) =>
+  renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, element));
 
 test("active effort uses grouped work rather than summing all measured time", () => {
   const parts = {
@@ -96,7 +101,7 @@ function renderIssueInspector(initialTab: ComponentProps<typeof Inspector>["init
     ],
     refreshError: null,
   };
-  return renderToStaticMarkup(
+  return render(
     createElement(Inspector, {
       target: {
         kind: "group",
@@ -197,7 +202,7 @@ test("an experiment session has evidence and no issue actions even with an issue
       ...activity,
     },
   };
-  const html = renderToStaticMarkup(
+  const html = render(
     createElement(Inspector, {
       target,
       selection: { scope: { kind: "roots", roots: ["TEST-1"] }, window },

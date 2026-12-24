@@ -149,7 +149,7 @@ const tables: Record<string, string> = {
 const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayjoin arraymax arraymin arraypushback arrayzip
    as assumenotnull cast coalesce concat count countif distinct empty extract from
-   fromunixtimestamp64milli groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
    length match max maxornull min minornull multiif not nullif on or over qualify select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 tounixtimestamp64milli tuple
    tupleelement upper prewhere where with`.split(/\s+/)

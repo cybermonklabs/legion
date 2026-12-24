@@ -60,6 +60,7 @@ export function CoverageNotice({
         {receipt.refreshError && (
           <p className="form-error">Refresh failed: {receipt.refreshError}</p>
         )}
+        {receipt.workRule && <p className="coverage-rule">{receipt.workRule}</p>}
         <ul>
           {receipt.coverage.map((item) => (
             <li key={JSON.stringify([item.source, item.host])}>

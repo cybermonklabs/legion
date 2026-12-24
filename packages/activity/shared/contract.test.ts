@@ -82,6 +82,25 @@ test("includes the experiment scope in the generated receipt JSON schema", () =>
   });
 });
 
+test("a receipt may state its work rule as plain text apart from its coverage", () => {
+  const receipt = {
+    scope: { kind: "all" },
+    window,
+    label: "All projects",
+    generation: "generation-1",
+    publishedAt: window.to,
+    coverage: [
+      { source: "read model", host: null, through: window.to, state: "complete", detail: null },
+    ],
+    refreshError: null,
+  };
+  const rule = "Each session's work counts once in each total.";
+  expect(receiptSchema.parse({ ...receipt, workRule: rule }).workRule).toBe(rule);
+  expect(receiptSchema.parse(receipt).workRule).toBeUndefined();
+  for (const workRule of ["", null, ["text"]])
+    expect(receiptSchema.safeParse({ ...receipt, workRule }).success).toBe(false);
+});
+
 test.each(["root=DEMO-1", "related=DEMO-2", "project=DEMO", "scope=all"])(
   "refuses to combine an experiment with %s",
   (selector) => {

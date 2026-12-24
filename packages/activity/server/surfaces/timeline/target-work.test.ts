@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
-import { openModel } from "../../model";
+import { type Model, openModel } from "../../model";
+import { belongingPeriods } from "../../model/session-spans";
 import { readWork } from "../../model/work-sums";
-import type { Sources } from "../../sources/types";
+import type { Evidence, Sources } from "../../sources/types";
 import { migrations, refresh } from "./storage";
-import { targetWork, tiedFrom, tiedTo } from "./target-work";
+import { targetEdgeSql, targetWork } from "./target-work";
 
 const H = 3_600_000;
 const origin = Date.UTC(2026, 11, 16);
 const span = { from: origin, to: origin + 48 * H, observedAt: origin + 48 * H };
 
-// A tie from a claim alone lasts the claim; any other evidence ties the whole session.
+// A membership whose only evidence is a claim lasts the claim; other evidence lasts the session.
 type Tie = {
   issue: string;
   host: string;
@@ -17,6 +18,7 @@ type Tie = {
   from: number;
   to: number | null;
   claim?: true;
+  evidence?: Evidence[];
 };
 type Interval = { host: string; session: string; from: number; to: number; state: string };
 
@@ -55,7 +57,7 @@ function sources(ties: Tie[], intervals: Interval[], experiments: Tie[] = []): S
           role: null,
           startedAt: tie.from,
           endedAt: tie.to,
-          evidence: tie.claim ? ["claim"] : ["title"],
+          evidence: tie.evidence ?? (tie.claim ? ["claim"] : ["title"]),
         };
     },
     async *experiments() {
@@ -68,7 +70,7 @@ function sources(ties: Tie[], intervals: Interval[], experiments: Tie[] = []): S
           role: null,
           startedAt: tie.from,
           endedAt: tie.to,
-          evidence: "experiment_path" as const,
+          evidence: tie.claim ? ("trial_folder" as const) : ("experiment_path" as const),
         };
     },
     async *activity() {
@@ -122,62 +124,90 @@ async function publish(data: Sources) {
   return { model, id };
 }
 
-// The same rule read through each session's tied periods, an independent path.
-function live(model: ReturnType<typeof openModel>, population: string, from: number, to: number) {
-  return readWork(model.db, `WITH RECURSIVE population AS (${population})`, { from, to });
+// The same rule read at query time, with periods merged by SQL window functions instead of at publish.
+function live(model: Model, members: string, from: number, to: number) {
+  return readWork(
+    model.db,
+    `WITH RECURSIVE population AS (SELECT rowKey, host, session_id, from_at, to_at
+      FROM (${belongingPeriods(members)}))`,
+    { from, to }
+  );
 }
+const evidenceKinds: Evidence[][] = [["claim"], ["title"], ["title", "claim"], ["folder"]];
 
-test("prepared target sums equal the tied-period read for random ties and windows", async () => {
-  for (const seed of [1, 2, 3]) {
+test("prepared target sums equal the query-time read for random memberships and windows", async () => {
+  for (const seed of [1, 2, 3, 4]) {
     const draw = random(seed);
     const ties: Tie[] = [];
+    const trials: Tie[] = [];
     const intervals: Interval[] = [];
-    for (let s = 0; s < 12; s++) {
+    for (let s = 0; s < 14; s++) {
       const host = `host-${s % 3}`;
       const session = `session-${s}`;
+      // Some intervals end exactly at the generation end, which is on an hour.
       for (let n = draw(1, 25); n > 0; n--) {
         const from = origin + draw(-2 * H, 46 * H);
         intervals.push({
           host,
           session,
           from,
-          to: from + draw(1, 4 * H),
+          to: draw(0, 5) === 0 ? span.to : from + draw(1, 4 * H),
           state: ["model", "tool"][draw(0, 2)] as string,
         });
       }
-      // A session ties to one or two issues, some for part of its life, some open-ended.
+      // A session links to one or two issues, sometimes two of one project with the same start.
+      const start = origin + draw(-4 * H, 30 * H);
+      const sameStart = draw(0, 3) === 0;
       for (const issue of draw(0, 3) === 0
         ? ["DEMO-1", "DEMO-2"]
         : [["DEMO-1", "DEMO-2", "OTHER-1"][draw(0, 3)] as string]) {
-        const from = origin + draw(-4 * H, 30 * H);
+        const from = sameStart ? start : origin + draw(-4 * H, 30 * H);
         ties.push({
           issue,
           host,
           session,
           from,
           to: draw(0, 3) === 0 ? null : from + draw(1, 20 * H),
-          ...(draw(0, 2) === 0 && { claim: true as const }),
+          evidence: evidenceKinds[draw(0, evidenceKinds.length)],
+        });
+      }
+      // Some sessions are also trial runs; a legacy record has only a start.
+      if (draw(0, 3) === 0) {
+        const legacy = draw(0, 2) === 0;
+        const from = origin + draw(-4 * H, 40 * H);
+        trials.push({
+          issue: ["trial-a", "trial-b"][draw(0, 2)] as string,
+          host,
+          session,
+          from,
+          to: legacy ? null : from + draw(1, 4 * H),
+          ...(legacy && { claim: true as const }),
         });
       }
     }
-    const { model, id } = await publish(sources(ties, intervals));
+    const { model, id } = await publish(sources(ties, intervals, trials));
     try {
       let compared = 0;
       for (let n = 0; n < 40; n++) {
         const from = draw(0, 4) === 0 ? origin + draw(0, 40) * H : origin + draw(0, 40 * H);
         const to =
           draw(0, 4) === 0
-            ? Math.ceil((from + 1) / H) * H + draw(0, 8) * H
+            ? Math.min(span.to, Math.ceil((from + 1) / H) * H + draw(0, 8) * H)
             : from + draw(1, 12 * H);
         const issues = targetWork(model.db, id, "issue", ["DEMO-1", "DEMO-2", "OTHER-1"], from, to);
         expect(issues).toEqual(
-          live(
-            model,
-            `SELECT m.issue_key AS rowKey, m.host, m.session_id, ${tiedFrom("m")} AS from_at,
-              ${tiedTo("m")} AS to_at FROM memberships m`,
-            from,
-            to
-          )
+          live(model, "SELECT *, issue_key AS rowKey FROM memberships", from, to)
+        );
+        const experiments = targetWork(
+          model.db,
+          id,
+          "experiment",
+          ["trial-a", "trial-b"],
+          from,
+          to
+        );
+        expect(experiments).toEqual(
+          live(model, "SELECT *, experiment_id AS rowKey FROM experiment_memberships", from, to)
         );
         for (const [kind, target, filter] of [
           ["project", "DEMO", "i.project = 'DEMO'"],
@@ -185,21 +215,49 @@ test("prepared target sums equal the tied-period read for random ties and window
         ] as const) {
           const expected = live(
             model,
-            `SELECT '${target}' AS rowKey, m.host, m.session_id, ${tiedFrom("m")} AS from_at,
-              ${tiedTo("m")} AS to_at
-            FROM memberships m JOIN issues i USING (issue_key) WHERE ${filter}`,
+            `SELECT m.*, '${target}' AS rowKey FROM memberships m JOIN issues i USING (issue_key)
+            WHERE ${filter}`,
             from,
             to
           );
           expect(targetWork(model.db, id, kind, [target], from, to)).toEqual(expected);
           compared += expected.length;
         }
-        compared += issues?.length ?? 0;
+        compared += (issues?.length ?? 0) + (experiments?.length ?? 0);
       }
       expect(compared).toBeGreaterThan(100);
     } finally {
       model.close();
     }
+  }
+});
+
+// Fails if SQLite reads every tie of a kind before it filters by hour or by target.
+test("the edge read seeks the hour's rows for a project and the targets' ties for issues", async () => {
+  const { model } = await publish(sources([], []));
+  try {
+    const plan = (kind: "issue" | "project" | "all" | "experiment") =>
+      model.db
+        .query<{ detail: string }, [number, number, number, string, string]>(
+          `EXPLAIN QUERY PLAN ${targetEdgeSql(kind)}`
+        )
+        .all(0, 1, 0, kind, "[]")
+        .map(({ detail }) => detail);
+    for (const kind of ["project", "all"] as const)
+      expect(plan(kind)).toEqual([
+        expect.stringMatching(/^SEARCH w USING INDEX work_hours_hour \(hour=\?\)$/),
+        expect.stringMatching(
+          /^SEARCH t USING INDEX timeline_ties_session \(kind=\? AND host=\? AND session_id=\?/
+        ),
+      ]);
+    for (const kind of ["issue", "experiment"] as const)
+      expect(plan(kind)).toEqual([
+        expect.stringMatching(/^SCAN k/),
+        expect.stringMatching(/^SEARCH t USING PRIMARY KEY \(kind=\? AND target=\?/),
+        expect.stringMatching(/^SEARCH w USING .*\((?=.*hour=\?)(?=.*host=\?)(?=.*session_id=\?)/),
+      ]);
+  } finally {
+    model.close();
   }
 });
 
@@ -214,7 +272,7 @@ test("a session that joins an issue mid-window by claim counts only its member t
     sources(
       [
         { issue: "DEMO-1", host, session: "joiner", from: joinAt, to: null, claim: true },
-        // A title tie has no dated period, so its recorded start does not clip the session.
+        // Title evidence lasts the session, so its recorded start does not clip it.
         { issue: "DEMO-2", host, session: "titled", from: joinAt, to: null },
       ],
       intervals
@@ -241,7 +299,46 @@ test("a session that joins an issue mid-window by claim counts only its member t
   }
 });
 
-test("an undated tie that spans the session gives today's total, and experiments count too", async () => {
+test("a tie that ends on an hour keeps its last whole hour", async () => {
+  const host = "host-a";
+  const claimEnd = origin + 46 * H;
+  const { model, id } = await publish(
+    sources(
+      [
+        { issue: "DEMO-1", host, session: "to-cut", from: origin, to: null },
+        {
+          issue: "DEMO-2",
+          host,
+          session: "claim",
+          from: origin + 40 * H + 5 * 60_000,
+          to: claimEnd,
+          claim: true,
+        },
+      ],
+      [
+        { host, session: "to-cut", from: origin + 44 * H + 5, to: span.to, state: "model" },
+        { host, session: "claim", from: origin + 38 * H, to: span.to, state: "tool" },
+      ]
+    )
+  );
+  try {
+    for (const from of [origin + 40 * H, origin + 40 * H + 7]) {
+      expect(targetWork(model.db, id, "issue", ["DEMO-1", "DEMO-2"], from, span.to)).toEqual([
+        { rowKey: "DEMO-1", state: "model", classifier: "c1", ms: span.to - (origin + 44 * H + 5) },
+        {
+          rowKey: "DEMO-2",
+          state: "tool",
+          classifier: "c1",
+          ms: claimEnd - Math.max(from, origin + 40 * H + 5 * 60_000),
+        },
+      ]);
+    }
+  } finally {
+    model.close();
+  }
+});
+
+test("title evidence counts the whole session, and experiments count too", async () => {
   const host = "host-a";
   const intervals = [
     { host, session: "whole", from: origin + 30 * 60_000, to: origin + 30 * H, state: "model" },
@@ -255,14 +352,9 @@ test("an undated tie that spans the session gives today's total, and experiments
   try {
     const from = origin + 7 * 60_000;
     const to = origin + 25 * H + 13;
-    expect(targetWork(model.db, id, "issue", ["DEMO-1"], from, to)).toEqual(
-      live(
-        model,
-        "SELECT 'DEMO-1' AS rowKey, 'host-a' AS host, 'whole' AS session_id, NULL AS from_at, NULL AS to_at",
-        from,
-        to
-      )
-    );
+    expect(targetWork(model.db, id, "issue", ["DEMO-1"], from, to)).toEqual([
+      { rowKey: "DEMO-1", state: "model", classifier: "c1", ms: to - (origin + 30 * 60_000) },
+    ]);
     expect(targetWork(model.db, id, "experiment", ["trial-one"], origin, origin + 3 * H)).toEqual([
       { rowKey: "trial-one", state: "tool", classifier: "c1", ms: H + 5 },
     ]);

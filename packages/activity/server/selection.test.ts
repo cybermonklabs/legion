@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -6,7 +5,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel } from "./model";
-import { experimentMembershipMigrationSql } from "./model/experiments";
 import { withPage } from "./pages";
 import {
   experimentScopeSql,
@@ -34,7 +32,8 @@ async function fixture(fileBacked = false) {
   const writer = openModel(path);
   writer.db.exec(`
     UPDATE generation SET id = 'first', start_at = 0, end_at = 100, observed_at = 100, published_at = 100,
-      uncounted_work_generation_id = 'first';
+      uncounted_work_generation_id = 'first', session_spans_generation_id = 'first';
+    INSERT INTO session_spans VALUES ('worker', 's', 0, 100), ('later-worker', 's', 0, 100);
     INSERT INTO coverage VALUES ('intervals', 'worker', 100, 'complete', 'First coverage.', 100);
     INSERT INTO classifier_coverage VALUES ('worker', 'v2, v1');
     INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Root', NULL),
@@ -67,7 +66,8 @@ for (const kind of ["selection", "page"]) {
           const generation = reader.current();
           writer.db.transaction(() => {
             writer.db.exec(`
-              UPDATE generation SET id = 'second', uncounted_work_generation_id = 'second';
+              UPDATE generation SET id = 'second', uncounted_work_generation_id = 'second',
+                session_spans_generation_id = 'second';
               UPDATE coverage SET detail = 'Second coverage.';
               UPDATE classifier_coverage SET versions = 'v3';
               UPDATE issues SET title = 'After publish' WHERE issue_key = 'DEMO-2';
@@ -194,7 +194,9 @@ test("a selection callback cannot hand back a promise", async () => {
   }
 });
 
-test("a host interval receipt counts each member session once, by cause, with activity in the window", () => {
+// The caller passes the sessions that belong in the window. Fails if a member without activity
+// points in the window, such as `quiet`, drops out of the count.
+test("a host interval receipt counts each member session once, by cause, activity or not", () => {
   const model = openModel(":memory:");
   try {
     model.db.exec(`
@@ -250,7 +252,7 @@ test("a host interval receipt counts each member session once, by cause, with ac
         through: new Date(100).toISOString(),
         state: "partial",
         detail:
-          "1 session waiting for the classifier. 1 session refused by the classifier. 1 session classified but not measured.",
+          "2 sessions waiting for the classifier. 1 session refused by the classifier. 1 session classified but not measured.",
       },
       ...transcripts,
     ]);
@@ -274,27 +276,46 @@ test("a host interval receipt counts each member session once, by cause, with ac
 
 const experimentScope = { kind: "experiments" as const, ids: ["trial-a", "trial-b"] };
 
-test("experiment scope selects exact members in the window", () => {
-  using db = new Database(":memory:");
-  db.run(experimentMembershipMigrationSql);
-  db.run(`INSERT INTO experiment_memberships
-    (experiment_id, host, session_id, started_at, ended_at, evidence) VALUES
-    ('trial-a', 'modern', 'ends-at-from', 5, 10, 'experiment_path'),
-    ('trial-b', 'legacy', 'starts-at-from', 10, NULL, 'legacy_trial_path'),
-    ('trial-a', 'modern', 'starts-at-to', 20, NULL, 'experiment_path'),
-    ('trial-b', 'legacy', 'before-without-end', 9, NULL, 'legacy_trial_path'),
-    ('unrelated', 'modern', 'overlaps', 10, 15, 'experiment_path')`);
-
-  const { members, bindings } = experimentScopeSql(experimentScope, 10, 20);
-  expect(
-    db
-      .query(`WITH ${members}
-      SELECT experiment_id, host, session_id FROM scoped_experiment_members ORDER BY experiment_id`)
-      .all(bindings)
-  ).toEqual([
-    { experiment_id: "trial-a", host: "modern", session_id: "ends-at-from" },
-    { experiment_id: "trial-b", host: "legacy", session_id: "starts-at-from" },
-  ]);
+// Fails if a member's stored start or end, not its session's observed span, decides the window.
+test("experiment scope selects the members whose sessions belong in the window", () => {
+  const model = openModel(":memory:");
+  try {
+    model.db.run(`INSERT INTO experiment_memberships
+      (experiment_id, host, session_id, started_at, ended_at, evidence) VALUES
+      ('trial-a', 'modern', 'ends-at-from', 5, 10, '["experiment_path"]'),
+      ('trial-b', 'legacy', 'start-only-before', 9, NULL, '["trial_folder"]'),
+      ('trial-a', 'modern', 'starts-at-to', 20, NULL, '["experiment_path"]'),
+      ('trial-b', 'legacy', 'stored-end-before', 1, 2, '["trial_folder"]'),
+      ('trial-a', 'modern', 'no-span', 10, 15, '["experiment_path"]'),
+      ('unrelated', 'modern', 'overlaps', 10, 15, '["experiment_path"]')`);
+    model.db.run(`INSERT INTO session_spans VALUES ('modern', 'ends-at-from', 5, 10),
+      ('legacy', 'start-only-before', 9, 12), ('modern', 'starts-at-to', 20, 25),
+      ('legacy', 'stored-end-before', 1, 15), ('modern', 'overlaps', 10, 15)`);
+    const { members, bindings } = experimentScopeSql(experimentScope, 10, 20);
+    expect(
+      model.db
+        .query(`WITH ${members} SELECT experiment_id, host, session_id, from_at, to_at
+        FROM scoped_experiment_members ORDER BY experiment_id, session_id`)
+        .all(bindings)
+    ).toEqual([
+      {
+        experiment_id: "trial-b",
+        host: "legacy",
+        session_id: "start-only-before",
+        from_at: 9,
+        to_at: 12,
+      },
+      {
+        experiment_id: "trial-b",
+        host: "legacy",
+        session_id: "stored-end-before",
+        from_at: 1,
+        to_at: 15,
+      },
+    ]);
+  } finally {
+    model.close();
+  }
 });
 
 test("issue scope SQL does not widen an experiment scope to all issues", async () => {
@@ -376,7 +397,15 @@ test("an explicit current generation does not make an older cursor valid", async
     writer.db.run("UPDATE generation SET id = 'second'");
     expect(() =>
       withPage(reader, { url: nextUrl, selection }, position, [], () => null, "second")
-    ).toThrow(expect.objectContaining({ code: "stale_generation" }));
+    ).toThrow(
+      // API callers read this message too, so it names the request to repeat, not a screen.
+      expect.objectContaining({
+        code: "stale_generation",
+        message: expect.stringMatching(
+          /^(?!.*\bview\b).*without a generation, or with the current one/
+        ),
+      })
+    );
   } finally {
     close();
   }

@@ -32,6 +32,8 @@ export const receiptSchema = selectionSchema.safeExtend({
   generation: z.string().min(1),
   publishedAt: timestampSchema,
   coverage: z.array(coverageSchema).min(1),
+  // How the response counts each session's work, as plain text for a person to read.
+  workRule: z.string().min(1).optional(),
   refreshError: z.string().min(1).nullable(),
 });
 export const errorSchema = z.strictObject({

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Sources } from "../sources/types";
-import { migrate, openModel, openReadModel, type RefreshStep } from "./index";
+import { type Model, migrate, openModel, openReadModel, type RefreshStep } from "./index";
 
 const first = { from: 0, to: 100, observedAt: 200 };
 const second = { from: 20, to: 120, observedAt: 300 };
@@ -634,5 +634,117 @@ test("an incremental publish rechecks changed sessions and drops a withdrawn pro
     expect(certificates()).toEqual([{ session_id: "newly-certified" }, { session_id: "stable" }]);
   } finally {
     model.close();
+  }
+});
+
+// Fails if a span ignores the transcript span, activity or counted intervals, counts intervals of
+// an uncertified session, reads the stored membership span, or an incremental publish keeps a
+// span that a full publish of the same cut would not.
+test("each session's observed span is the same after an incremental publish as after a full one", async () => {
+  const recorded: Record<
+    string,
+    { span?: [number, number]; activity: number[]; work?: [number, number]; certified: boolean }
+  > = {
+    "transcript-and-work": { span: [5, 30], activity: [10], work: [3, 35], certified: true },
+    "activity-after-span": { span: [50, 60], activity: [70], certified: true },
+    "activity-only": { activity: [25, 95], certified: true },
+    uncertified: { activity: [40], work: [0, 99], certified: false },
+    "before-cut": { span: [1, 15], activity: [], certified: true },
+  };
+  let increment = false;
+  const ids = Object.keys(recorded);
+  const data: Sources = {
+    ...source(),
+    async *memberships() {
+      for (const sessionId of ids)
+        yield {
+          issueKey: "DEMO-1",
+          host: "h",
+          sessionId,
+          title: null,
+          role: null,
+          startedAt: 90,
+          endedAt: 91,
+          evidence: ["title"],
+        };
+    },
+    async *activity(cut) {
+      if (increment) recorded["activity-after-span"]?.activity.push(110);
+      for (const sessionId of ids)
+        if (!cut.sessions || cut.sessions.some((s) => s.sessionId === sessionId))
+          for (const at of recorded[sessionId]?.activity ?? [])
+            if (at >= cut.from && at < cut.to) yield { host: "h", sessionId, at, count: 1 };
+    },
+    async *transcriptSpans(cut) {
+      for (const sessionId of ids) {
+        const span = recorded[sessionId]?.span;
+        if (span && span[0] < cut.to && span[1] > cut.from)
+          if (!cut.sessions || cut.sessions.some((s) => s.sessionId === sessionId))
+            yield { host: "h", sessionId, from: span[0], to: span[1] };
+      }
+    },
+    async *intervals(cut) {
+      for (const sessionId of ids) {
+        const work = recorded[sessionId]?.work;
+        if (work && (!cut.sessions || cut.sessions.some((s) => s.sessionId === sessionId)))
+          yield {
+            host: "h",
+            sessionId,
+            classified: { from: work[0], to: work[1] },
+            intervals: [
+              { from: work[0], to: work[1], state: "model", classifier: "v1", revision: "1" },
+            ],
+          };
+      }
+    },
+    async *intervalRevisions() {
+      for (const sessionId of ids)
+        yield { host: "h", sessionId, revision: "1", certified: recorded[sessionId]?.certified };
+    },
+    async *changedSessions() {
+      yield { host: "h", sessionId: "activity-after-span" };
+    },
+    async coverage(cut) {
+      return [
+        { source: "transcripts", host: "h", through: cut.to, state: "complete", detail: null },
+      ];
+    },
+  };
+  const spans = (model: Model) =>
+    model.db
+      .query("SELECT session_id, from_at, to_at FROM session_spans ORDER BY session_id")
+      .all();
+  const model = openModel(":memory:");
+  const full = openModel(":memory:");
+  try {
+    await model.refresh(data, first, signal());
+    expect(spans(model)).toEqual([
+      { session_id: "activity-after-span", from_at: 50, to_at: 71 },
+      { session_id: "activity-only", from_at: 25, to_at: 96 },
+      { session_id: "before-cut", from_at: 1, to_at: 16 },
+      { session_id: "transcript-and-work", from_at: 3, to_at: 35 },
+      { session_id: "uncertified", from_at: 40, to_at: 41 },
+    ]);
+    increment = true;
+    const fetched: string[] = [];
+    const readActivity = data.activity;
+    data.activity = (cut, readSignal) => {
+      fetched.push(JSON.stringify(cut.sessions ?? "all"));
+      return readActivity(cut, readSignal);
+    };
+    await model.refresh(data, second, signal());
+    expect(fetched).toEqual([JSON.stringify([{ host: "h", sessionId: "activity-after-span" }])]);
+    increment = false;
+    await full.refresh(data, second, signal());
+    expect(spans(model)).toEqual(spans(full));
+    expect(spans(model)).toEqual([
+      { session_id: "activity-after-span", from_at: 50, to_at: 111 },
+      { session_id: "activity-only", from_at: 25, to_at: 96 },
+      { session_id: "transcript-and-work", from_at: 20, to_at: 35 },
+      { session_id: "uncertified", from_at: 40, to_at: 41 },
+    ]);
+  } finally {
+    model.close();
+    full.close();
   }
 });

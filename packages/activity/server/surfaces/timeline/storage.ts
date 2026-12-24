@@ -1,6 +1,6 @@
 import type { Migration, RefreshStep } from "../../model";
 import { preparedDensityMigrationSql, publishIssueDensity } from "./prepared-density";
-import { publishTargetWork, targetWorkMigrationSql } from "./target-work";
+import { publishTargetWork } from "./target-work";
 
 export const migrations: readonly Migration[] = [
   {
@@ -35,7 +35,52 @@ export const migrations: readonly Migration[] = [
       ) WITHOUT ROWID, STRICT;
     `,
   },
-  { id: "timeline.004", sql: targetWorkMigrationSql },
+  {
+    id: "timeline.004",
+    sql: `
+      DROP TABLE IF EXISTS timeline_prepared_work;
+      DROP TABLE IF EXISTS timeline_work_windows;
+      CREATE TABLE timeline_work_generation (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1), generation_id TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE timeline_ties (
+        kind TEXT NOT NULL, target TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+        from_at INTEGER NOT NULL, to_at INTEGER NOT NULL CHECK (to_at > from_at),
+        PRIMARY KEY (kind, target, host, session_id, from_at)
+      ) WITHOUT ROWID, STRICT;
+      CREATE INDEX timeline_ties_session ON timeline_ties (kind, host, session_id);
+      CREATE TABLE timeline_target_hours (
+        kind TEXT NOT NULL, target TEXT NOT NULL, hour INTEGER NOT NULL,
+        state TEXT NOT NULL, classifier_tag TEXT NOT NULL, ms INTEGER NOT NULL,
+        PRIMARY KEY (kind, target, hour, state, classifier_tag)
+      ) WITHOUT ROWID, STRICT;
+      CREATE TABLE timeline_target_members (
+        kind TEXT NOT NULL, target TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+        started_at INTEGER NOT NULL, ended_at INTEGER, complete_through INTEGER,
+        PRIMARY KEY (kind, target, host, session_id, started_at)
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
+  {
+    // Rows that an earlier writer prepared put sessions in windows by their stored membership
+    // span, so the reader must not use them before this writer publishes.
+    id: "timeline.005",
+    sql: `
+      DROP TABLE timeline_target_members;
+      DROP TABLE timeline_ties;
+      DROP INDEX timeline_memberships_issue_session_window;
+      CREATE TABLE timeline_ties (
+        kind TEXT NOT NULL, target TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+        from_at INTEGER NOT NULL, to_at INTEGER NOT NULL CHECK (to_at > from_at), work_to INTEGER,
+        PRIMARY KEY (kind, target, host, session_id, from_at)
+      ) WITHOUT ROWID, STRICT;
+      CREATE INDEX timeline_ties_session ON timeline_ties (kind, host, session_id);
+      DELETE FROM timeline_target_hours;
+      DELETE FROM timeline_work_generation;
+      DELETE FROM timeline_issue_density;
+      DELETE FROM timeline_density_windows;
+    `,
+  },
 ];
 
 export function refresh(): readonly RefreshStep[] {
@@ -53,8 +98,8 @@ export function refresh(): readonly RefreshStep[] {
             )
             SELECT issue_key, coalesce(activity_rank, 0), coalesce(session_rank, 0)
             FROM issues LEFT JOIN scored USING (issue_key)`);
+          publishTargetWork(db, generation);
           publishIssueDensity(db, generation, from, to);
-          publishTargetWork(db, generation, from, to);
           return undefined;
         };
       },

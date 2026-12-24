@@ -51,11 +51,13 @@ test("isolates experiment rows, expands their roles and checks session membershi
         endedAt: to,
         evidence: "experiment_path",
       };
+      // The stored starts and ends do not decide the window; each session's observed span does.
       for (const [id, startedAt, endedAt] of [
         ["ends-at-start", from - 1, from],
         ["starts-at-start", from, null],
         ["starts-at-end", to, null],
         ["old-without-end", from - 1, null],
+        ["stale-end", from, from + 1],
       ] as const)
         yield {
           experimentId: "boundary",
@@ -70,6 +72,17 @@ test("isolates experiment rows, expands their roles and checks session membershi
     },
     async *activity() {
       yield { host: "experiment-host", sessionId: "same", at: from + 1, count: 2 };
+      yield { host: "experiment-host", sessionId: "stale-end", at: from + 1_800_000, count: 1 };
+    },
+    async *transcriptSpans() {
+      yield { host: "different-host", sessionId: "same", from, to: from + 10 };
+      for (const [id, start, end] of [
+        ["ends-at-start", from - 10, from - 1],
+        ["starts-at-start", from, from + 5],
+        ["starts-at-end", to, to + 5],
+        ["old-without-end", from - 100, from + 50],
+      ] as const)
+        yield { host: "experiment-host", sessionId: id, from: start, to: end };
     },
     async *intervalRevisions() {
       yield { host: "experiment-host", sessionId: "same", revision: "1", certified: true };
@@ -195,8 +208,8 @@ test("isolates experiment rows, expands their roles and checks session membershi
     });
     const boundary = "experiment=boundary";
     expect(await (await get("timeline", boundary)).json()).toMatchObject({
-      totals: { experiments: 1, sessions: 2 },
-      experiments: { rows: [{ id: "boundary", sessions: 2 }] },
+      totals: { experiments: 1, sessions: 3 },
+      experiments: { rows: [{ id: "boundary", sessions: 3 }] },
     });
     const boundaryPage = await get(
       "timeline/sessions",
@@ -206,7 +219,7 @@ test("isolates experiment rows, expands their roles and checks session membershi
       (await boundaryPage.json()).sessions.rows.map(
         ({ sessionId }: { sessionId: string }) => sessionId
       )
-    ).toEqual(["ends-at-start", "starts-at-start"]);
+    ).toEqual(["old-without-end", "starts-at-start", "stale-end"]);
     expect(await (await get("timeline", "scope=all")).json()).toMatchObject({
       totals: { issues: 1, sessions: 1 },
     });

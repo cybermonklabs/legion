@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { errorSchema } from "../../shared/contract";
 import {
   markersSchema,
   rolesSchema,
@@ -367,15 +368,17 @@ export async function runSqlWorkload(read: ReadSql) {
       [["DEMO-1", "Child"]]
     );
     assert.equal(timeline.totals.issues, 1);
-    assert.equal(timeline.totals.sessions, 3);
+    // Only the session with transcript rows visible at the observation has an observed span. The
+    // folder and parent members have none in this generation, so no window counts them.
+    assert.equal(timeline.totals.sessions, 1);
     assert.equal(
       timeline.density.reduce((sum, n) => sum + n, 0),
       2
     );
     assert.equal(timeline.totals.timeByState, null);
     assert.equal(timeline.totals.timeByPart, null);
-    assert.equal(timeline.totals.partialWorkSessions, 3);
-    assert.equal(timeline.totals.activityThrough, null);
+    assert.equal(timeline.totals.partialWorkSessions, 1);
+    assert.equal(timeline.totals.activityThrough, new Date(at + 125_000).toISOString());
 
     const overview = await get("/api/timeline/summary", selection);
     assert.equal(overview.status, 200);
@@ -395,33 +398,20 @@ export async function runSqlWorkload(read: ReadSql) {
         startedAt,
         evidence,
       ]),
-      [
-        [h, s, new Date(at + 8).toISOString(), ["title", "folder", "parent", "claim"]],
-        ["uncovered", "farm", new Date(at + 10).toISOString(), ["folder"]],
-        [other, s, new Date(at + 1000).toISOString(), ["parent"]],
-      ]
+      [[h, s, new Date(at + 6).toISOString(), ["title", "folder", "parent", "claim"]]]
     );
     const beforeCommit = sessions.find(({ host, sessionId }) => host === h && sessionId === s);
     assert(beforeCommit);
     assert.equal(beforeCommit.timeByState, null);
     assert.equal(beforeCommit.timeByPart, null);
     assert.equal(beforeCommit.partialWorkSessions, 1);
+    // Its stale classifier result is not counted, so the session has no observed time here.
     const staleSelection = new URLSearchParams(roleDetails);
     staleSelection.set("root", "DEMO-2");
     staleSelection.set("issue", "DEMO-2");
     const staleResponse = await get("/api/timeline/sessions", staleSelection);
-    assert.equal(staleResponse.status, 200);
-    const staleRows = sessionsSchema.parse(await staleResponse.json()).sessions.rows;
-    assert.deepEqual(
-      staleRows.map(({ host, sessionId, timeByState, timeByPart, partialWorkSessions }) => [
-        host,
-        sessionId,
-        timeByState,
-        timeByPart,
-        partialWorkSessions,
-      ]),
-      [[h, "old-comment", null, null, 1]]
-    );
+    assert.equal(staleResponse.status, 404);
+    assert.equal(errorSchema.parse(await staleResponse.json()).error.code, "role_not_in_scope");
     details.set("host", h);
     details.set("session", s);
     const markers = await get("/api/timeline/markers", details);
@@ -544,9 +534,11 @@ export async function runSqlWorkload(read: ReadSql) {
         .entries.rows.some(({ text }) => text === "Synthetic experiment activity")
     );
 
+    // The edge sessions' transcript spans end at the window start or have no end, and they have no
+    // activity, so neither has an observed span in the window.
     for (const [id, count] of [
       [legacyId, 1],
-      ["fixture-edge", 2],
+      ["fixture-edge", 0],
       ["fixture-late", 1],
       ["fixture-load-edge", 0],
     ] as const) {
@@ -616,10 +608,11 @@ export async function runSqlWorkload(read: ReadSql) {
     );
 
     selection.delete("root");
+    // Every scope holds the one session with an observed span.
     for (const [parameter, value, count] of [
-      ["root", "DEMO-2", 4],
-      ["project", "DEMO", 5],
-      ["scope", "all", 6],
+      ["root", "DEMO-2", 1],
+      ["project", "DEMO", 1],
+      ["scope", "all", 1],
     ] as const) {
       selection.set(parameter, value);
       const response = await get("/api/timeline/summary", selection);

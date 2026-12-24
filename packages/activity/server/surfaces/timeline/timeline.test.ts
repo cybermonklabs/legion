@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Coverage } from "../../../shared/contract";
+import { errorSchema } from "../../../shared/contract";
 import {
+  markerLabelCharacters,
   markersSchema,
   rolesSchema,
   sessionsSchema,
@@ -144,6 +145,18 @@ function fixture(): Sources {
       yield { host: "good", sessionId: "same", at: t + minute + 10, count: 1 };
       yield { host: "good", sessionId: "same", at: t + 2 * minute, count: 3 };
       yield { host: "good", sessionId: "same", at: t + 3 * minute, count: 9 };
+    },
+    // Each span ends one millisecond before its stored membership end, so the stored and the
+    // observed windows agree in this fixture. "same" on "good" starts at its first interval.
+    async *transcriptSpans() {
+      yield { host: "good", sessionId: "same", from: t + 1, to: span.to - 1 };
+      yield { host: "lag", sessionId: "same", from: t, to: span.to - 1 };
+      yield { host: "good", sessionId: "exclusive", from: t, to: span.to - 1 };
+      for (let i = 0; i < 2050; i++)
+        yield { host: "good", sessionId: `worker-${i}`, from: t + 2 * minute, to: span.to - 1 };
+      yield { host: "good", sessionId: "outside", from: t, to: t + minute - 1 };
+      yield { host: "good", sessionId: "old-open", from: t, to: span.to - 1 };
+      yield { host: "good", sessionId: "upper", from: t + 3 * minute, to: span.to - 1 };
     },
     async *intervalRevisions() {
       yield { host: "good", sessionId: "same", revision: "1", certified: true };
@@ -344,7 +357,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     expect(workerPage.sessions.rows[0]).toMatchObject({
       host: "good",
       sessionId: "old-open",
-      endedAt: null,
+      endedAt: new Date(span.to).toISOString(),
     });
     const nextWorkers = encodeURIComponent(workerPage.sessions.next ?? "missing");
     const moreWorkers = sessionsSchema.parse(
@@ -458,7 +471,8 @@ test("clips work to the verified session frontier rather than the host interval 
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   // Host "good" also runs ELSE-1's session "exclusive": certified, but no interval was read. It is
-  // outside DEMO-1, so DEMO-1's receipt for "good" stays complete.
+  // outside DEMO-1, so DEMO-1's receipt for "good" names only DEMO-1's uncertified members (the
+  // 2,050 workers and "old-open"), not a session classified but not measured.
   sources.intervalRevisions = async function* () {
     yield { host: "good", sessionId: "same", revision: "1", certified: true };
     yield { host: "good", sessionId: "exclusive", revision: "1", certified: true };
@@ -504,8 +518,8 @@ test("clips work to the verified session frontier rather than the host interval 
         expect.objectContaining({
           source: "intervals",
           host: "good",
-          state: "complete",
-          detail: `Classifier versions in this generation: ${classifierVersion}.`,
+          state: "partial",
+          detail: `2051 sessions waiting for the classifier. Classifier versions in this generation: ${classifierVersion}.`,
         }),
         expect.objectContaining({
           source: "intervals",
@@ -686,36 +700,32 @@ test("a host receipt names its own uncounted sessions by cause, experiment membe
   });
 });
 
-test("every Timeline receipt states the work time rule", async () => {
+test("every Timeline receipt states one work rule apart from its source coverage", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`;
-    for (const path of [
-      `timeline/summary?root=DEMO-1&${window}`,
-      `timeline?root=DEMO-1&${window}`,
-      `timeline/roles?${detail}`,
-      `timeline/sessions?${detail}&role=worker`,
-      `timeline/markers?${detail}`,
-    ]) {
+    const rules = new Set<string>();
+    for (const [path, schema] of [
+      [`timeline/summary?root=DEMO-1&${window}`, summarySchema],
+      [`timeline/summary?scope=all&${window}`, summarySchema],
+      [`timeline?project=DEMO&${window}`, timelineSchema],
+      [`timeline/roles?${detail}`, rolesSchema],
+      [`timeline/sessions?${detail}&role=worker`, sessionsSchema],
+      [`timeline/markers?${detail}`, markersSchema],
+    ] as const) {
       const response = await handle(
         new Request(`http://localhost/api/${path}`, { headers: header })
       );
       expect(response.status).toBe(200);
-      const { receipt } = (await response.json()) as { receipt: { coverage: Coverage[] } };
-      expect(receipt.coverage.filter(({ source }) => source === "work time")).toEqual([
-        {
-          source: "work time",
-          host: null,
-          through: null,
-          state: "complete",
-          detail:
-            "Work counts while a session is tied to the selected issue, experiment or project; a tie from a claim alone lasts the claim, other evidence ties the whole session.",
-        },
-      ]);
+      const { receipt } = schema.parse(await response.json());
+      expect(receipt.coverage.map(({ source }) => source)).not.toContain("work time");
+      expect(receipt.workRule?.length).toBeGreaterThan(0);
+      rules.add(receipt.workRule ?? "");
     }
+    expect(rules.size).toBe(1);
   } finally {
     model.close();
   }
@@ -760,7 +770,7 @@ test("measures certified sessions on a pending host without counting stale inter
     }
   };
   sources.transcriptSpans = async function* () {
-    yield { host: "lag", sessionId: "certified", from: t, to: span.to };
+    for (const [host, sessionId] of sessions) yield { host, sessionId, from: t, to: span.to };
   };
   sources.coverage = async () => [
     { source: "intervals", host: "lag", through: span.to, state: "partial", detail: "Pending." },
@@ -848,18 +858,12 @@ test("measures certified sessions on a pending host without counting stale inter
     });
     expect((await get(`timeline/sessions?${detail}&role=wrong&${window}`)).status).toBe(404);
 
+    // A generation that an older writer publishes has no observed spans, so no window can place
+    // a session in it.
     model.db.run("UPDATE generation SET id = 'republished-by-older-writer'");
-    const republished = summarySchema.parse(
-      await (await get(`timeline/summary?root=DEMO-1&${window}`)).json()
-    );
-    expect(republished.receipt.generation).toBe("republished-by-older-writer");
-    expect(republished.totals).toMatchObject({
-      sessions: 3,
-      timeByState: null,
-      timeByPart: null,
-      partialWorkSessions: 3,
-      activityThrough: work.activityThrough,
-    });
+    const republished = await get(`timeline/summary?root=DEMO-1&${window}`);
+    expect(republished.status).toBe(503);
+    expect(errorSchema.parse(await republished.json()).error.code).toBe("model_unavailable");
   } finally {
     model.close();
   }
@@ -1041,7 +1045,7 @@ test("reports partial live work past the proven frontier even with an observed s
     expect(ended.sessions.rows).toMatchObject([
       {
         host: "good",
-        endedAt: "2025-01-01T00:03:45.000Z",
+        endedAt: new Date(span.to).toISOString(),
         timeByState: { model: 210_000, outside_classifier: 25_000 },
         partialWorkSessions: 1,
         activityThrough: "2025-01-01T00:03:55.000Z",
@@ -1336,6 +1340,11 @@ test("includes membership-only issues in Timeline and allows reading their sessi
     }
   };
   sources.markers = async function* () {};
+  const fixtureSpans = sources.transcriptSpans;
+  sources.transcriptSpans = async function* (cut, signal) {
+    yield* fixtureSpans?.(cut, signal) ?? [];
+    yield { host: "good", sessionId: "second", from: t, to: span.to - 1 };
+  };
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
@@ -1360,7 +1369,8 @@ test("includes membership-only issues in Timeline and allows reading their sessi
       `root=FARM-DEMO-7&issue=FARM-DEMO-7&role=worker&generation=${id}`
     );
     const sessions = sessionsSchema.parse(await detail.json());
-    expect(sessions.sessions.rows.map(({ sessionId }) => sessionId)).toEqual(["same", "second"]);
+    // Rows run in order of each session's recorded start: "same" on "good" starts at t + 1.
+    expect(sessions.sessions.rows.map(({ sessionId }) => sessionId)).toEqual(["second", "same"]);
   } finally {
     model.close();
   }
@@ -1373,8 +1383,8 @@ test("a rollback writer cannot leave stale Timeline indexes active", async () =>
     const before = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const path = `http://localhost/api/timeline?root=DEMO-1&${window}`;
-    const get = async () =>
-      timelineSchema.parse(await (await handle(new Request(path, { headers: header }))).json());
+    const request = () => handle(new Request(path, { headers: header }));
+    const get = async () => timelineSchema.parse(await (await request()).json());
     expect(model.hasTimelineIndexes(before.id)).toBe(true);
     const indexed = await get();
     expect(indexed.density).toEqual([2, 1]);
@@ -1382,6 +1392,7 @@ test("a rollback writer cannot leave stale Timeline indexes active", async () =>
     model.db.run("DELETE FROM timeline_index_generation");
     expect(await get()).toEqual(indexed);
     expect(model.ensureTimelineIndexes()).toBe(true);
+    expect(await get()).toEqual(indexed);
 
     model.db.transaction(() => {
       const removed = model.db.run(
@@ -1399,17 +1410,54 @@ test("a rollback writer cannot leave stale Timeline indexes active", async () =>
         "UPDATE generation SET id = 'from-older-artifact', certified_generation_id = 'from-older-artifact'"
       );
     })();
+    // That generation has no observed spans, so the Timeline refuses it, with or without indexes.
     expect(model.hasTimelineIndexes("from-older-artifact")).toBe(false);
-    const fallback = await get();
-    expect(fallback.density).toEqual([1, 1]);
-    expect(fallback.totals).toMatchObject({
-      timeByState: null,
-      timeByPart: null,
-      partialWorkSessions: fallback.totals.sessions,
-    });
+    expect((await request()).status).toBe(503);
     expect(model.ensureTimelineIndexes()).toBe(true);
-    expect(await get()).toEqual(fallback);
+    expect((await request()).status).toBe(503);
     expect(model.ensureTimelineIndexes()).toBe(false);
+    await model.refresh(sources, span, new AbortController().signal, refresh);
+    const after = await get();
+    expect([after.totals, after.density, after.issues.rows]).toEqual([
+      indexed.totals,
+      indexed.density,
+      indexed.issues.rows,
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+// The source reads one character past the label limit, so a longer label shows that it was cut.
+// Fails if a cut label reads as whole, if a label at the limit reads as cut, or if a character
+// outside the Basic Multilingual Plane counts twice.
+test("a marker label longer than the limit is cut and marked", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const long = `${"😀".repeat(markerLabelCharacters)}tail`;
+  sources.markers = async function* () {
+    for (const [id, label] of [
+      ["cut", long],
+      ["whole", "😀".repeat(markerLabelCharacters)],
+    ] as const)
+      yield { issueKey: "DEMO-2", id, at: t + minute, kind: "comment", label, href: null };
+  };
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const response = await handle(
+      new Request(
+        `http://localhost/api/timeline/markers?root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`,
+        { headers: header }
+      )
+    );
+    const rows = markersSchema.parse(await response.json()).markers.rows;
+    expect(
+      rows.map(({ id: key, label, truncated }) => [key, [...label].length, truncated])
+    ).toEqual([
+      ["cut", markerLabelCharacters, true],
+      ["whole", markerLabelCharacters, undefined],
+    ]);
   } finally {
     model.close();
   }

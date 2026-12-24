@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { activityIndexMigrationSql } from "./activity-index";
 import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
+import { sessionSpansMigrationSql } from "./session-spans";
 import { workSumsMigrationSql } from "./work-sums";
 
 export interface Migration {
@@ -173,6 +174,9 @@ const uncountedWork: Migration = {
     ALTER TABLE generation ADD COLUMN uncounted_work_generation_id TEXT;
   `,
 };
+// A rolled-back writer publishes without refreshing `session_spans`; the stamp tells a reader and
+// the next incremental refresh whether those rows describe the current generation.
+const sessionSpans: Migration = { id: "core.014", sql: sessionSpansMigrationSql };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
@@ -187,6 +191,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     terminalWorkIndexes,
     workSums,
     uncountedWork,
+    sessionSpans,
     ...migrations,
   ];
   const ids = new Set<string>();

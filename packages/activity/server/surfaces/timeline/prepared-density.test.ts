@@ -10,7 +10,7 @@ import { preparedIssueDensity } from "./prepared-density";
 import { TimelineRead } from "./read";
 import { migrations, refresh } from "./storage";
 
-test("Timeline migration adds coverage without replacing detail indexes", () => {
+test("Timeline migrations keep the detail indexes and drop the stored-span index", () => {
   const model = openModel(":memory:", migrations);
   try {
     const indexes = model.db.query<{ columns: string }, [string]>(`
@@ -21,12 +21,9 @@ test("Timeline migration adds coverage without replacing detail indexes", () => 
     expect(indexes.all("markers").map(({ columns }) => columns)).toEqual(
       expect.arrayContaining(["issue_key,at,kind", "issue_key,at,id"])
     );
-    expect(indexes.all("memberships").map(({ columns }) => columns)).toEqual(
-      expect.arrayContaining([
-        "issue_key,host,session_id,started_at,ended_at",
-        "issue_key,role,started_at,host,session_id",
-      ])
-    );
+    const memberships = indexes.all("memberships").map(({ columns }) => columns);
+    expect(memberships).toContain("issue_key,role,started_at,host,session_id");
+    expect(memberships).not.toContain("issue_key,host,session_id,started_at,ended_at");
   } finally {
     model.close();
   }
@@ -86,6 +83,8 @@ const sources: Sources = {
   },
 };
 
+// Each session's observed span comes from its activity here. The stored spans of `ended-at-day`
+// and `starts-at-to` do not cover their points, and `quiet` has none.
 test("publish counts one session per issue and bucket inside each exact window", async () => {
   const model = openModel(":memory:", migrations);
   try {
@@ -93,9 +92,9 @@ test("publish counts one session per issue and bucket inside each exact window",
     const read = (from: number, bucket: number, issueKeys: string[] = keys) =>
       preparedIssueDensity(model.db, generation.id, from, to, bucket, issueKeys);
     expect(read(day, 9 * minute)).toEqual([
-      { rowKey: "DEMO-1", bucket: 0, count: 2 },
+      { rowKey: "DEMO-1", bucket: 0, count: 3 },
       { rowKey: "DEMO-1", bucket: 1, count: 2 },
-      { rowKey: "DEMO-1", bucket: 159, count: 1 },
+      { rowKey: "DEMO-1", bucket: 159, count: 2 },
       { rowKey: "DEMO-2", bucket: 0, count: 1 },
       { rowKey: "DEMO-2", bucket: 1, count: 1 },
       { rowKey: "DEMO-2", bucket: 159, count: 1 },
@@ -104,7 +103,7 @@ test("publish counts one session per issue and bucket inside each exact window",
       { rowKey: "DEMO-1", bucket: 0, count: 1 },
       { rowKey: "DEMO-1", bucket: 143, count: 1 },
       { rowKey: "DEMO-1", bucket: 144, count: 3 },
-      { rowKey: "DEMO-1", bucket: 167, count: 1 },
+      { rowKey: "DEMO-1", bucket: 167, count: 2 },
       { rowKey: "DEMO-2", bucket: 0, count: 1 },
       { rowKey: "DEMO-2", bucket: 143, count: 1 },
       { rowKey: "DEMO-2", bucket: 144, count: 1 },
@@ -190,7 +189,7 @@ test("shifted and clipped windows use exact reads when no prepared window matche
         const totals = read.totals(true).buckets;
         expect(totals.slice(0, 2)).toEqual([3, 2]);
         expect(totals.at(-1)).toBe(0);
-        expect(read.issueMeasures(["DEMO-3"]).get("DEMO-3")?.buckets).toEqual(Array(160).fill(0));
+        expect(read.issueMeasures(["DEMO-3"]).get("DEMO-3")).toBeUndefined();
       }
     );
     const short = await model.refresh(

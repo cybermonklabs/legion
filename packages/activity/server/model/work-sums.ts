@@ -238,8 +238,8 @@ export const verifiedWorkCoverage = `verified_work_coverage AS (
   WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
 )`;
 
-// A population row may carry the period its session is tied to the row (`from_at`, `to_at`;
-// NULL is unbounded). Overlapping periods of one session in one row merge, so a session counts
+// A population row may carry the period in which its session belongs to the row (`from_at`,
+// `to_at`; NULL is unbounded). Overlapping periods of one session in one row merge, so a session counts
 // once per row. Whole hours inside a period are summed in SQLite; only the hour at each period
 // edge is decoded, so no bound is rounded. CROSS JOIN keeps the selected sessions as the outer
 // loop: SQLite otherwise scans work_hours_hour from the window start across every session.

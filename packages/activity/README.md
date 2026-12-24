@@ -77,6 +77,8 @@ Use classified work time only where interval coverage supports it.
 `timeByPart` groups measured milliseconds into work, waiting, stalled, interrupted, residual gaps, outside the classifier, and unknown.
 Work includes model and tool time only. Both fields are `null` if no time is measured.
 The receipt lists the classifier versions for hosts in the selected population.
+`receipt.workRule` states in plain text when a session's work counts toward a row and a total.
 `partialWorkSessions` counts sessions without certified coverage through the window end.
 A transcript's last recorded timestamp does not establish when the session stopped.
+A session row's `startedAt` and `endedAt` bound the session's recorded time in the generation, with `endedAt` exclusive; they are not when the session began or stopped outside the generation.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.

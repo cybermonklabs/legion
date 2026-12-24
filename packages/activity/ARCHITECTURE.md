@@ -36,12 +36,17 @@ At startup each read worker loads the saved generation's compact activity timest
 After a new generation publishes, it reads the new timestamp arrays from SQLite.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.
-A session's work counts toward an issue, experiment, project or all projects only while the session is tied to it, and once per target.
-A tie whose only evidence is a claim lasts the claim's period; title, folder, parent and experiment evidence tie the whole session.
-At publish, Timeline stores each target's state totals per UTC hour, with each tie clipped exactly to its period and to the session's measured frontier.
-A read sums the whole hours of any window and decodes only the two partial hours from each tied session's hour changes, so no window is rounded.
-A root set or a role reads its sessions' tied periods directly.
-The scope density counts distinct sessions and does not sum issue rows.
+A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and its counted intervals.
+When a claim is its only evidence for an issue, it belongs to that issue from the claim to the release, inside that span.
+The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them.
+`belongingPeriods` in `server/model/session-spans.ts` is the one definition of that period, and each receipt states it in `workRule`.
+Every Timeline number counts a session only while it belongs to the row, and once per row: session and coverage counts, density, state totals, roles, session rows, totals, and the sessions of the host receipt.
+At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
+A read sums the whole hours of any window and decodes only the two partial hours from each session's hour changes, so no window is rounded.
+A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote.
+A session row shows the session's observed span, not the start and end of its membership row.
+A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
+The reader refuses a generation that a writer without observed spans published, until the next refresh.
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
@@ -66,7 +71,7 @@ A generation from an earlier artifact has no work sums, so the next refresh rebu
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-A host's interval receipt counts the receipt's own member sessions with activity in the window whose work is not counted: waiting for the classifier, refused by it, or classified but not measured.
+A host's interval receipt counts the receipt's own member sessions that belong in the window and have activity in it, and whose work is not counted: waiting for the classifier, refused by it, or classified but not measured.
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
 A session's work is counted once a certified classifier result and the intervals read for it agree on one revision.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
@@ -76,6 +81,7 @@ A missing interval read does not mean zero work.
 The browser plots pull request and alert marks, and keeps ordinary events in the inspector.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
+A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.
 
 ## Add a surface
 

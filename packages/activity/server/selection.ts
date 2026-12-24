@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
 import { HttpError } from "./http";
 import type { ReadModel } from "./model";
-import { experimentOverlap } from "./model/experiments";
+import { belongingPeriods } from "./model/session-spans";
 
 export type Bindings = Record<string, number | string | null>;
 
@@ -52,9 +52,10 @@ const uncountedWork = [
 type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
 
 /**
- * Reads transcript and interval receipts for every host of the receipt's member sessions.
- * `members.sql` selects those sessions as `host, session_id` rows and may begin with WITH.
- * The window binds `$from` and `$to`.
+ * Reads transcript and interval receipts for every host of the receipt's member sessions, and
+ * counts the members whose work is not counted. `members.sql` selects the sessions that belong
+ * to the selection in the window as `host, session_id` rows and may begin with WITH. The window
+ * binds `$from` and `$to`.
  */
 export function readHostCoverage(
   db: Database,
@@ -73,10 +74,6 @@ export function readHostCoverage(
         count(*) FILTER (WHERE u.cause = 'refused') AS refused,
         count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured
       FROM member_hosts m JOIN uncounted_work u USING (host, session_id)
-      WHERE EXISTS (
-        SELECT 1 FROM activity a
-        WHERE a.host = m.host AND a.session_id = m.session_id AND a.at >= $from AND a.at < $to
-      )
       GROUP BY m.host
     ),
     host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
@@ -117,7 +114,11 @@ export function iso(ms: number): string {
 }
 
 export function staleGeneration(): HttpError {
-  return new HttpError(409, "stale_generation", "The data changed. Reload the activity view.");
+  return new HttpError(
+    409,
+    "stale_generation",
+    "The data changed after this generation. Read again without a generation, or with the current one."
+  );
 }
 
 // A surface filters its own rows with the same scope rule. Name a row's own project column
@@ -157,15 +158,17 @@ function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
   };
 }
 
-/** Defines `scoped_experiment_members` with the same columns as `experiment_memberships`. */
+/** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
+ * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
   scope: Extract<Scope, { kind: "experiments" }>,
   from: number,
   to: number
 ): { members: string; bindings: Bindings } {
   return {
-    members: `scoped_experiment_members AS (SELECT * FROM experiment_memberships
-      WHERE experiment_id IN (SELECT value FROM json_each($experiments)) AND ${experimentOverlap})`,
+    members: `scoped_experiment_members AS (SELECT * FROM (${belongingPeriods(
+      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+    )}) WHERE from_at < $to AND to_at > $from)`,
     bindings: { experiments: JSON.stringify(scope.ids), from, to },
   };
 }

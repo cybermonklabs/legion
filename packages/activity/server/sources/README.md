@@ -12,6 +12,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Membership uses the latest live issue/session index row for each issue, host and session.
   Title, folder, parent and dated claim evidence can coexist on that row.
   Memberships with no recorded end are open, including when they started before the window.
+  The read model does not use a membership's start or end to place its session in time, except for the dates of a claim that is the only evidence.
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.
@@ -29,6 +30,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
   Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
+  The writer joins each session's transcript span, activity points and counted intervals into the observed span that places the session in time.
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.
   If Dispatch repeats an event identity, the marker uses the latest receipt within the observation cut.
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.

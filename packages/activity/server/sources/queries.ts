@@ -235,7 +235,7 @@ export const queries = {
   markers: `WITH markers AS (
     SELECT issue_key AS issueKey, concat('dispatch-', toString(event_id)) AS id, issued_at AS ts,
       toString(type) AS kind, substringUTF8(coalesce(nullIf(JSONExtractString(payload, 'body'), ''),
-        nullIf(JSONExtractString(payload, 'question'), ''), nullIf(JSONExtractString(payload, 'status'), ''), toString(type)), 1, 600) AS label,
+        nullIf(JSONExtractString(payload, 'question'), ''), nullIf(JSONExtractString(payload, 'status'), ''), toString(type)), 1, 601) AS label,
       concat('dispatch://', issue_key, multiIf(
         type = 'comment.created' AND JSONExtractString(payload, 'id') != '', concat('/comment/', JSONExtractString(payload, 'id')),
         startsWith(type, 'ask.') AND JSONExtractString(payload, 'ask_id') != '', concat('/ask/', JSONExtractString(payload, 'ask_id')),
@@ -305,13 +305,20 @@ export const queries = {
     LEFT JOIN held AS d ON h.host = d.host
   ORDER BY host`,
 
-  transcript: `WITH loads AS (
+  // The page and the change check both use the session's calls. A scalar subquery runs once,
+  // so the calls are scanned once and both uses see the same rows.
+  transcript: `WITH (
+    SELECT groupArray((call_id, started_at, tool, intent, command, rev, batch)) FROM transcripts.calls
+    WHERE host = {host:String} AND session_id = {session:String} AND started_at >= ${lower} AND started_at < ${upper}
+  ) AS calls_in_window, loads AS (
     SELECT batch, loaded_at FROM transcripts.loads FINAL WHERE host = {host:String}
   ), committed AS (
     SELECT batch FROM loads WHERE loaded_at < ${observed}
   ), current_calls AS (
-    SELECT call_id, started_at, tool, intent, command, rev, batch FROM transcripts.calls
-    WHERE host = {host:String} AND session_id = {session:String} AND started_at >= ${lower} AND started_at < ${upper}
+    SELECT tupleElement(c, 1) AS call_id, tupleElement(c, 2) AS started_at, tupleElement(c, 3) AS tool,
+      tupleElement(c, 4) AS intent, tupleElement(c, 5) AS command, tupleElement(c, 6) AS rev,
+      tupleElement(c, 7) AS batch
+    FROM (SELECT arrayJoin(calls_in_window) AS c)
   ), entries AS (
     SELECT concat('message-', hex(SHA256(toJSONString((
         m.seq, at, toString(m.role), toString(m.kind), m.text,

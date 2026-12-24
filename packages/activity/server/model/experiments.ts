@@ -7,6 +7,3 @@ export const experimentMembershipMigrationSql = `
   CREATE TABLE experiment_memberships (${experimentMembershipColumns}) STRICT;
   CREATE INDEX experiment_role_page ON experiment_memberships(experiment_id, role, started_at, host, session_id);
 `;
-
-// Historic trial records with only a start provide no evidence beyond that timestamp.
-export const experimentOverlap = "started_at < $to AND coalesce(ended_at, started_at) >= $from";

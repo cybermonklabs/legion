@@ -1,10 +1,15 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt } from "../../../shared/contract";
 import type { Summary, WorkStateDuration } from "../../../shared/timeline";
-import { activityResolutionMs, workTimeParts } from "../../../shared/timeline";
+import {
+  activityResolutionMs,
+  markerLabelCharacters,
+  workTimeParts,
+} from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
+import { belongingPeriods, hasSessionSpans } from "../../model/session-spans";
 import { readWork, verifiedWorkCoverage } from "../../model/work-sums";
 import {
   type Bindings,
@@ -13,33 +18,33 @@ import {
   readHostCoverage,
   type SelectionRead,
 } from "../../selection";
-import { issueMembershipOverlap, preparedIssueDensity, timelineBucketMs } from "./prepared-density";
-import {
-  memberOverlap,
-  type TargetKind,
-  targetCounts,
-  targetWork,
-  tiedFrom,
-  tiedPeriod,
-  tiedTo,
-} from "./target-work";
+import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
+import { preparedTargets, type TargetKind, targetWork } from "./target-work";
 
-// Work counts while a session is tied to the row. `population` lists each row's sessions with
-// their tied periods (`from_at`, `to_at`). Prepared target sums answer whole issues, experiments,
-// projects and all projects; the population answers any other row, or a generation whose
-// prepared sums are not written yet.
-type WorkSource = {
-  population: string;
+/** The rule that every Timeline count, density and work sum follows, for a person to read. */
+export const workRule =
+  "Each session's work counts once in each issue, experiment and project that the session belongs to, and once in each total. " +
+  "A session belongs from its first recorded event to its last. " +
+  "When a claim is the only reason that a session belongs to an issue, it belongs only from the claim to the release.";
+
+// Every number of a row reads one population: the row's sessions with the periods in which they
+// belong to it (`rowKey, host, session_id, from_at, to_at`). Whole issues, experiments, projects
+// and all projects read the periods prepared at publish; other rows, and a generation whose
+// prepared rows are not written, apply the same rule at read time.
+type Population = {
+  sql: string;
+  values: Bindings;
   target?: { kind: TargetKind; targets: readonly string[]; rowKey?: string };
 };
 
 export const unrecordedRole = "(not recorded)";
+/** A session row: `startedAt` and `endedAt` bound the session's recorded time in the generation. */
 export type Membership = {
   host: string;
   sessionId: string;
   title: string | null;
   startedAt: number;
-  endedAt: number | null;
+  endedAt: number;
   evidence: string;
 };
 type Issue = {
@@ -49,7 +54,14 @@ type Issue = {
   activityRank: number;
   sessionRank: number;
 };
-export type Mark = { id: string; at: number; kind: string; label: string; href: string | null };
+export type Mark = {
+  id: string;
+  at: number;
+  kind: string;
+  label: string;
+  href: string | null;
+  truncated?: true;
+};
 type Measures = Omit<Summary["totals"], "issues" | "experiments"> & { buckets: number[] };
 type CoverageCounts = {
   rowKey: string;
@@ -66,14 +78,8 @@ const transcriptCoverage = `transcript_coverage AS (
   SELECT host, max(complete_through) AS transcript_through
   FROM coverage WHERE source = 'transcripts' GROUP BY host
 )`;
-const workTimeRule: Receipt["coverage"][number] = {
-  source: "work time",
-  host: null,
-  through: null,
-  state: "complete",
-  detail:
-    "Work counts while a session is tied to the selected issue, experiment or project; a tie from a claim alone lasts the claim, other evidence ties the whole session.",
-};
+const inWindow = "from_at < $to AND to_at > $from";
+const sessionKeys = "SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each($keys)";
 
 export class TimelineRead {
   readonly receipt: Receipt;
@@ -83,16 +89,23 @@ export class TimelineRead {
   private readonly bindings: Bindings;
   private readonly db: Database;
   private readonly indexesReady: boolean;
+  private preparedRows?: boolean;
   private readonly points?: ActivityPointCache;
-  private readonly members: string;
+  private readonly memberTable: "memberships" | "experiment_memberships";
   private readonly memberKey: "issue_key" | "experiment_id";
   private readonly selection: SelectionRead;
 
   constructor(model: ReadModel, selection: SelectionRead) {
     const { from, to } = selection;
     this.selection = selection;
-    this.receipt = selection.receipt;
+    this.receipt = { ...selection.receipt, workRule };
     this.db = model.db;
+    if (!hasSessionSpans(this.db, this.receipt.generation))
+      throw new HttpError(
+        503,
+        "model_unavailable",
+        "The Timeline needs the next refresh before it can count sessions."
+      );
     this.indexesReady = model.hasTimelineIndexes(this.receipt.generation);
     this.points = model.activityPointsFor(this.receipt.generation);
     if (to - from < activityResolutionMs) {
@@ -107,10 +120,7 @@ export class TimelineRead {
     this.bucketMs = timelineBucketMs(from, to);
     this.bucketCount = Math.ceil((to - from) / this.bucketMs);
     const scope = this.receipt.scope;
-    this.members =
-      scope.kind === "experiments"
-        ? "scoped_experiment_members"
-        : `(SELECT * FROM memberships WHERE ${issueMembershipOverlap})`;
+    this.memberTable = scope.kind === "experiments" ? "experiment_memberships" : "memberships";
     this.memberKey = scope.kind === "experiments" ? "experiment_id" : "issue_key";
     if (scope.kind === "experiments") {
       if (!this.receipt.coverage.some(({ source }) => source === "experiment membership")) {
@@ -129,69 +139,124 @@ export class TimelineRead {
     }
   }
 
+  /** Whether the prepared target periods and sums describe this generation. */
+  private get prepared(): boolean {
+    this.preparedRows ??= preparedTargets(this.db, this.receipt.generation);
+    return this.preparedRows;
+  }
+
   private all<T>(sql: string, extra: Bindings = {}): T[] {
     return this.db.query<T, Bindings>(sql).all({ ...this.bindings, ...extra });
   }
 
-  coverage(target?: CoverageTarget): Receipt {
-    let filter = "";
-    const values: Bindings = {};
-    if (target !== undefined) {
-      filter = ` WHERE ${this.memberKey} = $group`;
-      values.group = target.issue;
-      if ("role" in target) {
-        filter += " AND role IS $role";
-        values.role = target.role === unrecordedRole ? null : target.role;
-      } else if ("host" in target) {
-        filter += " AND host = $host AND session_id = $sessionId";
-        values.host = target.host;
-        values.sessionId = target.sessionId;
-      }
-    }
-    const coverage = readHostCoverage(this.db, this.selection, {
-      sql: `WITH ${this.scoped} SELECT host, session_id FROM ${this.members} JOIN scoped USING (${this.memberKey})${filter}`,
-      bindings: { ...this.bindings, ...values },
-    });
+  /** Membership rows that match `filter`, each with the period in which its session belongs. */
+  private members(filter: string): string {
+    return belongingPeriods(`SELECT * FROM ${this.memberTable} WHERE ${filter}`);
+  }
+
+  private targets(kind: TargetKind, targets: readonly string[], rowKey?: string): Population {
     return {
-      ...this.receipt,
-      coverage: [...this.receipt.coverage, workTimeRule, ...coverage],
+      sql: `SELECT ${rowKey === undefined ? "target" : "$tieRowKey"} AS rowKey, host, session_id, from_at, to_at
+        FROM timeline_ties WHERE kind = $tieKind AND target IN (SELECT value FROM json_each($tieTargets))`,
+      values: {
+        tieKind: kind,
+        tieTargets: JSON.stringify(targets),
+        ...(rowKey !== undefined && { tieRowKey: rowKey }),
+      },
+      target: { kind, targets, rowKey },
     };
   }
 
-  private metrics(
-    population: string,
-    values: Bindings,
-    density: boolean,
-    work: WorkSource
-  ): Map<string, Measures> {
-    const base = `WITH RECURSIVE ${this.scoped}, population AS (${population})`;
+  private scopePopulation(): Population {
+    const scope = this.receipt.scope;
+    if (scope.kind === "all" && this.prepared) return this.targets("all", [""]);
+    if (scope.kind === "project" && this.prepared)
+      return this.targets("project", [scope.project], "");
+    return {
+      sql:
+        scope.kind === "experiments"
+          ? "SELECT '' AS rowKey, host, session_id, from_at, to_at FROM scoped_experiment_members"
+          : `SELECT '' AS rowKey, host, session_id, from_at, to_at
+            FROM (${this.members("issue_key IN (SELECT issue_key FROM scoped)")})`,
+      values: {},
+    };
+  }
+
+  private rowPopulation(keys: readonly string[]): Population {
+    if (this.prepared)
+      return this.targets(this.memberKey === "issue_key" ? "issue" : "experiment", keys);
+    return {
+      sql: `SELECT ${this.memberKey} AS rowKey, host, session_id, from_at, to_at
+        FROM (${this.members(`${this.memberKey} IN (SELECT value FROM json_each($keys))`)})`,
+      values: { keys: JSON.stringify(keys) },
+    };
+  }
+
+  private rolePopulation(issue: string): Population {
+    return {
+      sql: `SELECT coalesce(role, $unknown) AS rowKey, host, session_id, from_at, to_at
+        FROM (${this.members(`${this.memberKey} = $issue`)})`,
+      values: { issue, unknown: unrecordedRole },
+    };
+  }
+
+  private sessionPopulation(issue: string, sessions: readonly [string, string][]): Population {
+    return {
+      sql: `SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
+        FROM (${this.members(`${this.memberKey} = $issue AND (host, session_id) IN (${sessionKeys})`)})`,
+      values: { issue, keys: JSON.stringify(sessions) },
+    };
+  }
+
+  coverage(target?: CoverageTarget): Receipt {
+    let population = this.scopePopulation();
+    let filter = "";
+    if (target !== undefined) {
+      if ("host" in target) {
+        population = this.sessionPopulation(target.issue, [[target.host, target.sessionId]]);
+      } else if ("role" in target) {
+        population = this.rolePopulation(target.issue);
+        filter = " AND rowKey = $role";
+        population.values.role = target.role;
+      } else {
+        population = this.rowPopulation([target.issue]);
+      }
+    }
+    const coverage = readHostCoverage(this.db, this.selection, {
+      sql: `WITH ${this.scoped}, population AS (${population.sql})
+        SELECT host, session_id FROM population WHERE ${inWindow}${filter}`,
+      bindings: { ...this.bindings, ...population.values },
+    });
+    return { ...this.receipt, coverage: [...this.receipt.coverage, ...coverage] };
+  }
+
+  private metrics({ sql, values, target }: Population, density: boolean): Map<string, Measures> {
+    const base = `WITH RECURSIVE ${this.scoped}, population AS (${sql})`;
     const bindings = { ...this.bindings, ...values };
     const result = new Map<string, Measures>();
-    const { target } = work;
-    const prepared =
-      target &&
-      targetCounts(
-        this.db,
-        this.receipt.generation,
-        target.kind,
-        target.targets,
-        this.selection.from,
-        this.selection.to
-      )?.map((row) => (target.rowKey === undefined ? row : { ...row, rowKey: target.rowKey }));
-    for (const { rowKey, sessions, partialWorkSessions, activityThrough } of prepared ??
-      this.all<CoverageCounts>(
-        `${base}, ${transcriptCoverage}, ${verifiedWorkCoverage}
-        -- The last observed event is not proof that the session has ended.
-        SELECT rowKey, count(*) AS sessions,
-          count(*) FILTER (
-            WHERE h.transcript_through IS NULL OR w.complete_through IS NULL OR w.complete_through < $to
-          ) AS partialWorkSessions,
-          CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
-        FROM population p LEFT JOIN transcript_coverage h USING (host)
-        LEFT JOIN verified_work_coverage w USING (host, session_id)
-        GROUP BY rowKey`,
-        values
-      )) {
+    for (const {
+      rowKey,
+      sessions,
+      partialWorkSessions,
+      activityThrough,
+    } of this.all<CoverageCounts>(
+      `${base}, ${transcriptCoverage}, ${verifiedWorkCoverage}, present AS (
+        SELECT DISTINCT rowKey, host, session_id FROM population WHERE ${inWindow}
+      ), hosts AS (
+        SELECT rowKey, host, count(*) AS sessions,
+          count(*) FILTER (WHERE w.complete_through IS NULL OR w.complete_through < $to) AS unmeasured
+        FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
+        GROUP BY rowKey, host
+      )
+      -- Counted per host first, so each host's transcript cut joins once, not once per session.
+      -- The last observed event is not proof that the session has ended.
+      SELECT rowKey, sum(sessions) AS sessions,
+        sum(CASE WHEN h.transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
+        CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
+      FROM hosts LEFT JOIN transcript_coverage h USING (host)
+      GROUP BY rowKey`,
+      values
+    )) {
       result.set(rowKey, {
         sessions,
         buckets: density ? Array<number>(this.bucketCount).fill(0) : [],
@@ -201,82 +266,64 @@ export class TimelineRead {
         activityThrough: activityThrough === null ? null : iso(activityThrough),
       });
     }
+    const asRow = <T extends { rowKey: string }>(row: T) =>
+      target?.rowKey === undefined ? row : { ...row, rowKey: target.rowKey };
     if (density) {
-      // Seek to the next bucket instead of sorting every recorded point. Each population row is one session.
-      const firstPoint = (alias: "p" | "s", lower: string) => `(SELECT a.at FROM activity a
-        WHERE a.host = ${alias}.host AND a.session_id = ${alias}.session_id AND a.at >= ${lower} AND a.at < $to
-        ORDER BY a.at LIMIT 1)`;
-      const issues = work.target?.kind === "issue" ? work.target.targets : undefined;
       const preparedDensity =
-        issues &&
-        preparedIssueDensity(
-          this.db,
-          this.receipt.generation,
-          this.selection.from,
-          this.selection.to,
-          this.bucketMs,
-          issues
-        );
-      // A prepared target lists its member sessions once each, without re-deriving the scope.
-      const densityBase =
-        prepared && target
-          ? `WITH population AS (
-              SELECT ${target.rowKey === undefined ? "target" : "$densityRowKey"} AS rowKey, host, session_id
-              FROM timeline_target_members
-              WHERE kind = $densityKind AND target IN (SELECT value FROM json_each($densityTargets))
-                AND ${memberOverlap(target.kind)}
-              GROUP BY target, host, session_id
-            )`
-          : base;
-      const densityBindings =
-        prepared && target
-          ? {
-              from: this.selection.from,
-              to: this.selection.to,
-              bucket: this.bucketMs,
-              densityKind: target.kind,
-              densityTargets: JSON.stringify(target.targets),
-              ...(target.rowKey !== undefined && { densityRowKey: target.rowKey }),
-            }
-          : bindings;
+        target?.kind === "issue"
+          ? preparedIssueDensity(
+              this.db,
+              this.receipt.generation,
+              this.selection.from,
+              this.selection.to,
+              this.bucketMs,
+              target.targets
+            )
+          : undefined;
+      // Seek to the next bucket instead of sorting every recorded point. A session counts once in
+      // a bucket, also with several periods in one row.
+      const firstPoint = (lower: string) => `(SELECT a.at FROM activity a
+        WHERE a.host = s.host AND a.session_id = s.session_id AND a.at >= ${lower} AND a.at < s.hi
+        ORDER BY a.at LIMIT 1)`;
       const activity =
         preparedDensity ??
         (this.indexesReady
-          ? readIndexedActivity(this.db, densityBase, densityBindings, this.points)
+          ? readIndexedActivity(this.db, base, bindings, this.points)
           : this.all<{ rowKey: string; bucket: number; count: number }>(
               `${base},
-        seen(rowKey, host, session_id, at) AS (
-          SELECT p.rowKey, p.host, p.session_id, ${firstPoint("p", "$from")} FROM population p
-          UNION ALL
-          SELECT s.rowKey, s.host, s.session_id, ${firstPoint("s", "($from + ((s.at - $from) / $bucket + 1) * $bucket)")}
-          FROM seen s WHERE s.at IS NOT NULL
-        ) SELECT rowKey, (at - $from) / $bucket AS bucket, count(*) AS count
-        FROM seen WHERE at IS NOT NULL GROUP BY rowKey, bucket`,
+              periods AS (
+                SELECT rowKey, host, session_id, max(from_at, $from) AS lo, min(to_at, $to) AS hi
+                FROM population WHERE ${inWindow}
+              ),
+              seen(rowKey, host, session_id, hi, at) AS (
+                SELECT s.rowKey, s.host, s.session_id, s.hi, ${firstPoint("s.lo")} FROM periods s
+                UNION ALL
+                SELECT s.rowKey, s.host, s.session_id, s.hi,
+                  ${firstPoint("($from + ((s.at - $from) / $bucket + 1) * $bucket)")}
+                FROM seen s WHERE s.at IS NOT NULL
+              )
+              SELECT rowKey, (at - $from) / $bucket AS bucket,
+                count(DISTINCT json_array(host, session_id)) AS count
+              FROM seen WHERE at IS NOT NULL GROUP BY rowKey, bucket`,
               values
             ));
       for (const row of activity) {
-        const key = result.get(row.rowKey);
+        const key = result.get(asRow(row).rowKey);
         if (key) key.buckets[row.bucket] = row.count;
       }
     }
     const stateTotals = new Map<string, WorkStateDuration[]>();
-    const preparedWork =
-      target &&
-      targetWork(
-        this.db,
-        this.receipt.generation,
-        target.kind,
-        target.targets,
-        this.selection.from,
-        this.selection.to
-      )?.map((row) => (target.rowKey === undefined ? row : { ...row, rowKey: target.rowKey }));
     const rows =
-      preparedWork ??
-      readWork(
-        this.db,
-        `WITH RECURSIVE ${this.scoped}, population AS (${work.population})`,
-        bindings
-      );
+      (target &&
+        targetWork(
+          this.db,
+          this.receipt.generation,
+          target.kind,
+          target.targets,
+          this.selection.from,
+          this.selection.to
+        )?.map(asRow)) ??
+      readWork(this.db, base, bindings);
     for (const row of rows) {
       const entries = stateTotals.get(row.rowKey);
       if (entries) entries.push(row);
@@ -298,23 +345,7 @@ export class TimelineRead {
     const counts = this.all<{ count: number }>(
       `WITH ${this.scoped} SELECT count(*) AS count FROM scoped`
     );
-    const scope = this.receipt.scope;
-    const scopedMembers = `FROM ${this.members} m ${this.memberKey === "issue_key" ? "JOIN scoped USING (issue_key)" : ""}`;
-    const measures = this.metrics(
-      `SELECT '' AS rowKey, host, session_id ${scopedMembers} GROUP BY host, session_id`,
-      {},
-      density,
-      {
-        population: `SELECT '' AS rowKey, host, session_id, ${tiedFrom("m")} AS from_at,
-          ${tiedTo("m")} AS to_at ${scopedMembers}`,
-        target:
-          scope.kind === "all"
-            ? { kind: "all", targets: [""] }
-            : scope.kind === "project"
-              ? { kind: "project", targets: [scope.project], rowKey: "" }
-              : undefined,
-      }
-    ).get("");
+    const measures = this.metrics(this.scopePopulation(), density).get("");
     const { buckets, ...totals } = measures ?? this.emptyMeasures(density);
     const count = counts[0]?.count ?? 0;
     return {
@@ -350,19 +381,7 @@ export class TimelineRead {
   }
 
   issueMeasures(keys: string[]): Map<string, Measures> {
-    const kind = this.memberKey === "issue_key" ? "issue" : "experiment";
-    return this.metrics(
-      `SELECT m.${this.memberKey} AS rowKey, host, session_id
-      FROM ${this.members} m JOIN json_each($keys) k ON k.value = m.${this.memberKey}`,
-      { keys: JSON.stringify(keys) },
-      true,
-      {
-        population: `SELECT m.${this.memberKey} AS rowKey, host, session_id,
-          ${tiedFrom("m")} AS from_at, ${tiedTo("m")} AS to_at
-          FROM ${this.members} m JOIN json_each($keys) k ON k.value = m.${this.memberKey}`,
-        target: { kind, targets: keys },
-      }
-    );
+    return this.metrics(this.rowPopulation(keys), true);
   }
 
   issueMarks(keys: string[]): { key: string; bucket: number; kind: string }[] {
@@ -417,17 +436,8 @@ export class TimelineRead {
   }
 
   roles(issue: string): Map<string, Measures> {
-    return this.metrics(
-      `SELECT COALESCE(role, $unknown) AS rowKey, host, session_id
-      FROM ${this.members} WHERE ${this.memberKey} = $issue ORDER BY rowKey`,
-      { issue, unknown: unrecordedRole },
-      true,
-      {
-        population: `SELECT COALESCE(role, $unknown) AS rowKey, host, session_id,
-          ${tiedFrom("m")} AS from_at, ${tiedTo("m")} AS to_at
-          FROM ${this.members} m WHERE ${this.memberKey} = $issue`,
-      }
-    );
+    const roles = this.metrics(this.rolePopulation(issue), true);
+    return new Map([...roles].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   }
 
   sessions(
@@ -438,46 +448,33 @@ export class TimelineRead {
   ): Membership[] {
     const [at, host, sessionId] = after ?? [Number.MIN_SAFE_INTEGER, "", ""];
     return this.all<Membership>(
-      `WITH ${this.scoped}
-      SELECT host, session_id AS sessionId, title, started_at AS startedAt, ended_at AS endedAt, evidence
-      FROM ${this.members} WHERE ${this.memberKey} = $issue AND role IS $role
-      AND (started_at, host, session_id) > ($at, $host, $sessionId)
-      ORDER BY started_at, host, session_id LIMIT $limit`,
+      `SELECT p.host, p.session_id AS sessionId, p.title, s.from_at AS startedAt, s.to_at AS endedAt,
+        p.evidence
+      FROM (${this.members(`${this.memberKey} = $issue AND role IS $role`)}) p
+      JOIN session_spans s USING (host, session_id)
+      WHERE p.from_at < $to AND p.to_at > $from AND (s.from_at, p.host, p.session_id) > ($at, $host, $sessionId)
+      ORDER BY s.from_at, p.host, p.session_id LIMIT $limit`,
       { issue, role: role === unrecordedRole ? null : role, at, host, sessionId, limit }
     );
   }
 
-  sessionMeasures(rows: Membership[]): Map<string, Measures> {
-    // A session's measures cover the period it is tied to the issue it is listed under.
-    const key = `json_array(json_extract(value, '$[0]'), json_extract(value, '$[1]'))`;
+  /** Measures of each listed session while it belongs to `issue`, keyed by `[host, sessionId]`. */
+  sessionMeasures(issue: string, rows: Membership[]): Map<string, Measures> {
     return this.metrics(
-      `SELECT ${key} AS rowKey, json_extract(value, '$[0]') AS host,
-      json_extract(value, '$[1]') AS session_id
-      FROM json_each($keys)`,
-      {
-        keys: JSON.stringify(
-          rows.map(({ host, sessionId, startedAt, endedAt, evidence }) => [
-            host,
-            sessionId,
-            ...tiedPeriod(JSON.parse(evidence), startedAt, endedAt),
-          ])
-        ),
-      },
-      true,
-      {
-        population: `SELECT ${key} AS rowKey, json_extract(value, '$[0]') AS host,
-          json_extract(value, '$[1]') AS session_id, json_extract(value, '$[2]') AS from_at,
-          json_extract(value, '$[3]') AS to_at
-          FROM json_each($keys)`,
-      }
+      this.sessionPopulation(
+        issue,
+        rows.map(({ host, sessionId }) => [host, sessionId])
+      ),
+      true
     );
   }
 
   checkSession(issue: string, host: string, sessionId: string): void {
     if (
       this.all(
-        `WITH ${this.scoped}
-        SELECT 1 FROM ${this.members} WHERE ${this.memberKey} = $issue AND host = $host AND session_id = $sessionId`,
+        `SELECT 1 FROM (${this.members(
+          `${this.memberKey} = $issue AND host = $host AND session_id = $sessionId`
+        )}) WHERE ${inWindow}`,
         { issue, host, sessionId }
       ).length === 0
     ) {
@@ -502,6 +499,12 @@ export class TimelineRead {
       AND at >= $from AND at < $to AND (at, id) > ($at, $id)
       ${host === null ? "" : "AND host = $host AND session_id = $sessionId"} ORDER BY at, id LIMIT $limit`,
       { issue, host, sessionId, at, id, limit }
-    );
+    ).map((mark) => {
+      // The source reads one character past the limit so that a cut shows.
+      const characters = [...mark.label];
+      return characters.length > markerLabelCharacters
+        ? { ...mark, label: characters.slice(0, markerLabelCharacters).join(""), truncated: true }
+        : mark;
+    });
   }
 }

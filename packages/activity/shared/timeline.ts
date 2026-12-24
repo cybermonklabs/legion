@@ -118,19 +118,25 @@ export const sessionRowSchema = z.strictObject({
   host: z.string().min(1),
   sessionId: z.string().min(1),
   title: z.string().nullable(),
+  // The session's recorded time in the generation: its first recorded event, and the exclusive
+  // end after its last one, clipped to the generation.
   startedAt: timestampSchema,
-  endedAt: timestampSchema.nullable(),
+  endedAt: timestampSchema,
   evidence: z.array(evidence).min(1),
   buckets,
   ...measures,
   partialWorkSessions: count.max(1),
 });
+/** A marker label holds at most this many characters (Unicode code points). */
+export const markerLabelCharacters = 600;
 export const markerSchema = z.strictObject({
   id: z.string().min(1),
   at: timestampSchema,
   kind: z.string().min(1),
   label: z.string().min(1),
   href: sourceLink,
+  // Present when the source label was longer than `markerLabelCharacters` and was cut.
+  truncated: z.literal(true).optional(),
 });
 export const entrySchema = z.strictObject({
   id: z.string().min(1),

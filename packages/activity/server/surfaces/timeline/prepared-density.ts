@@ -6,8 +6,6 @@ const hour = 3_600_000;
 const preparedHours = [24, 168];
 const maxBuckets = 168;
 
-export const issueMembershipOverlap = "started_at < $to AND (ended_at IS NULL OR ended_at > $from)";
-
 export function timelineBucketMs(from: number, to: number): number {
   return Math.ceil((to - from) / (maxBuckets * activityResolutionMs)) * activityResolutionMs;
 }
@@ -25,6 +23,7 @@ export const preparedDensityMigrationSql = `
 
 type DensityRow = { rowKey: string; bucket: number; count: number };
 
+// Reads the issue periods that `publishTargetWork` wrote in the same publish.
 export function publishIssueDensity(
   db: Database,
   generation: string,
@@ -43,7 +42,7 @@ export function publishIssueDensity(
     const rows = readIndexedActivity(
       db,
       `WITH population AS (
-        SELECT issue_key AS rowKey, host, session_id FROM memberships WHERE ${issueMembershipOverlap}
+        SELECT target AS rowKey, host, session_id, from_at, to_at FROM timeline_ties WHERE kind = 'issue'
       )`,
       { from, to, bucket }
     );

@@ -257,6 +257,12 @@ h1 {
 .coverage-detail strong {
   color: var(--color-text);
 }
+.coverage-rule {
+  margin: 0 0 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
 .scope-summary {
   display: flex;
   align-items: center;

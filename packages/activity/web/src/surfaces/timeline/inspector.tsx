@@ -1,5 +1,10 @@
 import { CardHeader, EmptyState, Row } from "@legion/design/compositions";
 import { Button, DialogClose, DialogTitle, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
+import {
+  type InfiniteData,
+  type UseInfiniteQueryResult,
+  useInfiniteQuery,
+} from "@tanstack/react-query";
 import { type Ref, useState } from "react";
 import type { Receipt, Selection, Window } from "../../../../shared/contract";
 import {
@@ -8,10 +13,11 @@ import {
   markersSchema,
   type RoleRow,
   type SessionRow,
+  type Transcript,
   transcriptSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
-import { useActivityPages } from "../../pages";
+import { activityPageOptions, useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
 import { markerTone } from "./plot";
 import {
@@ -176,9 +182,13 @@ function Events({
                 {event.href ? (
                   <a className="text-link" href={event.href}>
                     {event.label}
+                    {event.truncated && "…"}
                   </a>
                 ) : (
-                  <p>{event.label}</p>
+                  <p>
+                    {event.label}
+                    {event.truncated && "…"}
+                  </p>
                 )}
               </div>
             </Row>
@@ -194,30 +204,33 @@ function Events({
   );
 }
 
-function Transcript({
-  target,
-  selection,
-  receipt,
-  reload,
-}: {
-  target: Extract<Target, { kind: "session" }>;
-  selection: Selection;
-  receipt: Receipt;
-  reload: () => void;
-}) {
-  const { host, sessionId } = target.session;
-  const query = useActivityPages(
+/** The transcript's pages for a session target. The panel starts the first read when it opens, and
+ * the Transcript tab reads the same query. Other targets read nothing. */
+export function transcriptPages(target: Target, selection: Selection, receipt: Receipt) {
+  return activityPageOptions(
     "/api/timeline/transcript",
     transcriptSchema,
     selection,
-    {
-      [groupParam(target.group)]: target.group.key,
-      host,
-      session: sessionId,
-      generation: receipt.generation,
-    },
-    (page) => page.entries
+    target.kind === "session"
+      ? {
+          [groupParam(target.group)]: target.group.key,
+          host: target.session.host,
+          session: target.session.sessionId,
+          generation: receipt.generation,
+        }
+      : {},
+    (page) => page.entries,
+    target.kind === "session"
   );
+}
+
+function TranscriptPanel({
+  query,
+  reload,
+}: {
+  query: UseInfiniteQueryResult<InfiniteData<Transcript>>;
+  reload: () => void;
+}) {
   const stale = isStaleGeneration(query.error);
   const entries = query.data?.pages.flatMap((page) => page.entries.rows) ?? [];
   return (
@@ -293,6 +306,7 @@ export function Inspector({
         ? words(target.role.role)
         : sessionName(target.session);
   const data = targetData(target);
+  const transcript = useInfiniteQuery(transcriptPages(target, selection, receipt));
   const sessions = "sessions" in data ? data.sessions : undefined;
   const coverage = workCoverageLabel(data.partialWorkSessions, sessions, data.activityThrough);
   const unknown = unknownTimeLabel(data.timeByPart);
@@ -374,16 +388,12 @@ export function Inspector({
                   <dd>{target.session.evidence.map(words).join(", ")}</dd>
                 </div>
                 <div>
-                  <dt>Started</dt>
+                  <dt>Recorded from</dt>
                   <dd>{stamp(target.session.startedAt)} UTC</dd>
                 </div>
                 <div>
-                  <dt>Ended</dt>
-                  <dd>
-                    {target.session.endedAt
-                      ? `${stamp(target.session.endedAt)} UTC`
-                      : "No end recorded"}
-                  </dd>
+                  <dt>Recorded until</dt>
+                  <dd>{stamp(target.session.endedAt)} UTC</dd>
                 </div>
               </>
             )}
@@ -414,7 +424,7 @@ export function Inspector({
         )}
         {target.kind === "session" && (
           <TabPanel value="transcript" className="ins-body">
-            <Transcript target={target} selection={selection} receipt={receipt} reload={reload} />
+            <TranscriptPanel query={transcript} reload={reload} />
           </TabPanel>
         )}
       </Tabs>

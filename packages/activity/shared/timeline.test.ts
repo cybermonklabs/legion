@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { issueRowSchema, workTimeParts } from "./timeline";
+import { issueRowSchema, markerSchema, workTimeParts } from "./timeline";
 
 const classifier = "r6-2026-12-22.2";
 const unsupported = "r6-2026-12-22.1";
@@ -91,4 +91,17 @@ test("timeline rows require grouped parts and still accept future raw states", (
   expect(issueRowSchema.safeParse({ ...row, timeByState: null, timeByPart: null }).success).toBe(
     true
   );
+});
+
+test("a marker row may say that its label was cut", () => {
+  const marker = {
+    id: "m1",
+    at: "2026-01-01T00:00:00.000Z",
+    kind: "comment",
+    label: "x",
+    href: null,
+  };
+  expect(markerSchema.parse({ ...marker, truncated: true }).truncated).toBe(true);
+  expect(markerSchema.parse(marker).truncated).toBeUndefined();
+  expect(markerSchema.safeParse({ ...marker, truncated: false }).success).toBe(false);
 });

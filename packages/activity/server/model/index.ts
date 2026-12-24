@@ -6,6 +6,7 @@ import {
   publishActivityIndex,
 } from "./activity-index";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
+import { createSpanStager, publishSessionSpans, stageSessionSpansSql } from "./session-spans";
 import { createWorkStager, publishWorkSums, stageWorkSumsSql } from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
@@ -110,6 +111,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
     db.run(stageWorkSumsSql);
+    db.run(stageSessionSpansSql);
     db.run(`CREATE TEMP TABLE stage_interval_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, revision TEXT
     ) STRICT`);
@@ -128,7 +130,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const reader = readModel(db);
   const writeFailure = db.query("UPDATE generation SET refresh_error = ? WHERE id IS ?");
   const incrementalReady = db.query<{ ready: number }, []>(
-    "SELECT transcript_coverage_ready = 1 AND work_sums_generation_id = id AS ready FROM generation"
+    `SELECT transcript_coverage_ready = 1 AND work_sums_generation_id = id
+      AND session_spans_generation_id = id AS ready FROM generation`
   );
   const hasCertifiedGeneration = () => incrementalReady.get()?.ready === 1;
   // Coverage is replaced at publish; startup can stamp indexes without restoring source rows.
@@ -138,7 +141,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
     published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1,
-    work_sums_generation_id = ?1, certified_generation_id = NULL`);
+    work_sums_generation_id = ?1, session_spans_generation_id = ?1, certified_generation_id = NULL`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
   const readChanges = db.query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
@@ -239,6 +242,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       db.query(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM stage_${table}`).run();
     }
     publishWorkSums(db, !incremental, cut.from);
+    publishSessionSpans(db, !incremental, cut.from, cut.to);
     if (!incremental) for (const table of rawWorkTables) db.run(`DELETE FROM ${table}`);
     clearUncountedWork.run();
     uncountedWork.run();
@@ -285,6 +289,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM changed_sessions").run();
         db.query("DELETE FROM stage_work_hours").run();
         db.query("DELETE FROM stage_interval_sessions").run();
+        db.query("DELETE FROM stage_session_spans").run();
         let sessionCut = cut;
         operation = "reading issues";
         let unknownSnapshots = 0;
@@ -459,6 +464,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             signal.throwIfAborted();
             activity.run(row.host, row.sessionId, row.at, row.count);
           }
+          const observe = createSpanStager(db);
           const spans = new Map<string, TranscriptSpan>();
           if (sources.transcriptSpans) {
             operation = "reading transcript spans";
@@ -467,6 +473,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               const key = `${row.host}\u0000${row.sessionId}`;
               if (spans.has(key)) throw new Error("A transcript span repeats a session.");
               spans.set(key, row);
+              // The span ends at its last event; the observed span includes that instant.
+              observe(row.host, row.sessionId, row.from, row.to + 1);
             }
           }
           operation = "reading classifier intervals";
@@ -488,6 +496,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               group.classified,
               spans.get(key)
             );
+            let first = Number.POSITIVE_INFINITY;
+            let last = Number.NEGATIVE_INFINITY;
+            for (const row of group.intervals) {
+              first = Math.min(first, row.from);
+              last = Math.max(last, row.to);
+            }
+            if (first < last) observe(group.host, group.sessionId, first, last);
           }
         }
         operation = "certifying measured sessions";

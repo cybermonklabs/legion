@@ -103,7 +103,7 @@ function unpack({ origin, last_at, points }: PackedPoints): Points {
 export function loadActivityPoints(db: Database): ActivityPointCache {
   const cache: ActivityPointCache = new Map();
   for (const [host, session, origin, last_at, points] of db
-    .query<{}, []>("SELECT host, session_id, origin, last_at, points FROM activity_index")
+    .query<unknown, []>("SELECT host, session_id, origin, last_at, points FROM activity_index")
     .values() as [string, string, number, number, Uint8Array][]) {
     let sessions = cache.get(host);
     if (!sessions) {
@@ -127,6 +127,11 @@ function firstAtLeast(at: Uint32Array | Float64Array, value: number, start: numb
   return lo;
 }
 
+/**
+ * Counts, per row and bucket, the sessions with a point inside one of their periods for that row.
+ * `base` defines `population` with `rowKey, host, session_id, from_at, to_at`; a session may have
+ * several periods in one row, and still counts once in each bucket.
+ */
 export function readIndexedActivity(
   db: Database,
   base: string,
@@ -146,39 +151,49 @@ export function readIndexedActivity(
   ) {
     throw new RangeError("Invalid activity bucket window.");
   }
-  // Keep population on the outside so SQLite seeks only the selected session keys.
-  const selected: [string, Points | undefined][] = cache
-    ? (
-        db
-          .query<{}, Bindings>(`${base} SELECT rowKey, host, session_id FROM population`)
-          .values(bindings) as [string, string, string][]
-      ).map(([rowKey, host, session]) => [rowKey, cache.get(host)?.get(session)])
-    : (
-        db
-          .query<{}, Bindings>(
-            `${base}
-        SELECT p.rowKey, a.origin, a.last_at, a.points FROM population p
-        CROSS JOIN activity_index a USING (host, session_id)
-        WHERE a.origin < $to AND a.last_at >= $from`
-          )
-          .values(bindings) as [string, number, number, Uint8Array][]
-      ).map(([rowKey, origin, last_at, points]) => [rowKey, unpack({ origin, last_at, points })]);
+  const periods = db
+    .query<unknown, Bindings>(
+      `${base} SELECT rowKey, host, session_id, max(from_at, $from), min(to_at, $to) FROM population
+      WHERE from_at < $to AND to_at > $from ORDER BY rowKey, host, session_id, 4`
+    )
+    .values(bindings) as [string, string, string, number, number][];
+  const packed = db.query<PackedPoints, [string, string]>(
+    "SELECT origin, last_at, points FROM activity_index WHERE host = ? AND session_id = ?"
+  );
+  const pointsOf = (host: string, session: string) => {
+    if (cache) return cache.get(host)?.get(session);
+    const row = packed.get(host, session);
+    return row === null ? undefined : unpack(row);
+  };
   const buckets = Math.ceil((to - from) / bucket);
   const rows = new Map<string, Uint32Array>();
-  for (const [rowKey, data] of selected) {
-    if (!data || data.first >= to || data.last < from) continue;
+  let row: string | undefined;
+  let host: string | undefined;
+  let session: string | undefined;
+  let data: Points | undefined;
+  // The last bucket already counted for the current session in the current row.
+  let counted = -1;
+  for (const [rowKey, nextHost, nextSession, lo, hi] of periods) {
+    if (rowKey !== row || nextHost !== host || nextSession !== session) {
+      [row, host, session] = [rowKey, nextHost, nextSession];
+      data = pointsOf(nextHost, nextSession);
+      counted = -1;
+    }
+    if (!data || data.first >= hi || data.last < lo) continue;
     const { base: zero, at } = data;
     let counts = rows.get(rowKey);
-    // A session counts once per bucket, so jump past the rest of each bucket's points.
-    for (let i = firstAtLeast(at, from - zero, 0); i < at.length; ) {
+    // Jump past the rest of each counted bucket's points.
+    const start = Math.max(lo, from + (counted + 1) * bucket);
+    for (let i = firstAtLeast(at, start - zero, 0); i < at.length; ) {
       const point = (at[i] as number) + zero;
-      if (point >= to) break;
+      if (point >= hi) break;
       const index = Math.floor((point - from) / bucket);
       if (!counts) {
         counts = new Uint32Array(buckets);
         rows.set(rowKey, counts);
       }
       counts[index] = (counts[index] ?? 0) + 1;
+      counted = index;
       i = firstAtLeast(at, from + (index + 1) * bucket - zero, i + 1);
     }
   }
