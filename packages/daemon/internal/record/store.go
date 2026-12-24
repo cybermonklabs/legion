@@ -981,12 +981,9 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindEngineRunStop, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
-	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
-	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
+var lifecycleIndexKinds = laneKinds[LaneLifecycle]
 
-var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
+var projectKindDueKinds = slices.Concat(lifecycleIndexKinds, laneKinds[LaneCorePoint], laneKinds[LaneRunStop])
 
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))

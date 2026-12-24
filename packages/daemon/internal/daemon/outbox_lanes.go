@@ -141,6 +141,9 @@ func (r *outbox) Run(ctx context.Context) {
 		r.permits = newLanePermits(laneBound(r.pool))
 		r.permits.observe = r.laneCount
 	}
+	if r.stopPermits == nil {
+		r.stopPermits = newLanePermits(laneBound(r.pool))
+	}
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
 		r.lanes = map[record.LaneKey]*outboxLane{}
@@ -205,6 +208,13 @@ func (r *outbox) runsLane(lane record.OutboxLane) bool {
 	return r.runs == nil || r.runs(lane)
 }
 
+func (r *outbox) permitsFor(lane record.OutboxLane) *lanePermits {
+	if lane == record.LaneRunStop && r.stopPermits != nil {
+		return r.stopPermits
+	}
+	return r.permits
+}
+
 func (r *outbox) wakeLane(key record.LaneKey) {
 	if !r.runsLane(key.Lane) {
 		return
@@ -218,7 +228,7 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 		r.nudgeLaneLocked(lane)
 		return
 	}
-	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permits.ask()}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permitsFor(key.Lane).ask()}
 	r.lanes[key] = lane
 	nudge(lane.wake)
 	r.wg.Add(1)
@@ -227,7 +237,7 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 
 func (r *outbox) nudgeLaneLocked(lane *outboxLane) {
 	if lane.waiting {
-		lane.permit = r.permits.ask()
+		lane.permit = r.permitsFor(lane.key.Lane).ask()
 		lane.waiting = false
 	}
 	nudge(lane.wake)
@@ -244,6 +254,7 @@ func (r *outbox) wakeLaneTimer(lane *outboxLane) {
 func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	defer r.wg.Done()
 	ctx = pg.Worker(ctx, pg.ClassOutbox)
+	permits := r.permitsFor(lane.key.Lane)
 	kinds := record.LaneKinds(lane.key.Lane)
 	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
 		kinds = slices.DeleteFunc(kinds, func(kind record.OutboxKind) bool {
@@ -260,7 +271,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	for {
 		select {
 		case <-ctx.Done():
-			r.permits.cancel(lane.permit)
+			permits.cancel(lane.permit)
 			return
 		case <-lane.permit:
 		}
@@ -271,7 +282,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		r.mu.Lock()
 		select {
 		case <-lane.wake:
-			lane.permit = r.permits.ask()
+			lane.permit = permits.ask()
 			r.mu.Unlock()
 			continue
 		default:
@@ -287,7 +298,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		case <-ctx.Done():
 			r.mu.Lock()
 			if !lane.waiting {
-				r.permits.cancel(lane.permit)
+				permits.cancel(lane.permit)
 			}
 			r.mu.Unlock()
 			return
@@ -297,7 +308,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 }
 
 func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []record.OutboxKind, clock supervise.Clock, next *supervise.Cancel) (drained, later, stop bool) {
-	defer r.permits.release()
+	defer r.permitsFor(lane.key.Lane).release()
 	if ctx.Err() != nil {
 		return false, false, true
 	}
@@ -346,6 +357,12 @@ func (r *outbox) drain(ctx context.Context, issue string, kinds []record.OutboxK
 		if len(rows) == 0 {
 			return true, now
 		}
+		if len(kinds) == 1 && kinds[0] == record.OutboxKindEngineRunStop {
+			if !r.runStops(ctx, rows) {
+				return false, now
+			}
+			continue
+		}
 		for _, row := range rows {
 			if ctx.Err() != nil {
 				return false, now
@@ -355,6 +372,22 @@ func (r *outbox) drain(ctx context.Context, issue string, kinds []record.OutboxK
 			}
 		}
 	}
+}
+
+func (r *outbox) runStops(ctx context.Context, rows []record.OutboxRow) bool {
+	if len(rows) == 1 {
+		return r.runRow(ctx, rows[0]) == nil
+	}
+	results := make(chan error, len(rows))
+	for _, row := range rows {
+		go func() { results <- r.runRow(pg.Worker(ctx, pg.ClassOutbox), row) }()
+	}
+	ok := true
+	for range rows {
+		err := <-results
+		ok = ok && err == nil
+	}
+	return ok
 }
 
 func (r *outbox) listDue(ctx context.Context, issue string, kinds []record.OutboxKind, now time.Time) ([]record.OutboxRow, error) {
