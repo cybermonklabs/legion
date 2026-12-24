@@ -107,13 +107,26 @@ func pendingIntents(postKind string, atCut bool, filter string) string {
 // failed receipt or its recorded outcome, which only a reader of command outcomes takes
 // (failed_receipt_ids, and itemRows' accepted arm), and its intent stays pending until the relay
 // settles it. At a cut, message_deliveries is the attempt's shadow, as it stood at the cut. The
-// offset keeps the test a lookup of each intent's message through message_deliveries_one_acceptance:
-// as an anti-join the planner reads that whole index.
+// offset keeps the test a lookup of each intent's message (the alias failed_acceptance): as an
+// anti-join the planner reads the whole of message_deliveries_one_acceptance.
 const noFailedAcceptance = `
 		  and not exists (
-			select from message_deliveries d
-			where d.message_id = i.post_id and d.attempt = i.attempt
-			  and d.accepted_at is not null and d.state = 'failed'
+			select from message_deliveries failed_acceptance
+			where failed_acceptance.message_id = i.post_id and failed_acceptance.attempt = i.attempt
+			  and failed_acceptance.accepted_at is not null and failed_acceptance.state = 'failed'
+			offset 0)`
+
+// noDirectCommand holds the message arm's pending intents i to those of no command a person sent
+// to the session itself (itemRows' cmd): such a command is listed only once an attempt of it is
+// taken or accepted, with its outcome (itemRows' accepted and taken arms), and before then its
+// pending intent is no source of the list. At a cut, messages is the message's shadow. The offset
+// keeps the test a lookup of each intent's message by messages_pkey.
+var noDirectCommand = `
+		  and not exists (
+			select from messages direct_command
+			where direct_command.id = i.post_id and direct_command.issue_key is null
+			  and direct_command.broadcast_id is null and direct_command.target = 'session:' || $1
+			  and not (direct_command.author ? 'act') and ` + model.CommandHeadSQL("direct_command.body") + ` is not null
 			offset 0)`
 
 // query reads, in one statement, every item a person wrote that Dispatch addressed to the session
@@ -299,7 +312,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'` + filter.deliveries + `
 		union
-		` + pendingIntents(`i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, atCut, noFailedAcceptance+filter.messageIntents) + `
+		` + pendingIntents(`i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, atCut, noFailedAcceptance+noDirectCommand+filter.messageIntents) + `
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`

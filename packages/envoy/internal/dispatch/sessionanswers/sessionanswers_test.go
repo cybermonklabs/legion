@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -652,11 +653,12 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"capable generic plan")
 }
 
-// requireMessageDeliveryPlan permits only the source's one index-only scan of the window
-// and the two command probes keyed by message ID, not a window scan for each command.
+// requireMessageDeliveryPlan permits only the source's one index-only scan of the window, the two
+// command probes keyed by message ID, and the pending-intent arm's one probe of each intent's
+// message (noFailedAcceptance), not a window scan for each command.
 func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	var windows, probes int
+	var windows, probes, intentProbes int
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "message_deliveries" {
 			continue
@@ -665,6 +667,9 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 		case node.Alias == "md" && node.Type == "Index Only Scan" && node.Index == "message_deliveries_session_taken" &&
 			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= "):
 			windows++
+		case node.Alias == "failed_acceptance" && strings.HasPrefix(node.IndexCond, "(message_id = ") &&
+			strings.HasSuffix(node.IndexCond, ".post_id)"):
+			intentProbes++
 		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
 			probes++
 		default:
@@ -672,26 +677,51 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 				subject, node, node.Alias, node.IndexCond, plan)
 		}
 	}
-	if windows != 1 || probes != 2 {
-		t.Errorf("%s: %d window scans, %d message ID probes; want 1 and 2:\n%s", subject, windows, probes, plan)
+	if windows != 1 || probes != 2 || intentProbes != 1 {
+		t.Errorf("%s: %d window scans, %d message ID probes, %d intent probes; want 1, 2 and 1:\n%s",
+			subject, windows, probes, intentProbes, plan)
 	}
 }
 
-// A command the session accepted and then failed before it ran is listed only through its failed
-// receipt or its recorded outcome, which only a reader of command outcomes takes, whatever its
-// delivery intent: between the failure and the relay's settlement of that intent, the read and a
-// read at a cut leave the command out without command outcomes, and list it with them as not_sent.
-func TestAFailedAcceptedCommandIsListedOnlyWithCommandOutcomesWhileItsIntentIsPending(t *testing.T) {
+// While a message's delivery intent to the session is pending, the list shows what the deliveries
+// show: an ordinary message no attempt took yet is listed from its intent, but a command the person
+// sent to the session itself is listed only once an attempt of it is taken or accepted
+// (noDirectCommand), and a message whose attempt the session accepted and then failed is not listed
+// from its intent (noFailedAcceptance): a failed command only through its failed receipt or its
+// recorded outcome, which only a reader of command outcomes takes. So it is in the read, in a read
+// at a cut, and in an after read, which names changed only the ordinary message.
+func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
+	cursor := f.position(t)
 	at := f.now.Add(-time.Minute)
 	target := "session:" + answersReader
 	const hardStop = "The message was not sent: this session closed before the command ran."
-	command := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
-	f.commandDelivery(command, 1, commandAttempt{
+	failed := commandAttempt{
 		mode: "steer", state: "failed", failure: hardStop, acceptedAt: new(at.Add(time.Second)), receiptAt: at.Add(2 * time.Second),
-	})
-	f.intent("message", command.ID, target, answersReader, model.IntentReasonDirect, "steer", "pending", at, nil)
+	}
+	cases := []struct {
+		name, body       string
+		attempt          *commandAttempt
+		without, withOut model.SessionAnswerCommandOutcome
+		listedWithout    bool
+		listedWith       bool
+		id               string
+	}{
+		{name: "an ordinary message no attempt took", body: "Please look at the queue.", listedWithout: true, listedWith: true},
+		{name: "a command no attempt took", body: "/cost"},
+		{name: "an ordinary message the session accepted and then failed", body: "Please look at the pool.", attempt: &failed},
+		{name: "a command the session accepted and then failed", body: "/context", attempt: &failed, listedWith: true, withOut: "not_sent"},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		message := f.message(fixtureMessage{author: alice, body: tc.body, target: &target, at: at})
+		tc.id = message.ID
+		if tc.attempt != nil {
+			f.commandDelivery(message, 1, *tc.attempt)
+		}
+		f.intent("message", message.ID, target, answersReader, model.IntentReasonDirect, "steer", "pending", at, nil)
+	}
 	f.send()
 	cut := asof.CutAt(at.Add(3 * time.Second))
 	for _, read := range []struct {
@@ -707,18 +737,35 @@ func TestAFailedAcceptedCommandIsListedOnlyWithCommandOutcomesWhileItsIntentIsPe
 			if err != nil {
 				t.Fatalf("%s with command_outcomes=%t: %v", read.name, commandOutcomes, err)
 			}
-			var listed *model.SessionAnswer
-			for i := range items {
-				if items[i].ID == command.ID {
-					listed = &items[i]
+			for _, tc := range cases {
+				var listed *model.SessionAnswer
+				for i := range items {
+					if items[i].ID == tc.id {
+						listed = &items[i]
+					}
+				}
+				want, outcome := tc.listedWithout, tc.without
+				if commandOutcomes {
+					want, outcome = tc.listedWith, tc.withOut
+				}
+				switch {
+				case want && (listed == nil || listed.CommandOutcome != outcome):
+					t.Errorf("%s with command_outcomes=%t lists %s as %+v, want it listed with outcome %q", read.name, commandOutcomes, tc.name, listed, outcome)
+				case !want && listed != nil:
+					t.Errorf("%s with command_outcomes=%t lists %s: %+v", read.name, commandOutcomes, tc.name, *listed)
 				}
 			}
-			switch {
-			case !commandOutcomes && listed != nil:
-				t.Errorf("%s without command outcomes lists the failed command: %+v", read.name, *listed)
-			case commandOutcomes && (listed == nil || listed.CommandOutcome != "not_sent"):
-				t.Errorf("%s with command outcomes lists the failed command as %+v, want it not_sent", read.name, listed)
-			}
 		}
+	}
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false)
+	if err != nil {
+		t.Fatalf("read the after read: %v", err)
+	}
+	var changed []string
+	for _, item := range change.Changed {
+		changed = append(changed, item.ID)
+	}
+	if !slices.Equal(changed, []string{cases[0].id}) {
+		t.Errorf("the after read names %v changed, want only %s, %s", changed, cases[0].name, cases[0].id)
 	}
 }
