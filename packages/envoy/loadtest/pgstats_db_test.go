@@ -2,10 +2,19 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestPGStatsReadsIOAndRelationSizesFromARealServer: on the test server, the catalogue names the
@@ -85,4 +94,188 @@ func TestPGStatsReadsIOAndRelationSizesFromARealServer(t *testing.T) {
 	if s, err := db.activity(ctx); err != nil || s.Waiting == nil || s.At.IsZero() {
 		t.Errorf("activity answered %+v (%v), want a sample with its waits", s, err)
 	}
+}
+
+// TestTheQueueCountPostsASecondAsMissedWhileTheCountBeforeRuns: the test holds
+// search_items_queue's ACCESS EXCLUSIVE lock across the count of second 1, so that count waits on
+// it; second 2 comes while it waits, and the sampler posts second 2 as missed and starts no count,
+// so the server runs one count of the queue, not two. Once the holder commits, the waiting count
+// ends with the rows the holder added, and second 3 counts again. A sampler that starts a count
+// each second runs a second one beside the first, which fails on the busy connection, and one that
+// queues it behind the first posts a count for second 2.
+func TestTheQueueCountPostsASecondAsMissedWhileTheCountBeforeRuns(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	name := database.Pool.Config().ConnConfig.Database
+	setQueueRows(t, database.Pool, 3)
+	start := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	second := func(n int) time.Time { return start.Add(time.Duration(n) * time.Second) }
+	fake := clocktest.New(start)
+	sampler := &queueSampler{clock: fake}
+	ended, logged := runQueueSampler(t, sampler, database.Pool.Config().ConnString(), start, second(3))
+	awaitQueueSeconds(t, sampler, 1)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+		t.Fatalf("hold the queue's lock: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('issue', 'Q-4'), ('issue', 'Q-5')`); err != nil {
+		t.Fatal(err)
+	}
+	fake.AwaitArmedAt(t, "the sampler's sleep before second 1", second(1))
+	fake.Set(second(1))
+	testwait.Until(t, "second 1's count to wait on the holder's lock", func() (int, bool) {
+		n := queueCountsRunning(t, database.Pool, name, "Lock")
+		return n, n == 1
+	})
+	fake.AwaitArmedAt(t, "the sampler's sleep before second 2", second(2))
+	fake.Set(second(2))
+	fake.AwaitArmedAt(t, "the sampler's sleep before second 3, armed once second 2 is posted", second(3))
+	if r := queueReading(sampler); !slices.EqualFunc(r.Missed, []time.Time{second(2)}, time.Time.Equal) || len(r.Seconds) != 1 {
+		t.Fatalf("while second 1's count waits, the sampler posts %d counts and missed seconds %v (%q), want second 0's count and second 2 missed", len(r.Seconds), r.Missed, logged.String())
+	}
+	if n := queueCountsRunning(t, database.Pool, name, ""); n != 1 {
+		t.Fatalf("the server runs %d counts of the queue while second 1's waits, want 1: no count queued behind it", n)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitQueueSeconds(t, sampler, 2)
+	fake.Set(second(3))
+
+	got := testwait.Receive(t, "the sampler's loop to end after second 3, the window's last", ended)
+	want := []queueCountSecond{{At: second(0), Count: 3}, {At: second(1), Count: 5}, {At: second(3), Count: 5}}
+	if !sameQueueSeconds(got.Seconds, want) || !slices.EqualFunc(got.Missed, []time.Time{second(2)}, time.Time.Equal) || got.Failures != 0 || got.TableMissing {
+		t.Fatalf("the sampler posted %+v (%q), want counts %+v, second 2 missed and nothing failed", got, logged.String(), want)
+	}
+}
+
+// TestTheQueueCountPostsEachSecondsCountAndTheLargest: over a window of three seconds that crosses
+// a minute, the queue holds 3 rows, then 7, then 2, and the sampler posts each count at its
+// second. The judge posts the largest, 7, and the missed seconds, none, each ungated, and
+// report.json's readings hold the count's 1-minute series, each minute's largest count, which
+// REPORT.md names.
+func TestTheQueueCountPostsEachSecondsCountAndTheLargest(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	setQueueRows(t, database.Pool, 3)
+	start := time.Date(2026, 12, 3, 9, 0, 58, 0, time.UTC)
+	second := func(n int) time.Time { return start.Add(time.Duration(n) * time.Second) }
+	fake := clocktest.New(start)
+	sampler := &queueSampler{clock: fake}
+	ended, logged := runQueueSampler(t, sampler, database.Pool.Config().ConnString(), start, second(2))
+	awaitQueueSeconds(t, sampler, 1)
+	setQueueRows(t, database.Pool, 7)
+	fake.AwaitArmedAt(t, "the sampler's sleep before second 1", second(1))
+	fake.Set(second(1))
+	awaitQueueSeconds(t, sampler, 2)
+	setQueueRows(t, database.Pool, 2)
+	fake.AwaitArmedAt(t, "the sampler's sleep before second 2", second(2))
+	fake.Set(second(2))
+
+	got := testwait.Receive(t, "the sampler's loop to end after second 2, the window's last", ended)
+	want := []queueCountSecond{{At: second(0), Count: 3}, {At: second(1), Count: 7}, {At: second(2), Count: 2}}
+	if !sameQueueSeconds(got.Seconds, want) || len(got.Missed) != 0 || got.Failures != 0 {
+		t.Fatalf("the sampler posted %+v (%q), want counts %+v and nothing missed or failed", got, logged.String(), want)
+	}
+
+	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, QueueCount: &got}
+	ms := runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.search_items_queue.count.max", 7)
+	ungatedValue(t, ms, "db.search_items_queue.count.missed_seconds", 0)
+	rep := reportOf(in, reportRun{}, ms)
+	var points []cloudsqlGaugePoint
+	if rep.Readings != nil {
+		for _, s := range rep.Readings.Series {
+			if s.ID == "db.search_items_queue.count" {
+				points = s.Points
+			}
+		}
+	}
+	minute := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	if wantPoints := []cloudsqlGaugePoint{{At: minute, Value: 7}, {At: minute.Add(time.Minute), Value: 2}}; !slices.EqualFunc(points, wantPoints, func(a, b cloudsqlGaugePoint) bool {
+		return a.At.Equal(b.At) && a.Value == b.Value
+	}) {
+		t.Errorf("readings.series db.search_items_queue.count is %+v, want %+v, each minute's largest count", points, wantPoints)
+	}
+	if md := renderReportMarkdown(rep); !strings.Contains(md, "| db.search_items_queue.count.max | pass | 7 count |") || !strings.Contains(md, "1-minute series: db.search_items_queue.count") {
+		t.Errorf("REPORT.md gives no largest count of 7 or no count series:\n%s", md)
+	}
+}
+
+// TestTheQueueCountPostsADatabaseWithoutTheQueueAsSuch: on a database that holds no
+// search_items_queue the sampler posts the table as missing and counts nothing, missing, losing and
+// failing no second, and the judge holds the largest count and the missed seconds unmeasured and
+// ungated, naming the missing table, so the run does not fail for it.
+func TestTheQueueCountPostsADatabaseWithoutTheQueueAsSuch(t *testing.T) {
+	t.Parallel()
+	dsn := testdb.DatabaseOn(t, shapeTestAdmin(t), "", "queue_count_test")
+	start := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	sampler := &queueSampler{clock: clocktest.New(start)}
+	ended, logged := runQueueSampler(t, sampler, dsn, start, start.Add(3*time.Second))
+	got := testwait.Receive(t, "the sampler to end on a database without the queue", ended)
+	if !got.TableMissing || got.Lost != "" || len(got.Seconds) != 0 || len(got.Missed) != 0 || got.Failures != 0 {
+		t.Fatalf("the sampler posted %+v (%q), want the table missing and no count, missed second, loss or failure", got, logged.String())
+	}
+	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, QueueCount: &got})
+	for _, id := range []string{"db.search_items_queue.count.max", "db.search_items_queue.count.missed_seconds"} {
+		ungatedUnmeasured(t, ms, id, "the database holds no search_items_queue")
+	}
+}
+
+func runQueueSampler(t *testing.T, sampler *queueSampler, url string, from, to time.Time) (<-chan pgQueueCount, *logtest.Buffer) {
+	t.Helper()
+	logged := &logtest.Buffer{}
+	ctx, stop := context.WithCancel(context.Background())
+	ended, looped := make(chan pgQueueCount, 1), make(chan struct{})
+	go func() {
+		defer close(looped)
+		ended <- sampler.loop(ctx, url, from, to, log.New(logged, "", 0))
+	}()
+	t.Cleanup(func() { stop(); <-looped })
+	return ended, logged
+}
+
+func queueReading(q *queueSampler) pgQueueCount {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	r := q.out
+	r.Seconds, r.Missed = slices.Clone(r.Seconds), slices.Clone(r.Missed)
+	return r
+}
+
+func awaitQueueSeconds(t *testing.T, q *queueSampler, n int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the sampler to post %d counts", n), func() (pgQueueCount, bool) {
+		r := queueReading(q)
+		return r, len(r.Seconds) == n
+	})
+}
+
+func setQueueRows(t *testing.T, pool *store.Pool, n int) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `with gone as (delete from search_items_queue)
+		insert into search_items_queue (kind, item_id) select 'issue', 'Q-' || g from generate_series(1, $1) g`, n); err != nil {
+		t.Fatalf("set the queue to %d rows: %v", n, err)
+	}
+}
+
+func queueCountsRunning(t *testing.T, pool *store.Pool, database, waitType string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
+		where datname = $1 and query = 'select count(*) from search_items_queue' and state = 'active'
+		  and ($2 = '' or wait_event_type = $2)`, database, waitType).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func sameQueueSeconds(got, want []queueCountSecond) bool {
+	return slices.EqualFunc(got, want, func(a, b queueCountSecond) bool { return a.At.Equal(b.At) && a.Count == b.Count })
 }

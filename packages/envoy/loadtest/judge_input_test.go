@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -572,6 +573,9 @@ func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
 		Activity:   &pgActivityWindow{IntervalS: 60, Samples: []pgActivitySample{{At: winStart.Add(time.Minute), Active: 5, Waiting: map[string]int{"IO": 3}}}},
 		SearchStatements: &pgSearchStatements{Patterns: []string{"from search_items"},
 			Statements: []rankedStatement{{QueryID: 41, SharedBlksReadIncrease: 100, SharedBlkReadTimeIncrease: 40}}},
+		QueueCount: &pgQueueCount{Table: "search_items_queue", IntervalS: 1, Seconds: []queueCountSecond{{At: winStart.Add(time.Second), Count: 6}},
+			Missed: []time.Time{winStart.Add(2 * time.Second)}},
+		QueueCountStatements: []rankedStatement{{QueryID: 9, CallsIncrease: 2}},
 	})
 	search := mixEntryRecord{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, Kind: kindRead,
 		PerSecond: 1, RequestsPerDay: 86400, Offered: 10, Sent: 10, Answered: 10, SearchAnswers: 9, SearchFound: 6, SearchUnlisted: 1}
@@ -589,6 +593,9 @@ func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
 	if j.Activity == nil || len(j.Activity.Samples) != 1 || j.SearchStatements == nil || len(j.SearchStatements.Statements) != 1 {
 		t.Errorf("judge-input holds activity %+v and search_statements %+v, want pg-statements.json's", j.Activity, j.SearchStatements)
 	}
+	if q := j.QueueCount; q == nil || q.Lost != "" || len(q.Seconds) != 1 || q.Seconds[0].Count != 6 || len(q.Missed) != 1 || len(j.QueueCountStatements) != 1 {
+		t.Errorf("judge-input holds queue_count %+v and queue_count_statements %+v, want pg-statements.json's", q, j.QueueCountStatements)
+	}
 	if f := j.SearchFound; f == nil || *f != (searchFoundReading{Answers: 9, Found: 6, Unlisted: 1}) {
 		t.Errorf("search_found is %+v, want the search entry's 9 answers, 6 found and 1 unlisted", f)
 	}
@@ -599,9 +606,106 @@ func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.DatabaseBytes == nil || in.Activity == nil || in.SearchStatements == nil || in.SearchFound == nil || len(in.SearchMinutes) != 2 || len(in.Extensions) != 1 {
+	if in.DatabaseBytes == nil || in.Activity == nil || in.SearchStatements == nil || in.SearchFound == nil || len(in.SearchMinutes) != 2 || len(in.Extensions) != 1 ||
+		in.QueueCount == nil || len(in.QueueCountStatements) != 1 {
 		t.Errorf("the judge read %+v, want each of judge-input.json's readings", in)
 	}
+}
+
+// TestJudgePostsLostQueueCountsAndLeavesTheRunAsItIs: the count of search_items_queue owes the run
+// nothing. Where its readings are lost (the sampler lost them, pg-statements.json holds no
+// queue_count, its queue_count is unreadable, or the step ended before any second's count) the
+// judge posts the largest count as lost, naming why, and every other line, the run's verdict and
+// its other readings are those of the same step with its counts; a step without pg-statements.json
+// has its counts posted as lost too, and neither judge-input nor the judge fails for any of them.
+func TestJudgePostsLostQueueCountsAndLeavesTheRunAsItIs(t *testing.T) {
+	t.Parallel()
+	judge := func(t *testing.T, queueCount string, file bool) ([]measure, report) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		path := filepath.Join(dir, pgStatementsFileName)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f map[string]json.RawMessage
+		if err := json.Unmarshal(b, &f); err != nil {
+			t.Fatal(err)
+		}
+		delete(f, "queue_count")
+		f["activity"] = json.RawMessage(fmt.Sprintf(`{"interval_s":60,"samples":[{"at":%q,"active":4,"waiting":{"IO":1}}],"failures":0}`, winStart.Add(time.Minute).Format(time.RFC3339)))
+		if queueCount != "" {
+			f["queue_count"] = json.RawMessage(queueCount)
+		}
+		writeJudgeStepJSON(t, dir, pgStatementsFileName, f)
+		if !file {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := runJudgeInput([]string{"-step", dir}); err != nil {
+			t.Fatalf("judge-input: %v", err)
+		}
+		in, run, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatalf("the judge: %v", err)
+		}
+		ms := runJudgeMeasures(in)
+		return ms, reportOf(in, run, ms)
+	}
+	counted := fmt.Sprintf(`{"table":"search_items_queue","interval_s":1,"seconds":[{"at":%q,"count":5}],"missed":[],"failures":0}`, winStart.Add(time.Second).Format(time.RFC3339))
+	control, controlReport := judge(t, counted, true)
+	ungatedValue(t, control, "db.search_items_queue.count.max", 5)
+	controlCode, controlNamed := reportExit(control)
+	otherSeries := func(r report) []readingSeries {
+		kept := []readingSeries{}
+		if r.Readings != nil {
+			for _, s := range r.Readings.Series {
+				if s.ID != "db.search_items_queue.count" {
+					kept = append(kept, s)
+				}
+			}
+		}
+		return kept
+	}
+	if len(otherSeries(controlReport)) == 0 {
+		t.Fatal("the step with its counts holds no other reading's series to compare")
+	}
+	queueLine := func(id string) bool {
+		return id == "db.search_items_queue.count.max" || id == "db.search_items_queue.count.missed_seconds"
+	}
+	for _, c := range []struct {
+		name, queueCount, why string
+	}{
+		{"the sampler lost them", `{"table":"search_items_queue","lost":"the count of search_items_queue: its connection failed: dial tcp: connection refused","seconds":[],"missed":[]}`,
+			"lost: the count of search_items_queue: its connection failed"},
+		{"pg-statements.json holds no queue_count", "", "lost: " + pgStatementsFileName + " holds no queue_count"},
+		{"its queue_count is unreadable", `{"seconds":"every second"}`, "lost: " + pgStatementsFileName + "'s queue_count is unreadable"},
+		{"the step ended before any second's count", `{"table":"search_items_queue","interval_s":1,"seconds":[],"missed":[],"failures":0}`,
+			"lost: the count of search_items_queue ended for no second"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ms, rep := judge(t, c.queueCount, true)
+			ungatedUnmeasured(t, ms, "db.search_items_queue.count.max", c.why)
+			if code, named := reportExit(ms); code != controlCode || !slices.Equal(named, controlNamed) {
+				t.Errorf("the run exits %d naming %v, want %d naming %v as with its counts", code, named, controlCode, controlNamed)
+			}
+			for _, m := range control {
+				if queueLine(m.ID) {
+					continue
+				}
+				if got := measureByID(t, ms, m.ID); !reflect.DeepEqual(got, m) {
+					t.Errorf("%s is %+v, want %+v as with its counts", m.ID, got, m)
+				}
+			}
+			if got, want := otherSeries(rep), otherSeries(controlReport); !reflect.DeepEqual(got, want) {
+				t.Errorf("the readings' series are %+v, want %+v as with its counts", got, want)
+			}
+		})
+	}
+	ms, _ := judge(t, counted, false)
+	ungatedUnmeasured(t, ms, "db.search_items_queue.count.max", "lost: the step holds no "+pgStatementsFileName)
+	ungatedUnmeasured(t, ms, "db.search_items_queue.count.missed_seconds", "lost: the step holds no "+pgStatementsFileName)
 }
 
 func disturbedPodsSection(t *testing.T, dir string) string {

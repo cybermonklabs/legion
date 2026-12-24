@@ -108,6 +108,8 @@ type judgeInput struct {
 	ProjectionBytes         int64
 	DiskType                string
 	RelatedChecks           *relatedChecks
+	QueueCount              *pgQueueCount
+	QueueCountStatements    []rankedStatement
 }
 
 type replayEntryCounts struct {
@@ -218,6 +220,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, measure{ID: measureLiveUnstamped, Value: &unstamped, Unit: unitCount, State: measurePass})
 
 	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected)...)
+	measures = append(measures, queueCountStatementMeasures(in.QueueCountStatements, in.StatementsPartial)...)
 
 	if in.Restarts != nil {
 		measures = append(measures, in.Restarts.measure())
@@ -347,10 +350,11 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, readingsMeasures(in)...)
 	out = append(out, diskAtTenfoldMeasures(in.DatabaseBytes, in.ProjectionBytes, in.DiskType)...)
 	out = append(out, limitingMeasures(limitingMinutesOf(in), in.Activity)...)
+	out = append(out, queueCountMeasures(in.QueueCount)...)
 	for _, s := range in.Statements {
 		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
 		if in.StatementsPartial {
-			m.Reason = "partial: pg_stat_statements evicted a statement in the window (dealloc rose)"
+			m.Reason = statementsPartialNote
 		}
 		out = append(out, m, statementReadMeasure(fmt.Sprintf(measureStatementReadFormat, s.QueryID), s, in.IO))
 	}
@@ -853,6 +857,67 @@ func limitingMeasures(rows []limitingMinute, activity *pgActivityWindow) []measu
 	return out
 }
 
+const statementsPartialNote = "partial: pg_stat_statements evicted a statement in the window (dealloc rose)"
+
+const (
+	readingQueueCount       = "db.search_items_queue.count"
+	measureQueueCountMax    = readingQueueCount + ".max"
+	measureQueueCountMissed = readingQueueCount + ".missed_seconds"
+	measureQueueCountCalls  = readingQueueCount + ".calls"
+	measureQueueCountTime   = readingQueueCount + ".total_exec_time"
+)
+
+func queueCountStatementMeasures(statements []rankedStatement, partial bool) []measure {
+	reason := ""
+	switch {
+	case statements == nil:
+		reason = "the step's pg_stat_statements reading gives no queue_count_statements, the count's statement in it"
+	case len(statements) == 0:
+		reason = "pg_stat_statements holds no call of " + queueCountQuery + " in the window"
+	}
+	if reason != "" {
+		return []measure{unmeasuredDiagnostic(measureQueueCountCalls, unitCount, reason), unmeasuredDiagnostic(measureQueueCountTime, unitMilliseconds, reason)}
+	}
+	var calls int64
+	var total float64
+	for _, s := range statements {
+		calls += s.CallsIncrease
+		total += s.TotalExecTimeIncrease
+	}
+	reason = "pg_stat_statements' increase over the window of " + queueCountQuery + ", the harness's count once a second, which the CPU lines include and no line subtracts"
+	if partial {
+		reason += "; " + statementsPartialNote
+	}
+	out := []measure{diagnostic(measureQueueCountCalls, float64(calls), unitCount), diagnostic(measureQueueCountTime, total, unitMilliseconds)}
+	for i := range out {
+		out[i].Reason = reason
+	}
+	return out
+}
+
+func queueCountMeasures(q *pgQueueCount) []measure {
+	both := func(reason string) []measure {
+		return []measure{unmeasuredDiagnostic(measureQueueCountMax, unitCount, reason), unmeasuredDiagnostic(measureQueueCountMissed, unitCount, reason)}
+	}
+	switch {
+	case q == nil:
+		return both("lost: " + judgeInputFile + " holds no queue_count")
+	case q.Lost != "":
+		return both("lost: " + q.Lost)
+	case q.TableMissing:
+		return both("the database holds no " + queueCountTable + ", so there was no queue to count")
+	}
+	missed := diagnostic(measureQueueCountMissed, float64(len(q.Missed)), unitCount)
+	missed.Reason = "the seconds that came while the count before had not ended, so no count started"
+	if len(q.Seconds) == 0 {
+		return []measure{unmeasuredDiagnostic(measureQueueCountMax, unitCount, fmt.Sprintf("lost: the count of %s ended for no second (%d failed)", queueCountTable, q.Failures)), missed}
+	}
+	largest := slices.MaxFunc(q.Seconds, func(a, b queueCountSecond) int { return cmp.Compare(a.Count, b.Count) })
+	m := diagnostic(measureQueueCountMax, float64(largest.Count), unitCount)
+	m.Reason = fmt.Sprintf("the largest of %d counts of %s, one a second, at %s; %d failed", len(q.Seconds), queueCountTable, largest.At.UTC().Format(time.RFC3339), q.Failures)
+	return []measure{m, missed}
+}
+
 const (
 	measureRunExtensionFormat = "run.extension.%s"
 	measureRunNamedChanges    = "run.named_changes"
@@ -1078,6 +1143,18 @@ func readingsSeriesOf(in judgeInput) []readingSeries {
 			}
 			add("db.backends.waiting."+kind, unitCount, "pg_stat_activity", waiting)
 		}
+	}
+	if q := in.QueueCount; q != nil {
+		var minutes []cloudsqlGaugePoint
+		for _, s := range q.Seconds {
+			minute := s.At.Truncate(time.Minute)
+			if n := len(minutes); n > 0 && minutes[n-1].At.Equal(minute) {
+				minutes[n-1].Value = max(minutes[n-1].Value, float64(s.Count))
+				continue
+			}
+			minutes = append(minutes, cloudsqlGaugePoint{At: minute, Value: float64(s.Count)})
+		}
+		add(readingQueueCount, unitCount, queueCountQuery+" once a second, each minute's largest count", minutes)
 	}
 	var answers, p95, degraded, cold []cloudsqlGaugePoint
 	for _, m := range in.SearchMinutes {
@@ -1809,6 +1886,8 @@ type judgeInputJSON struct {
 	SearchStatements        *pgSearchStatements      `json:"search_statements,omitempty"`
 	SearchMinutes           []searchMinute           `json:"search_minutes,omitempty"`
 	SearchFound             *searchFoundReading      `json:"search_found,omitempty"`
+	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
+	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -1876,6 +1955,8 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		SearchStatements:        j.SearchStatements,
 		SearchMinutes:           j.SearchMinutes,
 		SearchFound:             j.SearchFound,
+		QueueCount:              j.QueueCount,
+		QueueCountStatements:    j.QueueCountStatements,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

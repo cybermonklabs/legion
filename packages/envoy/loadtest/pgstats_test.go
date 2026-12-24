@@ -32,6 +32,9 @@ type fakePGStats struct {
 	extensionList                  []pgExtension
 	buffers                        int64
 	activitySamples                []pgActivitySample
+	queueTableMissing              bool
+	queueLength                    int64
+	queueErr                       error
 
 	startReadErr, endReadErr, deallocErr, lockErr, sizeErr, graphsErr, activityErr error
 
@@ -44,12 +47,13 @@ type fakePGStats struct {
 	timingReads   int
 	sizesAsked    []string
 	sizesAt       int
-	closed        bool
+	closes        int
 	waitstartOn   bool
 	startReadAt   time.Time
 	graphsAt      []int
 	graphsBounds  map[string]meaningBound
 	activityReads int
+	queueReads    int
 }
 
 func (f *fakePGStats) database(context.Context) (string, error)      { return f.name, nil }
@@ -184,7 +188,25 @@ func (f *fakePGStats) databaseSize(context.Context) (int64, error) {
 	return f.sizes[i], nil
 }
 
-func (f *fakePGStats) close() { f.closed = true }
+func (f *fakePGStats) close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closes++
+}
+
+func (f *fakePGStats) tableExists(_ context.Context, name string) (bool, error) {
+	if name != "search_items_queue" {
+		return false, fmt.Errorf("the fake was asked for the table %s", name)
+	}
+	return !f.queueTableMissing, f.queueErr
+}
+
+func (f *fakePGStats) queueCount(context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queueReads++
+	return f.queueLength, nil
+}
 
 func (f *fakePGStats) extensions(context.Context) ([]pgExtension, error) { return f.extensionList, nil }
 func (f *fakePGStats) sharedBuffers(context.Context) (int64, error)      { return f.buffers, nil }
@@ -688,6 +710,75 @@ func TestPGStatementsKeepsEveryStatementOfTheSearchRoute(t *testing.T) {
 	}
 	if f.SearchStatements != nil || strings.Contains(string(raw), "search_statements") {
 		t.Errorf("a watcher given no list wrote search_statements %+v", f.SearchStatements)
+	}
+}
+
+// TestPGStatementsCountsTheQueueBesideTheWindow: pg-statements counts search_items_queue from the
+// window's start on a connection of its own, and puts the count's statement, as the window's own
+// pg_stat_statements reading gives it, in queue_count_statements, while statements ranks it as
+// measured beside the others; on a database without the table it writes the table as missing,
+// with no count and no error.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
+	db := newFakePGStats()
+	db.queueLength = 4
+	db.startStatements = append(db.startStatements, pgStatementReading{QueryID: 3, Calls: 10, TotalExecTime: 5, Rows: 10, Query: "select count(*) from search_items_queue"})
+	db.endStatements = append(db.endStatements, pgStatementReading{QueryID: 3, Calls: 70, TotalExecTime: 40, Rows: 70, Query: "select count(*) from search_items_queue"})
+	_, f, _, err := runPGStatementsAgainst(t, db)
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	q := f.QueueCount
+	if q == nil || q.TableMissing || q.Failures != 0 || len(q.Seconds) != 1 || q.Seconds[0].Count != 4 ||
+		q.Seconds[0].At.Before(f.StartedAt) || q.Seconds[0].At.After(f.EndedAt) {
+		t.Fatalf("queue_count is %+v, want one count of 4 at the 60 ms window's start", q)
+	}
+	if db.closes != 2 {
+		t.Errorf("pg-statements closed %d connections, want 2: the watcher's and the count's own", db.closes)
+	}
+	if s := f.QueueCountStatements; len(s) != 1 || s[0].QueryID != 3 || s[0].CallsIncrease != 60 || s[0].TotalExecTimeIncrease != 35 {
+		t.Errorf("queue_count_statements are %+v, want the count's 60 calls in 35 ms of the window", s)
+	}
+	if len(f.Statements) != 3 || f.Statements[0].TotalExecTimeIncrease != 9000 || f.Statements[1].TotalExecTimeIncrease != 4000 || f.Statements[2].QueryID != 3 || f.Statements[2].TotalExecTimeIncrease != 35 {
+		t.Errorf("statements are %+v, want events' 9000 ms, documents' 4000 ms and the count's 35 ms, as measured", f.Statements)
+	}
+
+	db = newFakePGStats()
+	db.queueTableMissing = true
+	_, f, _, err = runPGStatementsAgainst(t, db)
+	if err != nil {
+		t.Fatalf("pg-statements on a database without the queue: %v", err)
+	}
+	if q := f.QueueCount; q == nil || !q.TableMissing || len(q.Seconds) != 0 || q.Failures != 0 || db.queueReads != 0 {
+		t.Errorf("on a database without the queue, queue_count is %+v after %d counts, want the table missing and no count", q, db.queueReads)
+	}
+}
+
+// TestPGStatementsWritesItsReadingsWhenTheQueueCountIsLost: the count owes the step nothing, so a
+// count whose catalogue read fails posts its readings as lost, naming the error, and pg-statements
+// writes every other reading of the window as a step whose count did not fail writes it.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+func TestPGStatementsWritesItsReadingsWhenTheQueueCountIsLost(t *testing.T) {
+	_, counted, _, err := runPGStatementsAgainst(t, newFakePGStats())
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	db := newFakePGStats()
+	db.queueErr = errors.New("canceling statement due to statement timeout")
+	_, f, _, err := runPGStatementsAgainst(t, db)
+	if err != nil {
+		t.Fatalf("pg-statements with a lost queue count: %v", err)
+	}
+	if q := f.QueueCount; q == nil || !strings.Contains(q.Lost, "statement timeout") || len(q.Seconds) != 0 || db.queueReads != 0 {
+		t.Fatalf("queue_count is %+v after %d counts, want its readings lost, naming the timeout", q, db.queueReads)
+	}
+	if !reflect.DeepEqual(f.Statements, counted.Statements) || !reflect.DeepEqual(f.IO, counted.IO) || len(f.LockWaits) != len(counted.LockWaits) ||
+		!reflect.DeepEqual(f.QueueCountStatements, counted.QueueCountStatements) || f.Activity == nil || len(f.Activity.Samples) != len(counted.Activity.Samples) ||
+		f.LockSamples == 0 || f.LockSampleFailures != 0 {
+		t.Errorf("with the count lost, pg-statements wrote statements %+v, io %+v, lock waits %+v (%d samples, %d failed) and activity %+v; want the readings of the step whose count did not fail",
+			f.Statements, f.IO, f.LockWaits, f.LockSamples, f.LockSampleFailures, f.Activity)
 	}
 }
 

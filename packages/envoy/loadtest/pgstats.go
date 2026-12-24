@@ -55,28 +55,30 @@ type pgLockWaitGroup struct {
 }
 
 type pgStatementsOut struct {
-	Database           string                 `json:"database"`
-	ServerVersion      string                 `json:"server_version"`
-	Extension          string                 `json:"extension"`
-	ExtensionVersion   string                 `json:"extension_version"`
-	StartedAt          time.Time              `json:"started_at"`
-	EndedAt            time.Time              `json:"ended_at"`
-	WindowS            float64                `json:"window_s"`
-	Statements         []rankedStatement      `json:"statements"`
-	StatementsPartial  bool                   `json:"statements_partial"`
-	LockSamples        int                    `json:"lock_samples"`
-	LockSampleFailures int                    `json:"lock_sample_failures"`
-	LockIntervalS      float64                `json:"lock_interval_s"`
-	LockWaitSource     string                 `json:"lock_wait_source"`
-	LockWaits          []pgLockWaitGroup      `json:"lock_waits"`
-	IO                 *pgIOWindow            `json:"io"`
-	HotSet             *pgHotSet              `json:"hot_set,omitempty"`
-	MeaningGraphs      *pgMeaningGraphsWindow `json:"meaning_graphs,omitempty"`
-	DatabaseBytes      *int64                 `json:"database_bytes"`
-	SharedBuffersBytes *int64                 `json:"shared_buffers_bytes"`
-	Extensions         []pgExtension          `json:"extensions"`
-	Activity           *pgActivityWindow      `json:"activity"`
-	SearchStatements   *pgSearchStatements    `json:"search_statements,omitempty"`
+	Database             string                 `json:"database"`
+	ServerVersion        string                 `json:"server_version"`
+	Extension            string                 `json:"extension"`
+	ExtensionVersion     string                 `json:"extension_version"`
+	StartedAt            time.Time              `json:"started_at"`
+	EndedAt              time.Time              `json:"ended_at"`
+	WindowS              float64                `json:"window_s"`
+	Statements           []rankedStatement      `json:"statements"`
+	StatementsPartial    bool                   `json:"statements_partial"`
+	LockSamples          int                    `json:"lock_samples"`
+	LockSampleFailures   int                    `json:"lock_sample_failures"`
+	LockIntervalS        float64                `json:"lock_interval_s"`
+	LockWaitSource       string                 `json:"lock_wait_source"`
+	LockWaits            []pgLockWaitGroup      `json:"lock_waits"`
+	IO                   *pgIOWindow            `json:"io"`
+	HotSet               *pgHotSet              `json:"hot_set,omitempty"`
+	MeaningGraphs        *pgMeaningGraphsWindow `json:"meaning_graphs,omitempty"`
+	DatabaseBytes        *int64                 `json:"database_bytes"`
+	SharedBuffersBytes   *int64                 `json:"shared_buffers_bytes"`
+	Extensions           []pgExtension          `json:"extensions"`
+	Activity             *pgActivityWindow      `json:"activity"`
+	SearchStatements     *pgSearchStatements    `json:"search_statements,omitempty"`
+	QueueCount           *pgQueueCount          `json:"queue_count"`
+	QueueCountStatements []rankedStatement      `json:"queue_count_statements"`
 }
 
 type pgExtension struct {
@@ -193,6 +195,8 @@ type pgStatsDB interface {
 	extensions(ctx context.Context) ([]pgExtension, error)
 	sharedBuffers(ctx context.Context) (int64, error)
 	activity(ctx context.Context) (pgActivitySample, error)
+	tableExists(ctx context.Context, name string) (bool, error)
+	queueCount(ctx context.Context) (int64, error)
 	close()
 }
 
@@ -220,6 +224,18 @@ func (d *pgxStatsDB) serverVersion(ctx context.Context) (string, error) {
 	var v string
 	err := d.conn.QueryRow(ctx, `select current_setting('server_version')`).Scan(&v)
 	return v, err
+}
+
+func (d *pgxStatsDB) tableExists(ctx context.Context, name string) (bool, error) {
+	var held bool
+	err := d.conn.QueryRow(ctx, `select to_regclass($1) is not null`, name).Scan(&held)
+	return held, err
+}
+
+func (d *pgxStatsDB) queueCount(ctx context.Context) (int64, error) {
+	var n int64
+	err := d.conn.QueryRow(ctx, queueCountQuery).Scan(&n)
+	return n, err
 }
 
 func (d *pgxStatsDB) extensionVersion(ctx context.Context, name string) (string, error) {
@@ -573,6 +589,7 @@ type pgStatementsOptions struct {
 	hotSet           []string
 	searchStatements []*regexp.Regexp
 	meaningGraphs    map[string]meaningBound
+	pg               string
 	lg               *log.Logger
 }
 
@@ -663,6 +680,8 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if opt.window > 0 {
 		until = start.Add(opt.window)
 	}
+	queued := make(chan pgQueueCount, 1)
+	go func() { queued <- (&queueSampler{}).loop(ctx, opt.pg, start, until, opt.lg) }()
 	samples := make([]pgLockSample, 0, 1024)
 	out.Activity = &pgActivityWindow{IntervalS: opt.activityInterval.Seconds(), Samples: []pgActivitySample{}}
 	nextActivity := start
@@ -687,6 +706,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	})
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
+	out.QueueCount = new(<-queued)
 
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
@@ -719,6 +739,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 			out.SearchStatements.Patterns = append(out.SearchStatements.Patterns, re.String())
 		}
 	}
+	out.QueueCountStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{queueCountStatement})
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	return out, nil
@@ -788,8 +809,9 @@ pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
   lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
-  extensions, activity, with -hot-set-relations, hot_set, with -search-statements,
-  search_statements and, with -meaning-graphs, meaning_graphs.
+  extensions, activity, queue_count, queue_count_statements, with -hot-set-relations,
+  hot_set, with -search-statements, search_statements and, with -meaning-graphs,
+  meaning_graphs.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
   rows_increase, shared_blks_read_increase, shared_blks_hit_increase and
   shared_blk_read_time_increase (ms; pg_stat_statements' shared_blk_read_time, Postgres 17
@@ -813,6 +835,14 @@ pg-statements.json fields:
   pg_read_all_stats reads no state of another login's backends, which then count for none.
   search_statements is patterns (the -search-statements expressions) and statements, every
   statement of the window whose text one of them matches, in the form of statements.
+  queue_count is the count of search_items_queue once a second from the window's start, on a
+  connection of its own, one count at a time: table, table_missing (the database holds no
+  such table, so nothing was counted), lost (why the count's readings are lost, where its
+  connection or its read of the catalogue failed; the watcher goes on), interval_s, seconds
+  (at, the second a count started, and count), missed (each second that came while the count
+  before had not ended, so no count started) and failures (counts that failed). The count
+  running when the window ends is dropped. queue_count_statements is every statement of the
+  window whose text is that count's, in the form of statements.
   hot_set is at (when the sizes were read), relations (name, bytes from pg_relation_size and
   total_bytes from pg_total_relation_size, which holds a table's indexes and TOAST),
   total_bytes (the relations' total_bytes summed) and missing (each listed name the
@@ -886,7 +916,7 @@ pg-statements.json fields:
 		windowStart = pgStatementsWindowStart(*meta)
 	}
 	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
-		windowStart: windowStart, hotSet: hotSet, searchStatements: search, lg: lg}
+		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, lg: lg}
 	if *meaningGraphs {
 		opt.meaningGraphs = meaningBounds
 	}

@@ -232,8 +232,9 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
-		j.Activity, j.SearchStatements = stmts.Activity, stmts.SearchStatements
+		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity, stmts.SearchStatements, stmts.QueueCountStatements
 	}
+	j.QueueCount = queueCountOf(stmts, unread[partPGStatements])
 	if j.MeaningGraphs == nil {
 		note, found, err := readStepFile[stepMeaningGraphsNote](filepath.Join(step, meaningGraphsNoteFile), "meaning graphs", "a meaning-graphs record", true)
 		if err != nil {
@@ -835,6 +836,27 @@ func readStepStatements(step string) (*stepStatements, error) {
 type stepStatements struct {
 	pgStatementsOut
 	MeaningGraphs *judgeMeaningGraphs `json:"meaning_graphs"`
+	QueueCount    json.RawMessage     `json:"queue_count"`
+}
+
+func queueCountOf(stmts *stepStatements, unread string) *pgQueueCount {
+	var why string
+	switch {
+	case stmts == nil && unread != "":
+		why = unread
+	case stmts == nil:
+		why = "the step holds no " + pgStatementsFileName
+	case len(stmts.QueueCount) == 0 || string(stmts.QueueCount) == "null":
+		why = pgStatementsFileName + " holds no queue_count"
+	default:
+		var q pgQueueCount
+		if err := json.Unmarshal(stmts.QueueCount, &q); err != nil {
+			why = fmt.Sprintf("%s's queue_count is unreadable: %v", pgStatementsFileName, err)
+			break
+		}
+		return &q
+	}
+	return &pgQueueCount{Table: queueCountTable, Lost: why}
 }
 
 const meaningGraphsNoteFile = "meaning-graphs.json"

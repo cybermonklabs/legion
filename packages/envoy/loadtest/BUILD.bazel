@@ -161,6 +161,7 @@ go_library(
         "probe_run.go",
         "prodlatency.go",
         "proxy.go",
+        "queuesampler.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",

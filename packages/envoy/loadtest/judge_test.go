@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2291,6 +2292,52 @@ func TestReportCarriesEachReadingsMinuteSeries(t *testing.T) {
 	} {
 		if points := series[id]; len(points) == 0 || math.Abs(points[0].Value-want) > 1e-9 {
 			t.Errorf("readings.series %s is %+v, want its first point at %g", id, points, want)
+		}
+	}
+}
+
+// TestJudgePostsTheQueueCountsStatementBesideTheCPULines: the count's statement, as the window's
+// pg_stat_statements read it, is posted right after the CPU lines, its calls and its total time,
+// each ungated, and judged as measured: a fixture whose reading holds the statement gives every
+// line of the same fixture without it, the CPU lines and every statement line among them, the same
+// value, state and reason, and the fixture without it holds the two lines unmeasured.
+func TestJudgePostsTheQueueCountsStatementBesideTheCPULines(t *testing.T) {
+	t.Parallel()
+	fixture := func(withStatement bool) judgeInput {
+		in := readingsInput()
+		in.CPU = &cloudsqlCPUFile{Source: cloudsqlCPUSource, Samples: 60, UtilizationP95: 0.5, UtilizationMax: 0.7}
+		in.CPUFile, in.CPUMinutesExpected = cloudsqlCPUFileName, 60
+		in.QueueCount = &pgQueueCount{Table: "search_items_queue", IntervalS: 1, Seconds: []queueCountSecond{{At: winStart, Count: 12}}, Missed: []time.Time{}}
+		in.QueueCountStatements = []rankedStatement{}
+		if withStatement {
+			count := rankedStatement{QueryID: 9, Query: "select count(*) from search_items_queue", CallsIncrease: 3600, TotalExecTimeIncrease: 1800, RowsIncrease: 3600}
+			in.QueueCountStatements = []rankedStatement{count}
+			in.Statements = append(in.Statements, count)
+		}
+		return in
+	}
+	with, without := runJudgeMeasures(fixture(true)), runJudgeMeasures(fixture(false))
+	cpu := slices.IndexFunc(with, func(m measure) bool { return m.ID == measureDBCPUMax })
+	var next []string
+	for _, m := range with[cpu+1 : min(cpu+3, len(with))] {
+		next = append(next, m.ID)
+	}
+	if want := []string{"db.search_items_queue.count.calls", "db.search_items_queue.count.total_exec_time"}; cpu < 0 || !slices.Equal(next, want) {
+		t.Fatalf("the lines after the CPU lines are %v, want %v", next, want)
+	}
+	ungatedValue(t, with, "db.search_items_queue.count.calls", 3600)
+	ungatedValue(t, with, "db.search_items_queue.count.total_exec_time", 1800)
+	if m := measureByID(t, with, "db.search_items_queue.count.total_exec_time"); m.Unit != unitMilliseconds {
+		t.Errorf("the count's total time is in %q, want ms", m.Unit)
+	}
+	ungatedUnmeasured(t, without, "db.search_items_queue.count.calls", "pg_stat_statements holds no call")
+	ungatedUnmeasured(t, without, "db.search_items_queue.count.total_exec_time", "pg_stat_statements holds no call")
+	for _, m := range without {
+		if m.ID == "db.search_items_queue.count.calls" || m.ID == "db.search_items_queue.count.total_exec_time" {
+			continue
+		}
+		if got := measureByID(t, with, m.ID); !reflect.DeepEqual(got, m) {
+			t.Errorf("%s is %+v with the count's statement, want %+v as without it", m.ID, got, m)
 		}
 	}
 }
