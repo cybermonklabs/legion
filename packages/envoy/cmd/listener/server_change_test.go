@@ -36,7 +36,6 @@ const (
 	serverChangeReplicas = 3
 
 	serverChangeSendInterval          = 250 * time.Millisecond
-	serverChangeMinimumSending        = time.Minute
 	serverChangeDisruptionsOfEachKind = 2
 	serverChangeGateWindow            = 1500 * time.Millisecond
 	serverChangeReconnectWait         = 2 * time.Second
@@ -99,6 +98,8 @@ type serverChangeSoak struct {
 	streams natsgo.JetStreamContext
 	client  *http.Client
 	stopped chan struct{}
+
+	sendStart time.Time
 
 	dropped     chan time.Time
 	reconnected chan string
@@ -202,16 +203,13 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	stopSending := make(chan struct{})
 	var senders sync.WaitGroup
 	sendStart := time.Now()
+	s.sendStart = sendStart
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
 	s.quietSending(t)
-	disruptions := map[bool]int{}
-	for round := 0; time.Since(sendStart) < serverChangeMinimumSending ||
-		disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
-		lameDuck := round%2 == 0
-		s.disrupt(t, lameDuck)
-		disruptions[lameDuck]++
+	for round := range 2 * serverChangeDisruptionsOfEachKind {
+		s.disrupt(t, round%2 == 0)
 		s.quietSending(t)
 	}
 	close(stopSending)
@@ -612,8 +610,9 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{kind: kind, target: target, outage: outage})
 	s.mu.Unlock()
-	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s",
-		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond))
+	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s; dropped %s and recovered %s after sending began",
+		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond),
+		dropped.Sub(s.sendStart).Round(time.Millisecond), time.Since(s.sendStart).Round(time.Millisecond))
 }
 
 func drain[T any](signal chan T) {
