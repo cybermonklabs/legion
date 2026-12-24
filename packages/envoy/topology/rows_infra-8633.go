@@ -113,63 +113,26 @@ func fanoutMailboxRecordSource() string {
 		fanoutMailboxSubjectBytes, fanoutCopyHeaderBytes, fanoutContextCap, fanoutLeadCommit, fanoutContextCap, fanoutContextCap, fanoutContextCapSource)
 }
 
-// The longest values of fan-out's header lines at fanoutLeadCommit: a sequence, a uint64 in
-// decimal; a partition below store.RouterSlot, a uint32 in decimal; a state batch's id
-// (internal/id.New, 16 random bytes in hex) and sequence (store's maxBatchMessages, nats-server's
-// atomic batch limit of 1,000 messages); and a stream identity (native.StreamIDMaxBytes, 64).
+// The longest values of fan-out's header lines at fanoutLeadCommit, beside a state batch's, which
+// FanoutStateBatchHeader states: a sequence, a uint64 in decimal; a partition below
+// store.RouterSlot, a uint32 in decimal; and a stream identity (native.StreamIDMaxBytes, 64).
 var (
 	fanoutSeqMax       = strconv.FormatUint(math.MaxUint64, 10)
 	fanoutPartitionMax = strconv.FormatUint(math.MaxUint32-1, 10)
-	fanoutBatchID      = strings.Repeat("f", 32)
-	fanoutBatchSeqMax  = strconv.Itoa(1000)
 	fanoutStreamIDMax  = strings.Repeat("s", 64)
 )
-
-// fanoutHeaderBytes is the bytes of a NATS header block of lines, each "Name: value": the version
-// line, each line and its CRLF, and the closing CRLF, as kvUpdateHeader counts its one line.
-func fanoutHeaderBytes(lines []string) int {
-	if len(lines) == 0 {
-		return 0
-	}
-	n := len("NATS/1.0\r\n") + len("\r\n")
-	for _, line := range lines {
-		n += len(line) + len("\r\n")
-	}
-	return n
-}
-
-// fanoutStateBatch are the header lines of the last value of one of an owner's state batches on
-// envoy_fanout (store's commitBatchSequence): the batch's id and sequence, the stream, the owner
-// key's revision on its subject, and the commit, which only the batch's last message carries: a
-// checkpoint, a re-store's nonce key or a purge marker.
-func fanoutStateBatch() []string {
-	return append(fanoutStateEntry(), "Nats-Batch-Commit: 1")
-}
-
-// fanoutStateEntry are the header lines of a value that an owner's state batch writes before the
-// checkpoint, the batch's last message (store's Owner.commitLocked): a context state, an authority
-// state or a router's context view, none of which carries the commit.
-func fanoutStateEntry() []string {
-	return []string{
-		"Nats-Batch-Id: " + fanoutBatchID,
-		"Nats-Batch-Sequence: " + fanoutBatchSeqMax,
-		"Nats-Expected-Stream: KV_" + fanoutState,
-		"Nats-Expected-Last-Subject-Sequence: " + fanoutSeqMax,
-		"Nats-Expected-Last-Subject-Sequence-Subject: $KV." + fanoutState + ".owner." + fanoutPartitionMax,
-	}
-}
 
 // fanoutOwnerKeyBatch are the header lines of an owner key as the batch that creates it after its
 // partition's checkpoint stores it (store's createOwnerKey): the batch's id and sequence, the
 // stream, the last sequence of the key's own subject, which needs no subject line, and the commit.
 func fanoutOwnerKeyBatch() []string {
-	return []string{
-		"Nats-Batch-Id: " + fanoutBatchID,
-		"Nats-Batch-Sequence: " + fanoutBatchSeqMax,
-		"Nats-Expected-Stream: KV_" + fanoutState,
-		"Nats-Expected-Last-Subject-Sequence: " + fanoutSeqMax,
-		"Nats-Batch-Commit: 1",
+	var lines []string
+	for _, line := range FanoutStateBatchHeader(fanoutState, true) {
+		if !strings.HasPrefix(line, "Nats-Expected-Last-Subject-Sequence-Subject:") {
+			lines = append(lines, line)
+		}
 	}
+	return lines
 }
 
 // fanoutConditional are the header lines of a write conditional on its subject's last sequence in
@@ -255,9 +218,9 @@ func fanoutTerms() []fanoutTerm {
 	stateKV := "KV_" + fanoutState
 	livenessKV := "KV_" + fanoutLiveness
 	state := func(key string) string { return "$KV." + fanoutState + "." + key }
-	batch, entry, ownerKey := fanoutStateBatch(), fanoutStateEntry(), fanoutOwnerKeyBatch()
-	purge := append(fanoutStateBatch(), "KV-Operation: PURGE", "Nats-Rollup: sub", "Nats-TTL: "+fanoutNonceMarkerTTL.String())
-	witnessed := append(fanoutStateBatch(), "Envoy-Checkpoint-Stored-Seq: "+fanoutSeqMax, "Envoy-Checkpoint-Stream-Id: "+fanoutStreamIDMax)
+	batch, entry, ownerKey := FanoutStateBatchHeader(fanoutState, true), FanoutStateBatchHeader(fanoutState, false), fanoutOwnerKeyBatch()
+	purge := append(FanoutStateBatchHeader(fanoutState, true), "KV-Operation: PURGE", "Nats-Rollup: sub", "Nats-TTL: "+fanoutNonceMarkerTTL.String())
+	witnessed := append(FanoutStateBatchHeader(fanoutState, true), "Envoy-Checkpoint-Stored-Seq: "+fanoutSeqMax, "Envoy-Checkpoint-Stream-Id: "+fanoutStreamIDMax)
 	contextBytes := len(state("context."+fanoutPartitionMax+".")) + fanoutSessionIDBytes + 1 + fanoutContextIDBytes
 	routingBytes := len(state("routing.router.")) + fanoutSessionIDBytes + 1 + fanoutContextIDBytes
 	nonceBytes := len(state("nonce."+fanoutPartitionMax+".")) + fanoutCopyIDBytes
@@ -291,7 +254,7 @@ func fanoutTerms() []fanoutTerm {
 		}, Number{Value: "1", Source: "store.CheckpointKey: one checkpoint for each partition, written in each state batch, a takeover's witnessed write carrying Envoy-Checkpoint-Stored-Seq and Envoy-Checkpoint-Stream-Id"}),
 		partitioned(stateKV, Term{
 			What:    "authority states `authority.<partition>.<project>`",
-			Size:    fanoutRecord(state("authority.<partition>.<project>"), len(state("authority."+fanoutPartitionMax+"."))+fanoutProjectKeyBytes, entry, fanoutAuthorityState),
+			Size:    fanoutRecord(state("authority.<partition>.<project>"), len(state("authority."+fanoutPartitionMax+"."))+fanoutProjectKeyBytes, batch, fanoutAuthorityState),
 			History: oneRecordPerKey(),
 		}, Number{
 			Value:       "25",

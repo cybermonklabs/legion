@@ -425,19 +425,21 @@ func imports(t *testing.T, dir string) []string {
 	return paths
 }
 
-// topology imports only the standard library, nats.go, cievidence and legiontasks, and neither it
-// nor internal/topology reaches, through the Envoy module's packages it imports, any module
-// package but topology, internal/topology, cievidence and legiontasks: no serving package
-// (internal/bus, natsgrant, internal/streamset, internal/testnats or any other).
+// topology imports only the standard library, nats.go, cievidence, legiontasks, listenerwire,
+// listenerwire/native and httpoutage, and neither it nor internal/topology reaches, through the
+// Envoy module's packages it imports, any module package but topology, internal/topology and those
+// five: no serving package (internal/bus, natsgrant, internal/streamset, internal/testnats or any
+// other).
 func TestTopologyImportsNoServingPackage(t *testing.T) {
 	t.Parallel()
+	readers := []string{module + "/cievidence", module + "/legiontasks", module + "/listenerwire", module + "/listenerwire/native", module + "/httpoutage"}
 	for _, path := range imports(t, ".") {
 		first, _, _ := strings.Cut(path, "/")
-		if strings.Contains(first, ".") && path != "github.com/nats-io/nats.go" && path != module+"/cievidence" && path != module+"/legiontasks" {
+		if strings.Contains(first, ".") && path != "github.com/nats-io/nats.go" && !slices.Contains(readers, path) {
 			t.Errorf("topology imports %s", path)
 		}
 	}
-	allowed := []string{module + "/topology", module + "/internal/topology", module + "/cievidence", module + "/legiontasks"}
+	allowed := append([]string{module + "/topology", module + "/internal/topology"}, readers...)
 	queue := []string{module + "/topology", module + "/internal/topology"}
 	seen := map[string]bool{}
 	for len(queue) > 0 {

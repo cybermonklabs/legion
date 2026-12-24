@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "topology",
     srcs = [
+        "fanout_state_header.go",
         "rows_infra-3862.go",
         "rows_infra-4015.go",
         "rows_infra-557.go",
@@ -10,6 +11,7 @@ go_library(
         "rows_infra-7052.go",
         "rows_infra-7053.go",
         "rows_infra-7056.go",
+        "rows_infra-8633.go",
         "source.go",
         "topology.go",
     ],
@@ -29,6 +31,7 @@ go_test(
         "inventory_test.go",
         "limits_test.go",
         "session_consumers_test.go",
+        "rows_infra-8633_test.go",
         "source_test.go",
         "topology_test.go",
     ],
