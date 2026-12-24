@@ -987,6 +987,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
     );
+    await everyTurnMounted();
     expect(document.querySelector('[data-agent-name="worker"] a')?.getAttribute("href")).toBe(
       "/agents/worker/live"
     );
@@ -1002,6 +1003,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
     );
+    await everyTurnMounted();
     screen.getByText(
       wholeText(
         `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
