@@ -58,6 +58,11 @@ func (s *server) postAdmissionGrant(w http.ResponseWriter, r *http.Request) {
 		if err := saveAdmissionExperiment(ctx, tx, issue.Key, in.Experiment); err != nil {
 			return zero, err
 		}
+		recorded, err := bearerSessionActor(r, actor, nil)
+		if err != nil {
+			return zero, err
+		}
+		actor.Act = recorded.Act
 		next, err := s.applyEngineIssueStatus(ctx, tx, before, actor, "in_progress", issueCloseCoreFact{
 			requestID: req.ID, reason: "admission_grant", issue: issue,
 		})
