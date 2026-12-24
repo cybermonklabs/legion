@@ -1,3 +1,23 @@
+// Command natsimage runs nats-server containers of the published releases for one test binary of
+// the daemon module, through the Testcontainers NATS module, and removes them when that binary is
+// done with them. The daemon's test binaries start themselves again (internal/daemon's idle rig),
+// so they link no testcontainers-go, whose package init each start would pay
+// (.github/scripts/testcontainers_links.py says what it costs). This command links it instead,
+// and a test binary starts it at most once, on its first container, and keeps it until the binary
+// ends (packages/daemon/internal/testnats, container.go).
+//
+// It serves the helper package's service over its standard input and output, which removes every
+// container it started when that input ends or the command is signalled. A container is the
+// release's image (imageOf), with the NATS module's JetStream and debug and protocol trace, its
+// monitoring endpoint, its configuration at /etc/nats.conf when the start gives one, capped at one
+// CPU and 512 MiB, its server's log written to the start's Log file as it comes; a start answers
+// once the server has logged that it is ready. A release whose binary
+// TESTNATS_SERVER_<release> names runs as a process of that binary instead (serverOf,
+// startProcess), with the same JetStream, trace, monitoring endpoint and configuration, on a
+// machine that has no Docker.
+//
+// It is a test fixture: nothing deployed runs it, and it lives under internal/testnats so nothing
+// outside this module imports it.
 package main
 
 import (
