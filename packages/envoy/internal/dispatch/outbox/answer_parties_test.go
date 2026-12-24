@@ -123,6 +123,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		"notifications.agent.session-named",
 		"notifications.role.answer-reviewer",
 		"notifications.dispatch.issue.TT.T-1.ask.answered",
+		"notifications.dispatch.engine.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
 	// The copies of the answer's own event; the ask's opening publishes on the issue's topic too.
@@ -136,8 +137,12 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		t.Fatalf("the answer went to %#v, want %#v: the issue, whoever asked once, and the agent and the role its text names", topics, want)
 	}
 	for _, item := range copies {
-		if item.InReplyTo != askID {
-			t.Fatalf("the copy on %s answers %q, want the ask %q", item.Topic, item.InReplyTo, askID)
+		wantReply := askID
+		if item.Topic == "notifications.dispatch.engine.TT.T-1.ask.answered" {
+			wantReply = ""
+		}
+		if item.InReplyTo != wantReply {
+			t.Fatalf("the copy on %s answers %q, want %q", item.Topic, item.InReplyTo, wantReply)
 		}
 	}
 }
