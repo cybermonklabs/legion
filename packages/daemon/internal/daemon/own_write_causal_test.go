@@ -664,9 +664,9 @@ func testEveryOrderOfTwoStatusRequests(t *testing.T, first claim.Role, seconds .
 		}
 		pairs.Go(func() {
 			t.Run(fmt.Sprintf("%s-%s", first, second), func(t *testing.T) {
-				size := 2
+				size := 4
 				if second == claim.RoleArchitect {
-					size = 1
+					size = 2
 				}
 				fixtures := make(chan *causalRig, size)
 				for range size {
