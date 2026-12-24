@@ -240,7 +240,7 @@ processRow(
 );
 
 processRow(
-  "while the spare still loads, a killed read and the next read answer 503 warming, never 504, and readiness waits for the spare",
+  "while the spare still loads, a read that ran past its deadline answers 503 busy, the next read waits and answers 503 warming, never 504, and readiness waits for the spare",
   async () => {
     const directory = temp();
     const [spare, later] = [join(directory, "spare"), join(directory, "later")];
@@ -282,11 +282,13 @@ processRow(
       });
       const notReady = await get("/healthz");
       expect([notReady.status, (await notReady.json()).state]).toEqual([503, "warming"]);
-      // The only loaded model-lane worker is killed at the deadline, and the spare still loads.
-      expect(await answer(await get("/api/fixture/stuck"))).toEqual([503, "5", "warming"]);
+      // The only loaded model-lane worker ran the read and was slow, so the answer is busy,
+      // although the spare still loads; the worker is killed after the deadline.
+      expect(await answer(await get("/api/fixture/stuck"))).toEqual([503, "2", "busy"]);
       const [stuckWorker] = model;
       if (!stuckWorker) throw new Error("No model-lane worker started.");
       await settled("the stuck worker to exit", stuckWorker.exited);
+      // No model-lane worker is loaded now, so this read waits in the queue: warming.
       expect(await answer(await get("/api/fixture/fast"))).toEqual([503, "5", "warming"]);
 
       await Bun.write(spare, "");
@@ -299,6 +301,34 @@ processRow(
       expect([degraded.status, (await degraded.json()).state]).toEqual([200, "degraded"]);
       await Bun.write(later, "");
       await until("its replacement to load", () => pool.health().state === "ready");
+    } finally {
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "readiness waits for a store-lane worker after every model-lane worker has loaded",
+  async () => {
+    const directory = temp();
+    const release = join(directory, "release");
+    const loaded = fixtureReader({ directory });
+    const gated = fixtureReader({ directory, gate: release });
+    const pool = await startReadPool({
+      size: 1,
+      spawn: (receive, lane) => (lane === "store" ? gated : loaded)(receive, lane),
+    });
+    try {
+      await until("both model-lane workers to load", () => {
+        const health = pool.health();
+        return "readWorkers" in health && health.readWorkers.loaded === 2;
+      });
+      expect(pool.health()).toMatchObject({
+        state: "warming",
+        readWorkers: { loaded: 2, expected: 3 },
+      });
+      await Bun.write(release, "");
+      await until("the store-lane worker to load", () => pool.health().state === "ready");
     } finally {
       await pool.close();
     }
@@ -653,9 +683,15 @@ processRow(
   async () => {
     const fixture = fixtureReader({ directory: temp() });
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const model: Bun.Subprocess[] = [];
     const pool = await startReadPool({
       size: 1,
-      spawn: (receive, lane) => (lane === "model" ? fixture(receive, lane) : exitAtStart()),
+      spawn(receive, lane) {
+        if (lane === "store") return exitAtStart();
+        const reader = fixture(receive, lane);
+        model.push(reader);
+        return reader;
+      },
     });
     try {
       const handle = createHandler(pool, {
@@ -687,6 +723,13 @@ processRow(
       expect([store.status, (await store.json()).error.code]).toEqual([503, "unavailable"]);
       const read = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
       expect(read.status).toBe(200);
+      // A model-lane worker that loads again does not clear the store lane's failed starts.
+      model[0]?.kill("SIGKILL");
+      await until("the killed model-lane worker's replacement to load", () => {
+        const health = pool.health();
+        return model.length === 3 && "readWorkers" in health && health.readWorkers.loaded === 2;
+      });
+      expect(pool.health().state).toBe("unavailable");
     } finally {
       errors.mockRestore();
       await pool.close();

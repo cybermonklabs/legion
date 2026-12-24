@@ -70,6 +70,18 @@ test("after a re-read that cannot reach 90 %, its outcome holds, no deadline re-
     await finish(0.5);
     expect(watch.state()).toEqual({ state: "short", resident: 0.5 });
 
+    // The file comes back above 90 % on its own: the failed outcome still holds until a re-read
+    // reaches 90 %, and nothing re-reads before the back-off ends.
+    file.share = 0.95;
+    watch.check();
+    watch.check(true);
+    expect([watch.state(), watch.overdue(), file.warms]).toEqual([
+      { state: "short", resident: 0.95 },
+      "unavailable",
+      1,
+    ]);
+    file.share = 0.5;
+
     // During the ten-minute back-off neither the timer nor a read past its deadline re-reads.
     file.now = 10 * minute - 1;
     watch.check();

@@ -162,13 +162,12 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
         return workers;
       },
       overdue: (request) => {
-        // A read of the read model past its deadline can be the first sign that the file left
-        // the page cache. A store read's or a main-process route's says nothing about the file.
-        if (pool.readsModel(request)) {
-          const memory = residency.overdue();
-          if (memory !== "busy") return memory;
-        }
-        return pool.overdue(request);
+        // A request that waited in the queue the whole time: the pool says why.
+        const waited = pool.overdue(request);
+        if (waited !== undefined) return waited;
+        // A read of the read model that ran until its deadline can be the first sign that the
+        // file left the page cache. A store read's or a main-process route's says nothing about it.
+        return pool.readsModel(request) ? residency.overdue() : "busy";
       },
     });
     server.reload({ fetch: serving });

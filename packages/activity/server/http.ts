@@ -369,8 +369,8 @@ export type HandlerOptions = {
   revision?: string;
   /** The service's state; a service with no read pool is always ready. */
   health?: () => Health;
-  /** Why a request passed its deadline; `busy` when the service cannot say more. */
-  overdue?: (request: Request) => OverdueReason;
+  /** Why a request passed its deadline; `busy` when the service cannot say more (undefined). */
+  overdue?: (request: Request) => OverdueReason | undefined;
 };
 
 export function createHandler(
