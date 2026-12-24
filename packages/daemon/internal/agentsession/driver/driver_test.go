@@ -3850,7 +3850,7 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	}
 	cp := decode[event.Checkpoint](t, cpEvent)
 	read := r.await(sid, "the notes call's result", func(ev event.Event) bool {
-		return ev.Kind == event.KindToolResult && decode[event.ToolResult](t, ev).CallID == "n1"
+		return ev.Kind == event.KindToolResult && decode[event.ToolResult](t, ev).CallID == "t1s1_n1"
 	})
 	var opening strings.Builder
 	for _, item := range cp.WindowItems {
