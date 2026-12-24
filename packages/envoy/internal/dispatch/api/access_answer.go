@@ -82,3 +82,5 @@ func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	answer.Held = &held
 	WriteJSON(w, http.StatusOK, answer)
 }
+
+// scratch: selects the binaries that link this package
