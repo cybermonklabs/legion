@@ -693,6 +693,39 @@ func HeadWriteDeadlineForTest(ctx context.Context) time.Time {
 // DefaultRequestTime is request_time's default.
 const DefaultRequestTime = defaultRequestTime
 
+// The program's own values of the durations a test runs at values of its own: landing_wait's and
+// the drain limit's defaults, what the drain limit keeps past request_time, the service's bound on
+// a stored read's wait and on its reads after the wait, the context hold's TTL and renewal period,
+// T_a of a held attempt and of a collection record's attempt, the second read of a set-aside
+// context and the bound of one context's held attempts, M, the confirmation writer's read interval
+// and retry, the minute after a run's reads in which its answer is published or given up, Q's, D's
+// and R's defaults, the collection's pass interval, refresh age and delete age, and the period of
+// the peer activity read.
+const (
+	DefaultLandingWait       = defaultLandingWait
+	DefaultDrainLimit        = defaultDrainLimit
+	DrainPastRequestTime     = drainPastRequestTime
+	StoredReadWaitBound      = waitBound
+	StoredReadReadsBound     = readsBound
+	ContextHoldTTL           = contextHoldTTL
+	ContextHoldRenewEvery    = contextHoldRenewEvery
+	ContextHoldAttemptLimit  = contextHoldAttemptLimit
+	CollectionAttemptWait    = collectionAttemptWait
+	ContextHoldReadAgain     = contextHoldReadAgain
+	ContextHoldContextLimit  = contextHoldContextLimit
+	ConfirmationMargin       = confirmMargin
+	ConfirmReadEvery         = confirmReadEvery
+	ConfirmRetry             = confirmRetry
+	AnswerMinute             = answerMinute
+	DefaultMaxQueueAge       = defaultMaxQueueAge
+	DefaultReadBound         = defaultReadBound
+	DefaultResponseThreshold = defaultResponseThreshold
+	CollectionEvery          = collectionEvery
+	CollectionRefreshAge     = collectionRefreshAge
+	CollectionDeleteAge      = collectionDeleteAge
+	PeerSampleEvery          = peerSampleEvery
+)
+
 func StopContextEndpointsForTest(s *Service) {
 	s.stopEndpoints()
 }

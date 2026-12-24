@@ -33,7 +33,24 @@ func TestCatchupMemberProcess(t *testing.T) {
 	}
 }
 
-func TestThePeerInactiveGaugePassesSixtyWhenAPeerStops(t *testing.T) {
+const (
+	peerSampleEveryForTest = time.Second
+	peerInactiveThreshold  = 15 * time.Second
+	peerInactiveWithin     = 20 * time.Second
+	natsLostQuorumInterval = 10 * time.Second
+)
+
+// The gauge follows a stopped ENVOY_NOTIFICATIONS peer: with the replica reading the stream's
+// leader every second (SetPeerSampleEvery, 30 seconds in production),
+// envoy_catchup_notifications_peer_inactive_seconds passes 15 within 20 seconds of the stop. The
+// leader's Active is the time since it last heard the peer, with no cap, and 15 is above
+// nats-server's 10-second lostQuorumInterval, so the gauge passes it on a peer that the leader
+// reports not current, the server's state at the alert's 60; the alert's threshold is the promtool
+// case's.
+func TestThePeerInactiveGaugePassesFifteenWhenAPeerStops(t *testing.T) {
+	if peerInactiveThreshold <= natsLostQuorumInterval {
+		t.Fatalf("the threshold %s is not above nats-server's lostQuorumInterval %s, after which the leader reports a silent peer not current", peerInactiveThreshold, natsLostQuorumInterval)
+	}
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: responseThreshold,
 		MemberProcesses:   true,
@@ -59,23 +76,44 @@ func TestThePeerInactiveGaugePassesSixtyWhenAPeerStops(t *testing.T) {
 		t.Fatalf("the notifications peer %q is no process member: %+v", status.Peers[0].Name, members)
 	}
 	survivor := (member + 1) % len(members)
-	service := catchuptest.Start(t, cluster, catchup.NATSURLsSetting+"="+members[survivor].URL)
+	service := catchuptest.StartWith(t, cluster, func(c *catchup.Config) {
+		catchup.SetPeerSampleEvery(c, peerSampleEveryForTest)
+	}, catchup.NATSURLsSetting+"="+members[survivor].URL)
 	testwait.Until(t, "the first peer sample to reach /metrics", func() (string, bool) {
 		text := metricsText(t, service)
-		_, ok := metricSample(text, "envoy_catchup_notifications_peer_inactive_seconds")
+		_, ok := metricSample(text, catchup.PeerInactiveSeries)
 		return text, ok
 	})
 	resume := cluster.PauseMemberProcess(t, member)
 	defer resume()
 	began := time.Now()
-	testwait.Until(t, "the paused peer's inactivity to pass 60 seconds within 90 seconds", func() (string, bool) {
+	testwait.Until(t, "the paused peer's inactivity to pass 15 seconds within 20 seconds", func() (string, bool) {
 		text := metricsText(t, service)
-		value, ok := metricSample(text, "envoy_catchup_notifications_peer_inactive_seconds")
-		if time.Since(began) > 90*time.Second {
-			t.Fatalf("peer inactivity did not pass 60 within 90 seconds: %s", text)
+		value, ok := metricSample(text, catchup.PeerInactiveSeries)
+		if time.Since(began) > peerInactiveWithin {
+			t.Fatalf("peer inactivity did not pass %s within %s of the stop: %s", peerInactiveThreshold, peerInactiveWithin, text)
 		}
-		return text, ok && value > 60
+		return text, ok && value > peerInactiveThreshold.Seconds()
 	})
+	js, err := jetstream.New(operator)
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	stream, err := js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	var paused *jetstream.PeerInfo
+	if info := stream.CachedInfo(); info.Cluster != nil {
+		for _, peer := range info.Cluster.Replicas {
+			if peer.Name == status.Peers[0].Name {
+				paused = peer
+			}
+		}
+	}
+	if paused == nil || paused.Current {
+		t.Errorf("once the gauge passed %s, %s's leader reports the paused peer %s as %+v, want it not current", peerInactiveThreshold, bus.Stream, status.Peers[0].Name, paused)
+	}
 }
 
 func TestTheClockOffsetFollowsTheWitness(t *testing.T) {

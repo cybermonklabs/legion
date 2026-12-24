@@ -212,7 +212,8 @@ type replicaConfig struct {
 	passEvery time.Duration
 	// announce, when not nil, is called with the replica's proxies before it starts, so a test
 	// sets the build each of its connections first reads (testnats.Proxy.AnnounceBuild).
-	announce func(p *replica)
+	announce  func(p *replica)
+	configure func(*catchup.Config)
 }
 
 // start starts a replica named name whose connections reach member through proxies of their own,
@@ -271,6 +272,9 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 		}
 		catchup.SetHooks(c, config.hooks)
 		catchup.SetSlotHooks(c, config.slots)
+		if config.configure != nil {
+			config.configure(c)
+		}
 		if config.step != nil {
 			c.Step = config.step
 		}

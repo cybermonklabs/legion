@@ -235,7 +235,7 @@ func TestAnInFlightRefusalDoesNotSpendAnotherToken(t *testing.T) {
 func TestAdmissionPreservesTheOriginalCallerCancellation(t *testing.T) {
 	caller, cancel := context.WithCancel(context.Background())
 	joined := context.WithValue(context.Background(), storedReadCallerContext{}, caller)
-	work, end, _ := readBounds(storedReadCaller(joined), 30*time.Second)
+	work, end, _ := readBounds(storedReadCaller(joined), 30*time.Second, readsBound)
 	defer end()
 	cancel()
 	if !errors.Is(work.Err(), context.Canceled) {

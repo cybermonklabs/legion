@@ -1980,10 +1980,11 @@ func keptLost(t *testing.T, r *rig, c *contextClient, lost catchuptest.StoredHea
 // registered. A confirmation and a witness record asked of a retirement write nothing either.
 func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T) {
 	type run func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string
-	for _, row := range []struct {
+	rows := []struct {
 		name   string
 		writes bool
 		fences int
+		ownRig bool
 		run    run
 	}{
 		{name: "a follow", fences: 1, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
@@ -2000,7 +2001,7 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			c.tailCheck()
 			return ""
 		}},
-		{name: "a collection record", writes: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
+		{name: "a collection record", writes: true, ownRig: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
 			text, err := listenerwire.EncodeCatchupTopicText(gammaTopic)
 			if err != nil {
 				t.Fatal(err)
@@ -2072,12 +2073,22 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			replacedBy(t, r, c, "the acknowledged registration", acknowledged, admitted(t, "the acknowledged registration", c.registerWith(acknowledged)))
 			return acknowledged.Change
 		}},
-	} {
+	}
+	var sessions []string
+	for i := range len(rows) + 1 {
+		sessions = append(sessions, fmt.Sprintf("ses_lost_head_%02d", i))
+	}
+	shared := newRig(t, rigConfig{sessions: sessions})
+	sharedClock := &collectionClock{}
+	sharedReplica := shared.start("a", 0, replicaConfig{now: sharedClock.now})
+	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
-			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now})
-			c := r.contextOf(1, rigSession, 0)
+			r, a, clock, sid := shared.on(t), sharedReplica, sharedClock, sessions[i]
+			if row.ownRig {
+				r, clock, sid = newRig(t, rigConfig{}), &collectionClock{}, rigSession
+				a = r.start("a", 0, replicaConfig{now: clock.now})
+			}
+			c := r.contextOf(1, sid, 0)
 			lost, marked := lostUnconfirmed(t, r, c, listenerwire.CatchupLostKept)
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			fences := publishesOn(t, r, fenceSubject(t, c.sid))
@@ -2098,9 +2109,8 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 		})
 	}
 	t.Run("a confirmation and a witness record asked of a retirement", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		a := r.start("a", 0, replicaConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r, a := shared.on(t), sharedReplica
+		c := r.contextOf(1, sessions[len(rows)], 0)
 		_, revision, cut := unconfirmedRegistration(t, r, c)
 		v := *r.writer.Head(c.sid, c.ctx).Value
 		v.Status, v.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered

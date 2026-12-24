@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -482,8 +483,9 @@ func (r *rateSlots) share(ctx context.Context, conn *bus.Client) {
 	}
 }
 
-// ping collects the instance ids that answer the service's ping within slotPingWait, sorted, and
-// the replica's own, and reports false where the replica takes no share from it.
+// ping collects the instance ids that answer the service's ping within slotPingWait, or a test's
+// (hooks.slotPingWait), sorted, and the replica's own, and reports false where the replica takes no
+// share from it.
 func (r *rateSlots) ping(ctx context.Context) (self string, ids []string, ok bool) {
 	r.s.mu.Lock()
 	answer, service := r.s.answer, r.s.service
@@ -492,7 +494,7 @@ func (r *rateSlots) ping(ctx context.Context) (self string, ids []string, ok boo
 		return "", nil, false
 	}
 	self = service.ID()
-	ids, err := answer.PingService(ctx, ServiceName, slotPingWait)
+	ids, err := answer.PingService(ctx, ServiceName, cmp.Or(r.s.hooks.slotPingWait, slotPingWait))
 	if errors.Is(err, bus.ErrPingRefused) {
 		r.s.refuseReplyPrefix(err)
 		return "", nil, false

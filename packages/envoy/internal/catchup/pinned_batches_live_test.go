@@ -20,8 +20,9 @@ import (
 // batches of two sessions' registrations are held open on the pinned connection, the head of each
 // withheld once sent, and the connection is cut, so the stream keeps both batches open until its
 // batch timeout passes. Once the replica has dialled its next pinned client, a third session's
-// registration, sent again until its batch goes out, sends that batch's first message, its slot
-// record, only 10 seconds or more after the cut.
+// registration, sent again until its batch goes out and acknowledging the challenge of each
+// creation record an attempt before left, sends that batch's first message, its slot record, only
+// 10 seconds or more after the cut.
 func TestAReplicasNextPinnedClientKeepsThePlacesOfTheBatchesTheOneBeforeLeftOpen(t *testing.T) {
 	sessions := []string{"ses_handover_0", "ses_handover_1", "ses_handover_2"}
 	r := newRig(t, rigConfig{sessions: sessions})
@@ -81,9 +82,11 @@ func TestAReplicasNextPinnedClientKeepsThePlacesOfTheBatchesTheOneBeforeLeftOpen
 				break
 			}
 			select {
-			case <-answer:
+			case got := <-answer:
 				if at, ok := sentAt(); ok {
 					sent = at
+				} else if got.err == nil && got.answer.Challenge != nil {
+					request = acknowledging(request, got.answer.Challenge.Challenge)
 				}
 				break waiting
 			case <-time.After(10 * time.Millisecond):

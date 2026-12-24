@@ -163,53 +163,56 @@ func requireLargestStored(t *testing.T, r *rig, c *contextClient, change string,
 	}
 }
 
-// The largest change under added latency (V84, catchup-v-records case 45). The rig delays every
-// request of the replica to the bucket by 10 milliseconds (delayBucket). Each request of a
+// The largest change under added latency (V84, catchup-v-records case 45), in parts. The rig delays
+// every request of the replica to the bucket by 10 milliseconds (delayBucket). Each request of a
 // registration of 256 topics, a third of them with a * token, is answered within half of the
-// default request_time, 20 seconds, and the registration commits with no unavailable answer. In
-// parts: topics of contracts.SubjectMaxBytes bytes of ", which the registration's encoder writes as
-// two bytes, so the registration as one request is past twice the 524,288-byte body, and an
-// authority array of three parts; the registration is staged in part requests each as full as the
-// body holds and in three staged parts, its manifest takes the new context's challenge, and the
+// default request_time, 20 seconds, and the registration commits with no unavailable answer. The
+// topics are of contracts.SubjectMaxBytes bytes of ", which the registration's encoder writes as two
+// bytes, so the registration as one request is past twice the 524,288-byte body, and the authority
+// array is of three parts; the registration is staged in part requests each as full as the body
+// holds and in three staged parts, its manifest takes the new context's challenge, and the
 // registration staged again under a change that acknowledges that challenge commits by its
-// manifest. In one request: topics as long as the largest body of at most 524,288 bytes holds, the
-// first request taking the challenge and the one that acknowledges it committing.
-func TestTheLargestChangeAnswersEachRequestWithinHalfItsRequestTime(t *testing.T) {
-	t.Run("parts", func(t *testing.T) {
-		r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, native.ProjectScopePerson, wideProjects()...)}})
-		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
-		c, parts := wideContext(t, r)
-		topics := largestTopics(native.SubjectMaxBytes, `"`)
-		if whole := encode(t, c.registerRequest(topics...)); len(whole) <= 2*native.ContextPartRequestMaxBytes {
-			t.Fatalf("the registration as one request holds %d bytes, want past twice the body's %d", len(whole), native.ContextPartRequestMaxBytes)
-		}
-		delayBucket(a)
+// manifest.
+func TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime(t *testing.T) {
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, native.ProjectScopePerson, wideProjects()...)}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
+	c, parts := wideContext(t, r)
+	topics := largestTopics(native.SubjectMaxBytes, `"`)
+	if whole := encode(t, c.registerRequest(topics...)); len(whole) <= 2*native.ContextPartRequestMaxBytes {
+		t.Fatalf("the registration as one request holds %d bytes, want past twice the body's %d", len(whole), native.ContextPartRequestMaxBytes)
+	}
+	delayBucket(a)
 
-		change := newChangeID()
-		stageLargest(t, c, change, topics, parts)
-		challenge := challenged(t, "the largest manifest without acknowledges", registrationAnswer(t,
-			timedRequest(t, c, "the manifest of change "+change, listenerwire.CatchupVerbRegister,
-				manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), topics...))))
-		acknowledged := newChangeID()
-		stageLargest(t, c, acknowledged, topics, parts)
-		admitted(t, "the largest acknowledged manifest", registrationAnswer(t,
-			timedRequest(t, c, "the manifest of change "+acknowledged, listenerwire.CatchupVerbRegister,
-				acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, topics...))))
-		requireLargestStored(t, r, c, acknowledged, uint64(len(parts)), topics)
-	})
+	change := newChangeID()
+	stageLargest(t, c, change, topics, parts)
+	challenge := challenged(t, "the largest manifest without acknowledges", registrationAnswer(t,
+		timedRequest(t, c, "the manifest of change "+change, listenerwire.CatchupVerbRegister,
+			manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), topics...))))
+	acknowledged := newChangeID()
+	stageLargest(t, c, acknowledged, topics, parts)
+	admitted(t, "the largest acknowledged manifest", registrationAnswer(t,
+		timedRequest(t, c, "the manifest of change "+acknowledged, listenerwire.CatchupVerbRegister,
+			acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, topics...))))
+	requireLargestStored(t, r, c, acknowledged, uint64(len(parts)), topics)
+}
 
-	t.Run("one_request", func(t *testing.T) {
-		r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
-		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
-		c := r.contextOf(1, rigSession, 0)
-		delayBucket(a)
+// The largest change under added latency (V84, catchup-v-records case 45), in one request. The rig
+// delays every request of the replica to the bucket by 10 milliseconds (delayBucket). Each request
+// of a registration of 256 topics, a third of them with a * token, as long as the largest body of
+// at most 524,288 bytes holds, is answered within half of the default request_time, 20 seconds,
+// the first request taking the challenge and the one that acknowledges it committing with no
+// unavailable answer.
+func TestTheLargestChangeInOneRequestAnswersEachRequestWithinHalfItsRequestTime(t *testing.T) {
+	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
+	c := r.contextOf(1, rigSession, 0)
+	delayBucket(a)
 
-		first := largestBody(t, c.registerRequest())
-		challenge := challenged(t, "the largest registration without acknowledges", registrationAnswer(t,
-			timedRequest(t, c, "the registration of change "+first.Change, listenerwire.CatchupVerbRegister, encode(t, first))))
-		request := largestBody(t, acknowledging(first, challenge.Challenge))
-		admitted(t, "the largest acknowledged registration", registrationAnswer(t,
-			timedRequest(t, c, "the registration of change "+request.Change, listenerwire.CatchupVerbRegister, encode(t, request))))
-		requireLargestStored(t, r, c, request.Change, 1, request.Topics)
-	})
+	first := largestBody(t, c.registerRequest())
+	challenge := challenged(t, "the largest registration without acknowledges", registrationAnswer(t,
+		timedRequest(t, c, "the registration of change "+first.Change, listenerwire.CatchupVerbRegister, encode(t, first))))
+	request := largestBody(t, acknowledging(first, challenge.Challenge))
+	admitted(t, "the largest acknowledged registration", registrationAnswer(t,
+		timedRequest(t, c, "the registration of change "+request.Change, listenerwire.CatchupVerbRegister, encode(t, request))))
+	requireLargestStored(t, r, c, request.Change, 1, request.Topics)
 }

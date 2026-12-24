@@ -102,7 +102,7 @@ func TestACollectionScanWhoseReadAnswersNoMessageEndsThereAndCollectsWhatItMet(t
 }
 
 func TestACollectionScanWhoseHeadsReadAnswersNoMessageEndsThereAndCollectsWhatItMet(t *testing.T) {
-	const refreshAge, deleteAge = time.Second, 4 * time.Second
+	const refreshAge, deleteAge = time.Second, 2 * time.Second
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
@@ -161,8 +161,10 @@ func TestACollectionReadOfAContextsKeysThatAnswersNoMessageDeletesNoKeyAndKeepsT
 }
 
 func TestNoReadEndsOnAListingAlone(t *testing.T) {
+	const headBeforeSession = "ses_listing_head_before"
+	shared := newRig(t, rigConfig{sessions: []string{headBeforeSession}})
 	t.Run("enumeration", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
+		r := shared.on(t)
 		var armed atomic.Bool
 		var listings atomic.Int64
 		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
@@ -188,9 +190,9 @@ func TestNoReadEndsOnAListingAlone(t *testing.T) {
 		}
 	})
 	t.Run("head_before", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
+		r := shared.on(t)
 		a := r.start("a", 0, replicaConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		c := r.contextOf(1, headBeforeSession, 0)
 		c.registered(alphaTopic)
 		seq := r.writer.Notification("notifications.github.acme.collection.bound", []byte("bound"))
 		missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {

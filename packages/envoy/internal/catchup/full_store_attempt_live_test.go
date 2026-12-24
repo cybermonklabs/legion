@@ -23,7 +23,7 @@ func TestACollectionRecordAtAFullStoreEndsWithinItsAttempt(t *testing.T) {
 	var armed atomic.Bool
 	var tries atomic.Int64
 	var subject string
-	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketSending: func(_ context.Context, sent string, _ bool) error {
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: heldTimes.configure, hooks: catchup.Hooks{BucketSending: func(_ context.Context, sent string, _ bool) error {
 		if armed.Load() && sent == subject {
 			tries.Add(1)
 		}
@@ -41,8 +41,8 @@ func TestACollectionRecordAtAFullStoreEndsWithinItsAttempt(t *testing.T) {
 	armed.Store(true)
 	start := time.Now()
 	err := p.Collect(testnats.Context(t))
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) < 120*time.Second {
-		t.Fatalf("full-store collection ended after %s with %v, want attempt timeout at 120s", time.Since(start), err)
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) < heldTimes.attempt {
+		t.Fatalf("full-store collection ended after %s with %v, want attempt timeout at %s", time.Since(start), err, heldTimes.attempt)
 	}
 	if tries.Load() < 2 {
 		t.Fatalf("collection tried %d times, want full-store retries", tries.Load())

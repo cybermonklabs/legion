@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -917,7 +918,7 @@ func (p *collectionPass) collect(ctx context.Context) error {
 
 func (p *collectionPass) collectOn(ctx context.Context, conn *bus.Client, a *collection) error {
 	s := p.c.s
-	recordCtx, cancelRecord := context.WithTimeout(ctx, collectionAttemptWait)
+	recordCtx, cancelRecord := context.WithTimeout(ctx, cmp.Or(s.hooks.attemptLimit, collectionAttemptWait))
 	defer cancelRecord()
 	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
 	if err != nil {

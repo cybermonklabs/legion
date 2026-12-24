@@ -333,13 +333,23 @@ _HUB_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
 
 # keep
 go_tagged_test(
-    name = "testnats_natslive_test",
+    name = "testnats_natslive_sharded_test",
     of = "testnats_test",
-    deadline = 600,
+    deadline = 60,
     env = {"LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS[_HUB_NATS]},
     images = [_HUB_NATS],
+    shards = 2,
     tag = "natslive",
     tags = ["requires-docker"],
+)
+
+# keep
+test_suite(
+    name = "testnats_natslive_test",
+    tests = [
+        ":testnats_natslive_sharded_test",
+        ":testnats_natslive_sharded_test_shard_2",
+    ],
 )
 
 # keep

@@ -18,6 +18,24 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const (
+	shortReadWaitBound = 3 * time.Second
+	shortReadsBound    = shortReadWaitBound
+	shortLandingWait   = time.Second
+	shortRequestTime   = shortReadWaitBound + shortLandingWait
+	shortDrainPast     = time.Second
+	shortDrainLimit    = shortRequestTime + shortDrainPast
+)
+
+func shortRequestTimes(c *catchup.Config) {
+	catchup.SetStoredReadWaitBound(c, shortReadWaitBound)
+	catchup.SetStoredReadReadsBound(c, shortReadsBound)
+	catchup.SetDrainPastRequestTime(c, shortDrainPast)
+	c.Settings.LandingWait = shortLandingWait
+	c.Settings.RequestTime = shortRequestTime
+	c.Settings.DrainLimit = shortDrainLimit
+}
+
 func TestChangesOfOneContextOnOneReplicaRunOneAtATime(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var enabled atomic.Bool
@@ -76,14 +94,14 @@ func TestAChangeHeldPastItsRequestTimeWritesNothingOnTheHeadSubject(t *testing.T
 			began := make(chan time.Time, 1)
 			sends := &recorder[time.Time]{}
 			var headSubject string
-			r.start("a", 0, replicaConfig{env: []string{catchup.RequestTimeSetting + "=31s", catchup.LandingWaitSetting + "=1s"}, hooks: catchup.Hooks{
+			r.start("a", 0, replicaConfig{configure: shortRequestTimes, hooks: catchup.Hooks{
 				ChangeStarted: func(ctx context.Context, _, _ string) {
 					if armed.Load() {
 						deadline := catchup.HeadWriteDeadlineForTest(ctx)
-						if remaining := time.Until(deadline); remaining > 31*time.Second {
-							t.Errorf("head-write deadline is %s from step 1, past request_time 31s", remaining)
+						if remaining := time.Until(deadline); remaining > shortRequestTime {
+							t.Errorf("head-write deadline is %s from step 1, past request_time %s", remaining, shortRequestTime)
 						}
-						began <- deadline.Add(-31 * time.Second)
+						began <- deadline.Add(-shortRequestTime)
 					}
 				},
 				BucketSending: func(_ context.Context, subject string, batch bool) error {
@@ -117,7 +135,7 @@ func TestAChangeHeldPastItsRequestTimeWritesNothingOnTheHeadSubject(t *testing.T
 			if err != nil || refusal.Refused != native.ContextRefusalUnavailable || refusal.RetryAfterMs != 1000 {
 				t.Fatalf("follow answered %s (%v), want unavailable with 1000 ms", answer.body, err)
 			}
-			if elapsed := time.Since(start); elapsed < 31*time.Second {
+			if elapsed := time.Since(start); elapsed < shortRequestTime {
 				t.Errorf("follow answered after %s, before request_time", elapsed)
 			}
 			if got := r.writer.Head(c.sid, c.ctx); got.Revision != before {
@@ -139,7 +157,7 @@ func TestAChangeHeldPastItsRequestTimeWritesNothingOnTheHeadSubject(t *testing.T
 				t.Fatalf("only %d sends, want resends within request_time", len(times))
 			} else {
 				for _, sent := range times {
-					if sent.After(start.Add(31 * time.Second)) {
+					if sent.After(start.Add(shortRequestTime)) {
 						t.Errorf("send at %s after step 1, past request_time", sent.Sub(start))
 					}
 				}
@@ -154,7 +172,7 @@ func TestASecondChangeOfAContextWaitsForItsTurnOnOneReplica(t *testing.T) {
 	t.Cleanup(hold.end)
 	started := &recorder[string]{}
 	var armed atomic.Bool
-	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
+	r.start("a", 0, replicaConfig{configure: shortRequestTimes, hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
 		hold.writing(ctx, subject)
 		if ctx.Err() != nil {
 			<-hold.release
@@ -177,7 +195,7 @@ func TestASecondChangeOfAContextWaitsForItsTurnOnOneReplica(t *testing.T) {
 	second := collectionAsync(c, listenerwire.CatchupVerbFollow, encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: secondChange, Topics: []string{alphaTopic}}))
 	other.followed(alphaTopic)
 	response := testwait.Receive(t, "the queued follow's answer", second)
-	if time.Since(arrived) < 30*time.Second {
+	if time.Since(arrived) < shortRequestTime {
 		t.Error("the queued change answered before request_time from its arrival")
 	}
 	refusal, err := native.DecodeContextRefusal(response.body)
@@ -205,11 +223,11 @@ func TestABusyBatchIsSentAgainOnlyWithinTheRequestTime(t *testing.T) {
 	var armed atomic.Bool
 	sends := &recorder[time.Time]{}
 	began := make(chan time.Time, 1)
-	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+	r.start("a", 0, replicaConfig{configure: shortRequestTimes, hooks: catchup.Hooks{
 		ChangeStarted: func(ctx context.Context, _, _ string) {
 			if armed.Load() {
 				deadline := catchup.HeadWriteDeadlineForTest(ctx)
-				began <- deadline.Add(-catchup.DefaultRequestTime)
+				began <- deadline.Add(-shortRequestTime)
 			}
 		},
 		BucketSending: func(_ context.Context, subject string, batch bool) error {
@@ -231,14 +249,14 @@ func TestABusyBatchIsSentAgainOnlyWithinTheRequestTime(t *testing.T) {
 	if response.err != nil || err != nil || refusal.Refused != native.ContextRefusalUnavailable || refusal.RetryAfterMs != 1000 {
 		t.Fatalf("busy batch answered %s (%v, %v)", response.body, response.err, err)
 	}
-	if time.Since(start) < catchup.DefaultRequestTime {
+	if time.Since(start) < shortRequestTime {
 		t.Error("busy batch answered before request_time")
 	}
 	if times := sends.all(); len(times) < 2 {
 		t.Fatalf("batch sent %d times, want resends", len(times))
 	} else {
 		for _, sent := range times {
-			if sent.After(start.Add(catchup.DefaultRequestTime)) {
+			if sent.After(start.Add(shortRequestTime)) {
 				t.Errorf("batch sent after request_time: %s", sent.Sub(start))
 			}
 		}
@@ -282,7 +300,7 @@ func requestHeadDeadline(t *testing.T, tail bool) {
 			if point == "read fence" {
 				target = fenceSubject(t, c.sid)
 			}
-			a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
+			a := r.start("a", 0, replicaConfig{configure: shortRequestTimes, hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
 				if subject == target {
 					select {
 					case held <- struct{}{}:
@@ -334,24 +352,21 @@ func requestHeadDeadline(t *testing.T, tail bool) {
 }
 
 // A stored read admitted just before a stop is answered within the drain the program's drain limit
-// bounds, at its default, whatever of the read the replica holds past the limit. In the "read fence"
-// row the stop ends the read's wait at once, and the read then sends its read fence, which the
-// replica holds until its context ends. In the "page read" row the replica holds the read's first
-// page read, made before its wait, until its context ends, and the stop comes during it. Either
-// way the read's context ends at its request_time from its admission (readBounds), before its
-// wait's end and the 30 s past it, and the read answers unavailable then. The stop runs as the
-// program's does (serviceboot.Run): Stop under a context that ends at the drain limit. So the read
-// is answered and Stop returns nil, after the read's request_time and before the limit; under a
-// drain limit below request_time, or a read bounded only by its wait's end and 30 s past it, Stop
-// returns at its limit with the read unanswered.
+// bounds, at the least limit the start rule takes, request_time plus the drain's margin, as at the
+// defaults, whatever of the read the replica holds past the limit. In the "read fence" row the stop
+// ends the read's wait at once, and the read then sends its read fence, which the replica holds
+// until its context ends. In the "page read" row the replica holds the read's first page read,
+// made before its wait, until its context ends, and the stop comes during it. Either way the read's
+// context ends at its request_time from its admission (readBounds), before its wait's end and the
+// bound of its reads past it, and the read answers unavailable then. The stop runs as the program's
+// does (serviceboot.Run): Stop under a context that ends at the drain limit. So the read is
+// answered and Stop returns nil, after the read's request_time and before the limit; under a drain
+// limit below request_time, or a read bounded only by its wait's end and the bound of its reads
+// past it, Stop returns at its limit with the read unanswered.
 func TestAStoredReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit(t *testing.T) {
 	for _, point := range []string{"read fence", "page read"} {
 		t.Run(point, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
-			settings, err := catchup.ReadSettings(catchuptest.Environ(t, r.cluster))
-			if err != nil {
-				t.Fatalf("the replica's settings: %v", err)
-			}
 			c := r.contextOf(1, rigSession, 0)
 			unconfirmedRegistration(t, r, c)
 			h := r.writer.Head(c.sid, c.ctx)
@@ -367,7 +382,7 @@ func TestAStoredReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit(t *testing.
 				<-ctx.Done()
 			}
 			var paged atomic.Bool
-			a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+			a := r.start("a", 0, replicaConfig{configure: shortRequestTimes, hooks: catchup.Hooks{
 				ReadWaits: func(_ context.Context, subject string) {
 					if point == "read fence" && subject == alphaTopic {
 						select {
@@ -399,20 +414,20 @@ func TestAStoredReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit(t *testing.
 			drained := make(chan drain, 1)
 			stopped := time.Now()
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), settings.DrainLimit)
+				ctx, cancel := context.WithTimeout(context.Background(), shortDrainLimit)
 				defer cancel()
 				err := a.service.Stop(ctx)
 				drained <- drain{err: err, at: time.Now()}
 			}()
 			deadline := testwait.Receive(t, "the held "+point+" of the stopped read", held)
-			if admitted := stopped.Sub(deadline.Add(-settings.RequestTime)); admitted > 5*time.Second {
+			if admitted := stopped.Sub(deadline.Add(-shortRequestTime)); admitted > 5*time.Second {
 				t.Fatalf("the read was admitted %s before the stop, want at most 5s", admitted)
 			}
 			end := testwait.Receive(t, "the stop", drained)
 			answer, answered := testwait.Within(read, 2*time.Second)
 			if end.err != nil || !answered {
 				t.Fatalf("the stop under %s %s returned %s after it began (%v), the stored read admitted before it answered: %t; want the read answered at its request_time, %s after the stop began, and the stop returned nil within the limit",
-					catchup.DrainLimitSetting, settings.DrainLimit, end.at.Sub(stopped), end.err, answered, deadline.Sub(stopped))
+					catchup.DrainLimitSetting, shortDrainLimit, end.at.Sub(stopped), end.err, answered, deadline.Sub(stopped))
 			}
 			if end.at.Before(deadline) {
 				t.Errorf("the stop returned %s after it began, before the read's request_time %s after it", end.at.Sub(stopped), deadline.Sub(stopped))

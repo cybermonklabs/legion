@@ -650,13 +650,44 @@ func manifestInstance(t *testing.T, k *keyRig, subject func(c *contextClient, ch
 	}}
 }
 
+func TestEveryKeyReaderChecksTheIndexOnAMissPart1Of7(t *testing.T) {
+	everyKeyReaderChecksTheIndex(t, 1, 7)
+}
+
+func TestEveryKeyReaderChecksTheIndexOnAMissPart2Of7(t *testing.T) {
+	everyKeyReaderChecksTheIndex(t, 2, 7)
+}
+
+func TestEveryKeyReaderChecksTheIndexOnAMissPart3Of7(t *testing.T) {
+	everyKeyReaderChecksTheIndex(t, 3, 7)
+}
+
+func TestEveryKeyReaderChecksTheIndexOnAMissPart4Of7(t *testing.T) {
+	everyKeyReaderChecksTheIndex(t, 4, 7)
+}
+
+func TestEveryKeyReaderChecksTheIndexOnAMissPart5Of7(t *testing.T) {
+	everyKeyReaderChecksTheIndex(t, 5, 7)
+}
+
+func TestEveryKeyReaderChecksTheIndexOnAMissPart6Of7(t *testing.T) {
+	everyKeyReaderChecksTheIndex(t, 6, 7)
+}
+
+func TestEveryKeyReaderChecksTheIndexOnAMissPart7Of7(t *testing.T) {
+	everyKeyReaderChecksTheIndex(t, 7, 7)
+}
+
 // Each reader of inventory L1 checks the leader's index when its read of a key answers "no
 // message", each row on a rig of its own and each case on a fresh state of the row: a key the index
 // lists that misses once is read again and answers as with no miss, counting key/healed; one that
 // misses on both reads answers unavailable, counting key/persisting; and a key that leaves the
 // index between the listing and the read answers what L1 states for its row, counting nothing.
-func TestEveryKeyReaderChecksTheIndexOnAMiss(t *testing.T) {
-	for _, row := range keyRows {
+func everyKeyReaderChecksTheIndex(t *testing.T, part, parts int) {
+	for i, row := range keyRows {
+		if i%parts != part-1 {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}

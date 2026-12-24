@@ -601,7 +601,7 @@ func TestARetriedRefusalStoresOneRecord(t *testing.T) {
 // after the store, while the notice is held: the record is on the subject, and the refusal sent
 // again to the other replica answers that record and publishes the notice under its nonce.
 func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
-	for _, row := range []struct {
+	rows := []struct {
 		name string
 		// hooks holds the killed replica at hold.
 		hooks func(hold func(context.Context, string)) catchup.Hooks
@@ -610,9 +610,11 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 	}{
 		{"killed before the store", func(hold func(context.Context, string)) catchup.Hooks { return catchup.Hooks{RecordWriting: hold} }, false},
 		{"killed after the store", func(hold func(context.Context, string)) catchup.Hooks { return catchup.Hooks{NoticePublishing: hold} }, true},
-	} {
+	}
+	shared := newRig(t, rigConfig{})
+	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
+			r := shared.on(t)
 			arrived := make(chan struct{})
 			var once sync.Once
 			hold := func(ctx context.Context, subject string) {
@@ -623,11 +625,11 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 				<-ctx.Done()
 			}
 			a := r.start("a", 0, replicaConfig{hooks: row.hooks(hold)})
-			c := r.contextOf(0, rigSession, 0)
+			c := r.contextOf(0, rigSession, i)
 			seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 			answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
 			testwait.Receive(t, "the dead letter to reach the point the replica is killed at", arrived)
-			testwait.Quiet(t, "the held dead letter's answer", answers, 2*time.Second,
+			testwait.Quiet(t, "the held dead letter's answer", answers, time.Second,
 				"the replica is held inside the dead letter, and only an answer it sent before reaching the hold arrives here")
 			a.proxy.Cut()
 			letters := c.deadLetters()
@@ -638,7 +640,7 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 				t.Fatalf("the dead-letter subject holds %+v at the kill before the store, want nothing", letters)
 			}
 			r.start("b", 1, replicaConfig{})
-			retry := r.contextOf(1, rigSession, 0)
+			retry := r.contextOf(1, rigSession, i)
 			recordSeq := retry.deadLettered(refusal(seq))
 			letters = c.deadLetters()
 			if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.PublicationDigest != digest {
