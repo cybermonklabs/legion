@@ -76,6 +76,10 @@ func TestThePeerInactiveGaugePassesFifteenWhenAPeerStops(t *testing.T) {
 		t.Fatalf("the notifications peer %q is no process member: %+v", status.Peers[0].Name, members)
 	}
 	survivor := (member + 1) % len(members)
+	js, err := jetstream.New(cluster.Connect(t, survivor, cluster.Operator))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream on %s: %v", members[survivor].Name, err)
+	}
 	service := catchuptest.StartWith(t, cluster, func(c *catchup.Config) {
 		catchup.SetPeerSampleEvery(c, peerSampleEveryForTest)
 	}, catchup.NATSURLsSetting+"="+members[survivor].URL)
@@ -95,13 +99,9 @@ func TestThePeerInactiveGaugePassesFifteenWhenAPeerStops(t *testing.T) {
 		}
 		return text, ok && value > peerInactiveThreshold.Seconds()
 	})
-	js, err := jetstream.New(operator)
-	if err != nil {
-		t.Fatalf("open the operator's JetStream: %v", err)
-	}
 	stream, err := js.Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
+		t.Fatalf("read %s through %s: %v", bus.Stream, members[survivor].Name, err)
 	}
 	var paused *jetstream.PeerInfo
 	if info := stream.CachedInfo(); info.Cluster != nil {
