@@ -6,6 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -127,6 +131,41 @@ func wantHeldToItsSession(t *testing.T, start shimwire.LauncherStart) {
 	t.Helper()
 	if held := runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue; !slices.Contains(start.Env, held) {
 		t.Errorf("the start command's environment holds no %s; a resume of a recorded session by its id is held to it", held)
+	}
+}
+
+func TestSandboxRefusesA2BeforeStartingAPod(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*runtime.SpawnSpec)
+		want   string
+	}{
+		{"A2 with a reserved session and prompt", func(s *runtime.SpawnSpec) {
+			s.Session = runtime.SessionStart{Mode: "a2", RuntimeHandle: "handle", SessionID: resumeSessionID}
+		}, "A2 sessions require the tmux runtime"},
+		{"A1 without a role prompt", func(s *runtime.SpawnSpec) {
+			s.Prompt.RolePromptPaths = nil
+		}, "no role prompt"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			g := newRig(t, nil)
+			g.dyn.PrependReactor("create", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+				return true, nil, apierrors.NewForbidden(sandboxGVR.GroupResource(), SandboxName(workerToken), errors.New("unexpected Sandbox create"))
+			})
+			spec := workerSpec(t)
+			row.change(&spec)
+			g.clearActions()
+			if err := failedLaunch(t, g, spec); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Errorf("spawn error = %v, want %q", err, row.want)
+			}
+			if got := g.requests(); len(got) != 0 {
+				t.Errorf("the refused launch made %d Kubernetes requests, want none", len(got))
+			}
+			if _, found := g.r.recorded(workerToken); found {
+				t.Error("the refused launch recorded a process")
+			}
+		})
 	}
 }
 
