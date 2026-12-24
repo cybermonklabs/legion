@@ -32,6 +32,12 @@ GITHUB_SESSION = [
     "TestGitHubSessionStockCLI",
 ]
 
+# keep
+LOGIN = [
+    "TestLoginTradesUnderThePersonsOwnSessionName",
+    "TestLoginWithApproveFollowsTheStateTable",
+]
+
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
 go_library(
@@ -463,13 +469,14 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
     env = _CIPHER_TEST_ENV,  # keep
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",
@@ -658,6 +665,20 @@ go_test_part(
     check = "//packages/envoy/scripts:backend_count_check",  # keep
     deadline = 60,
     services = [],
+)
+
+# keep
+go_test_part(
+    name = "cipher_login_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(LOGIN),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
 )
 
 _MODULE_PLATFORMS = [
