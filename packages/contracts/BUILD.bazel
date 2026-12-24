@@ -24,6 +24,8 @@ _GENERATED = [
     "src/dispatch-api-v2.generated.ts",
 ]
 
+_ENGINE_SCHEMAS = glob(["schemas/engine-*.schema.json"])
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -31,9 +33,10 @@ bun_test(
     data = glob([
         "fixtures/**",
         "testdata/entry-fixture-examples/**",
-    ]) + [
+    ]) + _ENGINE_SCHEMAS + [
         ":api_documents",
         ":srcs",
+        "scripts/gen-go-engine.ts",
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
@@ -82,10 +85,7 @@ bun_build(
 bun_script_test(
     name = "check_go",
     size = "small",
-    data = glob([
-        "schemas/engine-*.schema.json",
-        "scripts/gen-go*.ts",
-    ]) + [
+    data = glob(["scripts/gen-go*.ts"]) + _ENGINE_SCHEMAS + [
         "fixtures/dispatch-frame-verdicts.json",
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
