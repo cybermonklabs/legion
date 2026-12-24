@@ -577,7 +577,7 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 		t.Helper()
 		before := logs.Len()
 		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
-		for _, part := range []string{planDoc + " at version 1", cause, "retry register_plan"} {
+		for _, part := range []string{planDoc + " at version 1", cause} {
 			if !strings.Contains(refusal, part) {
 				t.Errorf("the refusal %q does not name %q", refusal, part)
 			}
@@ -600,6 +600,20 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	assertReadFailure("DOC_NEWER_CONTENT")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
+	}
+	statuses.planErr = nil
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
+	retried := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
+	if retried.Code != http.StatusOK {
+		t.Fatalf("registration after Dispatch recovered answered %d: %s", retried.Code, retried.Body)
+	}
+	var answer PlanRegisterResponse
+	decodeInto(t, retried, &answer)
+	if answer.Plan.Version != 1 || len(answer.Plan.Tasks) != 1 || answer.Plan.Tasks[0].ID != "a" {
+		t.Fatalf("registration after Dispatch recovered answered %+v, want version 1 with task a", answer)
+	}
+	if got := facts.recorded(); len(got) != 1 {
+		t.Fatalf("registration after Dispatch recovered recorded %d facts, want one", len(got))
 	}
 }
 
