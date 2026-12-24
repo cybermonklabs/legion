@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A fan-out owner no longer stores a second term marker on a session mailbox after the answer to
+  the first was lost (a timeout, a reconnect, no responders). Before it stores another marker, it
+  reads the mailbox's last message at the stream's leader. Where that message is the unanswered
+  marker, under its own Nats-Msg-Id and the writer's ENVOY_MAILBOXES identity, the owner takes it
+  as the mailbox's tip and stores no other marker. A new marker expects the last message that read
+  found, so where the unanswered marker reaches the stream later, the stream refuses whichever of
+  the two arrives second, and where the unanswered one is stored, the owner's next read takes it as
+  the tip. Before, each attempt after a lost answer stored one more term marker, with no bound,
+  though ENVOY_MAILBOXES' capacity counts one term marker per mailbox per owner term.
+time: 2026-12-24T13:27:24Z
+custom:
+  Issue: INFRA-8633
