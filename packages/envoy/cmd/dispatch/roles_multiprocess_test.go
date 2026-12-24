@@ -950,6 +950,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	dispatchSlots.reserve(t, 4)
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
+	os.Remove(filepath.Join(t.TempDir(), "control"))
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
 	a := startTaggedRole(t, database, "split-a", "api,rooms", options)
 	b := startTaggedRole(t, database, "split-b", "api,rooms", options)
