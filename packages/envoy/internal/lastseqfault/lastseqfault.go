@@ -18,6 +18,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -315,12 +316,16 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	return out
 }
 
-// writeWait bounds each contender's write but the second under the every-copy fault, which
-// everyCopyWriteWait bounds: a write the leader takes and cannot store draws no answer, and
-// nats.go's own wait for an acknowledgement is 5 s.
+// writeWait bounds each contender's write: a write the leader takes and cannot store draws no
+// answer, and nats.go's own wait for an acknowledgement is 5 s.
+// Under an every-copy fault no member serves JetStream until the run clears it, so the second
+// write gets everyCopyWriteWait, which lets Envoy's own cycle of one write answer: bus resends a
+// key-value write that draws no stream response until bus.RequestTimeout after its first send, and
+// a role claim's tries end up to a second before their caller's deadline, which the registry keeps
+// for its cleanup.
 const (
 	writeWait          = 15 * time.Second
-	everyCopyWriteWait = 5 * time.Second
+	everyCopyWriteWait = bus.RequestTimeout + time.Second
 )
 
 // errTransient is the error the transient fault puts in place of the load of the block.
@@ -476,7 +481,7 @@ func (r *Rig) clear(t *testing.T, c Case) {
 		}
 	}
 	r.Cluster.AwaitReady(t)
-	_, last := r.Cluster.AwaitStreamLeader(t, c.Account, c.Stream)
+	last := r.Cluster.AwaitAgreedStreamLeader(t, c.Account, c.Stream)
 	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), last)
 }
 

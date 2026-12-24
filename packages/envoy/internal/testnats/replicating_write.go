@@ -44,18 +44,18 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 }
 
 // MoveAgreedStreamLeader moves the leader of account's stream to member i, and waits until the
-// running members agree that member i leads it with every copy current (AwaitStreamLeader). It
-// reads each member's own state rather than STREAM.INFO, which draws no answer while the stream
-// elects a leader. A step-down request reaches whichever member leads when it lands, so it is sent
-// only to a leader the members agree on, and again only once that leader's term changed or two
-// seconds passed with no change.
+// running members agree that member i leads it with every copy current (AwaitAgreedStreamLeader),
+// so it needs a replicated stream with every member running. It reads each member's own state
+// rather than STREAM.INFO, which draws no answer while the stream elects a leader. A step-down
+// request reaches whichever member leads when it lands, so it is sent only to a leader the members
+// agree on, and again only once another member leads or two seconds passed with no change.
 func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, account, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
 	defer conn.Close()
 	want := c.Name(i)
 	request := stepDownRequest(t, want)
-	asked := streamLead{member: -1}
+	var asked streamLead
 	var askedAt time.Time
 	until(t, boundOf(t), fmt.Sprintf("the running members to agree that %s leads stream %s with every copy current", want, stream),
 		func() (streamLead, bool) {
@@ -63,7 +63,7 @@ func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, account, stream string, i
 			if lead.err != nil || lead.member == i {
 				return lead, lead.err == nil
 			}
-			if lead.member != asked.member || !lead.since.Equal(asked.since) || time.Since(askedAt) > stepDownRetry {
+			if lead.member != asked.member || time.Since(askedAt) > stepDownRetry {
 				asked, askedAt = lead, time.Now()
 				lead.err = askStepDown(conn, stream, c.Name(lead.member), request, stepDownWait)
 			}
