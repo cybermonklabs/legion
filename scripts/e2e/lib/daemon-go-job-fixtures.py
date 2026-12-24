@@ -186,7 +186,7 @@ def checkout_sets_downloader_config():
     rc = Path(".bazelrc")
     if not rc.is_file():
         return False
-    for line in rc.read_text().replace("\\\n", "").splitlines():
+    for line in rc.read_text(errors="replace").replace("\\\n", "").splitlines():
         tokens = line.partition("#")[0].split()
         if tokens and tokens[0] in {"common", "build"} and any(
             flag == "--downloader_config" or flag.startswith("--downloader_config=") for flag in tokens[1:]

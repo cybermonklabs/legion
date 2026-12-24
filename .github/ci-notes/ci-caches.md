@@ -902,14 +902,12 @@ The `-` after a base separates architectures, so one platform's run deletes none
 
 The workspace `.bazelrc` selects `.github/actions/setup-bazel/downloader.cfg`, so build-cluster jobs use the same public mirrors as GitHub Actions.
 CI's `home-rc.sh` copies that file to `$RUNNER_TEMP/bazel-downloader.cfg` and sets its absolute path in `~/.bazelrc`, so the same rules apply in detached base worktrees.
+The [Go test Job](../../scripts/e2e/docs/daemon-go-job.md) passes `downloader.cfg` to fixture builds when the tested checkout sets no downloader configuration.
 The Zig 0.15.2 rule tries two community mirrors before `ziglang.org`. The Zig 0.17.1 archives in `bazel/archives.MODULE.bazel` list community mirrors directly for both Linux architectures. Both versions keep their pinned SHA-256 checksums.
 The `rules_jvm_external` 6.3 rules send the GitHub release asset named by the [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) to `mirror.bazel.build/` first and then to the original GitHub URL.
 This note writes no whole release-asset address, because `.github/scripts/check-ci-tools.sh` reads one under `.github/` as an install that no row of `.github/ci-tools.yaml` names.
 Neither replacement names a scheme, so Bazel gives each the URL's own (`UrlRewriter.prefixWithProtocol`): `https` for the registry's URL.
 Bazel tries the URLs in that order; the rules leave unrelated URLs unchanged.
-
-The [Go test Job](../../scripts/e2e/docs/daemon-go-job.md#test-fixtures) uses the shared configuration as its fallback.
-
 The module is in the dependency graph, that registry entry names the GitHub release asset alone, and GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
 The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
 Bazel holds the bytes of either URL to that integrity, and a download that succeeds logs nothing.

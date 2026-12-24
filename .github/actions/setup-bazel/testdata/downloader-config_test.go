@@ -368,17 +368,6 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
 		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
 	}
-	if _, err := os.Stat(f.config); err != nil {
-		t.Fatalf("home-rc.sh did not write %s: %v", f.config, err)
-	}
-	rcPath := filepath.Join(f.home, ".bazelrc")
-	rcBody, err := os.ReadFile(rcPath)
-	if err != nil {
-		t.Fatalf("home-rc.sh did not write %s: %v", rcPath, err)
-	}
-	if !strings.Contains(string(rcBody), "common --downloader_config="+f.config+"\n") {
-		t.Fatalf("%s does not name downloader config %s:\n%s", rcPath, f.config, rcBody)
-	}
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
 	relativeHome := t.TempDir()

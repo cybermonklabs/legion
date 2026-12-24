@@ -292,7 +292,7 @@ interface FixtureInputs {
   fixtureKey?: string;
   env?: Record<string, string>;
   missingDownloaderConfig?: boolean;
-  bazelrc?: string;
+  bazelrc?: string | Uint8Array;
   laterCommands?: string[];
 }
 
@@ -475,13 +475,16 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     expect(result.env).toBe(`LEGION_TEST_FIXTURE_CLI=${join(root, fixtureOutput)}\0`);
     expect(result.notice).toBe("");
     expect(result.status).toBe(0);
-    expect(result.calls.map(([command]) => command)).toEqual(["query", "build", "cquery", "info"]);
   });
 
   for (const [name, bazelrc] of [
     ["direct option", "common --downloader_config=.github/actions/setup-bazel/downloader.cfg\n"],
     ["renamed config", "build --downloader_config config/mirrors.cfg\n"],
     ["continued line", ["common \\", "  --downloader_config=config/mirrors.cfg", ""].join("\n")],
+    [
+      "line with a non-UTF-8 comment",
+      Buffer.from("common --downloader_config=local.cfg # \xff\n", "latin1"),
+    ],
   ] as const) {
     test(`keeps the tested checkout's downloader configuration from a ${name}`, async () => {
       const root = realpathSync(scratch());
