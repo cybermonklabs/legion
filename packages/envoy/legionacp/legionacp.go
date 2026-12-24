@@ -138,6 +138,8 @@ const (
 	// ErrSessionEnded refuses an input to a session that has ended, and answers a prompt whose
 	// session ended before a turn took its input.
 	ErrSessionEnded = "session_ended"
+	// ErrSessionQuarantined means the session is set aside until an operator releases it.
+	ErrSessionQuarantined = "session_quarantined"
 	// ErrSessionNotFound names a session id the harness does not hold.
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
@@ -285,7 +287,8 @@ type StateResult struct {
 	LeaseExpires  *time.Time    `json:"leaseExpiresAt,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`
 
-	AgentDefinition *DefinitionSource `json:"agentDefinition,omitempty"`
+	AgentDefinition  *DefinitionSource `json:"agentDefinition,omitempty"`
+	QuarantineReason string            `json:"quarantineReason,omitempty"`
 }
 
 type DefinitionSource struct {

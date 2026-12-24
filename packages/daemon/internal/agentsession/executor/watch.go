@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime/debug"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -50,6 +51,13 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 		e.cfg.Activity(1)
 	}
 	go func() {
+		// A call watcher is not the executor's supervision loop. Its record
+		// remains available for reconciliation by the next holder.
+		defer func() {
+			if recover() != nil {
+				e.cfg.Logf("executor: stopped following %s/%s after panic:\n%s", sid, call, debug.Stack())
+			}
+		}()
 		defer e.wg.Done()
 		if e.cfg.Activity != nil {
 			defer e.cfg.Activity(-1)
@@ -175,8 +183,10 @@ func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, erro
 		if s == nil {
 			return lookDone, e.ctx.Err()
 		}
-		err := e.markLost(sid, call)
-		s.unlock()
+		err := func() error {
+			defer s.unlock()
+			return e.markLost(sid, call)
+		}()
 		if err != nil {
 			return lookWait, &recordError{err}
 		}

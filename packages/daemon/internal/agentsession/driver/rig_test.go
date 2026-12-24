@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"math"
@@ -43,6 +44,12 @@ const driverDBPrefix = "legion_driver"
 var driverDB testdb.Template
 
 func TestMain(m *testing.M) {
+	if dir := os.Getenv("TEST_TMPDIR"); dir != "" {
+		if err := flag.Set("test.fuzzcachedir", filepath.Join(dir, "fuzzcache")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	path, cleanup, err := resolveToolwrap()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

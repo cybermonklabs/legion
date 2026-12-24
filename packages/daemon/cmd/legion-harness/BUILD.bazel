@@ -36,6 +36,7 @@ go_library(
         "harness_client.go",
         "harness_config.go",
         "harness_driver.go",
+        "harness_quarantine.go",
         "harness_tracing.go",
         "main.go",
     ],
