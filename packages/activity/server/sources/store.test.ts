@@ -1,4 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
+import { getEventListeners } from "node:events";
+import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
 import { createReader, type StoreReader } from "./store";
@@ -253,5 +255,122 @@ test("a reader with retry repeats a read whose connection the store closed, and 
     expect(performance.now() - started).toBeLessThan(5_000);
   } finally {
     door.stop(true);
+  }
+});
+
+test("a store failure after the first row is not tried again, even one a retry could fix", async () => {
+  let connections = 0;
+  // One row, then the connection closes inside the chunked body. The close waits a moment so
+  // that the row reaches the reader first.
+  const door = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket) {
+        connections++;
+        socket.write(
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nc\r\n{"value":1}\n\r\n'
+        );
+        setTimeout(() => socket.terminate(), 50);
+      },
+    },
+  });
+  try {
+    const read = createReader(
+      { TRANSCRIPT_STORE_URL: `http://127.0.0.1:${door.port}/` },
+      { retry: { delaysMs: [1, 1] } }
+    );
+    const rows: unknown[] = [];
+    let failure: unknown;
+    try {
+      for await (const row of read("SELECT 1 AS value", {}, decode, new AbortController().signal))
+        rows.push(row);
+    } catch (error) {
+      failure = error;
+    }
+    // A reset before the first row is tried again; after it, a retry would repeat the row.
+    expect((failure as { code?: unknown } | undefined)?.code).toBe("ECONNRESET");
+    expect(rows).toEqual([{ value: 1 }]);
+    expect(connections).toBe(1);
+  } finally {
+    door.stop(true);
+  }
+});
+
+// A store whose door refuses every query, as during a replica restart.
+function refusingStore(
+  answer: (request: number) => Response = () => new Response("", { status: 503 })
+) {
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => answer(++requests),
+  });
+  return { url: server.url.href, requests: () => requests, stop: () => server.stop(true) };
+}
+
+test("a cancelled read is not tried again and does not wait, whatever the reason it was cancelled with", async () => {
+  const controller = new AbortController();
+  // The reason is one the retry would take, so only the cancellation stops the retry.
+  const reason = Object.assign(new Error("The caller went away."), { code: "ECONNRESET" });
+  const store = refusingStore(() => {
+    controller.abort(reason);
+    return new Response("", { status: 503 });
+  });
+  try {
+    const retried: number[] = [];
+    const read = createReader(
+      { TRANSCRIPT_STORE_URL: store.url },
+      { retry: { delaysMs: [60_000], onRetry: (_cause, attempt) => retried.push(attempt) } }
+    );
+    await expect(
+      settled(
+        "the cancelled read to end",
+        Array.fromAsync(read("SELECT 1 AS value", {}, decode, controller.signal))
+      )
+    ).rejects.toBe(reason);
+    expect(retried).toEqual([]);
+    expect(store.requests()).toBe(1);
+  } finally {
+    await store.stop();
+  }
+});
+
+test("a read cancelled after its retry was chosen does not wait for the delay", async () => {
+  const controller = new AbortController();
+  const store = refusingStore();
+  try {
+    // The cancellation lands after the reader chose to retry and before its wait starts.
+    const read = createReader(
+      { TRANSCRIPT_STORE_URL: store.url },
+      { retry: { delaysMs: [60_000], onRetry: () => controller.abort(new Error("stopped")) } }
+    );
+    await expect(
+      settled(
+        "the cancelled read to end",
+        Array.fromAsync(read("SELECT 1 AS value", {}, decode, controller.signal))
+      )
+    ).rejects.toThrow("stopped");
+    expect(store.requests()).toBe(1);
+  } finally {
+    await store.stop();
+  }
+});
+
+test("a retry whose wait ends on its timer leaves no abort listener on the caller's signal", async () => {
+  const store = refusingStore((request) =>
+    request === 1 ? new Response("", { status: 503 }) : new Response('{"value":1}\n')
+  );
+  try {
+    const read = createReader({ TRANSCRIPT_STORE_URL: store.url }, { retry: { delaysMs: [1] } });
+    const { signal } = new AbortController();
+    expect(await Array.fromAsync(read("SELECT 1 AS value", {}, decode, signal))).toEqual([
+      { value: 1 },
+    ]);
+    expect(store.requests()).toBe(2);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  } finally {
+    await store.stop();
   }
 });

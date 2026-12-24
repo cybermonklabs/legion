@@ -48,6 +48,22 @@ function retryable(error: unknown) {
   return typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code);
 }
 
+/** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const abort = () => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", abort);
+    resolve();
+  }, ms);
+  signal.addEventListener("abort", abort, { once: true });
+  return promise;
+}
+
 const defaultExecutionSeconds = 30;
 const transportMarginMs = 10;
 
@@ -108,17 +124,7 @@ export function createReader(
         if (returnedRows || delayMs === undefined || signal.aborted || !retryable(error))
           throw error;
         retry?.onRetry?.(error, attempt, attempts, delayMs);
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(resolve, delayMs);
-          signal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timer);
-              reject(signal.reason);
-            },
-            { once: true }
-          );
-        });
+        await wait(delayMs, signal);
       }
     }
   };
