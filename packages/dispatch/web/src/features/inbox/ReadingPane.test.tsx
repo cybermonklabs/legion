@@ -209,6 +209,7 @@ function seedDocument(
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
     client.setQueryData(["asks", artifact.issue_key], []);
+    client.setQueryData(issueDocumentAsksQuery(artifact.issue_key, artifact.id).queryKey, []);
   }
   for (const [number, markdown] of Object.entries(versions)) {
     client.setQueryData(
@@ -4883,6 +4884,10 @@ function renderDecisions(
       seedDocument(client, document());
       client.setQueryData(
         ["asks", "CORE-1"],
+        decisions.map(({ ask }) => ask)
+      );
+      client.setQueryData(
+        issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey,
         decisions.map(({ ask }) => ask)
       );
     },
