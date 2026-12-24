@@ -48,6 +48,7 @@ export interface MarkdownEngine {
   readonly schema: Schema;
   readonly displaySchema: Schema;
   draw(tree: DisplayTree): ProseMirrorNode | undefined;
+  serialize(document: ProseMirrorNode): string;
   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
 }
 
