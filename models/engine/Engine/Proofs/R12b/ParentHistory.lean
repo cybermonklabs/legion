@@ -18,7 +18,7 @@ private def stamp : OpaqueModeDrain.Effect := ⟨7, .wait 1, .a2, 0⟩
 private def verdict : RuleRunner.EligibilityVerdict :=
   { issue := 1, eligibility := ⟨child.row.basis, true⟩, source := .other, ordinal := 1 }
 
-def duty : ParentDutyKey := ⟨key, childKey, .childOverdue, 0⟩
+def duty : ParentDutyKey := ⟨key, childKey, .childOverdue, 0, 0⟩
 private def rules (v : ParentCapacityControls.Variant) : Rules := { parent := v }
 private def createLabel : TimedFleet.Event := .base (.engine (.engine (.create 1)))
 private def declareLabel : TimedFleet.Event := .base (.engine (.engine (.waitDeclared 0)))
@@ -206,7 +206,7 @@ theorem configuredOneSlotParentWait (merge : OpaqueMerge.State) (v : ParentCapac
     change 1 ∉ [0]
     decide
   have dueNow : NativeTiming.parentDue {} (due merge).fleet duty :=
-    ⟨⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => unheld⟩,
+    ⟨⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => unheld), rfl⟩,
       ⟨⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
       Or.inl rfl, 0, rfl, Nat.le_refl 1⟩
   refine ⟨?_, rfl, rfl, rfl, rfl, dueNow, rfl⟩
@@ -222,7 +222,7 @@ private theorem configuredOneSlotParentEdges (merge : OpaqueMerge.State) :
       (parentEnqueueState (due merge) duty (due merge).fleet) ∧
     (queued merge).fleet.engine.pending duty ≠ none := by
   have dueNow := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
-  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := dueNow.1
+  obtain ⟨_, _, _, _, _, _, _, _, unheld, _⟩ := dueNow.1
   have actual : TimedFleet.Step (due merge).fleet .daemon enqueueLabel (queued merge) :=
     .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ duty 0 1 1 2 rfl dueNow.1 rfl
       (unheld rfl) (Nat.le_refl 1) (Or.inl rfl) rfl) trivial trivial) trivial trivial
@@ -421,7 +421,7 @@ theorem laterMutantEnqueueOmitsDuty (merge : OpaqueMerge.State) (n : Nat) :
       (fleet next).engine.owed duty = none := by
   let s := laterDue merge n
   have nowDue := staysDue merge n
-  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := nowDue.1
+  obtain ⟨_, _, _, _, _, _, _, _, unheld, _⟩ := nowDue.1
   have actual : TimedFleet.Step s.fleet .daemon enqueueLabel (laterQueued merge n) :=
     .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ duty 0 (1 + n) 1 (1 + n + 1)
       rfl nowDue.1 rfl (unheld rfl) (Nat.le_add_right 1 n) (Or.inl rfl) rfl) trivial trivial) trivial trivial
@@ -682,7 +682,7 @@ theorem personWaitEnqueueFork (merge : OpaqueMerge.State) (n : Nat) :
   have initial := (parentCanWaitOnPersonWithoutPayingChild merge .original).2.2.2.1
   have nowDue : NativeTiming.parentDue {} s.fleet duty :=
     ⟨initial.1, initial.2.1, Or.inl rfl, 0, rfl, Nat.le_add_right 1 n⟩
-  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := nowDue.1
+  obtain ⟨_, _, _, _, _, _, _, _, unheld, _⟩ := nowDue.1
   have actual : TimedFleet.Step s.fleet .daemon enqueueLabel (personWaitQueued merge n) :=
     .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ duty 0 (1 + n) 1 (1 + n + 1)
       rfl nowDue.1 rfl (unheld rfl) (Nat.le_add_right 1 n) (Or.inl rfl) rfl) trivial trivial) trivial trivial
@@ -1246,7 +1246,7 @@ private theorem onlyCurrentChildDuty {merge faulty n k clock}
     (current : k.current (world (parentTailPoint merge faulty n)))
     (episode : (fleet (parentTailPoint merge faulty n)).engine.firstOrRearmed k clock) :
     k = duty := by
-  obtain ⟨link, parentRow, childRow, parentFound, childFound, parentKey, childCurrent, _, _⟩ := current
+  obtain ⟨link, parentRow, childRow, parentFound, childFound, parentKey, childCurrent, _, _, generation⟩ := current
   have parentLink : put (put (fun _ : IssueId => (none : Option IssueId)) 0 none) 1 (some 0) k.child.issue =
       some k.parent.issue := by cases faulty <;> exact link
   have childId : k.child.issue = 1 := by
@@ -1271,12 +1271,14 @@ private theorem onlyCurrentChildDuty {merge faulty n k clock}
   subst parentRow childRow
   have sameParent : k.parent = key := by rw [← parentKey, parentId]; rfl
   have sameChild : k.child = childKey := by rw [← childCurrent, childId]; rfl
-  rcases k with ⟨p, c, role, issueEpisode⟩
+  have gen : k.linkGeneration = 0 := by cases faulty <;> exact generation
+  rcases k with ⟨p, c, role, issueEpisode, linkGeneration⟩
   change p = key at sameParent
   change c = childKey at sameChild
   change role = .childOverdue at cause
   change issueEpisode = 0 at zero
-  subst p c role issueEpisode
+  change linkGeneration = 0 at gen
+  subst p c role issueEpisode linkGeneration
   rfl
 
 private theorem parentTailAdmittedLive {merge faulty n k}

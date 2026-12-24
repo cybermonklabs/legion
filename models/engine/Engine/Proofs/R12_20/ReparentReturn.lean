@@ -45,9 +45,8 @@ private def moveChild (s : RuleRunner.State) (parent : Nat) : RuleRunner.State :
   let eng := (fleet s).engine
   let w := eng.world
   let row := rowFor s 1
-  advance s (.engine (.reparented 1)) { eng with world := { w with dispatch := { w.dispatch with
-    parents := put w.dispatch.parents 1 (some parent)
-    issues := put w.dispatch.issues 1 (some { row with row := row.row.edit row.row.status false }) } } }
+  advance s (.engine (.reparented 1)) { eng with world := { w with
+    dispatch := w.dispatch.reparentIssue 1 parent row } }
 
 private def outward (merge : OpaqueMerge.State) := moveChild (created merge) 2
 private def cancelled (merge : OpaqueMerge.State) :=
@@ -111,7 +110,7 @@ private theorem returnEdges (merge : OpaqueMerge.State) :
       (.fleet (.base (.engine (.engine (.reparented 1))))) (parentReturns merge) := by
   have h1 : RuleRunner.Step Original (personWaitingDelivered merge) .agent (.fleet (.base (.engine (.decide duty)))) (authored merge) := by
     have stays : duty.current (world (personWaitingDelivered merge)) :=
-      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
+      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
     apply baseAdvance (.parentDecides _ duty ⟨1, 2⟩ _ authorChoice rfl stays rfl rfl rfl ⟨rfl, rfl⟩ rfl)
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
     apply ordinaryDrain (s := personWaitingDelivered merge) rfl
@@ -120,7 +119,7 @@ private theorem returnEdges (merge : OpaqueMerge.State) :
     · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
   have h2 : RuleRunner.Step Original (authored merge) .dispatch (.fleet (.base (.engine (.commitParentChoice duty)))) (committed merge) := by
     have stays : duty.current (world (authored merge)) :=
-      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
+      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
     apply baseAdvance (.commitParentChoice _ duty authorChoice _ rfl stays rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
     apply ordinaryDrain (s := authored merge) rfl
@@ -142,7 +141,7 @@ private theorem returnEdges (merge : OpaqueMerge.State) :
   have h4 := selectedReparent (s := created merge) rfl rfl rfl rfl 2 (by decide) rfl rfl
   have h5 : RuleRunner.Step Original (outward merge) .dispatch (.fleet (.base (.engine (.cancelParentChoice duty)))) (cancelled merge) := by
     apply baseAdvance (s := outward merge)
-      (.cancelParentChoice _ duty .childMoved rfl (by intro stale; cases stale.1) (by intro h; cases h) rfl rfl)
+      (.cancelParentChoice _ duty .childMoved rfl (by intro stale; cases stale.1) (Or.inl (by intro h; cases h)) rfl rfl)
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
     apply ordinaryDrain (s := outward merge) rfl
     · intro i row found; exact ⟨row, found, rfl, rfl⟩
@@ -151,17 +150,19 @@ private theorem returnEdges (merge : OpaqueMerge.State) :
   have h6 := selectedReparent (s := cancelled merge) rfl rfl rfl rfl 0 (by decide) rfl rfl
   exact ⟨h1, h2, h3, h4, h5, h6⟩
 
-theorem cancelledParentChoiceBecomesCurrentAgain (merge : OpaqueMerge.State) :
+theorem cancelledParentChoiceStaysHistorical (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (personWaitingDelivered merge) (parentReturns merge) ∧
     (fleet (parentReturns merge)).engine.decisions duty = some .takeWork ∧
     (fleet (parentReturns merge)).engine.parentEffects duty = none ∧
     (fleet (parentReturns merge)).engine.cancelledChoices duty = some .childMoved ∧
-    duty.current (world (parentReturns merge)) ∧
-    ¬ ParentCancellation.childMoved.matches duty (world (parentReturns merge)) := by
+    ¬ duty.current (world (parentReturns merge)) ∧
+    ParentCancellation.childMoved.matches duty (world (parentReturns merge)) := by
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := returnEdges merge
-  refine ⟨.next (.next (.next (.next (.next (.next .initial h1) h2) h3) h4) h5) h6, rfl, rfl, rfl, ?_, ?_⟩
-  · exact ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
-  · exact fun notMoved => notMoved rfl
+  have distinct : duty.linkGeneration ≠ (world (parentReturns merge)).dispatch.parentLinkGeneration 1 := by
+    intro same
+    cases same
+  exact ⟨.next (.next (.next (.next (.next (.next .initial h1) h2) h3) h4) h5) h6, rfl, rfl, rfl,
+    ParentDutyKey.notCurrentOfDifferentLinkGeneration distinct, Or.inr distinct⟩
 
 def returnSegment (merge : OpaqueMerge.State) : Prefix Original 6 where
   state
@@ -194,6 +195,6 @@ def returnSegment (merge : OpaqueMerge.State) : Prefix Original 6 where
 
 #print axioms returnSegment
 
-#print axioms cancelledParentChoiceBecomesCurrentAgain
+#print axioms cancelledParentChoiceStaysHistorical
 
 end Engine.V7.Proofs.R12_20
