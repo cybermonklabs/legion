@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -432,7 +432,7 @@
+@@ -543,7 +543,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
  			continue
  		}
  		after := base + size(items)
