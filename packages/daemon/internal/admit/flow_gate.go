@@ -229,9 +229,14 @@ func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
 	return g.holds && reading.Limit != nil && len(reading.Reasons) == 0 && g.openings[issue.Key].Opens(issue, false)
 }
 
-func (a *Admission) readRankedRestartOpenings(ctx context.Context, tx pgx.Tx, gate *flowPassGate, line []record.LineEntry) error {
+func (a *Admission) refreshFlowOpenings(ctx context.Context, tx pgx.Tx, gate *flowPassGate, line []record.LineEntry, wrote bool) error {
 	if gate.openings != nil {
-		return nil
+		if !wrote {
+			return nil
+		}
+		var err error
+		gate.openings, err = a.store.FlowOpeningsTx(ctx, tx, a.project)
+		return err
 	}
 	for _, entry := range line {
 		if entry.Kind == record.LineMemberRestart {

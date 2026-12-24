@@ -2031,7 +2031,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 	}
-	if err := a.readRankedRestartOpenings(ctx, tx, gate.flow, line); err != nil {
+	if err := a.refreshFlowOpenings(ctx, tx, gate.flow, line, wrote); err != nil {
 		return 0, released, err
 	}
 	if err := a.markSlotWaits(ctx, tx, issues, slots, rows, facts); err != nil {
@@ -2228,6 +2228,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			break
 		}
 		if err := refreshLine(); err != nil {
+			return admitted, released, err
+		}
+		if err := a.refreshFlowOpenings(ctx, tx, gate.flow, line, true); err != nil {
 			return admitted, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
