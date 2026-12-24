@@ -58,8 +58,8 @@ func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow,
 	if !state.Leased {
 		return errNoticeRowGone
 	}
-	if state.Ended {
-		return record.ErrNoticeEnded
+	if err := state.EndStops(r.clockNow()); err != nil {
+		return err
 	}
 	request, asks := record.ChangesRequest(payload)
 	if !asks {

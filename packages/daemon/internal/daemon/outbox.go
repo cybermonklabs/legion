@@ -254,9 +254,6 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 }
 
 func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message string, payload any, dedupeKey string) (string, any, string, error) {
-	if first := row.FirstPublish; first != nil {
-		return first.Message, json.RawMessage(first.Payload), first.DedupeKey, nil
-	}
 	if r.pool == nil || r.records == nil {
 		return "", nil, "", fmt.Errorf("outbox row %d: the outbox has no store to keep its first publish in", row.ID)
 	}
@@ -270,12 +267,12 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 	defer cancel()
 	if err := store.Transact(keeping, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed)
+		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, r.clockNow())
 		return err
 	}); err != nil {
 		return "", nil, "", fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
 	}
-	if kept != composed {
+	if row.FirstPublish != nil || kept != composed {
 		return kept.Message, json.RawMessage(kept.Payload), kept.DedupeKey, nil
 	}
 	return message, payload, dedupeKey, nil
@@ -954,7 +951,7 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	retry := record.OutboxRetry{NextAt: now.Add(delay)}
+	retry := record.OutboxRetry{NextAt: now.Add(delay), Now: now, NotStored: storedNothing(cause)}
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		due := at.UTC()
 		retry.NextAt = due
@@ -972,6 +969,11 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 		return fault.BackoffUpTo(attempts, workflow.ReadAgainMost)
 	}
 	return fault.Backoff(attempts)
+}
+
+func storedNothing(cause error) bool {
+	var refused notify.ErrPublishRefused
+	return errors.As(cause, &refused) && refused.Status == http.StatusTooManyRequests && refused.Code == notify.ReasonSenderRateLimited
 }
 
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, retry record.OutboxRetry, cause error) error {

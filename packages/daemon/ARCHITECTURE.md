@@ -44,7 +44,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The floor's roll forward and its way back are `docs/rollbacks/20261209093533_outbox_retry_after.md`, and no floor-unaware sender runs beside it.
 
 - A notice's logical end deletes none of its rows: it writes the notice's ended marker and makes its other rows due, and each row then ends through its own lease-checked finish, which runs that row's own duties (the role notice the listener took for it, the settlement of what it claims, an owner-step's end).
-  Each run of a notice row reads the marker before it publishes (`stillOwed`, `beforeRoleSend`).
+  The end stops every send a row has not made: each run of a notice row reads the marker before it publishes (`stillOwed`, `beforeRoleSend`) and when it retries (`record.Postgres.RetryOutbox`), and a row of an ended notice sends again only its own kept first publish, the same bytes under the same key, while the answer to it is unknown and the stream's 72-hour duplicate window since its first send lasts.
+  The listener's answer to a send lives only in the outbox's memory, so that resend is how a fresh process recovers it, and past the window a resend would be a first delivery.
+  What the row knows of the answer is durable on its `first_publish` (`record.AnswerClass`): written before each send, "not stored" after the listener's 429 `sender_rate_limited`, and "handled" by an end the row's own run commits under its lease, in the transaction that records what that run holds of it.
 
 - The rules that decide what an event does to the record are pure functions (`internal/classify`).
 

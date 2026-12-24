@@ -54,13 +54,16 @@ func endTelling(t *testing.T, c *endCase, id int64) {
 // owed. Once the database recovers, the row ends some other way than that finish, and the end
 // records the notice the listener took in its own transaction, as the finish does: the worker lane
 // holds the owner-step's one notice and its send_back, and the outbox owes nothing for the row.
-// The ends are the row's next run ending it locally (finishEndedNotice), on a run of the
-// acceptance that ended meanwhile or on a logical notice another telling ended, that one also after
-// the project release held the row unleased (HoldOutbox), since the end leaves the row in place for
-// its run; a final answer, the listener's refusal of the message itself or the stream's
-// (finishRefused); and a retry that RetryOutbox refuses because another telling ended the logical
-// notice, which then ends the row (settle's finishEndedNotice). A notice left unrecorded by such an
-// end is lost for good: the row, the one source that could record it again, is gone.
+// The ends are the row's next run ending it locally (finishEndedNotice) on a run of the
+// acceptance that ended meanwhile; the row's next run on a logical notice another telling ended,
+// that one also after the project release held the row unleased (HoldOutbox), since the end
+// leaves the row in place for its run, whose kept first publish has an unknown answer, so the run
+// goes on to its publish and records the notice this process owes instead (sentBefore), then
+// finishes as a telling; a final answer, the listener's refusal of the message itself or the
+// stream's (finishRefused); and a retry that RetryOutbox refuses because another telling ended the
+// logical notice, the notice recorded first in the retry's transaction, which then ends the row
+// (settle's finishEndedNotice). A notice left unrecorded by such an end is lost for good: the row,
+// the one source that could record it again, is gone.
 func TestEveryEndOfARowRecordsTheNoticeItOwes(t *testing.T) {
 	t.Parallel()
 	refused := fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
@@ -84,11 +87,11 @@ func TestEveryEndOfARowRecordsTheNoticeItOwes(t *testing.T) {
 			seedAcceptanceRun(t, c.pool, c.key, "default", 1, c.architect, record.RunEnded, c.at.Add(-time.Hour))
 			runAgain(t, c, runner)
 		}},
-		{name: "a local end: another telling ended the logical notice", end: func(t *testing.T, c *endCase, runner *outbox, id int64) {
+		{name: "the owed notice recorded before the publish: another telling ended the logical notice", end: func(t *testing.T, c *endCase, runner *outbox, id int64) {
 			endTelling(t, c, id)
 			runAgain(t, c, runner)
 		}},
-		{name: "a local end: another telling ended the logical notice while the release held the row", end: func(t *testing.T, c *endCase, runner *outbox, id int64) {
+		{name: "the owed notice recorded before the publish: another telling ended the logical notice while the release held the row", end: func(t *testing.T, c *endCase, runner *outbox, id int64) {
 			runner.holdForRelease(c.ctx, claimAgain(t, c))
 			endTelling(t, c, id)
 			runAgain(t, c, runner)

@@ -39,9 +39,9 @@ body: |-
     Ordinary role-message and phase-ended prefixes and suffixes are unchanged.
     Status and code fields, stream detail under `refusal`, other final errors under `error`,
     and durable no-reader outcomes are unchanged.
-    A continuation that finishes after its logical notice already ended publishes nothing and
-    now logs INFO `outbox notice finished without publishing: its logical notice already ended`
-    after its finish commits, with `row`, `kind` and `issue` fields.
+    A continuation that finishes after its logical notice already ended now logs INFO
+    `outbox notice finished: its logical notice already ended` after its finish commits, with
+    `row`, `kind` and `issue` fields.
     Each final refusal's ERROR line, and its kind's follow-up, comes only once the row's
     lease-fenced finish commits: a run whose finish fails, rolls back or loses its lease to another
     run logs no final refusal, so the run that does end the row logs the one line. An update ask

@@ -362,10 +362,10 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 }
 
 // A logical end deletes no row of its notice. The last copy of a notice of an issue pod's disk
-// (record.WorkspaceKeptNotice) waits for its retry, its publish's answer lost, when an earlier
-// listener's report of that publish spends its re-holds and ends the notice. The copy stays queued
-// and due at once, and its own run reads the end and finishes the row with no publish, as every
-// row of an ended notice does (stillOwed, finishEndedNotice).
+// (record.WorkspaceKeptNotice), a copy that has not sent, waits for its turn when an earlier
+// listener's report of a publish of the notice spends its re-holds and ends the notice. The copy
+// stays queued and due at once, and its own run reads the end and finishes the row with no publish,
+// as every row of an ended notice with no kept first publish does (stillOwed, finishEndedNotice).
 //
 // The control: an end that deletes the notice's unleased rows leaves no copy after the report.
 func TestAWaitingCopyOfAnEndedNoticeFinishesThroughItsOwnRun(t *testing.T) {

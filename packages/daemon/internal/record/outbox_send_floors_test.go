@@ -1,7 +1,9 @@
 package record
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -541,4 +543,223 @@ func TestALogicalEndLeavesEveryRowOfItsNoticeToItsOwnFinish(t *testing.T) {
 			})
 		})
 	}
+}
+
+// What a row knows of the listener's answer to its kept first publish (AnswerClass) follows every
+// send and every answer on the row's first_publish alone, so a fresh process reads it: each state
+// (no first publish, "sending", "maybe_stored", "not_stored", "handled", notice_recorded, and a
+// first publish kept with no answer by an earlier build) meets each write (the keep before a send,
+// a retry the listener's 429 sender_rate_limited marks, an ordinary retry, the row's own end under
+// its lease, and the record of its role notice) and leaves the answer, the first send's time and
+// the class OutboxSendState reads. A retry of an ended notice's row whose answer is unknown reads
+// its recovery window against the retry's now: it is refused with no now, takes the ordinary retry
+// within the window and is ended past it; a retry of a row whose notice has not ended takes the
+// ordinary retry with no now.
+func TestTheAnswerOfAKeptFirstPublishFollowsEverySendAndAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	sent := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	now := sent.Add(time.Hour)
+	first := FirstPublish{Message: "pull-request-missing on LEGION-208", Payload: `{"kind":"pull-request-missing"}`, DedupeKey: "legion-outbox:208"}
+	type kept struct {
+		answer   string
+		recorded bool
+		sentAt   time.Time
+	}
+	at := func(answer string, recorded bool, sentAt time.Time) *kept {
+		return &kept{answer: answer, recorded: recorded, sentAt: sentAt}
+	}
+	issues := 300
+	leased := func(t *testing.T, from *kept) OutboxRow {
+		t.Helper()
+		issues++
+		row, err := NewOutboxRow(fmt.Sprintf("LEGION-%d", issues), Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, sent)
+		must(t, err)
+		inTx(t, st, func(tx pgx.Tx) {
+			row.ID, err = records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			var ok bool
+			row, ok, err = records.ClaimRow(ctx, tx, row.ID, now, time.Hour)
+			must(t, err)
+			if !ok {
+				t.Fatalf("setup: row %d was not leased", row.ID)
+			}
+			if from == nil {
+				return
+			}
+			state := map[string]any{"message": first.Message, "payload": first.Payload, "dedupe_key": first.DedupeKey}
+			if from.answer != "" {
+				state["answer"] = from.answer
+			}
+			if !from.sentAt.IsZero() {
+				state["sent_at"] = from.sentAt.Format(time.RFC3339Nano)
+			}
+			if from.recorded {
+				state["notice_recorded"] = true
+			}
+			encoded, err := json.Marshal(state)
+			must(t, err)
+			_, err = tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, row.ID, string(encoded))
+			must(t, err)
+		})
+		return row
+	}
+	read := func(t *testing.T, id int64) (*kept, OutboxSendState) {
+		t.Helper()
+		var held bool
+		var answer string
+		var recorded bool
+		var sentAt *time.Time
+		var created time.Time
+		must(t, st.Pool().QueryRow(ctx, `select first_publish is not null, coalesce(first_publish->>'answer', ''),
+			coalesce(first_publish ? 'notice_recorded', false), (first_publish->>'sent_at')::timestamptz, created_at
+			from outbox where id = $1`, id).Scan(&held, &answer, &recorded, &sentAt, &created))
+		var state OutboxSendState
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			state, err = records.OutboxSendState(ctx, tx, id, "")
+			must(t, err)
+		})
+		if !held {
+			return nil, state
+		}
+		got := &kept{answer: answer, recorded: recorded}
+		if sentAt != nil {
+			got.sentAt = sentAt.UTC()
+		}
+		if want := cmp.Or(got.sentAt, created); !state.SentAt.Equal(want) {
+			t.Fatalf("row %d reads its first send at %s, want %s: its sent_at, else its created_at", id, state.SentAt, want)
+		}
+		return got, state
+	}
+	writes := []struct {
+		name  string
+		write func(t *testing.T, tx pgx.Tx, row OutboxRow)
+	}{
+		{"the keep before a send", func(t *testing.T, tx pgx.Tx, row OutboxRow) {
+			sends, err := records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, first, now)
+			must(t, err)
+			if sends != first {
+				t.Fatalf("the keep answered %+v, want the bytes %+v", sends, first)
+			}
+		}},
+		{"a retry of the listener's 429 sender_rate_limited", func(t *testing.T, tx pgx.Tx, row OutboxRow) {
+			must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: now, Now: now, NotStored: true, LastError: "429 sender_rate_limited"}))
+		}},
+		{"an ordinary retry", func(t *testing.T, tx pgx.Tx, row OutboxRow) {
+			must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: now, Now: now, LastError: "503 maybe_stored"}))
+		}},
+		{"the row's own end under its lease", func(t *testing.T, tx pgx.Tx, row OutboxRow) {
+			must(t, records.EndNotice(ctx, tx, row, now))
+		}},
+		{"the record of its role notice", func(t *testing.T, tx pgx.Tx, row OutboxRow) {
+			_, err := AcceptRoleNotice(ctx, tx, row)
+			must(t, err)
+		}},
+	}
+	unsent, unknown, notStored, handled, recorded := AnswerUnsent, AnswerUnknown, AnswerNotStored, AnswerHandled, AnswerRecorded
+	for _, tc := range []struct {
+		state string
+		from  *kept
+		reads AnswerClass
+		after [5]*kept
+		class [5]AnswerClass
+	}{
+		{"none", nil, unsent,
+			[5]*kept{at("sending", false, now), nil, nil, nil, nil},
+			[5]AnswerClass{unknown, unsent, unsent, unsent, unsent}},
+		{"sending", at("sending", false, sent), unknown,
+			[5]*kept{at("maybe_stored", false, sent), at("not_stored", false, sent), at("sending", false, sent), at("handled", false, sent), at("sending", true, sent)},
+			[5]AnswerClass{unknown, notStored, unknown, handled, recorded}},
+		{"maybe_stored", at("maybe_stored", false, sent), unknown,
+			[5]*kept{at("maybe_stored", false, sent), at("maybe_stored", false, sent), at("maybe_stored", false, sent), at("handled", false, sent), at("maybe_stored", true, sent)},
+			[5]AnswerClass{unknown, unknown, unknown, handled, recorded}},
+		{"not_stored", at("not_stored", false, sent), notStored,
+			[5]*kept{at("sending", false, now), at("not_stored", false, sent), at("not_stored", false, sent), at("handled", false, sent), at("not_stored", true, sent)},
+			[5]AnswerClass{unknown, notStored, notStored, handled, recorded}},
+		{"handled", at("handled", false, sent), handled,
+			[5]*kept{at("handled", false, sent), at("handled", false, sent), at("handled", false, sent), at("handled", false, sent), at("handled", true, sent)},
+			[5]AnswerClass{handled, handled, handled, handled, recorded}},
+		{"notice_recorded", at("sending", true, sent), recorded,
+			[5]*kept{at("maybe_stored", true, sent), at("not_stored", true, sent), at("sending", true, sent), at("handled", true, sent), at("sending", true, sent)},
+			[5]AnswerClass{recorded, recorded, recorded, recorded, recorded}},
+		{"no_answer_key", at("", false, time.Time{}), unknown,
+			[5]*kept{at("maybe_stored", false, time.Time{}), at("", false, time.Time{}), at("", false, time.Time{}), at("handled", false, time.Time{}), at("", true, time.Time{})},
+			[5]AnswerClass{unknown, unknown, unknown, handled, recorded}},
+	} {
+		for i, write := range writes {
+			t.Run(tc.state+"/"+write.name, func(t *testing.T) {
+				row := leased(t, tc.from)
+				if _, state := read(t, row.ID); state.Answer != tc.reads {
+					t.Fatalf("setup: row %d in state %s reads the class %d, want %d", row.ID, tc.state, state.Answer, tc.reads)
+				}
+				inTx(t, st, func(tx pgx.Tx) { write.write(t, tx, row) })
+				got, state := read(t, row.ID)
+				if want := tc.after[i]; (got == nil) != (want == nil) || got != nil &&
+					(got.answer != want.answer || got.recorded != want.recorded || !got.sentAt.Equal(want.sentAt)) {
+					t.Fatalf("%s on %s left the first publish %+v, want %+v", write.name, tc.state, got, want)
+				}
+				if state.Answer != tc.class[i] {
+					t.Fatalf("%s on %s left the class %d, want %d", write.name, tc.state, state.Answer, tc.class[i])
+				}
+			})
+		}
+	}
+	retried := func(t *testing.T, row OutboxRow, retry OutboxRetry) error {
+		t.Helper()
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		must(t, err)
+		defer tx.Rollback(ctx)
+		if err := records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, retry); err != nil {
+			return err
+		}
+		must(t, tx.Commit(ctx))
+		return nil
+	}
+	ended := func(t *testing.T, row OutboxRow) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) { must(t, EndNoticeSend(ctx, tx, row.ID, now)) })
+	}
+	attempts := func(t *testing.T, row OutboxRow) (int, string) {
+		t.Helper()
+		var tries int
+		var lease string
+		must(t, st.Pool().QueryRow(ctx, `select attempts, lease_token from outbox where id = $1`, row.ID).Scan(&tries, &lease))
+		return tries, lease
+	}
+	t.Run("an ended row whose answer is unknown, with no now, is refused", func(t *testing.T) {
+		row := leased(t, at("sending", false, sent))
+		ended(t, row)
+		if err := retried(t, row, OutboxRetry{NextAt: now, LastError: "503"}); err == nil || errors.Is(err, ErrNoticeEnded) {
+			t.Fatalf("the retry with no now = %v, want it refused, not the notice's end: its recovery window cannot be read", err)
+		}
+		if tries, lease := attempts(t, row); tries != 0 || lease != row.LeaseToken {
+			t.Fatalf("the refused retry left attempts %d and lease %q, want none recorded and the lease %q", tries, lease, row.LeaseToken)
+		}
+	})
+	t.Run("a row whose notice has not ended, with no now, takes the ordinary retry", func(t *testing.T) {
+		row := leased(t, at("sending", false, sent))
+		must(t, retried(t, row, OutboxRetry{NextAt: now, LastError: "503"}))
+		if tries, lease := attempts(t, row); tries != 1 || lease != "" {
+			t.Fatalf("the retry left attempts %d and lease %q, want one attempt and the lease freed", tries, lease)
+		}
+	})
+	t.Run("an ended row whose answer is unknown takes the ordinary retry within its window", func(t *testing.T) {
+		row := leased(t, at("maybe_stored", false, sent))
+		ended(t, row)
+		must(t, retried(t, row, OutboxRetry{NextAt: now, Now: sent.Add(RecoveryWindow), LastError: "503"}))
+		if tries, lease := attempts(t, row); tries != 1 || lease != "" {
+			t.Fatalf("the retry left attempts %d and lease %q, want one attempt and the lease freed", tries, lease)
+		}
+	})
+	t.Run("an ended row whose answer is unknown is ended past its window", func(t *testing.T) {
+		row := leased(t, at("maybe_stored", false, sent))
+		ended(t, row)
+		var passed RecoveryWindowPassed
+		err := retried(t, row, OutboxRetry{NextAt: now, Now: sent.Add(RecoveryWindow + time.Second), LastError: "503"})
+		if !errors.As(err, &passed) || !errors.Is(err, ErrNoticeEnded) || !passed.SentAt.Equal(sent) {
+			t.Fatalf("the retry past the window = %v, want the notice's end past the window of the first send at %s", err, sent)
+		}
+	})
 }

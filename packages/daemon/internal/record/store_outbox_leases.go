@@ -119,14 +119,25 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
-func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
+// KeepFirstPublish runs under leaseToken before each send of row id and answers the bytes the send
+// sends: first, kept with the answer "sending" and sent_at at now where the row keeps none, or the
+// row's kept first publish. A kept one's answer moves for the send in the same statement: none or
+// "sending" becomes "maybe_stored", since an earlier send may have stored the bytes; "not_stored"
+// becomes "sending" with sent_at at now, since no earlier send stored anything; "maybe_stored" and
+// "handled" stay. It answers ErrOutboxLeaseLost where the lease no longer holds the row.
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, now time.Time) (FirstPublish, error) {
 	encoded, err := json.Marshal(first)
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
 	}
 	var kept []byte
-	err = tx.QueryRow(ctx, `update outbox set first_publish = coalesce(first_publish, $3::jsonb)
-		where id = $1 and `+heldUnder("$2")+` returning first_publish`, id, leaseToken, string(encoded)).Scan(&kept)
+	err = tx.QueryRow(ctx, `update outbox set first_publish = case
+			when first_publish is null then $3::jsonb || jsonb_build_object('answer', $5::text, 'sent_at', $4::timestamptz)
+			when first_publish->>'answer' = $7 then first_publish || jsonb_build_object('answer', $5::text, 'sent_at', $4::timestamptz)
+			when first_publish->>'answer' in ($6, $8) then first_publish
+			else first_publish || jsonb_build_object('answer', $6::text) end
+		where id = $1 and `+heldUnder("$2")+` returning first_publish`,
+		id, leaseToken, string(encoded), now.UTC(), answerSending, answerMaybeStored, answerNotStored, answerHandled).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}

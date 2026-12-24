@@ -392,11 +392,11 @@ func (r *keptRun) readSoughtCatchUp(c keptSoughtCatchUp) (record.Issue, treeSnap
 		if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where id = $1)", c.row.ID).Scan(&owed); err != nil || !owed {
 			return err
 		}
-		state, err := record.NoticeSendState(ctx, tx, c.telling())
+		state, err := r.records.OutboxSendState(ctx, tx, c.row.ID, "")
 		if err != nil {
 			return err
 		}
-		if owed = !state.Ended; !owed {
+		if owed = state.EndStops(r.runner.clockNow()) == nil; !owed {
 			return nil
 		}
 		if issue, tree.noticeRoute, err = r.runner.readNoticeRoute(ctx, tx, c.row.Issue, map[string]noticeRoute{}); err != nil {

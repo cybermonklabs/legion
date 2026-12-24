@@ -21,6 +21,100 @@ var ErrNoticeEnded = errors.New("the logical notice ended without publication")
 
 const noticeLogicalID = `coalesce((payload->>'resend_of')::bigint, id)`
 
+// AnswerClass is what an outbox row knows, from its durable state alone, of the listener's answer
+// to its kept first publish (OutboxRow.FirstPublish): its row's first_publish, with the answer key
+// its writers keep (Postgres.KeepFirstPublish, Postgres.RetryOutbox, Postgres.EndNotice) and the
+// notice_recorded key AcceptRoleNotice keeps. Only an unknown answer lets a row of an ended notice
+// send (OutboxSendState.EndStops).
+type AnswerClass int
+
+const (
+	// AnswerUnsent is a row that keeps no first publish: it has sent nothing.
+	AnswerUnsent AnswerClass = iota
+	// AnswerUnknown is a row whose kept bytes the listener may have stored with nobody knowing its
+	// answer: a send in flight or unanswered ("sending"), a send after an earlier one
+	// ("maybe_stored"), a row kept by a build that wrote no answer, or an answer this build does
+	// not know. Its kept bytes, sent again, recover the answer while RecoveryWindow lasts.
+	AnswerUnknown
+	// AnswerNotStored is a row each of whose sends the listener answered before it stored anything
+	// (its 429 sender_rate_limited): there is no answer to recover.
+	AnswerNotStored
+	// AnswerHandled is a row whose own run ended its notice under its lease (Postgres.EndNotice),
+	// in the transaction that recorded what that run held of the answer.
+	AnswerHandled
+	// AnswerRecorded is a row whose role notice the listener's answer owed is recorded
+	// (AcceptRoleNotice), whatever its answer key says.
+	AnswerRecorded
+)
+
+const (
+	answerSending     = "sending"
+	answerMaybeStored = "maybe_stored"
+	answerNotStored   = "not_stored"
+	answerHandled     = "handled"
+)
+
+func answerClassOf(kept, recorded bool, answer *string) AnswerClass {
+	switch {
+	case !kept:
+		return AnswerUnsent
+	case recorded:
+		return AnswerRecorded
+	case answer == nil:
+		return AnswerUnknown
+	}
+	switch *answer {
+	case answerNotStored:
+		return AnswerNotStored
+	case answerHandled:
+		return AnswerHandled
+	}
+	return AnswerUnknown
+}
+
+// RecoveryWindow is how long after a row first sent its kept first publish a send of the same
+// bytes still recovers the listener's answer to them: the Envoy stream's duplicate window of 72
+// hours (Envoy's contracts.DeliveryDuplicateWindow, in a package of Envoy's internal/ that the
+// daemon cannot import), within which the listener names a repeat of the key as the message it
+// stored. Past it, the same bytes would be a first delivery.
+const RecoveryWindow = 72 * time.Hour
+
+// RecoveryWindowPassed is the end of a row of an ended notice whose answer is unknown and whose
+// first send (SentAt) is older than RecoveryWindow: its answer can no longer be recovered, so it
+// sends nothing. It is ErrNoticeEnded (errors.Is).
+type RecoveryWindowPassed struct {
+	SentAt time.Time
+}
+
+func (p RecoveryWindowPassed) Error() string {
+	return fmt.Sprintf("%s: the answer to its first publish, sent at %s, was not recovered within the stream's duplicate window of %s",
+		ErrNoticeEnded, p.SentAt.UTC().Format(time.RFC3339), RecoveryWindow)
+}
+
+func (RecoveryWindowPassed) Unwrap() error { return ErrNoticeEnded }
+
+var errNoRecoveryClock = errors.New("a row of an ended notice whose answer is unknown needs the outbox's now to read its recovery window")
+
+// EndStops is whether the logical end s read stops its row from sending at now, the outbox's
+// clock: nil where the notice has not ended, and where the row's kept first publish has an unknown
+// answer (AnswerUnknown) sent within RecoveryWindow of now, so that its one send after the end,
+// those same bytes again, may recover the answer; RecoveryWindowPassed past that window; and
+// ErrNoticeEnded for every other row of an ended notice. A zero now cannot read the window, so an
+// ended row with an unknown answer is refused with an error that is not ErrNoticeEnded.
+func (s OutboxSendState) EndStops(now time.Time) error {
+	switch {
+	case !s.Ended:
+		return nil
+	case s.Answer != AnswerUnknown:
+		return ErrNoticeEnded
+	case now.IsZero():
+		return errNoRecoveryClock
+	case now.After(s.SentAt.Add(RecoveryWindow)):
+		return RecoveryWindowPassed{SentAt: s.SentAt}
+	}
+	return nil
+}
+
 // LockNoticeSend serializes short floor, rehold and finalization transactions by logical key.
 // Callers transferring kept claims lock facts and their decision rows first. No caller holds
 // this lock over HTTP, a goroutine join or any other external wait.
@@ -67,25 +161,32 @@ func NoticeSendState(ctx context.Context, tx pgx.Tx, id int64) (OutboxSendState,
 }
 
 // OutboxSendState is one database snapshot of permission to send: current lease, current
-// logical end and current floor. It takes no lock across the following external request.
+// logical end, current floor, and what the row knows of the answer to its kept first publish
+// and when it first sent it. It takes no lock across the following external request.
 func (s *Postgres) OutboxSendState(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (OutboxSendState, error) {
 	var state OutboxSendState
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return state, err
 	}
+	var kept, recorded bool
+	var answer *string
 	err := tx.QueryRow(ctx, `select $2::text <> '' and `+heldUnder("$2")+`,
 		o.kind='notice' and exists(select 1 from processed_events where source=$3
 			and event_id=$4 || coalesce((o.payload->>'resend_of')::bigint, o.id)),
 		case when o.kind='notice' then (select max(copy.retry_after_at) from outbox copy
 			where copy.kind='notice' and coalesce((copy.payload->>'resend_of')::bigint, copy.id)=coalesce((o.payload->>'resend_of')::bigint, o.id))
-		else o.retry_after_at end from outbox o where o.id=$1`, id, leaseToken, NoticeEndedSource, outboxKeyPrefix).
-		Scan(&state.Leased, &state.Ended, &state.RetryAfterAt)
+		else o.retry_after_at end,
+		o.first_publish is not null, coalesce(o.first_publish ? 'notice_recorded', false), o.first_publish->>'answer',
+		coalesce((o.first_publish->>'sent_at')::timestamptz, o.created_at)
+		from outbox o where o.id=$1`, id, leaseToken, NoticeEndedSource, outboxKeyPrefix).
+		Scan(&state.Leased, &state.Ended, &state.RetryAfterAt, &kept, &recorded, &answer, &state.SentAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxSendState{}, nil
 	}
 	if err != nil {
 		return state, fmt.Errorf("read the send gate of outbox row %d: %w", id, err)
 	}
+	state.Answer = answerClassOf(kept, recorded, answer)
 	return state, nil
 }
 
@@ -149,18 +250,29 @@ func LockLeasedNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, err
 }
 
 // EndNotice records a logical end under row's lease (LockLeasedNotice), and answers
-// ErrOutboxLeaseLost, changing nothing, when the row is gone or another lease holds it.
+// ErrOutboxLeaseLost, changing nothing, when the row is gone or another lease holds it. Where the
+// row keeps a first publish, it marks the answer to it handled (AnswerHandled): the run that ends
+// the row under its lease records what it holds of that answer in the same transaction, so the end
+// stops the row's resend too.
 func (s *Postgres) EndNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) error {
 	logical, err := LockLeasedNotice(ctx, tx, row)
 	if err != nil {
 		return err
+	}
+	if _, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || jsonb_build_object('answer', $2::text)
+		where id = $1 and first_publish is not null`, row.ID, answerHandled); err != nil {
+		return fmt.Errorf("mark the answer to the first publish of outbox row %d handled: %w", row.ID, err)
 	}
 	return endLogicalNotice(ctx, tx, logical, now)
 }
 
 // RetryOutbox atomically records one leased evaluation, preserving the longest observed server
 // floor. A floor-gate deferral supplies EvaluateAt, not the original relative 429, so evaluating
-// it again cannot extend the server wait. A stale lease changes nothing, including siblings.
+// it again cannot extend the server wait. A stale lease changes nothing, including siblings. For a
+// Notice, a retry marked NotStored turns a kept first publish answered "sending" into "not
+// stored" first; then the row's send state at retry.Now decides (OutboxSendState.EndStops): a row
+// its notice's end stops answers that end, ErrNoticeEnded or RecoveryWindowPassed, and records
+// nothing, and every other row takes the ordinary retry.
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error {
 	logical, err := lockNoticeRow(ctx, tx, id, false)
 	if err != nil {
@@ -175,12 +287,18 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		if err != nil {
 			return err
 		}
-		state, err := NoticeSendState(ctx, tx, logical)
+		if retry.NotStored {
+			if _, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || jsonb_build_object('answer', $3::text)
+				where id = $1 and first_publish->>'answer' = $2`, id, answerSending, answerNotStored); err != nil {
+				return fmt.Errorf("mark the first publish of outbox row %d not stored: %w", id, err)
+			}
+		}
+		state, err := s.OutboxSendState(ctx, tx, id, leaseToken)
 		if err != nil {
 			return err
 		}
-		if state.Ended {
-			return ErrNoticeEnded
+		if err := state.EndStops(retry.Now); err != nil {
+			return err
 		}
 		if retry.RetryAfterAt != nil && (state.RetryAfterAt == nil || retry.RetryAfterAt.After(*state.RetryAfterAt)) {
 			state.RetryAfterAt = retry.RetryAfterAt
@@ -203,7 +321,8 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 }
 
 // NoticeIssuesOfRows reads the notice lanes affected by dropping ids, before the drop can remove
-// their rows. Claimed continuations that survive the drop still need their lanes woken.
+// their rows. The drop's logical end leaves every other row of those notices, and each dropped row
+// that still claims a decision, to its own run, which the lane's wake starts.
 func NoticeIssuesOfRows(ctx context.Context, tx pgx.Tx, ids []int64) ([]string, error) {
 	rows, err := tx.Query(ctx, `select distinct issue from outbox where kind='notice' and id=any($1)`, ids)
 	if err != nil {
@@ -237,8 +356,10 @@ func lockNoticeRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	return nil
 }
 
-// EndNoticeSend ends a telling reported after its successful physical source already finished.
-// Callers that transfer kept claims take their fact/decision locks before this logical-key lock.
+// EndNoticeSend ends logical notice id under no row's lease, as a report of an earlier publish of
+// it does: it writes the marker alone and changes no row's answer, so a row that sent before it
+// keeps what it knew of the answer (OutboxSendState.EndStops). Callers that transfer kept claims
+// take their fact/decision locks before this logical-key lock.
 func EndNoticeSend(ctx context.Context, tx pgx.Tx, id int64, now time.Time) error {
 	if err := LockNoticeSend(ctx, tx, id); err != nil {
 		return err

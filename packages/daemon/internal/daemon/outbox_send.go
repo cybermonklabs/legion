@@ -77,8 +77,8 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 	if !state.Leased {
 		return record.ErrOutboxLeaseLost
 	}
-	if state.Ended {
-		return record.ErrNoticeEnded
+	if err := state.EndStops(r.clockNow()); err != nil {
+		return err
 	}
 	if state.RetryAfterAt != nil && state.RetryAfterAt.After(r.clockNow()) {
 		return wait.Routine(sendDeferred{at: *state.RetryAfterAt})
@@ -146,17 +146,27 @@ func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock se
 	return store.Transact(ctx, r.pool, settle)
 }
 
+const noticeAnswerLostLine = "outbox notice finished: its logical notice ended, and the answer to its first publish was not recovered within the stream's duplicate window"
+
 func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ended error) error {
 	var local noticeEndedLocally
 	handOverKept := !errors.As(ended, &local)
-	var noReader func(context.Context, pgx.Tx) error
-	if local.outcome != "" {
-		var err error
-		if noReader, err = r.noReaderEnd(row, local.outcome); err != nil {
-			return err
+	noReader, err := r.noReaderEnd(row, local.outcome)
+	if err != nil {
+		return err
+	}
+	var told func()
+	var passed record.RecoveryWindowPassed
+	if errors.As(ended, &passed) {
+		var key string
+		if first := row.FirstPublish; first != nil {
+			key = first.DedupeKey
+		}
+		told = func() {
+			r.log.Error(noticeAnswerLostLine, "row", row.ID, "issue", row.Issue, "key", key, "sent_at", passed.SentAt, "window", record.RecoveryWindow)
 		}
 	}
-	err := r.endNotice(ctx, row, handOverKept, noReader, nil)
+	err = r.endNotice(ctx, row, handOverKept, noReader, told)
 	if errors.Is(err, record.ErrOutboxLeaseLost) {
 		return nil
 	}
@@ -195,9 +205,9 @@ func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKe
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		if handOverKept {
+		if handOverKept && told == nil {
 			pg.OnCommit(ctx, func() {
-				r.log.Info("outbox notice finished without publishing: its logical notice already ended",
+				r.log.Info("outbox notice finished: its logical notice already ended",
 					"row", row.ID, "kind", notice.Kind, "issue", row.Issue)
 			})
 		}
@@ -226,8 +236,17 @@ func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKe
 }
 
 func (r *outbox) endReportedNoticeIn(ctx context.Context, tx pgx.Tx, reported reportedNotice) error {
-	if err := record.EndNoticeSend(ctx, tx, reported.row, r.clockNow()); err != nil {
-		return err
+	if reported.leased.ID == 0 {
+		if err := record.EndNoticeSend(ctx, tx, reported.row, r.clockNow()); err != nil {
+			return err
+		}
+	} else {
+		if err := r.records.EndNotice(ctx, tx, reported.leased, r.clockNow()); err != nil {
+			return err
+		}
+		if err := r.recordOwedNotice(ctx, tx, reported.leased); err != nil {
+			return err
+		}
 	}
 	pg.OnCommit(ctx, func() { r.wake(reported.issue, record.OutboxKindNotice) })
 	return nil

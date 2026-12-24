@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -309,7 +310,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			toldOnceMoreAfter(t, r, stepped, ended, publisher)
 		})
 	}
-	t.Run("504 receipt_timeout, the last copy's answer lost and its report late", func(t *testing.T) {
+	t.Run("504 receipt_timeout, the last copy's answer lost and its report late, so the copy sends its kept bytes again", func(t *testing.T) {
 		t.Parallel()
 		base := time.Now().UTC().Truncate(time.Second)
 		stepped := base.Add(-3 * time.Hour)
@@ -335,6 +336,15 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			t.Fatalf("%d owner-steps are queued after the last copy's answer was lost and a pass, want that copy alone, waiting", told)
 		}
 		last, source := r.queuedOwnerStep()
+		var encoded []byte
+		if err := r.pool.QueryRow(r.ctx, `select first_publish from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'`,
+			r.issue.Key).Scan(&encoded); err != nil {
+			t.Fatalf("read the first publish the last copy keeps: %v", err)
+		}
+		var kept record.FirstPublish
+		if err := json.Unmarshal(encoded, &kept); err != nil || kept.DedupeKey == "" {
+			t.Fatalf("the last copy keeps the first publish %s, want the one it sent: %v", encoded, err)
+		}
 		reported := reportedNotice{issue: r.issue.Key, notice: last, row: source, architect: r.token}
 		if err := r.runner(&heldClock{at: at.Add(2 * time.Minute)}, publisher).reholdNotice(r.ctx, reported,
 			notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
@@ -342,9 +352,15 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 		}
 		ended := at.Add(3 * time.Minute)
 		sent := len(publisher.publishes())
+		publisher.refuseWith(confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner"))
 		r.deliver(ended, publisher)
-		if published := publisher.publishes(); len(published) != sent {
-			t.Fatalf("the last copy's run after the report published %+v, want nothing: its notice ended", published[sent:])
+		published := publisher.publishes()
+		if len(published) != sent+1 {
+			t.Fatalf("the last copy's run after the report published %+v, want its kept first publish once: its answer was lost, so the end leaves it that send", published[sent:])
+		}
+		if again := published[sent]; again.message != kept.Message || again.key != kept.DedupeKey ||
+			!reflect.DeepEqual(again.payload, unmarked(json.RawMessage(kept.Payload))) {
+			t.Fatalf("the last copy's run after the report published %+v, want its kept first publish %+v again", again, kept)
 		}
 		if got := noticeEndedOf(t, r.pool, r.issue.Key, 1); !got.Equal(ended) {
 			t.Fatalf("the run's notice ended at %s, want %s, the last copy's finish after the report; the copy before it ended at %s", got, ended, before)

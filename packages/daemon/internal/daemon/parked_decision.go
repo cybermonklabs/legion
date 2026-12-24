@@ -152,7 +152,10 @@ func (r *outbox) endUndeliveredNotice(ctx context.Context, row record.OutboxRow,
 		if err := r.tellControllerOfKeptPodIn(ctx, tx, row.Issue, row.ID, notice, key, architect, why); err != nil {
 			return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, row.Issue, err)
 		}
-		return r.records.EndNotice(ctx, tx, row, r.clockNow())
+		if err := r.records.EndNotice(ctx, tx, row, r.clockNow()); err != nil {
+			return err
+		}
+		return r.recordOwedNotice(ctx, tx, row)
 	})
 }
 

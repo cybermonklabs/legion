@@ -197,6 +197,9 @@ func (r *outbox) noReaderEnd(row record.OutboxRow, outcome string) (func(context
 	default:
 		return nil, nil
 	}
+	if outcome == "" {
+		return nil, nil
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)

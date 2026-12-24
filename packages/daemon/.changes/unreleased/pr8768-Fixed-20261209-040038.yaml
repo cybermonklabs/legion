@@ -8,6 +8,7 @@ body: |-
   Logical terminal ends of architect notices are recorded before a future floor is needed.
   Delayed responses or exceptions cannot revive an ended key.
   Ordinary successful-send reholds remain allowed.
+  After a restart, a role notice the listener took is recorded once also when its notice ended meanwhile.
 
   An architect notice's run commits each settlement on its row's behalf only while a transaction holds the row under that run's lease.
   This covers settling a catch-up's kept decisions or handing them over to a fresh catch-up.
