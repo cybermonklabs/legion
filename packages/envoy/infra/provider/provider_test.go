@@ -505,6 +505,10 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 	}
+	require.Equal(t, "array", dispatch.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", dispatch.InputProperties["subnetIds"].Items.Type)
+	require.False(t, dispatch.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
+	require.Equal(t, "array", dispatch.Properties["subnetIds"].Type)
 	require.NotContains(t, dispatch.InputProperties, "censusReportOnly")
 	require.NotContains(t, dispatch.Properties, "censusReport")
 }
@@ -530,6 +534,9 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
 	}
+	require.Equal(t, "array", broker.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", broker.InputProperties["subnetIds"].Items.Type)
+	require.False(t, broker.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
 }
 
 func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {

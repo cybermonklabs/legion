@@ -391,8 +391,8 @@ var tableDefinitions = []tableDefinition{
 			{"updates/s target / sent", "Updates per second: editors times -editor-rate, then the sent updates divided by window seconds (editors.target_per_s and .sent_per_s)."},
 			{"updates sent / acknowledged / refused", "Counts of sent updates and SyncStatus replies acknowledging (1) or refusing (0) them (editors.sent, editors.acknowledged and editors.refused). The rest had no answer by the end of grace."},
 			{"updates not sent", "Count of scheduled updates never sent, by reason: disconnected (not connected and synced), no paragraph (nothing editable), or write failed (socket write failed). Source: editors.not_sent."},
-			{"relay ms p50 / p99", "Milliseconds from an editor's send to another editor receiving that update on the same document (editors.relay_ms)."},
-			{"durable ms p50 / p99 (found / markers)", fmt.Sprintf("Milliseconds from send to finding the marker row in doc_updates, polled every %d ms, then counts of markers found and sent (editors.durable_ms, editors.markers_found and editors.markers). A probe failure shows - with an editors.durable_note.", durableProbeInterval.Milliseconds())},
+			{"relay ms p50 / p95 / p99", "Milliseconds from an editor's send to another editor receiving that update on the same document (editors.relay_ms)."},
+			{"durable ms p50 / p99 / max (found / markers)", "Milliseconds from send to the commit of the transaction that stored the marker's row in doc_updates, then the longest, then counts of markers found and sent (editors.durable_ms, editors.markers_found and editors.markers). A probe that could not connect, found track_commit_timestamp off or commit-trigger.sql's doc_updates trigger missing, or could not read the heads shows - with an editors.durable_note. The longest shows - with no marker found."},
 			{"connects / connect failures", "Counts of connections opened and failures by reason: http <status> for a refused upgrade or dial for another failure (editors.connects and editors.connect_failures)."},
 			{"closes by code", "Count of connections the room ended by WebSocket code (1006 means no close frame), read error or unreadable frame (editors.closes)."},
 		},
@@ -413,6 +413,39 @@ var tableDefinitions = []tableDefinition{
 			{"artifact_versions KiB/s", "Growth of the artifact_versions heap, TOAST and indexes per second in KiB, from pg_total_relation_size (rooms.versions.bytes_per_s)."},
 			{"versions written", "Count of rows gained by artifact_versions from window start to end (rooms.versions.written)."},
 			{"version insert ms p50 / p99 (count, total ms)", fmt.Sprintf("Milliseconds from the insert's Sync or Query reaching Postgres to ReadyForQuery reaching the proxy, timed over its latest %s samples. Then the count and total ms of all timed inserts (rooms.versions: insert_ms, insert_count, insert_total_ms).", num(maxVersionInsertSamples, 0))},
+		},
+	},
+	{
+		title:  "Store wait parts",
+		render: holdPartsTable,
+		about: "Only for a build that serves dispatch_rooms.hold_ms, Dispatch's store hold: each part of a browser update's wait for its store, as the window's difference of five histograms whose buckets end at 1, 2, 5, 10, 20, 50 ... 10,000 ms (rooms.batches.hold_ms).\n" +
+			"  Each cell is p50 / p95 / p99, each the upper bound of the bucket it falls in (> 10,000 past the last), then the count.",
+		columns: []tableColumn{
+			stepName,
+			{"queued", "Each stored update, from its classification to the start of the room append that stores it: the wait for the room's appender."},
+			{"locked", "From that start, or the classification if later, to the answer of the append's opening pipeline: a room-appends connection, the document's advisory lock, begin and the gate's read."},
+			{"committed", "From there to the commit's answer."},
+			{"released", "Once per releaser wait that ends in a release, for the oldest held commit position it waited for: from the last commit of that position's updates that the room's own append stamped to the end of the wait, the hold's own lag. The positions let go with it add none, and neither does a wait whose updates a joined writer stored."},
+			{"held", "Once per held commit position let go, from the offer of its first message to its release: the whole wait that position saw, counted once however many messages and sockets it held."},
+		},
+	},
+	{
+		title:  "Hold check",
+		render: holdCheckTable,
+		about: fmt.Sprintf("The store hold's delivery judgments, one row per step with editors. Each judgment binds at its measurement's step (10x for 1 and 2, 5x for 3), not the table's.\n"+
+			"  Floors keep a judgment from passing: editors that sent under %s of their target rate (every judgment), under %s paired markers (judgment 2), no store wait measured (judgment 3), a marker the probe never found whose delivery cannot be told or a summary with no delivery recorded (judgments 2 and 3), and a summary.json with no p95 (p95 not recorded, delivery p95 not recorded).\n"+
+			"  Under a floor, a judgment that would pass is UNKNOWN, naming the floor, and one that fails on what was measured is FAIL; a step short of the rate ends its FAIL cells with the share sent.\n"+
+			"  A marker never found that an editor received fails judgments 2 and 3. A marker neither found nor delivered measures nothing and floors nothing; the cell counts it after the verdict. A judgment with nothing measured is UNKNOWN.",
+			num(100*holdMinSentShare, 0)+"%", num(holdMinPairedMarkers, 0)),
+		columns: []tableColumn{
+			stepName,
+			{"editors sent of target", "Percent of the target rate the editors sent (editors.sent_per_s divided by editors.target_per_s)."},
+			{fmt.Sprintf("1: hold's own part p95 ≤ %s, p99 ≤ %s", num(holdPartP95Ms, 0), holdLimitText(holdPartP99Ms)),
+				"The released part's p95 and p99, each by its bucket's upper bound (rooms.batches.hold_ms.released). UNKNOWN on a build that serves no parts, or with no held message."},
+			{fmt.Sprintf("2: delivery − own store wait p95 ≤ %s, p99 ≤ %s", num(holdPartP95Ms, 0), holdLimitText(holdPartP99Ms)),
+				"Delivery beyond the store: for each marker update, each of its relay latencies minus its own durable latency, then the paired markers (editors.delivery_over_store_ms and editors.paired_markers; editors.marker_pairs keeps each pair). The markers never found are counted by delivery (editors.markers_delivered_not_found, .markers_delivery_unknown_not_found and .markers_neither_stored_nor_delivered, from editors.marker_deliveries). UNKNOWN with no paired marker."},
+			{fmt.Sprintf("3: delivery p95 ≤ %s, p99 ≤ %s, longest store wait < %s", holdLimitText(holdDeliveryP95Ms), holdLimitText(holdDeliveryP99Ms), holdLimitText(holdStoreWaitMs)),
+				"Relay p95 and p99 and the longest durable latency (editors.relay_ms and editors.durable_ms.max). With no relay measured, a longest store wait at or over the limit is FAIL and anything else UNKNOWN. With no marker found, failing relay limits are FAIL and passing ones UNKNOWN. Markers not found are read as in judgment 2."},
 		},
 	},
 	{
@@ -624,7 +657,15 @@ func pair(s stat, a, b func(stat) float64, d int) string {
 	return num(a(s), d) + " / " + num(b(s), d)
 }
 
+func triplet(s stat, a, b, c func(stat) float64, d int) string {
+	if s.N == 0 {
+		return "-"
+	}
+	return num(a(s), d) + " / " + num(b(s), d) + " / " + num(c(s), d)
+}
+
 func p50(s stat) float64  { return s.P50 }
+func p95(s stat) float64  { return s.measuredP95() }
 func p99(s stat) float64  { return s.P99 }
 func smax(s stat) float64 { return s.Max }
 
@@ -1219,7 +1260,7 @@ func xidHoldsTable(md *markdown, steps []stepData, table tableDefinition) {
 
 func editorsTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
-	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the marker's row in doc_updates, ±%d ms.\n", durableProbeInterval.Milliseconds())
+	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the commit of the marker's row in doc_updates.\n")
 	table.header(md)
 	var single, notes []string
 	counted := func(m map[string]int) string {
@@ -1245,7 +1286,11 @@ func editorsTable(md *markdown, steps []stepData, table tableDefinition) {
 		}
 		durable := "-"
 		if e.DurableNote == "" {
-			durable = fmt.Sprintf("%s (%s / %s)", pair(e.DurableMs, p50, p99, 0), num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
+			max := "-"
+			if e.DurableMs.N > 0 {
+				max = num(e.DurableMs.Max, 0)
+			}
+			durable = fmt.Sprintf("%s / %s (%s / %s)", pair(e.DurableMs, p50, p99, 0), max, num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
 		} else {
 			notes = append(notes, fmt.Sprintf("%s: durable latency %s", s.label(), e.DurableNote))
 		}
@@ -1260,7 +1305,7 @@ func editorsTable(md *markdown, steps []stepData, table tableDefinition) {
 		md.row(s.label(), fmt.Sprintf("%s on %s (%s)", num(float64(e.Editors), 0), num(float64(e.Docs), 0), num(float64(len(e.SingleEditorDocs)), 0)),
 			num(e.TargetPerS, 1)+" / "+num(e.SentPerS, 1),
 			fmt.Sprintf("%s / %s / %s", num(float64(e.Sent), 0), num(float64(e.Acknowledged), 0), num(float64(e.Refused), 0)),
-			counted(e.NotSent), pair(e.RelayMs, p50, p99, 0), durable,
+			counted(e.NotSent), triplet(e.RelayMs, p50, p95, p99, 0), durable,
 			num(float64(e.Connects), 0)+" / "+counted(e.ConnectFailures), closeText)
 	}
 	if len(single) > 0 {

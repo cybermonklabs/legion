@@ -95,6 +95,21 @@ packages/envoy/loadtest/stack.sh loadgen server-latency -h
 
 `loadgen server-latency` judges the server's own time per route from a step's *dispatch.log* request lines: p95 at most 300 ms, p99 at most 1,000 ms and at most 1 answer in 1,000 a 5xx, and, with the step's *summary.json*, each listed route's 200s against its schedule.
 
+### Editors and the hold check
+
+`run-step.sh --editors N` adds browser editors: Yjs peers on the document websocket, each typing into one of the first `--editor-docs` seeded specs.
+They dial before the warm-up, and the step waits up to 2 min until every editor is synced (`run.log`: `editors: <n> of <N> synced ...`), since an editor that is not synced sends nothing.
+An editor whose connection ends reconnects 1 s later with a new copy of the document and drops the edits the room had not stored, so a marker edit whose room closed with 4412 before storing it is lost, not resent.
+Every 50th update of an editor is a marker, and its durable latency runs from its send to the commit of the transaction that stored its `doc_updates` row; the commit time leaves out the WAL flush and Dispatch's read of the commit's answer.
+The probe (`durable_probe.go`) reads that commit from the row's copy in `public.loadtest_doc_update_commits`, which the `doc_updates` trigger of [commit-trigger.sql](commit-trigger.sql) inserts in the storing transaction, because Dispatch rewrites a `doc_updates` row in place, under a new `xmin`; a marker row with no copy is never found.
+The trigger adds one small insert to each storing transaction of a marker row, and `stack.sh seed`, each step's reset and `cluster.sh`'s reset install it.
+Without `track_commit_timestamp = on` or the trigger, the probe does not start and `editors.durable_note` says which.
+The commit time is Postgres's clock, so off the local stack the latency needs `loadgen` and Postgres on one clock.
+For each marker, *summary.json* takes each relay latency less its durable latency (`editors.delivery_over_store_ms`, over the `editors.paired_markers` markers with both); a value below 0 is a delivery before the edit's commit.
+`editors.marker_deliveries` says whether the probe found each marker and whether another editor received it (delivered, not delivered or unknown), and `editors.markers_delivered_not_found` counts the edits an editor read that the store never held.
+*TABLES.md*'s Store wait parts table reads each part of an update's wait for its store from `dispatch_rooms.hold_ms`, on a build that serves it.
+Its Hold check judges each step with editors on the hold's own part, delivery beyond the store, and delivery with the longest store wait, each against its limits and floors (`hold_check.go`); `loadgen tables -h` gives their columns, limits and floors.
+
 ### Polls run
 
 `polls-limits.sh` measures Dispatch's two polls, the question map and the answers poll, at ten times production's mean rates (`routes-polls.txt`), at a base and a head commit on one seed, and a negative control.
@@ -492,7 +507,7 @@ For the generator examples, run the local setup first to build its binary.
 | [Loop-seed TSV](proposals-64796913-byid.tsv) | Proposal input for the spec-loop seed. |
 | [Reference sample](refs-sample-2026-10-27.json) | Input shape for seeding document references. |
 | [GitHub latency sample](githubfake/github-latency.json) | The real GitHub reads whose times and check-run counts the GitHub fake answers with. |
-| [Commit trigger](commit-trigger.sql) | Installs the load-test event commit rows on a test database. |
+| [Commit trigger](commit-trigger.sql) | Installs the load-test event commit rows and the copies of the editors' marker rows on a test database. |
 | [VM configuration example](vm/deployment.example.json) | Placeholder deployment configuration for the VM driver. |
 | [Cluster manifests](cluster/manifests/) | Kubernetes templates for the cluster copy. |
 
@@ -525,6 +540,7 @@ For the generator examples, run the local setup first to build its binary.
 - Never use the load generator on production.
   An explicitly supplied foreign test stack does not get the local reset or process sampling.
   Commit-derived measurements require the [commit trigger](commit-trigger.sql) and commit-to-delivery latency also requires `track_commit_timestamp`.
+  The editors' durable latency needs both, and without it the Hold check reads judgments 2 and 3 `UNKNOWN`, or `FAIL` on failing delivery limits, never `PASS`.
 
 ## Tests
 
