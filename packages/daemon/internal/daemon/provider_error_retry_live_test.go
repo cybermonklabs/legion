@@ -1,70 +1,5 @@
 //go:build e2e
 
-// The live proof of what a provider error does to a worker's task (dispatch://INFRA-956 R2) and
-// of the operator's hand on the claims it leaves (R3), driven against real Oh My Pi panes under
-// the real daemon. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go),
-// so the proof exercises the real configuration, the real store and its migrations, the real HTTP
-// API, the real claim supervision and its worker stream, and the real workflow. Each worker is a
-// real `omp --mode rpc` under the real `legion worker-shim`, started by localruntime_live_test.go
-// — a pod on a worker image from before dispatch://INFRA-3257 carries no tmux, so the pane is a
-// child process group instead of a window — with this checkout's `@sjawhar/pi-envoy` and
-// `@sjawhar/pi-legion` installed into an Oh My Pi profile of the run's own. The agents register,
-// report ready and take their tasks over the daemon's own routes and stream, as they do in
-// production.
-//
-// What stands in is the model endpoint and nothing else. Three HTTP stand-ins of the test's own
-// answer the panes' provider requests, over the live-proof base this proof shares with the
-// compaction proof — the stand-in, the answers it writes, the overlay writers, liveAgentProof's
-// own reads and the recording log (live_agent_proof_test.go):
-//
-//   - overloaded: every request 529, with `retry-after: 3600`. The header is over the Oh My Pi
-//     client's `maxRetryDelayMs` cap (60 s), which declines the retry and surfaces the original
-//     status untouched (@oh-my-pi/pi-ai src/providers/anthropic-client.ts), so one send is one
-//     request. Without it, the pane retries the same request eleven times over about fifty
-//     seconds whatever `retry.enabled` and `retry.maxRetries` say, which would hide the ladder's
-//     own gaps inside the host's.
-//   - filtered: an OpenAI chat completion that streams text and then ends `finish_reason:
-//     content_filter`, which Oh My Pi reports as the turn error `Provider finish_reason:
-//     content_filter` with no HTTP status at all. The role's chain names one model, so no
-//     fallback is left, and an error that carries no status is one the daemon sends the task
-//     again for.
-//   - malformed: once armed, requests return 400 with an `invalid_request_error` body. The
-//     tester's claim fails without holding the issue. The proof sets launch_failure_limit to 1,
-//     so the first loss of the entered testing step stops automatic restarts for that entry.
-//
-// Each pane's Oh My Pi overlay sets `retry.enabled: false` (PI_CONFIG_FILES, the key an operator's
-// `runtime.tmux.pi_config_files` carries), so the host walks no fallback chain of its own and
-// every failed turn reaches the daemon.
-//
-// How long it takes. The ladder's first ladderWaitedOut rungs are waited out where they are real:
-// 30 s, 60 s and 120 s of wall clock, measured between the daemon's sends. Every rung above them
-// is driven on the daemon's own clock (ladderDriven, ladderClock), because waiting the fourth and
-// fifth out would add twelve minutes and measure the same ladder twice. With the pod's Oh My Pi
-// the whole driver runs in about eight minutes, inside the twenty-minute bound
-// scripts/e2e/lib/live-daemon-proof.sh gives it.
-//
-// What the daemon already holds when it boots. Each issue is seeded holding its tree's admission
-// slot, in a worker phase, with that worker's claim mid-launch and the task that phase's start
-// carried pending on the claim — because a start is one row and carries its task (workflow's
-// StartOrOwe), so a slotted worker holding no task at all is not a state a start leaves. It is
-// the state admission repairs: resumeSlottedWorkers (internal/admit/admit.go) gives any such
-// claim its phase's resume task on the first pass after boot, and a seed with no pending
-// delivery meets that repair before this driver delivers anything of its own, which answers
-// every deliver 409 "a delivery is already pending". A pending delivery of the issue's own
-// generation and phase is what the repair passes over (workflow.StartFor, the delivery's
-// StillWorked), so the seed holds one.
-//
-// The ladder's claim is seeded with the task step 1 measures, and step 1 reads the daemon's own
-// first send of it rather than making one. That also keeps the repair off the planner for the
-// whole run: a provider error takes the task back unconfirmed (supervise's takeBackPending), so
-// it is still worked at every rung and while step 5 leaves the claim stopped. The other two
-// claims are seeded with a warm-up task their stand-in answers (providerStandin.arm), so each is
-// idle and live — a state the repair passes over too — by the time its own step delivers the
-// task that step drives, exactly as those steps always have.
 package daemon
 
 import (
@@ -135,11 +70,6 @@ type providerErrorLive struct {
 	ladderTask               string
 }
 
-// TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive drives the five steps in the
-// order each one's state follows from the last: the ladder a 529 walks, the controller's notice at
-// the sixth turn, a content filter's refusal that carries no status, an error that cannot clear,
-// and the operator's commands over the claims the first and the fourth leave.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
 	fixtureenv.Live(t)

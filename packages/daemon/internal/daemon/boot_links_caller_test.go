@@ -10,7 +10,6 @@ import (
 )
 
 func TestTheBootsLinkReadCountsUnderItsOwnKind(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport).
 	github := newLinkedGitHub(t,
 		linkedPull{repo: linkedDeploy, number: 86, branch: "fix/open", base: "main", head: "open-head", state: "open"},
 		linkedPull{repo: linkedDeploy, number: 87, branch: "fix/merged", base: "main", head: "merged-head", state: "closed", merged: true})

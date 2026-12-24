@@ -39,8 +39,6 @@ func stepDone(key string, role claim.Role, by claim.Token, task string, entry in
 		Commit: stepHead, Verdict: verdict, HandoffVersion: 1, ReturnTo: returnTo}
 }
 
-// The linter returns the task to the checker after the deployment drops the checker's model.
-// The checker has no run of the new entry, so its previous entry cannot complete it.
 func TestACompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T) {
 	t.Parallel()
 	for _, lost := range []bool{true, false} {
@@ -128,9 +126,6 @@ func TestACompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T)
 	}
 }
 
-// Task a's refused start of the checker must not make task b's earlier checker run current.
-// The control is a held start on the same agent: c's current checker may still finish while
-// d waits for it.
 func TestACompletionOfAStepBehindItsTaskIsRefusedBesideAnUnlistedModelsStart(t *testing.T) {
 	t.Parallel()
 	t.Run("a refused start", func(t *testing.T) {

@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestOneServicesTwoAccountsEachGetItsSecret drives the REAL compiled broker on a real Postgres,
-// with a local OIDC issuer standing in for the cluster's service-account token issuer, over HTTP
-// alone. BROKER_SERVICES names two accounts for one service, so the broker boots serving the
-// secret that service owns instead of refusing its owner tag, which proves its policy loader was
-// given the service and not the accounts. The service logs in once with its own token, and its one
-// credential enrolls a pod as each of them. The pods running as either of the service's accounts
-// are each granted its secret at once, naming no approver, and read its value; a pod running as
-// an account no entry names is not the service's to enrol at all, and the broker refuses it
-// 403 POD_NOT_LAUNCHED before any secret is asked for.
 func TestOneServicesTwoAccountsEachGetItsSecret(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)

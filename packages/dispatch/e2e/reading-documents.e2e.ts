@@ -1,25 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) across a document and its
- * margin: the reason a reviewer gave in a document's Reviews dialog, a decision card beside the
- * spec block it shaped, a conversation the reader pinned to the margin, and a thread card's
- * three drawings - its comment opened, its collapsed preview, and a suggestion's two sides.
- * Each row writes the one reading text into the record its surface shows, through the API as an
- * agent or a person writes it, reaches the surface the way its row of
- * `DISPATCH_READING_SURFACES` says, and reads there what the surface's host makes of every form
- * a text names a node by (R6).
- *
- * Every host here but one is a record a reader reads, so each reference is a link. The one that
- * is not is the suggestion's diff, which shows the exact characters it swaps (`ReferenceHostIs
- * host="diff"` in `ThreadCard.tsx`), so its replacement reads as the text was written.
- *
- * The Reviews dialog and the thread cards are reached on a project document, as their rows say.
- * The decision card and the Pinned tab are an issue's alone: the margin reads the decisions that
- * shaped the issue's spec only beside that spec (`showsDecisions`, `useMarginItems.ts`), and it
- * offers the Pinned tab only on an issue (`MarginSheet.tsx`, the tabs a document owner gets). So
- * those two rows reach the host issue's spec and its Conversation, which is where the margin
- * draws them.
- *
- * @stack real each row writes a record through the API and reads it back in the page, where a key
+/** @stack real each row writes a record through the API and reads it back in the page, where a key
  * and an address read as the titles the server answers for them, the margin shows the decision
  * tied to a spec block, and a pinned card is the reader's pin written to the server and read back
  * from its stored state

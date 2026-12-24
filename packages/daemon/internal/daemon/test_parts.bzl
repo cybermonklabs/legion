@@ -177,13 +177,14 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = [
+        data = native.glob(["testdata/**"]) + plugin_sources + [
             ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
+            ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-            "//packages/pi-legion:tree",
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",
@@ -194,6 +195,7 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+            "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
             "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",
         },
         services = [

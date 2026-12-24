@@ -173,7 +173,6 @@ func TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed(t *testing.T) {
 }
 
 func TestConcurrentMergeReportsAcknowledgeTheSameCompletion(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 	}})

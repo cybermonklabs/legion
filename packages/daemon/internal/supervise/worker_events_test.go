@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -57,8 +60,6 @@ func TestEverySentPromptQueuesItsReason(t *testing.T) {
 	}
 }
 
-// Every prompt names why the daemon sends it: the cause its delivery holds, in this order, the
-// role's start where it holds none, and the retry it is of before it.
 func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 	implementing := Delivery{Phase: phase.Implementing}
 	for _, tc := range []struct {
@@ -164,6 +165,191 @@ func TestUnreturnedPromptHasNoResult(t *testing.T) {
 	}
 }
 
+type storedResult struct {
+	sent     fake.Prompt
+	facts    []string
+	attempts int
+	joined   []string
+	ids      []string
+}
+
+func storedResults(t *testing.T, failures int, failure error, joins bool) (storedResult, *harness) {
+	t.Helper()
+	h := newBareHarness(t)
+	var mu sync.Mutex
+	var stored []workerevent.Event
+	var got storedResult
+	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if event.Kind == workerevent.PromptResult {
+			got.attempts++
+			got.ids = append(got.ids, event.ID)
+			if got.attempts <= failures {
+				return failure
+			}
+		}
+		stored = append(stored, event)
+		return nil
+	}
+	if joins {
+		h.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+			if err := write(ctx); err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			marked := h.store.load(h.token).Pending.MarkedBy
+			for _, event := range events {
+				got.ids = append(got.ids, event.ID)
+				stored = append(stored, event)
+				got.joined = append(got.joined, event.Kind+" with the delivery marked by "+marked)
+			}
+			return nil
+		}
+	}
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task"})
+	got.sent = h.wantPrompts(1)[0]
+	h.m.Wait()
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.m.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	got.facts = factsOf(stored, got.sent.SendID)
+	return got, h
+}
+
+func TestAPromptResultTheStoreDidNotTakeIsStoredOnceItRecovers(t *testing.T) {
+	outage := &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+	for _, tc := range []struct {
+		name     string
+		failures int
+		joins    bool
+		attempts int
+		joined   int
+	}{
+		{name: "a result the store took is not written again", attempts: 1},
+		{name: "one failed write is written again after the acknowledgement", failures: 1, attempts: 2},
+		{name: "a write failed after the acknowledgement is written again after the turn's start", failures: 2, attempts: 3},
+		{name: "one failed write is written in the acknowledgement's delivery write", failures: 1, joins: true, attempts: 1, joined: 1},
+		{name: "a result the store took is not carried by a delivery write", joins: true, attempts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := storedResults(t, tc.failures, outage, tc.joins)
+			if want := []string{"prompt:implementer start", "prompt_result:sent"}; !slices.Equal(got.facts, want) {
+				t.Fatalf("stored facts of the delivered send %s = %v after %d result writes, want %v", got.sent.SendID, got.facts, got.attempts, want)
+			}
+			if got.attempts != tc.attempts {
+				t.Fatalf("result writes alone = %d, want %d: the store recovered after %d", got.attempts, tc.attempts, tc.failures)
+			}
+			want := slices.Repeat([]string{workerevent.PromptResult + " with the delivery marked by " + got.sent.SendID}, tc.joined)
+			if !slices.Equal(got.joined, want) {
+				t.Fatalf("results written with a delivery write = %v, want %v", got.joined, want)
+			}
+			if id := workerevent.PromptResult + ":" + got.sent.SendID; slices.ContainsFunc(got.ids, func(carried string) bool { return carried != id }) {
+				t.Fatalf("the result's writes carried ids %v, want each to carry %s", got.ids, id)
+			}
+		})
+	}
+}
+
+func TestAPromptResultTheStoreRefusedIsDroppedNamingItsSend(t *testing.T) {
+	got, h := storedResults(t, 2, &pgconn.PgError{Code: "23514", Message: "the outbox row breaks a check"}, true)
+	if want := []string{"prompt:implementer start"}; !slices.Equal(got.facts, want) || got.attempts != 1 || len(got.joined) != 0 {
+		t.Fatalf("stored facts of the send = %v after %d result writes and joined %v, want %v after one write", got.facts, got.attempts, got.joined, want)
+	}
+	lines := h.records.of(droppedWorkerEventLine)
+	if len(lines) != 1 {
+		t.Fatalf("the dropped result is logged %d times, want once; log:\n%s", len(lines), h.logs.String())
+	}
+	if send, _ := lines[0].attr("send"); send.String() != got.sent.SendID || lines[0].level != slog.LevelError {
+		t.Fatalf("the drop is logged at %s naming send %s, want at %s naming %s", lines[0].level, send, slog.LevelError, got.sent.SendID)
+	}
+}
+
+func TestAnOwedResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
+	for _, joins := range []bool{false, true} {
+		t.Run(fmt.Sprintf("joined writes %t", joins), func(t *testing.T) {
+			h := newBareHarness(t)
+			var mu sync.Mutex
+			attempts := 0
+			var marks []string
+			h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+				if event.Kind != workerevent.PromptResult {
+					return nil
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				attempts++
+				if attempts == 1 {
+					return &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+				}
+				marked := ""
+				if p := h.store.load(h.token).Pending; p != nil {
+					marked = p.MarkedBy
+				}
+				marks = append(marks, marked)
+				return nil
+			}
+			if joins {
+				h.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+					if err := write(ctx); err != nil {
+						return err
+					}
+					for _, event := range events {
+						if err := h.deps.WorkerEvent(ctx, event); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+			}
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateReady)
+			kept, release := make(chan string, 1), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unblock)
+			h.m.sendAsked = func() {
+				kept <- "kept"
+				<-release
+			}
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the failed result kept before its acknowledgement", kept)
+			if p := h.store.load(h.token).Pending; p == nil || p.MarkedBy != "" {
+				t.Fatalf("the delivery was marked before its acknowledgement: %+v", p)
+			}
+			if err := h.m.Handle(h.ctx, StreamAnswered{Claim: h.token, Model: "test/model", Generation: h.generation()}); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			early := slices.Clone(marks)
+			mu.Unlock()
+			unblock()
+			h.m.Wait()
+			sent := h.wantPrompts(1)[0]
+			mu.Lock()
+			defer mu.Unlock()
+			if len(early) != 0 || !slices.Equal(marks, []string{sent.SendID}) {
+				t.Fatalf("results stored before the acknowledgement with the delivery marked by %q, and after it by %q; want none before and one marked by %s",
+					early, marks, sent.SendID)
+			}
+		})
+	}
+}
+
 func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 	if path := os.Getenv("WORKER_PROMPT_CRASH_EVENTS"); path != "" {
 		h := newBareHarness(t)
@@ -198,7 +384,6 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 		select {}
 	}
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	// The child runs under the harness's wait, so a child that never crashes ends with the test.
 	ctx, cancel := context.WithTimeout(context.Background(), helperWait(t))
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashDuringPromptLeavesOutcomeUnknown$")
@@ -240,9 +425,6 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 	}
 }
 
-// imageRuntime is the fake runtime with a pod per issue, as the pod runtime has
-// (runtime.WorkerImageReader): images is what each issue's pod runs, and an issue it does not name
-// has no live pod.
 type imageRuntime struct {
 	*fake.Runtime
 	images map[string]string
@@ -253,9 +435,6 @@ func (r imageRuntime) WorkerImageReference(issue string) (string, bool) {
 	return image, found
 }
 
-// A registration on the pod runtime keeps its pod's image for the launch event, and one whose
-// pod's image is not read is taken all the same, its launch naming no image: the agent's plugin
-// sends a refused registration no second time.
 func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -303,8 +482,6 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	}
 }
 
-// workerFacts collects every worker event queued by a machine built from h.deps after the call; a
-// test whose machine is built already copies the hook to it (h.m.deps.WorkerEvent).
 func workerFacts(h *harness) func() []workerevent.Event {
 	var mu sync.Mutex
 	var events []workerevent.Event
@@ -321,10 +498,6 @@ func workerFacts(h *harness) func() []workerevent.Event {
 	}
 }
 
-// A role an issue's plan defines (runtime.SpawnSpec.PlanRole) runs the model that definition gives
-// it, and the launch keeps that selector for the lane's launch event (the store's
-// queueClaimWorker reads Claim.SessionRun.WorkerModel); its prompts name the plan role and a
-// reason, as every prompt does.
 func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing.T) {
 	const planned claim.Role = "code-checker"
 	h := newBareHarness(t)
@@ -356,7 +529,6 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 	}
 }
 
-// factsOf is each event of send as kind:reason-or-outcome, in the order the lane got them.
 func factsOf(events []workerevent.Event, send string) []string {
 	var facts []string
 	for _, event := range events {
@@ -367,15 +539,12 @@ func factsOf(events []workerevent.Event, send string) []string {
 	return facts
 }
 
-// The readings of a send (sendReading).
 const (
 	readDelivered    = "delivered"
 	readNotDelivered = "not delivered"
 	readUnknown      = "unknown"
 )
 
-// sendReading is order-free: a refusal or error other than timeout or closed means not delivered;
-// otherwise sent or confirmed means delivered; otherwise unknown.
 func sendReading(events []workerevent.Event, send string) string {
 	var took, refused bool
 	for _, fact := range factsOf(events, send) {
@@ -396,13 +565,10 @@ func sendReading(events []workerevent.Event, send string) string {
 	return readUnknown
 }
 
-// delivered is whether the contract reads send as delivered (sendReading).
 func delivered(events []workerevent.Event, send string) bool {
 	return sendReading(events, send) == readDelivered
 }
 
-// unknown is whether the contract reads send as unknown, a send nothing says ran or did not
-// (sendReading); it is false for a send the lane holds no fact of.
 func unknown(events []workerevent.Event, send string) bool {
 	return len(factsOf(events, send)) > 0 && sendReading(events, send) == readUnknown
 }

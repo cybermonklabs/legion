@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TaskScope is one task of an issue's run that a step handler acts on, read once in the handler's
-// transaction: the issue as the record holds it, the task's walk, and the plan both were read
-// from. The issue is never rewritten for the task: where the task stands is its walk's, its place,
-// its state and its hold reason, with the issue's own states kept over it (standing), and the
-// issue's phase is the copy the one writer keeps for Dispatch (putStanding), which no reader of
-// the task's standing reads. For a run with plan rows the walk is its task's (scopeOn), whatever
-// the plan's count of tasks; a run with no plan rows is its issue itself, walking today's line
-// (noPlanScope). Every function that starts, moves, holds, stops or restarts a step takes one, and
-// its fields are unexported, so no package but workflow can make or change a scope: a bare
-// record.Issue reaches no step, and the one place a run with no plan rows becomes a scope is
-// noPlanScope. join is the phase the task stands at where the scope is the view of a later step
-// of the join at the task's place (stepView), whose walk stands at that step's own place; "" for
-// every other scope.
 type TaskScope struct {
 	issue  record.Issue
 	walk   Walk
@@ -54,15 +41,6 @@ func (s TaskScope) hold() *record.Hold {
 
 func (s TaskScope) standsAt() phase.Phase {
 	return record.StandsAtOf(s.standing())
-}
-
-func (s TaskScope) placedAt() phase.Phase {
-	return record.PlacedAtOf(s.standing())
-}
-
-func (s TaskScope) heldFor(reason record.HoldReason) bool {
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, reason)
 }
 
 func (s TaskScope) workPhase() phase.Phase {
@@ -157,21 +135,7 @@ func heldAsWritten(written record.Issue) bool {
 	return written.Phase == phase.Held && written.Hold != nil
 }
 
-// Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
-
-func heldSummary(s TaskScope) string {
-	w := s.walk
-	switch {
-	case !w.Stored:
-		return ""
-	case w.Place.Kind == record.PlaceRetro:
-		return fmt.Sprintf("task %s, its retro", w.Task)
-	case w.Place.Kind == record.PlaceMerge:
-		return fmt.Sprintf("task %s, its merge", w.Task)
-	}
-	return fmt.Sprintf("task %s, step %d", w.Task, w.Place.Position)
-}
 
 func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool) {
 	row, ok := stored.TaskOf(task)
@@ -345,24 +309,6 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	return pullRequestIssueScope(ctx, e.store, tx, pr)
 }
 
-// StandingOfPullRequest is the phase and hold of pr's task (TaskScope.standing), whether the
-// reviewer's step of that task runs at that phase (TaskScope.reviewerRunsAt: at a join whose
-// reviewer's step runs, as tester+reviewer's in testing), and the line of phases that task walks
-// (Walk.Line), as store holds them in tx. They come from the scope each handler of a fact of the
-// pull request acts on (issueOfPullRequest), never from the issue's aggregate phase copy. A run
-// with no plan rows uses its own states and today's line. ok is false where the record holds no
-// such issue. The daemon uses this standing to decide whether a read of a conflicting head needs
-// its checks too (classify.ConflictReadsHeadChecks), on the same task the workflow decides the
-// confirmed conflict on (mergeability).
-func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase, bool, error) {
-	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
-	if err != nil || !ok {
-		return "", nil, false, nil, false, err
-	}
-	at, hold := s.standing()
-	return at, hold, s.reviewerRunsAt(at), s.walk.Line, true, nil
-}
-
 func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
@@ -399,12 +345,6 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 	return scope, steps, true, nil
 }
 
-// ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
-// (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
-// (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
-// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
-// the resume for each running step of the issue it resumes, and the ready for the ask and
-// the hold too (claimReady).
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -502,6 +442,18 @@ func claimRunTask(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 	return run.Ref.Task().String(), true, nil
 }
 
+func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, error) {
+	if stored == nil {
+		return "", nil
+	}
+	task, ran, err := claimRunTask(ctx, store, tx, issue, factClaim(issue, role, token))
+	if err != nil || ran {
+		return task, err
+	}
+	merging, _ := stored.MergingTask()
+	return merging, nil
+}
+
 func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
 	if token == "" {
 		return record.Run{}, false, nil
@@ -590,63 +542,6 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
 }
 
-func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	switch {
-	case err != nil:
-		return TaskScope{}, nil, err
-	case stored == nil && task != "":
-		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, task), nil
-	case stored == nil:
-		s := noPlanScope(issue)
-		if !standsHeld(s) {
-			return TaskScope{}, nil, nil
-		}
-		return s, nil, nil
-	}
-	if task != "" {
-		s, ok := scopeOn(issue, stored, task)
-		switch {
-		case !ok:
-			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, "", phase.Held), nil
-		case !standsHeld(s):
-			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, s.at(), phase.Held), nil
-		}
-		s, err = scopeWithRun(ctx, e.store, tx, s)
-		return s, nil, err
-	}
-	scopes := scopesOn(issue, stored)
-	var held, stopped []TaskScope
-	for _, task := range record.HeldTasks(issue, stored) {
-		s := scopes[slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == task.Task })]
-		if task.Stopped {
-			stopped = append(stopped, s)
-		} else {
-			held = append(held, s)
-		}
-	}
-	switch {
-	case len(held) == 0 && len(stopped) > 0:
-		s, err := scopeWithRun(ctx, e.store, tx, stopped[0])
-		return s, nil, err
-	case len(held) == 0:
-		return TaskScope{}, nil, nil
-	case len(held) == 1:
-		s, err := scopeWithRun(ctx, e.store, tx, held[0])
-		return s, nil, err
-	}
-	heldIDs := make([]string, len(held))
-	for i, s := range held {
-		heldIDs[i] = s.walk.Task
-	}
-	return TaskScope{}, intake.TaskRequired(issue.Key, heldIDs, phase.Held), nil
-}
-
-func standsHeld(s TaskScope) bool {
-	at, hold := s.standing()
-	return at == phase.Held && hold != nil
-}
-
 func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
 	issue, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
@@ -719,6 +614,13 @@ func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []rec
 	return nil, nil
 }
 
+func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequest {
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task }); at >= 0 {
+		return &prs[at]
+	}
+	return nil
+}
+
 func (s TaskScope) pullRequestTask() string {
 	if s.plan == nil {
 		return ""
@@ -726,15 +628,6 @@ func (s TaskScope) pullRequestTask() string {
 	return s.walk.Task
 }
 
-// PromotedScope is the scope of role's first open step of issue: the scope of the task whose step
-// role works among the steps that take work (OpenStepsOf, the first in task id order), else the
-// plan's task that merges. A run with no plan rows is its issue. Where role works a later step of
-// the join that task stands at, the scope is that step's view (TaskScope.of) with that step's own
-// run, so the entry it raises, its task and its step record are that step's own. The promotion of
-// a re-admitted tree (admit's startMidPhaseMembers) does not read it: it starts each open step's
-// worker on that step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps
-// of one role each start on their own task, and a hand-over reads the scope of its carried wait's
-// owner (TaskStepScope). Tests read it for the scope of a role's step.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -750,11 +643,6 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return scopeWithRunResult(ctx, e.store, tx, s, err)
 }
 
-// TaskStepScope is the scope of task of issue at its generation, with its stored run attached, and
-// the role of the running step that task stands at (record.Issue.Running), "" where it stands at
-// none; a run with no plan rows is its issue, whose one step is its task's. It is what a hand-over
-// holds its carried wait's start on (admit's readmit): the scope and the worker of the task whose
-// start the wait held, never a role's first step among the tasks.
 func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, claim.Role, error) {
 	var role claim.Role
 	for _, step := range issue.Running {
@@ -868,13 +756,7 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err := e.store.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold}); err != nil {
 		return record.Issue{}, err
 	}
-	prior := issue
 	issue.Phase, issue.Hold = at, hold
-	if record.HeldFor(issue, record.HoldPlanSinks) && !record.HeldFor(prior, record.HoldPlanSinks) {
-		if err := e.sinksHoldBegan(ctx, tx, prior, issue); err != nil {
-			return record.Issue{}, err
-		}
-	}
 	return issue, nil
 }
 
@@ -891,14 +773,6 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 }
 
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
-	at, hold := tasksStandingOf(issue, tasks)
-	if record.ChangeMerged(issue) || !sinksHeld(tasks) {
-		return at, hold
-	}
-	return phase.Held, &record.Hold{From: sinksHoldFrom(issue, at, hold), Reason: record.HoldPlanSinks}
-}
-
-func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	if issue.OwnState == record.IssueVerifying {
 		tasks = heldForVerifyingAsPassed(tasks)
 	}
@@ -920,62 +794,9 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 	return at, hold
 }
 
-func sinksHeld(tasks []Walk) bool {
-	if len(tasks) == 0 || !tasks[0].Stored || !record.NeedsUnrecorded(tasks, func(w Walk) []string { return w.Needs }) {
-		return false
-	}
-	return !slices.ContainsFunc(tasks, func(w Walk) bool { return w.Merges })
-}
-
-func sinksHoldFrom(issue record.Issue, at phase.Phase, hold *record.Hold) phase.Phase {
-	switch at {
-	case phase.Held:
-		if hold == nil {
-			return ""
-		}
-		return hold.From
-	case phase.AwaitingPerson:
-		return phase.Admitted
-	case phase.AwaitingChildren:
-		if issue.ChildrenWait != nil {
-			return issue.ChildrenWait.Start
-		}
-		return phase.Admitted
-	case phase.Done, phase.Verifying:
-		return phase.Merging
-	}
-	return at
-}
-
 func waitingOwner(issue record.Issue, tasks []Walk) int {
 	if !issue.WaitsOnChildren() {
 		return -1
 	}
 	return slices.IndexFunc(tasks, func(w Walk) bool { return issue.WaitHolds(w.planTask(), w.placePhase()) })
-}
-
-func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason record.HoldReason) error {
-	if !s.walk.Stored {
-		return nil
-	}
-	if err := e.store.HoldTask(ctx, tx, s.taskID, reason); err != nil {
-		return err
-	}
-	s.walk.State, s.walk.HoldReason = record.TaskHeld, reason
-	return nil
-}
-
-func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
-	if !s.walk.Stored || s.walk.State != record.TaskHeld {
-		return nil
-	}
-	if err := e.store.ReleaseTask(ctx, tx, s.taskID); err != nil {
-		return err
-	}
-	released := record.TaskRunning
-	if !s.walk.Place.Started() {
-		released = record.TaskWaiting
-	}
-	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = released, "", false
-	return nil
 }

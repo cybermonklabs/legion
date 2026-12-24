@@ -17,41 +17,25 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-func TestObsoleteRunningSuiteSuccessorsKeepTheFullStopCadence(t *testing.T) {
+func TestObsoleteRunningSuiteStaysRetiredWithoutAnotherRead(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t, cistore.WithTTL(24*time.Hour))
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	request := h.waitForRequest(0)
-	for index, backoff := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
-		before, _, _ := h.record()
-		readAt := h.ciClock.Now()
-		h.verifyPass()
-		stopped := h.requireProofStop(request)
-		if stopped.VerifyStops != index+1 || stopped.VerifyStopped != before.Claim.Hash || stopped.Hash() != before.Hash() ||
-			stopped.VerifyRetryAt != readAt.Add(backoff).UnixMilli() {
-			t.Fatalf("stop %d did not preserve the snapshot and %s backoff: before %+v, after %+v", index+1, backoff, before, stopped)
-		}
-		h.requireProofRequestGone(request)
-		h.noSettlement(settlements, "after each stopped episode in the full cadence")
-		h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt).Add(-time.Millisecond))
-		if state, _, _ := h.record(); state.Claim != nil || state.VerifyStops != index+1 || len(h.requests()) != 0 {
-			t.Fatalf("stop %d started its successor before VerifyRetryAt: %+v", index+1, state)
-		}
-		if index < 4 {
-			h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt))
-			next := h.waitForRequest(request.Revision)
-			if next.Episode <= request.Episode || next.ClaimID == request.ClaimID {
-				t.Fatalf("the successor reused its retired incarnation: old %+v, new %+v", request, next)
-			}
-			request = next
-		}
+	h.verifyPass()
+	stopped := h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Hour))
+	h.verifyPass()
+	h.noSettlement(settlements, "two hours after retiring an obsolete running-suite episode")
+	if after, _, _ := h.record(); !reflect.DeepEqual(after, stopped) || len(h.requests()) != 0 {
+		t.Fatalf("the retired episode did not stay stopped: before %+v, after %+v, requests %+v", stopped, after, h.requests())
 	}
-	h.noSettlement(settlements, "past ninety minutes of retired running-suite episodes")
 	h.requireNoProofErrors()
-	if got := h.verifyRequestWrites(writes); got != 5 {
-		t.Fatalf("verify request puts = %d, want one for each of five episodes", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("verify request puts = %d, want the retired episode alone", got)
 	}
-	h.assertRunningSuiteReads(5, 5)
+	h.assertRunningSuiteReads(1, 1)
 }
 
 func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
@@ -75,7 +59,7 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 		h.verifyPass()
 		h.requireProofHold(held)
 	}
-	h.noSettlement(obsoleteSettlements, "while the obsolete pull's episodes retire")
+	h.noSettlement(obsoleteSettlements, "after the obsolete pull's episode retired")
 	h.noSettlementAt(heldSettlements, "while the other pull at the same SHA remains current", gitHubOwner, gitHubName, "8")
 	if got := h.proofEpisodeErrors(held.Revision); got != 0 || h.proofEpisodeHolds(held.Revision) == 0 {
 		t.Fatalf("the current pull, which Dispatch holds, logged %d ten-minute ERRORs and %d held lines, want none and some:\n%s",
@@ -84,13 +68,13 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	if got := h.proofEpisodeErrors(obsolete.Revision); got != 0 {
 		t.Fatalf("the retired pull logged %d ERRORs:\n%s", got, h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(obsoleteWrites); got != 2 {
-		t.Fatalf("obsolete pull request puts = %d, want its first episode and five-minute successor", got)
+	if got := h.verifyRequestWrites(obsoleteWrites); got != 1 {
+		t.Fatalf("obsolete pull request puts = %d, want the retired episode alone", got)
 	}
 	if got := h.verifyRequestWrites(heldWrites); got != 1 {
 		t.Fatalf("current pull request puts = %d, want its one held request", got)
 	}
-	h.requireProofReads(14, 2)
+	h.requireProofReads(13, 1)
 	if got := h.github.countPath("/repos/" + gitHubRepository + "/pulls/8"); got != 1 {
 		t.Fatalf("current pull named reads = %d, want one", got)
 	}
@@ -251,8 +235,8 @@ func TestAWholeReadThatChangesTheRecordRetiresOnlyItsOwnSuccessor(t *testing.T) 
 	if h.proofEpisodeErrors(old.Revision) != 0 || h.proofEpisodeErrors(next.Revision) != 0 {
 		t.Fatalf("an ended or retired episode logged an ERROR:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 3 {
-		t.Fatalf("request puts = %d, want the changed episode, its retired successor and the next unproved episode", got)
+	if got := h.verifyRequestWrites(writes); got != 2 {
+		t.Fatalf("request puts = %d, want one for each observed snapshot", got)
 	}
 	h.requireProofReads(2, 2)
 }
@@ -282,8 +266,8 @@ func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	if h.proofEpisodeErrors(request.Revision) != 0 {
 		t.Fatalf("the retired episode logged an ERROR:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 2 {
-		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("request puts = %d, want the retired episode alone", got)
 	}
 	h.requireProofReads(1, 1)
 }
@@ -412,7 +396,7 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	want := before
 	want.Claim = nil
 	want.Generation++
-	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, readAt.Add(5*time.Minute).UnixMilli()
+	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, 0
 	want.VerifyHeldRev, want.VerifyHeldStream, want.VerifyHeldAt = request.Revision, request.Stream, readAt.UnixMilli()
 	if !reflect.DeepEqual(after, want) {
 		t.Fatalf("retirement changed more than the guarded listener transition:\nwant %+v\n got %+v", want, after)
@@ -423,8 +407,8 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	if h.proofEpisodeErrors(request.Revision) != 0 || !after.Checks["merge-window"].MergeWindow {
 		t.Fatalf("the marked record's retired episode logged an ERROR or lost the mark:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 2 {
-		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("request puts = %d, want the retired episode alone", got)
 	}
 	h.requireProofReads(1, 1)
 }
@@ -517,8 +501,8 @@ func TestARefreshOrTakeoverDuringCurrentnessReadStillRetiresTheEpisode(t *testin
 			if h.proofEpisodeErrors(request.Revision) != 0 {
 				t.Fatalf("the retired claim logged an ERROR:\n%s", h.loopLogs.String())
 			}
-			if got := h.verifyRequestWrites(writes); got != 2 {
-				t.Fatalf("request puts = %d, want the surviving episode and its unproved successor", got)
+			if got := h.verifyRequestWrites(writes); got != 1 {
+				t.Fatalf("request puts = %d, want the retired episode alone", got)
 			}
 			h.requireProofReads(1, 1)
 		})

@@ -1,34 +1,4 @@
 #!/usr/bin/env bash
-# Writes the operator's models.yml and overlay.yml, read from the directory it is given, into the
-# ConfigMap this directory's pod.yml mounts: legion-operator-route in namespace legion. The operator
-# keeps both files in that directory, and this script writes the ConfigMap from them: to change the
-# model of one of Oh My Pi's model roles, edit overlay.yml there and run it again.
-#
-#   deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>
-#
-# --context is required: kubectl's current context is never assumed, since more than one cluster can
-# hold a namespace of the same name. The line reporting what was applied names the cluster that
-# context points at. Both files go in as they are; a models.yml still holding either of the
-# example's baseUrl placeholders is refused, since nothing expands them.
-#
-# It writes with a server-side apply under its own field manager, legion-operator-route-apply, and
-# forces conflicts: the two data keys become that manager's whichever manager held them before (an
-# earlier client-side apply, or the server-side apply of a tool that declared the ConfigMap before
-# the operator's directory did), so the apply never fails on a field-manager conflict, and every
-# other field, such as another manager's labels and annotations, stays as that manager left it.
-# Before it applies, it names on stderr each other field manager holding a data key, kubectl's
-# client-side apply (an earlier run of this script) aside. A tool that still declares the ConfigMap
-# acts at its own next apply: one that forces conflicts writes its own copy back, and one that does
-# not fails on any key whose value differs, leaving this script's copy in place. Stop it declaring
-# the ConfigMap before running this.
-#
-# Re-running it updates the ConfigMap, but pod.yml mounts both files by subPath, which the kubelet
-# never refreshes: pods started after it read the new files, and a running pod keeps the ones it
-# started with until it restarts. The ConfigMap carries no legion.dev/project label; a live harness
-# run deletes only objects labelled with its own run's project, so it leaves this one alone.
-#
-# Stdout says what was applied, and stderr each other field manager that held a data key. A refusal
-# names what is wrong and exits 1; bad arguments exit 2.
 set -euo pipefail
 
 me=operator-route/apply.sh
@@ -71,8 +41,6 @@ overlay=$dir/overlay.yml
 for file in "$models" "$overlay"; do
   [ -f "$file" ] && [ -r "$file" ] || fail "$file is not a readable file"
 done
-# unfilled NAME FIX refuses a models.yml still holding the example's ${NAME} placeholder on a line
-# before any comment, a value nothing will expand, saying FIX.
 unfilled() {
   if grep -qE "^[^#]*\\\$\\{$1\\}" "$models"; then
     fail "$models still holds \${$1}: $2"

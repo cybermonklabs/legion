@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Envoy sends a "secret request <state>" notification directly to the target session, presenting
-// the broker's own platform identity (Account, read afresh for each notice) as its bearer: the
-// listener admits the account that token names, as it admits every caller's, so no bearer is
-// shared between the broker and the listener's other callers.
 type Envoy struct {
 	URL     string
 	Account ciphertoken.Account
@@ -29,10 +25,6 @@ type secretRequestPayload struct {
 	State     string `json:"state"`
 }
 
-// Notify tells sessionID that requestID reached state. Any failure — building the request,
-// reaching Envoy, or a non-2xx response (including a 404 for a session that is no longer live) —
-// is logged with slog.Warn and otherwise ignored: the caller has already applied the decision
-// and this is only a best-effort nudge.
 func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 	payload, err := json.Marshal(secretRequestPayload{
 		Type:      "secret-request",

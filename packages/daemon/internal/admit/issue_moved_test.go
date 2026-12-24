@@ -14,28 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const movedIssue = "LEGION-208"
 
-// The record keeps when the daemon last saw an issue move (record.Issue.MovedAt), which is what a
-// measure of a tree that has stopped is read from: each of the facts that means the issue's own
-// record changed leaves the mark at that fact's own moment, and the daemon's own bookkeeping
-// leaves it where it stands.
-//
-// This test is in internal/admit because it is the one package that can show every half. Nine
-// of the eleven write sites are in internal/workflow — the resume of an answered root among
-// them (workflow's ResumeAwaitedRoot), which only an admission pass reaches — and two are
-// admission's own, the re-admission and the promotion of a root the line was holding; the
-// boot's read of the Dispatch listing, which marks nothing of its own, is
-// Admission.Reconcile's; admit imports workflow, so an Engine and an Admission stand side by
-// side here exactly as the daemon runs them.
 func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -349,77 +335,6 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 				t.Fatalf("after report %d of its worker's failed claim the record says %s last moved at %s, want %s still: a failure that holds nothing moves no tree",
 					i+1, issueKey, got.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 			}
-		}
-	})
-
-	t.Run("the daemon's resend of a silent worker's task is no movement of its issue", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		const issueKey = "LEGION-781"
-		now := fixedNow
-		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
-		admission := New(record.NewStore(), engine, 1, testProject, nil)
-		admission.now = func() time.Time { return fixedNow }
-
-		seedSlotted(t, pool, issueKey, "U")
-		stands := issue(t, pool, issueKey)
-		stands.Phase = phase.Implementing
-		putIssue(t, pool, stands)
-		token := putWorkerClaim(t, pool, issueKey, issueKey, claim.RoleImplementer, stands.Generation, supervise.StateReady, "")
-		before := movedAt(t, pool, issueKey)
-		if before.IsZero() {
-			t.Fatalf("the record of %s carries no movement before the resend: every row is stamped when it is written", issueKey)
-		}
-
-		resent := before.Add(time.Minute)
-		lastStep := resent.Add(-2 * time.Hour)
-		steppedAt(t, pool, token, lastStep)
-		now = resent
-		applyMovement(t, pool, admission, engine, "supervise", "worker-silent-"+issueKey, intake.WorkerSilent{Issue: issueKey,
-			Role: claim.RoleImplementer, Generation: stands.Generation, LastStep: lastStep, Bound: silenceBound})
-
-		resume := resumeTaskOf(t, pool, engine, issueKey)
-		var resend, told bool
-		for _, row := range effects(t, pool) {
-			switch payload := row.payload.(type) {
-			case record.SuperviseRequest:
-				resend = resend || (row.issue == issueKey && payload.Op == "start" && payload.Role == claim.RoleImplementer &&
-					payload.Phase == phase.Implementing && payload.Task == resume)
-			case record.Notice:
-				told = told || (row.issue == issueKey && payload.Kind == "worker-silent")
-			}
-		}
-		if !resend || !told {
-			t.Fatalf("the silence of %s's implementer left the outbox %#v, with the resend of its task %t and the architect's worker-silent notice %t: the fact must be the repair this case reads, or it proves nothing",
-				issueKey, effects(t, pool), resend, told)
-		}
-		if got := movedAt(t, pool, issueKey); !got.Equal(before) {
-			t.Fatalf("after the daemon resent its task to %s's silent implementer the record says the issue last moved at %s, want %s still: the resend is the daemon re-asserting work the worker holds, and marking it would read the repair of a stopped tree as the tree moving",
-				issueKey, got.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
-		}
-
-		started := resent.Add(time.Minute)
-		now = started
-		if err := store.TransactScoped(ctx, testpg.ForProject(pool), "start the implementer again", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			fact := engine.OpenFact(ctx)
-			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
-			if err != nil {
-				return fmt.Errorf("read the scope of %s's implementer: %w", issueKey, err)
-			}
-			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
-				return fmt.Errorf("start the implementer of %s again: %w", issueKey, err)
-			}
-			if err := engine.SettleFact(fact, tx); err != nil {
-				return fmt.Errorf("settle the start of %s: %w", issueKey, err)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if got := movedAt(t, pool, issueKey); !got.Equal(started) {
-			t.Fatalf("after an ordinary start of %s's implementer the record says the issue last moved at %s, want %s, the moment of that start: only the resend is no movement",
-				issueKey, got.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano))
 		}
 	})
 

@@ -137,33 +137,6 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 	}
 }
 
-// TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress: the head is at generation 1, and two
-// addresses, a and b, each have a process of it in policy_replicas, as envoy-broker and cipherd do,
-// which records both in policy_addresses. a's replacement at generation 2 has offered the
-// candidate's snapshot, and the commit of generation 2 answers policyrev.ErrActivationWaiting
-// naming b alone, leaving the head where it was, as ActivationWaiting does. Each row then opens
-// the commit, or keeps it waiting at b:
-//
-//   - b_replacement opens it: b's replacement offers the candidate's generation, file,
-//     configuration and snapshot.
-//   - b_retired opens it: an operator retires b with force (RetirePolicyAddress), after a retire
-//     without force has refused, b-old being live.
-//   - b_stopped waits: b's old process deletes its row as it stops (EndPolicyReplica), which
-//     takes no address off the list.
-//   - b_aged waits: b's old process stops beating and its row ages past its live_for, though it
-//     may still be serving.
-//   - b_other_file waits: a process at b of generation 2 and another profile file beats, which
-//     no head of the candidate's admits.
-//   - b_other_snapshot waits: b's replacement offers another snapshot of generation 2, which it
-//     could not publish without a load.
-//   - b_replacement_aged waits: b's replacement beats and then its row ages out.
-//   - a_withdrawn waits, at a: b's replacement offers the snapshot, but a's replacement withdraws
-//     its offer (WithdrawPolicyCandidacy) to prepare again.
-//
-// Once the head is at generation 2, ActivationWaiting answers no address for a commit of
-// generation 2, even of a snapshot no row offers, and names every address for one of generation 3.
-// A beat deletes another row aged an hour past its live_for, which a process that died leaves, and
-// writes its own process's row again however long it aged.
 func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 	t.Parallel()
 	replica := func(process, serves string, generation int64, file, snapshot string) store.PolicyReplica {
@@ -276,11 +249,6 @@ func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 	}
 }
 
-// TestPolicyAddressesListsEveryAddressWithItsLiveProcesses: two addresses, one with two live
-// processes and one whose only row aged out. PolicyAddresses lists both, in order, each with its
-// live processes alone, by generation. ServingSuccessor finds a serving process of a head's identity
-// at its address alone, and not one that does not serve yet. Retiring an address with no live
-// process takes it and its rows off, and a beat of a process there records it again.
 func TestPolicyAddressesListsEveryAddressWithItsLiveProcesses(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -360,15 +328,6 @@ func TestPolicyAddressesListsEveryAddressWithItsLiveProcesses(t *testing.T) {
 	}
 }
 
-// TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted: a fenced transaction's
-// head read (store.SharePolicyHead) that queues behind a commit of the next revision, which holds
-// the head for update as CommitPolicyRevision does, answers that revision whole once the commit
-// lands: its revision, snapshot digest, profile generation, file and configuration digests and
-// descriptor version beside the validation pair. Under READ COMMITTED a statement that takes the
-// share lock and reads the revision row in one join re-reads the locked head row after its wait
-// but keeps the revision row it read before it, so the join answers the new revision with no row
-// of it: an empty digest and generation 0, which the fence refuses as a generation this process
-// cannot reach.
 func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -427,17 +386,6 @@ func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *tes
 	}
 }
 
-// TestACommitBehindAnotherCommitReadsTheHeadItLeft: CommitPolicyRevision locks the head and then
-// reads it as READ COMMITTED reads it, whatever the pool's default, so a commit that waits behind
-// another pod's commit reads the head that commit left. The waiting commit runs on a pool whose
-// transactions begin at REPEATABLE READ unless they name a level
-// (storetest.RepeatableReadByDefault), behind a transaction of the test's that holds the head for
-// update as a commit does. In head_moved that commit moves the head to the next revision, and the
-// waiting commit, over the revision before it, answers policyrev.ErrHeadMoved, which a load takes
-// as a moved head and loads again. In validated that commit only stamps a later validation of the
-// head's revision, as a full load that finds no change does, and the waiting commit, over that
-// revision, commits its own. A commit at the pool's default would fail its lock with SQLSTATE 40001
-// once the other commit landed, in both.
 func TestACommitBehindAnotherCommitReadsTheHeadItLeft(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"head_moved", "validated"} {

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
-// These are the keeper's log messages, pinned verbatim because the boot-recovery driver and its
-// evidence read them.
 const (
 	registrationQueued    = "agent-secrets: the pod's session registration is queued"
 	registrationWritten   = "agent-secrets: registered the pod to trade under its session"
@@ -137,8 +135,6 @@ func (failedRegistrationBody) Read([]byte) (int, error) {
 }
 func (failedRegistrationBody) Close() error { return nil }
 
-// Each row drives the keeper's real request, timer and halt paths. Calling halt at a token or
-// transport barrier fixes the race's winner without making a wall-clock sleep decide it.
 func TestEachRegistrationWriteEndsInOneOutcome(t *testing.T) {
 	type outcome struct {
 		arrivals, writes, failed int
@@ -503,8 +499,6 @@ func TestAStopDropsAQueuedWriteAndLogsItCancelled(t *testing.T) {
 
 func TestAStopStillWaitsForTheWriteInFlight(t *testing.T) {
 	f := newRegistrationFixture(t)
-	// The transport is held directly, so synctest can prove stop is blocked on the write,
-	// without waiting on a socket or letting a wall-clock sleep decide the race.
 	synctest.Test(t, func(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
 		calls := 0
@@ -581,7 +575,6 @@ func TestARetryWaitsForItsBackoffAndThenForTheLimiter(t *testing.T) {
 	if _, err := f.keep(t, context.Background()); err == nil {
 		t.Fatal("the in-call write's token failure was not returned")
 	}
-	// Existing reservations outlast this write's first backoff.
 	for range 800 {
 		f.client.registrationLimiter().Reserve(f.timers.now())
 	}
@@ -625,7 +618,6 @@ func TestTakenReportsTheFirstSuccessfulWriteExactlyOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			f := newRegistrationFixture(t)
 			f.r.Binding = row.binding
-			// Nil Now must use the client's clock, which is the same clock After moves.
 			f.r.Now = nil
 			if row.queued {
 				f.client.registrationLimiter().Reserve(f.timers.now())
@@ -672,7 +664,6 @@ func TestTakenReportsTheFirstSuccessfulWriteExactlyOnce(t *testing.T) {
 				}
 			}
 			if row.binding {
-				// Once taken, even a binding registration's renewals wait their turn.
 				f.timers.clock.Advance(RegistrationRenewal)
 				f.client.registrationLimiter().Reserve(f.timers.now())
 				before := len(f.broker.received())

@@ -37,6 +37,16 @@ type Membership struct {
 }
 
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
+	return m.confirm(ctx, email, false)
+}
+
+// ConfirmUntilCanceled stops waiting at the caller's deadline without canceling the shared refresh.
+func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) error {
+	_, err := m.confirm(ctx, email, true)
+	return err
+}
+
+func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool) (time.Duration, error) {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
 		return 0, err
@@ -44,7 +54,7 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	if found && m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
-	stands, err, _ := m.refreshes.Do(email, func() (any, error) {
+	refresh := func() (any, error) {
 		c := m.Clock
 		if c == nil {
 			c = clock.Real()
@@ -52,7 +62,18 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 		defer cancel()
 		return m.refresh(refreshCtx, email)
-	})
+	}
+	var stands any
+	if cancelWait {
+		select {
+		case result := <-m.refreshes.DoChan(email, refresh):
+			stands, err = result.Val, result.Err
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	} else {
+		stands, err, _ = m.refreshes.Do(email, refresh)
+	}
 	if err != nil {
 		return 0, err
 	}

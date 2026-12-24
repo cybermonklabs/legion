@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
-// outageClient refuses List for a bounded interval, including answered refusals: every
-// attempt still reaches the fake and is counted. Gets and later Lists remain available.
 type outageClient struct {
 	onepassword.Client
 	now         func() time.Time

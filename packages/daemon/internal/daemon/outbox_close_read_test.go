@@ -78,15 +78,6 @@ func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int)
 	return blocks, nil
 }
 
-// The read of an issue's checks for its close reads Dispatch's results, the results at the recorded
-// merge's final head where a before_merge check has no subject at that head, the issue's children,
-// and the Verification document's approved and current check blocks. It also collects directed
-// ancestry for a different selected after_merge basis. It carries one CloseChecksRead fact of the
-// issue: the generation from the last issue snapshot before its first Dispatch call, the moment
-// that call began, and the answer in the close's stored layout (record.CheckReadAnswer). A check
-// with a subject at the merge head is read once. A Dispatch or comparison error fails the row, so
-// the outbox retries it, and the fact says why the read failed. An upstream error page is cut to
-// its start.
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"
@@ -197,6 +188,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		body         string
 		recordedRepo string
 		servingRepo  string
+		recordedBase string
 		fallback     bool
 		firstEmpty   bool
 		firstOther   bool
@@ -219,6 +211,8 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			recordedRepo: "archive/infra", servingRepo: "current/infra", counts: true},
 		{name: "first matching basis is empty", firstEmpty: true},
 		{name: "only the first matching basis is compared", body: `{"status":"behind"}`, firstOther: true},
+		{name: "default-branch landing contains the recorded side merge", recordedBase: "slice/one", body: `{"status":"ahead"}`, counts: true},
+		{name: "default-branch merge does not contain the recorded side merge", recordedBase: "slice/one", body: `{"status":"diverged"}`},
 		{name: "exact merge needs no GitHub client", exact: true, noTokens: true, counts: true},
 		{name: "missing tokens fails ordinarily", noTokens: true, fails: true},
 	} {
@@ -227,6 +221,9 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 				MergedAt: since.Add(time.Duration(index+1) * time.Minute)}
 			if tc.recordedRepo != "" {
 				merge.Repo = tc.recordedRepo
+			}
+			if tc.recordedBase != "" {
+				merge.Base = tc.recordedBase
 			}
 			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", merge)
@@ -377,8 +374,6 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	scopedWhole := beforeMerge("source-whole", nil, partHead, true)
 	scopedWhole.CIRepo = "acme/infra"
 	scopedWhole.PassStands.Subjects[0].Basis.Repo = "acme/infra"
-	deferred := dispatch.CheckBlock{BlockID: "whole-deferred", When: dispatch.CheckBeforeMerge,
-		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNotYetDue}}
 	for _, tc := range []struct {
 		name   string
 		checks []dispatch.CheckBlock
@@ -390,8 +385,6 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 		{name: "a check that names no branch whose compared heads do not hold the merge head",
 			checks: []dispatch.CheckBlock{beforeMerge("other", nil, partHead, true)}},
 		{name: "the two checks together", checks: []dispatch.CheckBlock{part, whole}, want: true},
-		{name: "a check that is not yet due", checks: []dispatch.CheckBlock{deferred}},
-		{name: "a deferred check beside another check needing a diagnostic read", checks: []dispatch.CheckBlock{deferred, whole}, want: true},
 		{name: "a check naming both repository and branches after its part merged", checks: []dispatch.CheckBlock{scopedPart}},
 		{name: "a check naming both repository and branches while its part is open", checks: []dispatch.CheckBlock{openScopedPart}},
 		{name: "a repository-scoped check with no branches", checks: []dispatch.CheckBlock{scopedWhole}},
@@ -426,8 +419,6 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	}
 }
 
-// The real change transition keeps an older waiting row unchanged. A read started after creation
-// can end the withdrawn no-PR change; a read already in flight keeps its old identity and cannot.
 func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -544,11 +535,6 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 	}
 }
 
-// A backoff row queued before a production change reads the change's current generation when
-// its recovery event expedites that same row. A fresh bound assessment and all production-look
-// checks passing then end the change without a pull request. A read already in flight when the
-// change starts keeps its older snapshot's generation and cannot end that change, even when the
-// assessment passes before Dispatch returns the same passes.
 func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

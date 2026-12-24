@@ -8,18 +8,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// agentMessageKindVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const agentMessageKindVersion = 20261203093000
 
-// agentMessageKindRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
-// 20261203093000 inserts agent_message into outbox_kinds, so the table after the migration is the
-// table before it with agent_message added, and the foreign key outbox_kind_fkey holds outbox.kind
-// to it. The negative controls are an agent_message row before the migration and a kind no lane
-// holds after it; the foreign key refuses both (SQLSTATE 23503).
 func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -27,8 +19,6 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	if err := queueRowOfKind(store, "agent_message"); !refusedForItsKind(err) {
 		t.Fatalf("an agent_message row queued before the migration: %v; want outbox_kind_fkey to refuse it (23503)", err)
 	}
-	// The rows are read in byte order (collate "C"), the order slices.Sort gives, whatever the
-	// server's collation.
 	before := rowsAsText(t, store, `select kind from outbox_kinds order by kind collate "C"`)
 
 	migrateThrough(t, store, agentMessageKindVersion)
@@ -46,13 +36,6 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	}
 }
 
-// 20261203093000 applies whether or not outbox_kinds stands. On the first store the table stands,
-// as on a store that applies the migrations in version order, and the migration inserts
-// agent_message. On the second, outbox_kinds and outbox_kind_fkey were dropped first, as
-// 20261207062440_drop_outbox_kinds drops them: Migrate applies every migration a store has not
-// recorded, so such a store applies this one after the drop. The migration applies there with no
-// error, records its version and changes no column or constraint, and the outbox queues an
-// agent_message row, since no table holds outbox.kind any more.
 func TestMigrationOutboxKindAgentMessageWithOrWithoutItsTable(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -64,8 +47,6 @@ func TestMigrationOutboxKindAgentMessageWithOrWithoutItsTable(t *testing.T) {
 		t.Fatalf("no embedded migration has version %d", agentMessageKindVersion)
 	}
 	migration := all[index]
-	// schema is every column and every constraint of the store's schema, which a migration that
-	// changes nothing leaves as it found them.
 	const schema = `select table_name || '.' || column_name from information_schema.columns where table_schema = current_schema()
 		union all select conrelid::regclass::text || ' ' || conname from pg_constraint where connamespace = current_schema()::regnamespace
 		order by 1`
@@ -103,11 +84,6 @@ func TestMigrationOutboxKindAgentMessageWithOrWithoutItsTable(t *testing.T) {
 	})
 }
 
-// The current store no longer holds outbox_kinds. A rollback first runs the newer migrations'
-// ways back from their headers, which restore that table with agent_message still admitted.
-// This migration's own way back removes its queued message and kind, keeps an ordinary notice,
-// and can run twice. The remaining chain rolls back past run_retros without a copied inventory.
-// A roll-forward restores the current schema, leaves the notice queued, and accepts agent_message.
 func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -151,8 +127,6 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 	}
 }
 
-// If the guarded insert arrived after the table drop, its way back runs before the drop's way
-// back. Restoring the table must not put agent_message back after its migration was rolled back.
 func TestTheAgentMessageWayBackBeforeTheKindTableIsRestored(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
