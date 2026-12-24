@@ -77,10 +77,6 @@ var (
 	PruneInterval = time.Minute
 )
 
-// heartbeatTimeout bounds one heartbeat's transaction, well inside HeartbeatInterval so that a
-// database that has stopped answering costs a heartbeat and not the loop: the next tick tries
-// again. It runs on the wall clock whatever the registration's clock is (Instance.Clock), since
-// what it bounds is a round trip to the database.
 const heartbeatTimeout = 2 * time.Second
 
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
@@ -700,25 +696,6 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
-// admit is the registry's admission check, made in tx under registryLock, which its caller holds:
-// against every live process but id itself, it returns the refusal of the first whose key set does
-// not share instance's (keySetsShared) and writes nothing; when each shares, it writes id's row as
-// instance, or, where the row is there already (a lapsed heartbeat, Registration.renew), stamps its
-// heartbeat. The second result is a failure to reach a decision. The caller commits.
-//
-// The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
-// carries: the database refuses the column's default, 0. The row also names this build's Legion
-// state intake, LegionStateIntake. That column's default, 0, is an earlier build's, which
-// legion's startBlocked reads (EarlierLegionIntake). In the same statement, fed by the registry
-// row, it writes the process's feature rows in server_process_rank_lock_order,
-// server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document and, for a
-// print-enabled Instance, server_process_mergeable_barriers, and its row in
-// server_process_version_forms with this build's VersionForms, over the row that is there already,
-// so a process admitted again after its heartbeat lapsed registers this build's. A process with no
-// rank row records no rank lock order; one with no keyword row reads as 0; one with no excerpt row
-// reads refs alone; one with no barrier row requires no mergeability cutoff; one with no version
-// forms row reads as an earlier build. Feature tables avoid locking the registry that every page
-// reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	if _, err := tx.Exec(ctx, `select 1 from server_processes where instance = $1 for update`, id); err != nil {
 		return nil, err
@@ -878,10 +855,6 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	if err != nil {
 		return nil, err
 	}
-	// A no-op once the transaction has committed. It runs on the beat's context, which
-	// heartbeatTimeout bounds and Deregister's stop ends, so Deregister never waits on a rollback
-	// the database does not answer: once that context has ended, pgx closes the connection, and
-	// Postgres rolls back the transaction of a connection that is gone.
 	defer func() { _ = tx.Rollback(ctx) }()
 	if hook := r.instance.AfterBeatBegin; hook != nil {
 		hook(tx.Conn().PgConn().PID())

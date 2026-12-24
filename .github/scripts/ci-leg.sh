@@ -89,67 +89,6 @@
 #             runs no test.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
-#   prepare   Prepares the part's tests, before any test runs: first, where the part holds
-#             //.github/scripts:gh_read_test, that harness's real Runner.Worker case
-#             (gh-read.test.sh --runner-worker) on this step's shell, which under Bazel has no
-#             Runner.Worker among its parents, failing the leg by name when it fails; the
-#             user-namespace sysctl the machine watch's tests need where the entry says
-#             machine_watch; in every leg that runs a test, whatever its job, the checkout's
-#             node_modules (bun on PATH), which repository checks
-#             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
-#             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
-#             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
-#             where a test of the part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a
-#             bazel query of the part's env_inherit), the listener
-#             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
-#             (with --nocache_test_results: a cached result would load no image into this
-#             runner's Docker), and the held-port image built on it by its own image target,
-#             //packages/envoy/infra/host/heldportwrapper:heldport_image, where needed;
-#             targets.py puts every such test in test-x86_64's image leg, so one leg of a run
-#             builds them, and no other waits for it. Each image target is built here once: both
-#             carry ci-shared-image, which every route leaves out of the selection, so a part that
-#             holds one, whose ordinary run would build it again, fails the leg by name. The
-#             tags are legion-envoy-smoke:<GITHUB_SHA> and legion-envoy-smoke-heldport:<GITHUB_SHA>.
-#             A failed build fails the leg by name, and so does a build after which Docker holds
-#             no image of the tag, or one whose platform is not linux/amd64, the platform the
-#             readers run (`docker image inspect`, its ID and platform). The images are recorded
-#             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
-#             each; every later subcommand exports each recorded variable, so the ordinary and daily
-#             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
-#             (the same query), the Go commands the live stacks start, built by Bazel as
-#             //packages/envoy:envoy_stack_binaries and copied once into
-#             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
-#             as data, so its bytes affect the test key. The build fails the leg by name on error
-#             and is recorded with those tests in leg/envoy-stack, one
-#             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
-#             as it exports leg/images, so the ordinary and daily runs pass the directory to the
-#             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
-#             holds LEGION_TEST_OMP (Oh My Pi's only Linux build is linux-x64, and no other job
-#             installed it before), the Oh My Pi build .omp-pin names,
-#             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
-#             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
-#             restored and downloads it only where that cache lacks it, laid out at
-#             $RUNNER_TEMP/omp-<the archive's sha256>, so the path names the bytes and is the key of
-#             those bytes in each test that inherits it; no other leg lays it out. A failed build
-#             fails the leg by name, and so does a repository whose row names no sha256. It is
-#             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images;
-#             and, where a target of the part, or the inner test of a wrapper it holds, links the
-#             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
-#             query), the stamp daemon-go's merge-order unit gave
-#             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
-#             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
-#             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
-#             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
-#             each wrapper whose data holds a ci-inner go_test), whose executed results the
-#             evidence step converts to test2json events; for a part with a Go test, the Go
-#             SDK's test2json that conversion runs, so it runs no go command: built by Bazel as
-#             //bazel/go:test2json, copied to $RUNNER_TEMP/test2json and named in leg/test2json
-#             (a failed build is a warning that leaves no leg/test2json, and the evidence step
-#             then fails by name); and, in a test-x86_64 or test-browser leg,
-#             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
-#             browser preparations its playwright and dispatch_host facts name,
-#             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
@@ -209,15 +148,6 @@
 #             is blind; where it cannot run (no systemd in a job container), the counts are used as
 #             read and oom-kills.json's control says `not_run (exit N)`. It logs which, and whether
 #             systemd-oomd or earlyoom runs.
-#   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
-#             which keeps the run's results, testlogs, each failed action's stderr and its Go
-#             tests' test2json events (each executed result's file listed in the ledger's
-#             executed.jsonl), then the rest of the run's Go ledger, where the run has one: a copy
-#             of its BEP as bep.json, and go-targets.txt, the labels of leg/go-tests that the BEP
-#             configured, executed or reused: each go_test, and each wrapper whose data holds a
-#             ci-inner go_test, as a Go service_test does, never a shell service_test. A run that
-#             started no bazel test (a validated empty part) has no ledger, and gets none. It
-#             validates no manifest, and exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache

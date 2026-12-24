@@ -1,6 +1,5 @@
-// Package fencewriter holds the rule that only legion.RaiseFence writes a row of legion_fences,
-// since a write anywhere else could move a fence past the raise's wait for the transactions of an
-// older epoch and past its refusal beside a build that does not check the fence.
+// Package fencewriter holds the rule that, outside tests, only legion.RaiseFence writes a row of
+// legion_fences.
 package fencewriter
 
 import (

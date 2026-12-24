@@ -58,29 +58,6 @@
 #     history step made, a merge group whose group ahead merged after targets ran (run
 #     49732616412) holding targets' base rather than main's tip, a base off HEAD's history
 #     refused, and a checkout the history step never ran in refused with nothing fetched;
-#   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
-#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner, and for a
-#     part that holds one the Go SDK's test2json, built by Bazel, copied and recorded in
-#     leg/test2json, with no go run, a second prepare replacing the read-only copy, and a failed
-#     build a warning that leaves no record and prepare passing; for a part with none no
-#     test2json built;
-#     the listener image, built in the leg (uncached) only for its inheritors and the held-port
-#     image's, before the held-port image built on it, each built once (the ordinary run builds
-#     neither again) and read back by its ID and its linux/amd64 platform; a part with no
-#     inheritor, in an x86_64 leg or a browser leg, builds neither; a failed build of either, a
-#     build that leaves no image of its tag, an image of another platform, and a part that holds
-#     an image target itself fail by name; each variable reaches the ordinary run; natsd,
-#     fixturebuckets and the listener, built through Bazel where a test inherits
-#     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; Oh My Pi, laid out from Bazel's
-#     declared repository at a path naming its sha256 in a test-x86_64 leg whose entry's
-#     env_inherit holds LEGION_TEST_OMP and in no other leg, whatever its labels, exported to the
-#     ordinary run, its files read with one cquery expression (the stand-in refuses two, as Bazel
-#     does), a failed build and a row with no sha256 refused by name; gh_read_test's
-#     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
-#     refused by name; no git call at all, so no fetch, where a target of the part links the
-#     contract order or the part holds the worker image's target, since the leg's history step
-#     fetched HEAD's history; the contract-order stamp, where a target of the part links it and
-#     not otherwise, its two options in the frozen runtime.bazelrc; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under

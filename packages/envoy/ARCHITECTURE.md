@@ -118,9 +118,10 @@ The three share one module, which pins their dependency versions, and one image;
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
 - A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before any effect.
-  Each transaction of a daemon write in which it wrote checks the fence again before it commits.
-  A raise of a project's fence returns only after each transaction of that project of an older epoch that passed the check has committed or rolled back.
-  No option that a bookkeeping transaction of a daemon write takes removes the check.
+  Each transaction that the store's pool opens for a daemon write, and in which the write wrote, checks the fence again before it commits.
+  The key's own row, which then holds the write's 409, and work that the write starts on a context it does not derive from its request are not the write's change, and the guarantee does not cover them.
+  A raise to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
+  No store option that a daemon write's transaction takes (`WithBeforeCommit`, `WithoutBeforeCommit`, `WithBeforeRequestWriteCommit`, `WithoutRequestWriteCommit`) removes the check.
   The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.
   No raise passes beside a live process of a server build without the fence, and a trigger of the database refuses such a build's registration while a fence is above 0.
   A pruned process of an earlier build whose registry connection alone failed still commits unfenced writes until it stops.

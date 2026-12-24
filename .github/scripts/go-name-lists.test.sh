@@ -4,36 +4,6 @@
 # wrappers hold an inner Go test. Service wrappers also name a manual runner, directly or through
 # a manual service test. The check reads each inner under the public target's label.
 #
-# The fixture: daemon_test, the deadline wrapper of the race build, skips the tests its parts run;
-# daemon_group1_test (race) and daemon_plugin_pack_test (the plugin-pack part, whose label the
-# check names) run theirs by -test.run; daemon_norace_test, a plain go_test, runs the one test of
-# a `//go:build !race` file; daemon_smoke_test is a tagged wrapper (bazel/go/wrapper.sh --tagged),
-# which runs only its tag's tests. The cases: the fixture passes; rule 2 fails naming a test of
-# agentmodels_omp_test.go the plugin-pack wrapper's -test.run lacks; rule 4 fails naming a test
-# daemon_test's -test.skip takes that no part runs, and one that the only part running it also
-# skips, which passes while that part does not skip it; rule 1 fails naming a name a wrapper's
-# -test.run holds that no test file declares, under the wrapper's public label; a benchmark
-# part's -test.run ^$ passes while its -test.bench names benchmarks of the package, read up to a
-# sub-benchmark's /, and fails with no -test.bench, or with one naming a name no benchmark has (a
-# test's among them); rule 3 fails naming the !race file's test once its only plain part is a race
-# build, the tagged wrapper covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
-# with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
-# reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
-# TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
-# after a string that ends in an escaped backslash and a rune of an escaped quote is declared, so
-# the list that names it passes; a rig_binaries collector's test, a test outside //packages and
-# //tools and a rule whose class is no Go test class are no targets, and the rig's test is one
-# without its collector; a service test a collector holds takes the runner it names out with it,
-# and a runner it does not name stays a wrapper that fails by name; with --rules naming a file of
-# the graph, the check reads it and asks Bazel nothing; a failed query fails the check; rule 5
-# fails naming a test a race part runs that daemon_test's skip no longer takes, and one that two
-# race parts both run, passes once the second part runs another test, and reads a part of another
-# build (gc_goopts, gotags, x_defs, plain) or run shape (-test.count) as a run of its own, which
-# fails again without its gc_goopts; and a race build of the !race file's test runs nothing twice.
-# The telemetry cases also check that every container part reserves 1,500 MB on its public target,
-# that an absent or smaller reservation fails, and that an empty set of parts is not accepted.
-# go_build_tags.py lists the package's test files with the go on PATH, as it does in CI.
-#
 # Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
