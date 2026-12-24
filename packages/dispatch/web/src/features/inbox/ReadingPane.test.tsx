@@ -1231,7 +1231,9 @@ function watchedOpen(): WatchedOpen {
 async function taggedInView(ask: InboxRow): Promise<HTMLElement[]> {
   const passed = Promise.withResolvers<void>();
   setTimeout(passed.resolve, 2);
-  await passed.promise;
+  await act(async () => {
+    await passed.promise;
+  });
   screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
     new DOMRect(0, 0, 400, 600);
   const tagged = [
