@@ -55,11 +55,14 @@ def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
       cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
         fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
       outside: the trials, as <case>/<trial>, that lastseqfault-outside.sh runs in place of a
-        target, since one alone takes longer than a small target allows.
+        target, since one alone takes longer than a small target allows; a slice of cases that
+        names one makes no target.
     """
     slices = {}
     for case, paths in cases.items():
         for path in paths:
+            if case + "/" + path in outside:
+                continue
             target = "%s_%s_%s_test" % (
                 name,
                 _words(case.removeprefix("TestLastSeqFault").removeprefix("The")),

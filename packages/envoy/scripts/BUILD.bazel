@@ -433,22 +433,36 @@ hooked_test_binaries(
     packages = ["./cmd/listener/"],
 )
 
+_LASTSEQFAULT_AFTER_LANDING = [
+    "leader-copy/before-reads/envoy",
+    "leader-copy/before-reads/planted-success",
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/before-reads/envoy",
+    "every-copy/before-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
+_LASTSEQFAULT_BEFORE_LANDING = [
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
 lastseqfault_tests(
     name = "lastseqfault",
     binaries = ":lastseqfault_binaries",
     cases = {
-        "TestLastSeqFaultTheRoleClaim": [
-            "leader-copy/before-reads/envoy",
-            "leader-copy/before-reads/planted-success",
-            "leader-copy/after-reads",
-            "every-copy/after-reads",
-            "transient",
-        ],
-        "TestLastSeqFaultTheRoleClaimBeforeLanding": [
-            "leader-copy/after-reads/envoy",
-            "leader-copy/after-reads/planted-success",
-            "transient",
-        ],
+        "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
     },
     data = ["//packages/envoy/internal/lastseqfault:all_files"],
     outside = [
@@ -459,20 +473,6 @@ lastseqfault_tests(
     ],
     package = "./internal/lastseqfault/",
 )
-
-_LASTSEQFAULT_AFTER_LANDING = [
-    "leader-copy/before-reads",
-    "leader-copy/after-reads",
-    "every-copy/before-reads",
-    "every-copy/after-reads",
-    "transient",
-]
-
-_LASTSEQFAULT_BEFORE_LANDING = [
-    "leader-copy",
-    "every-copy",
-    "transient",
-]
 
 lastseqfault_tests(
     name = "lastseqfault_listener",
