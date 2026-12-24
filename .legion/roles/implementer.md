@@ -48,5 +48,6 @@
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
   When a change alters one of those, update its package's `ARCHITECTURE.md` in the same pull request; add no line for a new file or function.
   When its code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).

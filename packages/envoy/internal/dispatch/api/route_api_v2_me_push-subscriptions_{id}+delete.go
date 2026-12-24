@@ -13,9 +13,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Turn off push for this browser's subscription. The id is the endpoint's base64url SHA-256 digest. Another person's subscription is treated as not found.",
 		Handler:     s.deletePushSubscription,
 		Resource:    "push-subscriptions", Kind: kindItem, Key: "{id}",
-		Shape: routeShape{Status: http.StatusNoContent},
-		Scope: scopeSession,
-		IDs:   &idRoute{Reason: "the whole SHA-256 digest of the endpoint, not a stored record's UUID"},
+		Shape:       routeShape{Status: http.StatusNoContent},
+		Scope:       scopeSession,
+		GoingExempt: goingWritePushDevice,
+		IDs:         &idRoute{Reason: "the whole SHA-256 digest of the endpoint, not a stored record's UUID"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.PushSubscriptionMissing, Code: apicode.PushSubscriptionNotFound},

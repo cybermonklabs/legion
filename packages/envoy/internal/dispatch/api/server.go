@@ -2908,8 +2908,6 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		if isDispatchJudge(r) && !judge.admits(r) {
 			return apicode.Unauthorized, "invalid bearer token", true
 		}
-		// ServeMux matches a path after unescaping it, and the publisher's credential reads the
-		// staging route only under its literal spelling, which leaves RawPath empty.
 		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil || r.Method != http.MethodGet || !publisherReads || r.URL.RawPath != "") {
 			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
 		}
