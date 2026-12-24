@@ -275,7 +275,8 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 // only when no read it or its drain makes starts before the floor. In the second row no read
 // decodes the lane's cursor at the first pass, so the pass names the lane's copies from the
 // stretch's start; the cursor reads at the second pass. In the third row the floor is the byte
-// bound, about one message of the stream's mean size, under the default age.
+// bound, about two messages of the stream's mean size, under the default age: the pass's own
+// record lands after the stuck copy, and the drain reads the floor afresh before it gives up.
 func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsStuckCopy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
@@ -288,7 +289,7 @@ func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsSt
 	}{
 		{name: "the lane's cursor reads"},
 		{name: "no read decodes the lane's cursor at the first pass", undecodable: true},
-		{name: "the byte bound sets the floor", floorBytes: 1_000_000},
+		{name: "the byte bound sets the floor", floorBytes: 2_000_000},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			server, url := testnats.Start(t)
