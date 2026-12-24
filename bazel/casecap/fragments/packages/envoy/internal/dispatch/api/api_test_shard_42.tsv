@@ -81,7 +81,6 @@
 ["TestSessionAnswersListsNewestFirst"]	300
 ["TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent"]	300
 ["TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget"]	300
-["TestTheKeywordFillPausesWhileTheAnswersReadIsSlow"]	300
 ["TestTheListCountsOnlyApprovedVersions"]	300
 ["TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused"]	300
 ["TestTheMaintenancePassSweepsSearchRecords"]	300

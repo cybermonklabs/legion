@@ -30,7 +30,6 @@
 ["TestTheFillWritesNothingUntilTheServerListens"]	300
 ["TestTheFillsFailureAndRereadWaitsKeepTheirSchedules"]	300
 ["TestTheFillsReleaseBoundIsTheRenewalUnlessShorter"]	300
-["TestThePauseFollowsTheAnswersReadsThisProcessServes"]	300
 ["TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites"]	300
 ["TestTheReReadsLogReadUsesItsIndex"]	300
 ["TestTheReachHoldsForATransactionWhoseStartItCannotRead"]	300

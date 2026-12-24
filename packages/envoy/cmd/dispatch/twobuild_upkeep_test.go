@@ -198,16 +198,16 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	var laterComment string
 	var lastRound time.Time
 	for n := 0; ; n++ {
-		if laterComment != "" && upkeepSQLBool(t, db, `select exists (select from embeddings
-			where kind = 'comment_block' and split_part(id, '#', 1) = $1)`, "comment/"+laterComment) {
-			break
-		}
 		if wait := 2*time.Second - time.Since(lastRound); n > 0 && wait > 0 {
 			select {
 			case <-t.Context().Done():
 				t.Fatal(t.Context().Err())
 			case <-time.After(wait):
 			}
+		}
+		if laterComment != "" && upkeepSQLBool(t, db, `select exists (select from embeddings
+			where kind = 'comment_block' and split_part(id, '#', 1) = $1)`, "comment/"+laterComment) {
+			break
 		}
 		if n >= 30 {
 			t.Fatalf("the older index wrote no window of the comment %s after %d rounds of writes", laterComment, n)
