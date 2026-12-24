@@ -61,12 +61,46 @@ func TestACIFailureReachesTheAssignedTesterAndTheHandleInputs(t *testing.T) {
 	execute(`insert into work_session_requests(request_id,issue_key,task_id,role,session_id,runtime_handle,brief,checkout,inputs)
 		values ($2,$1,'subject','tester','assigned-tester',$3,'Test the current work','{}','[]')`, rig.issue, request, handle)
 	pushHead(t, rig.database, repo, 70, "", first, rig.issue, time.Now())
-	record := func(head string, id uint64) []checkStatesEvent {
+	observe := func(head string, id uint64, status, conclusion string) []checkStatesEvent {
 		t.Helper()
-		rig.ci.webhook(owner, name, 70, head, checkStatesJob, id, "completed", "failure", time.Now().UTC().Format(time.RFC3339Nano))
+		rig.ci.webhook(owner, name, 70, head, checkStatesJob, id, status, conclusion, time.Now().UTC().Format(time.RFC3339Nano))
 		rig.ci.settleRecord(owner, name, 70, head)
 		execute(`insert into check_states_owed (issue_key) values ($1)`, rig.issue)
 		return settleOwed(t, rig)
+	}
+	record := func(head string, id uint64) []checkStatesEvent {
+		t.Helper()
+		return observe(head, id, "completed", "failure")
+	}
+	handleInputs := func() []string {
+		t.Helper()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, failed, err := readRuntimeHandle(ctx, tx, ciJobProject, handle)
+		_ = tx.Rollback(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs, err := rig.served.ciFailureInputs(ctx, failed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := make([]string, 0, len(inputs))
+		for _, input := range inputs {
+			read = append(read, string(input))
+		}
+		return read
+	}
+	repeats := func() int {
+		t.Helper()
+		var count int
+		if err := rig.database.Pool.QueryRow(ctx, `select count(*) from work_obligations where addressed_issue=$1
+			and kind='check_state' and source_id=$2`, rig.issue, repo+":"+first+":k3:1").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
 	}
 	settled := record(first, 501)
 	wantEvents(t, "CI job failed at the current head", eventsOfCheck(settled, "k3", first), stateWant{"k3", first, "no", "fail"})
@@ -93,18 +127,29 @@ func TestACIFailureReachesTheAssignedTesterAndTheHandleInputs(t *testing.T) {
 		(select count(*) from work_obligations where addressed_issue=$2 and kind='check_state')`, firstLog, rig.issue).Scan(&notes, &architect); err != nil || notes != 1 || architect != 0 {
 		t.Fatalf("current CI failure: tester messages=%d architect obligations=%d (%v)", notes, architect, err)
 	}
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if inputs := handleInputs(); len(inputs) != 1 || !strings.Contains(inputs[0], firstLog) {
+		t.Fatalf("the tester handle lacks the failing job: %s", inputs)
 	}
-	resolved, err := readRuntimeHandle(ctx, tx, ciJobProject, handle)
-	_ = tx.Rollback(ctx)
-	if err != nil || len(resolved.Inputs) != 1 || !strings.Contains(string(resolved.Inputs[0]), firstLog) {
-		t.Fatalf("the tester handle lacks the failing job: %s (%v)", resolved.Inputs, err)
+	observe(first, 503, "in_progress", "")
+	if inputs := handleInputs(); len(inputs) != 0 {
+		t.Fatalf("a rerun in progress still lists a failure: %s", inputs)
 	}
 	record(first, 503)
 	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from messages where target='session:assigned-tester'`).Scan(&notes); err != nil || notes != 1 {
 		t.Errorf("a rerun of the current job produced another failure message: %d (%v)", notes, err)
+	}
+	if got := repeats(); got != 1 {
+		t.Errorf("a later failure of the same check at the same revision opened %d architect obligations, want 1", got)
+	}
+	if inputs := handleInputs(); len(inputs) != 1 || !strings.Contains(inputs[0], "/runs/503") {
+		t.Fatalf("the tester handle does not link the rerun's failing job: %s", inputs)
+	}
+	record(first, 506)
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from messages where target='session:assigned-tester'`).Scan(&notes); err != nil || notes != 1 {
+		t.Errorf("a second rerun of the current job produced another failure message: %d (%v)", notes, err)
+	}
+	if got := repeats(); got != 1 {
+		t.Errorf("the architect got the same check and revision %d times, want once", got)
 	}
 	pushHead(t, rig.database, repo, 70, first, second, rig.issue, time.Now())
 	record(first, 504)
