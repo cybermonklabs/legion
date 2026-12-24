@@ -63,6 +63,13 @@ func failedServeLinesCommand() cmdtest.Command {
 	}}
 }
 
+func heldStopLinesCommand() cmdtest.Command {
+	return cmdtest.Command{Name: "envoy-dispatch-held-stop-lines", Flags: []string{
+		"-tags", serverTag, "-ldflags",
+		"-X main.eventMarkIntervalBuild=" + heldLinesMarkEvery.String() + " -X main.holdLinesBuild=on -X main.serveFailureBuild=on -X main.holdStopBuild=on",
+	}}
+}
+
 const heldStopTakes = 2 * time.Second
 
 // A stop that SIGTERM begins exits within its budget of the signal however long standard error
@@ -111,16 +118,23 @@ const failedStopWrite = 5 * time.Second
 // The build's SIGUSR2 closes the socket the server is served on, which ends Serve with an error; a
 // rename waiting on a lock the test holds keeps the ordered stop going until heldStopTakes after the
 // failure, past the signal; and the Log's writer is held, so the write runs to its end.
+// The stop opens its window before it cancels the process's context, so a SIGTERM that comes once
+// the stop has begun finds the failure's end in the window: in the held-stop build the stop holds
+// between the two until a signal comes, the test sends SIGTERM there, and under the runtime's grace
+// the write still ends failedStopWrite after the failure, where a stop that cancelled first would
+// take the signal's later end.
 //
-//nolint:paralleltest // it holds a step to a wall-clock bound load could break, as TestASignalledStopExitsByItsBudgetWithStandardErrorHeld does: its two rows run beside each other and no other test.
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break, as TestASignalledStopExitsByItsBudgetWithStandardErrorHeld does: its rows run beside each other and no other test.
 func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t *testing.T) {
 	for _, row := range []struct {
-		name    string
-		command cmdtest.Command
-		grace   time.Duration
+		name     string
+		command  cmdtest.Command
+		grace    time.Duration
+		heldStop bool
 	}{
 		{name: "the runtime's grace", command: failedServeLinesCommand(), grace: stopGrace},
 		{name: "a grace whose kill comes sooner", command: heldLinesCommand(), grace: heldLinesGrace},
+		{name: "a signal between the stop's window and its cancel", command: heldStopLinesCommand(), grace: stopGrace, heldStop: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -133,7 +147,11 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 				t.Fatalf("send Dispatch SIGUSR2: %v", err)
 			}
 			const stopping = "the ordered stop the Serve failure began waits for the rename, which only the release of the lock below ends"
-			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(time.Second)), stopping)
+			if row.heldStop {
+				p.awaitLog(t, `msg="`+stopHeldLine+`"`)
+			} else {
+				testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(time.Second)), stopping)
+			}
 			signalled := p.Terminate(t)
 			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(sent.Add(heldStopTakes)), stopping)
 			release()

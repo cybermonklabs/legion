@@ -74,6 +74,14 @@ _FAILED_SERVE_LINES = {
 }
 
 # keep
+_HELD_STOP_LINES = {
+    "main.eventMarkIntervalBuild": "100ms",
+    "main.holdLinesBuild": "on",
+    "main.serveFailureBuild": "on",
+    "main.holdStopBuild": "on",
+}
+
+# keep
 _PLAIN_BINARY = {
     "binaries": [{
         "flags": [
@@ -145,6 +153,18 @@ _TEST_BINARIES = [
             "path": "$(rlocationpath :dispatch_test_failed_serve_lines)",
         }],
         "command": "envoy-dispatch-failed-serve-lines",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_STOP_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_held_stop_lines)",
+        }],
+        "command": "envoy-dispatch-held-stop-lines",
     },
 ]
 
@@ -314,6 +334,15 @@ go_binary(
 )
 
 # keep
+go_binary(
+    name = "dispatch_test_held_stop_lines",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = _HELD_STOP_LINES,
+)
+
+# keep
 go_srcs(
     name = "dispatch_go_srcs",
     deps = [":dispatch_test_plain"],
@@ -339,6 +368,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
     ":dispatch_test_held_lines",
+    ":dispatch_test_held_stop_lines",
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_plain",

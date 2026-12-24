@@ -57,6 +57,7 @@ type startupState struct {
 	marks        []eventline.Option
 	holdLines    bool
 	serveFailure bool
+	holdStop     bool
 	ctx          context.Context
 	cancel       context.CancelFunc
 

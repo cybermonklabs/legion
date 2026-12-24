@@ -19,6 +19,7 @@ var (
 	holdLinesBuild               string
 	stopGraceBuild               string
 	serveFailureBuild            string
+	holdStopBuild                string
 	githubRateFirstAfterBuild    string
 )
 
@@ -28,6 +29,7 @@ type buildOptions struct {
 	limits               delivery.IntakeLimits
 	grace                time.Duration
 	serveFailure         bool
+	holdStop             bool
 	githubRateFirstAfter time.Duration
 }
 
@@ -72,6 +74,12 @@ func buildSettings() (buildOptions, error) {
 			return buildOptions{}, fmt.Errorf("main.serveFailureBuild=%q is not on", serveFailureBuild)
 		}
 		build.serveFailure = true
+	}
+	if holdStopBuild != "" {
+		if holdStopBuild != "on" {
+			return buildOptions{}, fmt.Errorf("main.holdStopBuild=%q is not on", holdStopBuild)
+		}
+		build.holdStop = true
 	}
 	if githubRateFirstAfterBuild != "" {
 		after, err := time.ParseDuration(githubRateFirstAfterBuild)

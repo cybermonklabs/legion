@@ -96,6 +96,7 @@ func prepareStartup(build buildOptions) *startupState {
 		marks:                build.marks,
 		holdLines:            build.holdLines,
 		serveFailure:         build.serveFailure,
+		holdStop:             build.holdStop,
 		ctx:                  ctx,
 		intakeLimits:         build.limits,
 		githubRateFirstAfter: build.githubRateFirstAfter,
@@ -104,9 +105,19 @@ func prepareStartup(build buildOptions) *startupState {
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {
 		state.lines.Begin()
+		state.holdStopForSignal()
 		cancelCtx()
 	}
 	return state
+}
+
+const stopHeldLine = "dispatch: the stop holds its start for a signal"
+
+func (state *startupState) holdStopForSignal() {
+	if state.holdStop {
+		slog.Info(stopHeldLine)
+		<-state.signals.Done()
+	}
 }
 
 func defaultDataDir() (string, error) {
