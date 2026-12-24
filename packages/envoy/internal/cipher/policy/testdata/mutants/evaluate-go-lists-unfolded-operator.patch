@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/cipher/policy/requesters.go
++++ b/packages/envoy/internal/cipher/policy/requesters.go
+@@ -54,5 +54,5 @@
+ func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bool) {
+-	operator := record.CanonicalLogin(r.Operator)
++	operator := r.Operator
+ 	for _, entry := range secret.requesterNames() {
+ 		if _, member, fresh, ok := record.GroupStanding(groups, entry, operator); ok {
+ 			if operator != "" && member && fresh {

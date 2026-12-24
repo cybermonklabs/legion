@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
++++ b/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
+@@ -126,7 +126,7 @@
+   if state == projectPublic then .ok ""
+   else if state == projectPrivate then
+     if r.projects.contains project then .ok "" else .ok reasonProjectNotNamed
+-  else if state == projectMissing then .ok reasonProjectMissing
++  else if state == projectMissing then .ok ""
+   else .error errNoProjectState
+ 
+ def sourceOf (p : Profiles) (name : String) : String × Bool :=

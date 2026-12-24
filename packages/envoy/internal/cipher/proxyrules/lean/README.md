@@ -1,75 +1,120 @@
-# Airlock model
+# The airlock's Lean copy
 
-[The Lean model](Airlock/Model.lean) describes how [the Go airlock](../airlock.go) validates rules, decides whether a request may carry a secret, and substitutes its real value for a grant's placeholder.
-It takes rules, a grant, the real value, and a request as input.
-It returns a validation Boolean, an allow Boolean, the first request refusal reason if any, and the rewritten request or no request.
+This directory holds the Lean copy of `proxyrules` (`../airlock.go` and `../scope.go`): policy loading, request admission and rewrite, and canonical scope.
+Production runs the Go.
+The copy is linked into the Go test binary only, and the tests compare the Go and the Lean on generated inputs, so a change made on one side and not on the other fails a test.
+Proofs about the copy state the airlock's promises.
 
-## Records
+## What is here
 
-| Go record | Fields the model reads or preserves |
+| File | What it holds |
 | --- | --- |
-| `Rules` | `Kinds`, `Names` |
-| `Kind` | `Name`, `Hosts`, `Headers`, `Allow` |
-| `Binding` | `Name`, `Kind`, `Allow`, `Inline` |
-| `Allow` | `Method`, `PathPrefix`, `Host` |
-| `Grant` | `Secret`, `Placeholder` |
-| `Request` | `ConnectHost`, `ConnectPort`, `SNI`, `HostHeader`, `Method`, `Path`, `RawPath`, `Headers`, `Query`, `Body` |
+| `Airlock/Model.lean` | The copy: one definition for each Go function of `airlock.go` (the table below). |
+| `Airlock/GoText.lean`, `Airlock/PrintTable.lean` | Copies of `strconv.Quote` (fmt's `%q`) and `strconv.IsPrint`, which `Validate` and `CheckKind` name a refused value with. `PrintTable.lean` is generated; `../lean_print_table_test.go` holds it to `strconv.IsPrint` and writes it again. |
+| `Airlock/Duration.lean` | A copy of `time.ParseDuration`, which `CheckKind`'s `max_grant` rule reads. |
+| `Airlock/Proofs.lean` | The theorems. `Axioms.lean` prints the axioms of each. |
+| `Airlock/Link.lean` | The copy's side of the comparison: one JSON line of calls in, one line of answers out (`../../../../leanwire/LeanWire.lean`). |
+| `Main.lean` | `airlock-model`, the same function behind a pipe. |
+| `link.go`, `doc.go` | The Go package that links the copy into a test binary through cgo, built only with the `leanlink` tag. |
 
-An absent `Headers` list defaults to `Authorization`, and an empty list names no headers.
-An absent `Allow` list imposes no restriction, and an empty list allows nothing.
-The model accepts valid UTF-8 strings and preserves the body without inspecting it.
+`lake build` builds the copy, checks the proofs, builds `airlock-model`, and lays out `.lake/build/cgo` (the toolchain's C headers and a linker script naming the copy's archives and Lean's static runtime) for `link.go`.
+The copy imports Lean's core library alone, so neither `libLean` nor `libleancpp` is linked.
 
-## Go functions
+## Running it
 
-| Go functions | What the model covers |
-| --- | --- |
-| `Validate`, `kindNameOK`, `hostsOK`, `HostShapeOK` | Accepts or rejects rules based on kind names, host lists and shapes, and the uniqueness and kind references of bindings. |
-| `Rules.Lookup`, `Rules.Kind`, `Rules.KindOf` | Finds the first matching binding or kind and uses an inline rule when present. |
-| `HostBound` | Matches exact hosts and wildcard suffixes with ASCII case folding. |
-| `allowOK`, `prefixOK` | Checks a row's method, optional host, and path prefix at a slash boundary. |
-| `hasDotSegment`, `hasEmptySegment`, `hasEncodedSlash`, `hasBackslash`, `hasDotSegmentParameter`, `hasDoubleEncoding` | Checks the decoded and original paths for the forms the decision refuses. |
-| `hasMethodOverride`, `hasMethodOverrideParameter` | Recognizes method override headers and query parameter names. |
-| `Admit`, `check`, `Decide` | Applies the admission rules in order, then checks whether any header already carries the value before returning a decision. |
-| `Kind.HeaderNames`, `Rewrite`, `swap` | Removes `Cipher-Repository` and substitutes values only in the headers the kind names, without changing other request fields. |
-| `Carries`, `mentions`, `substitute`, `basicPayload` | Checks for values and replaces placeholders in plain header text or in decoded Basic credentials. |
+From `packages/envoy`:
 
-## Theorems
+```sh
+(cd internal/cipher/proxyrules/lean && lake build)
+bash scripts/airlock-lean-axioms.sh internal/cipher/proxyrules/lean
+go test -count=1 -tags leanlink -run 'FuzzAirlock|FuzzKindProfiles|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry|TestTheLinked|TestAirlockAgreesOnFixedSeeds|TestAirlockPreservesRequestBytes' ./internal/cipher/proxyrules/
+```
 
-[Proofs.lean](Airlock/Proofs.lean) proves the following statements, and [Axioms.lean](Axioms.lean) lists their axioms for the checker.
+The `leanlink` build links the copy and compares in the test's own process; the link needs cgo, so a `leanlink` build with cgo off (Go turns it off when it builds for another platform) compiles no link and compares as the untagged build does.
+Without the tag the same tests compare over a pipe with the program `AIRLOCK_MODEL` names (`lean/.lake/build/bin/airlock-model`), and skip where it names none, so `go test ./...` needs no Lean and no cgo.
+Run with `-count=1`: Go does not know the Lean archives, so a cached result can outlive a rebuilt copy.
 
-- `T1`: A successful rewrite leaves the query and body unchanged, and only headers named by the kind can carry the real value.
-- `T1_structure`: A successful rewrite preserves the method, query, body, and header order and names after removing `Cipher-Repository`, and leaves unlisted headers unchanged.
-- `T2`: A successful rewrite preserves the destination, paths and query, uses a bound host on port 443 with matching TLS and Host names, and satisfies the path and method override checks.
-- `T4`: Valid rules give every kind and inline rule at least one host, and every binding resolves to a kind with a host.
-- `no_widen`: An accepted request must satisfy both the kind's allow list and the binding's allow list.
-- `rewrite_some_iff_allow`: The rewrite returns a request exactly when the decision allows it.
-- `check_ok`: A successful check establishes the binding, kind, and conditions checked before allowing the request.
-- `ite_ok_iff`: A condition that causes a refusal must be false for its conditional to return success.
-- `swapHeader_fst`: Substitution does not change a header's name.
-- `swapHeader_of_not_allowed`: Substitution does not change a header whose name the kind does not list.
-- `filter_keepHeader`: The rewrite's header filter equals the filter that removes `Cipher-Repository` in any case spelling.
+- `FuzzAirlock` generates rules, a grant, a value and a request, and compares `Validate`, `Admit`, `Decide`, `Rewrite`, the lookups, `HeaderNames`, `HostBound`, `HostShapeOK`, `AllowHosts`, `Covers`, `Outside`, `CheckKind`, `SwapForScan` and `Carries` on each.
+- `FuzzKindProfiles` generates a kind with ways, variables, a `max_grant` and an `allow`, a profile's rows near the kind's, and a request toward them, and compares `CheckKind`, `Covers`, `Outside`, `AllowHosts`, `time.ParseDuration`, `%q` and the decision on rules that bind the two. Its name holds no `FuzzAirlock`, so `-fuzz FuzzAirlock` still names one target.
+- `TestAirlockAgreesOnFixedSeeds` runs both generators on byte strings drawn from fixed seeds (`LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES` override them).
+- `TestAirlockPreservesRequestBytes` checks that invalid UTF-8 does not change in the path, request target, headers, query, body or method during rewrite. It also distinguishes one invalid byte from a literal Unicode replacement character.
+- `tests/models/manifest.json` registers the seed corpora, the proof and comparison checks, and the patches each must reject.
 
-## Go comparison
+## The theorems
 
-[The Go test](../airlock_fuzz_test.go) sends each case as a JSON line to a persistent `airlock-model` process, one process per Go fuzz worker during fuzzing.
-It compares the decoded answer with `Validate`'s success Boolean, `Decide`'s allow and reason, and the complete request returned by `Rewrite`.
-`FuzzAirlock` first checks the fixed Anthropic cases and then decodes each seed's bytes into a comparison case.
-The [committed seeds](../testdata/fuzz/FuzzAirlock/) exercise each decision refusal, both validation outcomes, and the differences introduced by the comparison's [planted faults](../testdata/mutants/).
-The patches change Go or Lean to check that the comparison or the designated theorem fails, including changes to host and port checks, path and method rules, allow lists, and header rewriting.
-The `go-tests` stage runs the seed corpus, while the `fuzz` stage lets Go generate new inputs from the corpus for two minutes at `ci`.
-`TestModelAgreesOnHostShapes` compares exact names, wildcard suffixes and invalid hosts, both as kind hosts and as inline-rule hosts.
-`TestTheModelRefusesAHostlessEntry` checks that both sides reject hostless kinds and inline rules during validation and refuse requests that use them.
+`Airlock/Proofs.lean` proves, about the copy and with no hypothesis on the incoming request:
+
+- `T1`, `T1_structure`, `T2`, `rewrite_some_iff_allow`: a rewrite swaps the value only into the headers the kind names, removes every `Cipher-Repository` header, keeps the rest of the request, and happens exactly when the decision allows, only on a host the kind binds, port 443, a matching TLS name and Host header, and a path and query the rules under an `allow` list accept.
+- `no_widen`, `check_ok`: a request the decision carries is one both the kind's `allow` and the profile's own `allow` allow, so a profile never widens its kind at the proxy.
+- `covers_sound`: when `Covers` accepts every row of a present profile list, that list allows no method, host and path combination that the kind's list refuses. `outside_eq_none_iff` says `Outside` returns nil exactly when all rows pass `Covers`. The proxy's separate operation check owns the request body.
+- `covers_body_sound`: coverage still holds when each row must also accept the request's body operation. A row with no operation imposes no body check; a row that names one requires that operation.
+- `selected_operation_preserves_kind`: when the kind selects an operation, a profile cannot change or remove it.
+- `T4` and `validate_iff`: every kind and inline rule of a file `Validate` accepts names a host, and `validate`, the Boolean `T4` reads, is exactly `Validate`'s nil answer.
+
+Each rests only on `propext`, `Classical.choice` and `Quot.sound` (`scripts/airlock-lean-axioms.sh`).
+
+## What the copy covers
+
+Each function in the package has a row. `TestTheLeanREADMENamesEveryFunction` fails when a function has no row or a row names a Lean definition that does not exist.
+
+| Go | File | Lean copy | Note |
+| --- | --- | --- | --- |
+| `Kind.HeaderNames` | airlock.go | `headerNames`, `allowedHeaders` | `allowedHeaders` is the list folded as `swap` compares it. |
+| `kindNameOK` | airlock.go | `kindNameOK` | |
+| `Validate` | airlock.go | `validateError`, `validateKinds`, `validateNames` | Its refusal's text too. `validate` restates its nil answer and `validate_iff` proves the two equal. |
+| `hostsOK` | airlock.go | `hostsOKError` | |
+| `CheckKind` | airlock.go | `checkKind`, `checkWays`, `checkKindRow`, `maxGrantBad`, `ways` | Its refusal's text too. |
+| `CheckRow` | airlock.go | `checkRow` | |
+| `ShellName` | airlock.go | `shellName` | |
+| `Kind.CanonicalScope` | scope.go | `canonicalScope`, `compareRow` | The row order includes its operation. |
+| `canonicalScopeWords` | scope.go | `canonicalWords` | |
+| `Rules.Lookup` | airlock.go | `lookup` | |
+| `Rules.Kind` | airlock.go | `rulesKind` | |
+| `Rules.KindOf` | airlock.go | `kindOfRef`, `kindOf` | `kindOfRef` takes the binding pointer, nil included. |
+| `Rules.HostsOf` | airlock.go | `hostsOf` | A nil host list is told from an empty one. |
+| `HostBound` | airlock.go | `hostBound` | |
+| `HostShapeOK` | airlock.go | `hostShapeOK`, `splitDots`, `labelOK`, `hostCharOK` | |
+| `allowOK` | airlock.go | `allowOK`, `rowOK` | |
+| `AllowHosts` | airlock.go | `allowHosts` | |
+| `Operation` | airlock.go | `operationFor`, `listOperation` | The operation the proxy applies; the model does not parse the request body. |
+| `PathUnder` | airlock.go | `pathUnder` | |
+| `prefixOK` | airlock.go | `prefixOK` | Tests byte prefixes and slash boundaries. |
+| `Covers` | airlock.go | `covers` | |
+| `Outside` | airlock.go | `outside` | |
+| `hasMethodOverride` | airlock.go | `hasMethodOverride`, `methodOverrideHeaders` | |
+| `hasMethodOverrideParameter` | airlock.go | `hasMethodOverrideParameter`, `queryUnescape`, `hexVal`, `parameterName` | |
+| `hasDotSegment` | airlock.go | `hasDotSegment` | |
+| `hasEmptySegment` | airlock.go | `hasEmptySegment` | |
+| `hasEncodedSlash` | airlock.go | `hasEncodedSlash` | |
+| `hasBackslash` | airlock.go | `hasBackslash` | |
+| `hasDotSegmentParameter` | airlock.go | `hasDotSegmentParameter` | |
+| `hasDoubleEncoding` | airlock.go | `hasDoubleEncoding` | |
+| `Admit` | airlock.go | `admit`, `listed` | It answers the binding beside the kind; the binding is the one `lookup` answers. |
+| `check` | airlock.go | `check` | |
+| `Decide` | airlock.go | `decideReq` | |
+| `Rewrite` | airlock.go | `rewriteReq` | |
+| `SwapForScan` | airlock.go | `swapForScan` | It takes a kind; see the gaps for the Go's nil pointer. |
+| `swap` | airlock.go | `swap`, `keepHeader`, `swapHeader` | |
+| `mentions` | airlock.go | `mentions` | |
+| `Carries` | airlock.go | `carries` | |
+| `substitute` | airlock.go | `substitute`, `replaceAll` | `replaceAll` is `strings.ReplaceAll`, an empty placeholder included. |
+| `basicPayload` | airlock.go | `basicPayload`, `b64Decode`, `trimOWS` | |
+
+The standard library functions these call are copied too, each where it is read: `fold.ASCII` (`lowerAscii`), `strings.Contains` (`contains`), `strings.ReplaceAll` (`replaceAll`), `strings.Split` (`String.splitOn`, which answers alike on every input), `base64.StdEncoding` (`b64Decode`, `b64Encode`), `url.QueryUnescape` (`queryUnescape`), `time.ParseDuration` (`parseDuration`), `strconv.Quote` (`goQuote`) and `strconv.IsPrint` (`goIsPrint`).
+
+JSON carries a Go string as one code point U+0000–U+00FF per byte, including bytes that are invalid UTF-8. Lean operations on these strings see the original bytes. Where Go decodes runes (`%q` and empty-pattern substitution), `CipherBytes.utf8Segments` splits the original bytes into each valid UTF-8 sequence or individual malformed byte.
 
 ## Gaps
 
-- `Validate` and `hostsOK` model validity, not Go's diagnostic text, indexes, or which validation error it returns first.
-- `CheckKind` and `shellName` are not modeled, including checks of credential ways, host fields on kind allow rows, grant durations, and shell variable names.
-- `Kind.Variables`, `Kind.Ways`, `Kind.PlaceholderPrefix` and `Kind.MaxGrant` are not read, and `Binding.Way` has no effect on the model's decision.
-- `Rules.HostsOf` has no separate model for returning the hosts of a named binding.
-- `AllowHosts` has no model for projecting and deduplicating the hosts of an allow list.
-- `Covers` and `Outside` have no model for comparing policy rows at load time or comparing an old policy with a new one.
-- The model includes the rules of `Admit` inside `check`, but it does not exercise the proxy's separate call to `Admit` before minting.
-- The model covers `swap` through `Rewrite`, not `SwapForScan` or the proxy's subsequent placeholder scan.
-- The model does not recognize method overrides in form bodies or array-valued `_method` keys, which the Go query check also does not recognize.
-- The model does not cover HTTP parsing, connection setup, normalization by the proxy, credential minting or signing, or the removal of forwarding headers after the rewrite.
-- The JSON comparison does not cover invalid UTF-8 in input strings, but both implementations reject a Basic payload that decodes to invalid UTF-8.
+What the copy leaves out, and why:
+
+- **Nil pointers.** The comparison covers the decisions that return before reading an absent request. It compares return values, not Go's nil dereference panics.
+- **The request the rules read.** `internal/cipher/proxy` builds the `Request` from the HTTP request, the CONNECT target and the TLS name, outside this package; the copy starts from the Go's own `Request`.
+- **The JSON wire.** `Airlock/Link.lean`, `../../../../leanwire/LeanWire.lean` and the test's encoding are trusted, not proved; the comparison is their only check.
+- **Body checker contract.** `selected_operation_preserves_kind` assumes `bodyCheckerContract`: when the proxy's body checker accepts a selected operation, that operation is empty or the request satisfies the selected operation's body rule. The model checks which operation is selected, not the proxy's parsing or classification of a body.
+- **The text of `time.ParseDuration`'s errors.** `CheckKind` reads only whether there is one, so `parseDuration` answers none; the comparison holds its durations and its refusals to the Go's.
+- **Package `proxyrulestest`.** It holds the stand-ins of the services the tests reach, no rule of the airlock.
+
+| File | What it holds | Why it is outside the copy |
+| --- | --- | --- |
+| proxyrulestest/*.go | The stand-ins of the services a call behind the airlock reaches: the minter endpoints, Microsoft's token endpoint, an AWS service, Certificate Authority Service, GitHub, a model endpoint and Dispatch's reads. | Test code of another package: it decides nothing the airlock decides. |

@@ -84,7 +84,7 @@ if [ "$LAKE_STATUS" -ne 0 ]; then
 	BAD=1
 fi
 if ! awk -F'[][]' -v expected="$EXPECTED_THEOREMS" '
-	/^.Airlock\./ {
+	/^.[^ ]+ (depends on axioms|does not depend on any axioms)/ {
 		printed++
 		split($2, names, ", ")
 		for (i in names) {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -135,7 +135,7 @@
+ 	case ProjectPublic:
+ 		return "", nil
+ 	case ProjectPrivate:
+-		if slices.Contains(r.Projects, project) {
++		if slices.Contains(r.Named, project) {
+ 			return "", nil
+ 		}
+ 		return ReasonProjectNotNamed, nil

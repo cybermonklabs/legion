@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Cipher's Go tests compare policy loading, airlock requests and grant decisions with Lean copies, preserving Go strings byte for byte. The test-only builds link Lean; production still runs Go. The proofs check that covered profiles stay within their kind's route and body-operation rules, and that grants respect restrictions on members, private projects and service ownership. Canonical kind scopes also sort allow rows by operation, so reordering rows does not prevent duplicate removal.
+time: 2026-11-30T07:21:26Z
+custom:
+  Issue: INFRA-6751

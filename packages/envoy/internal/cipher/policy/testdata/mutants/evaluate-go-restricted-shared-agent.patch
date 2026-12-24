@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -194,7 +194,7 @@
+ 		}
+ 		return Decision{}, err
+ 	}
+-	if r.Restricted {
++	if r.Restricted && !(secret.ownership == ownerShared && secret.Tier == TierAgent) {
+ 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
+ 	}
+ 	if secret.Requesters != "" {

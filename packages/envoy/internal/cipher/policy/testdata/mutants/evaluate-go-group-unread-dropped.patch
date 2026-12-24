@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -200,7 +200,7 @@
+ 	if secret.Requesters != "" {
+ 		if listed, unread := secret.lists(r, s.Groups()); !listed {
+ 			reason := ReasonRequesterNotListed
+-			if unread {
++			if unread && false {
+ 				reason = ReasonRequesterGroupUnread
+ 			}
+ 			return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil

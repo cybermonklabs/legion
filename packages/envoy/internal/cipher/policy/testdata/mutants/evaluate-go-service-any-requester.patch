@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -220,7 +220,7 @@
+ 	switch {
+ 	case secret.ownership == ownerService:
+ 		d.Outcome = Deny
+-		if r.Service == secret.Owner && !withheld {
++		if !withheld {
+ 			d.Outcome = Automatic
+ 		}
+ 	case secret.Tier == TierAgent && !withheld && (secret.ownership == ownerShared ||
