@@ -228,4 +228,114 @@ theorem freshFenceHasNoEarlySuccessor (r : Runner Original) (boot : Boots r) {li
 
 #print axioms freshFenceHasNoEarlySuccessor
 
+private theorem absentSourceCannotSeedLegacyCut (s : NativeDutyDrain.State) (f : TimedFleet.State)
+    (issue epoch : Nat) (duty : NativeDuties.Duty)
+    (absent : NativeDutyDrain.source f duty = none) (empty : s.legacyWorkerCuts (issue, epoch, duty) = none) :
+    (s.fence f issue .a1 epoch).legacyWorkerCuts (issue, epoch, duty) = none := by
+  cases duty with
+  | parent _ | refusal _ => simp [NativeDutyDrain.State.fence, empty]
+  | work id =>
+    let keep := fun entry : NativeDutyDrain.InheritedWorkerNudge =>
+      let source := entry.source.clock
+      let w := NativeDuties.world f
+      decide (entry.installed = some epoch) &&
+        (decide (source.key.issue = issue ∧ NativeDutyDrain.source f (.work id) =
+          some ⟨source.key, source.since, source.deadline, none⟩ ∧ w.dispatch.decided id = none) &&
+          (w.dispatch.issues issue).any (fun (row : Issue) =>
+            letI : Decidable row.active := by unfold Issue.active; infer_instance
+            decide (row.key issue = source.key ∧ row.active)))
+    have projection : (s.fence f issue .a1 epoch).legacyWorkerCuts (issue, epoch, .work id) =
+        (s.legacyWorkerCuts (issue, epoch, .work id)).orElse (fun _ => (s.workerNudges (issue, id)).filter keep) := by
+      simp only [NativeDutyDrain.State.fence, and_self, ite_true]
+      rfl
+    rw [projection, empty]
+    cases s.workerNudges (issue, id) <;> simp [keep, absent]
+
+/-- An epoch with neither a captured snapshot nor an inherited worker
+cut cannot acquire typed records before the drain concludes. -/
+theorem freshDrainHasNoRows (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {fence last issue old : Nat}
+    {owner target : Mode} (fenced : IssueFenceAt r issue old fence owner target)
+    (duty : NativeDuties.Duty)
+    (noEligible : owner = .a2 → NativeDutyDrain.eligible (timed (r.state fence)) issue duty = none)
+    (noInherited : owner = .a1 → (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none →
+      ((r.state fence).native.dutyDrain.fence (timed (r.state fence)) issue .a1 old).legacyWorkerCuts
+        (issue, old, duty) = none)
+    (draining : ∀ k, fence < k → k ≤ last → IssueDrainPhase (r.state k) issue owner target)
+    (epochs : ∀ k, fence < k → k ≤ last →
+      ((r.state k).native.drain.ledger (timed (r.state k)) issue).epoch = old + 1) :
+    ∀ k, fence < k → k ≤ last →
+      (r.state k).native.dutyDrain.snapshots (issue, old, duty) = none ∧
+      (r.state k).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none ∧
+      (r.state k).native.dutyDrain.proposals (issue, old, duty) = none ∧
+      (r.state k).native.dutyDrain.dispositions (issue, old, duty) = none ∧
+      (r.state k).native.dutyDrain.successors (issue, old, duty) = none := by
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  obtain ⟨row, found, modeEpoch⟩ := fenceReadsAlignedRow r (cfg fence) fenced
+  have blank := Outbox.typedRowsBeforeOldEpoch r boot limits cfg fence issue old (by
+    intro other visible
+    have same := Option.some.inj (visible.symm.trans found)
+    subst other
+    exact Nat.le_of_eq modeEpoch)
+  have noEarlierLegacy : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none := by
+    cases known : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, old, duty) with
+    | none => rfl
+    | some entry =>
+      obtain ⟨other, visible, earlier⟩ := R9BSilent.legacyCutHasOlderModeEpoch r boot limits configured fence issue old
+        duty entry known
+      have same := Option.some.inj (visible.symm.trans found)
+      subst other
+      omega
+  have write := fenceWritesTypedCut r (cfg fence) fenced
+  have initialSnapshot : (r.state (fence + 1)).native.dutyDrain.snapshots (issue, old, duty) = none := by
+    rw [write]
+    cases owner with
+    | a1 => exact (blank duty).1
+    | a2 => simp [NativeDutyDrain.State.fence, noEligible rfl, (blank duty).1]
+  have initialLegacy : (r.state (fence + 1)).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none := by
+    rw [write]
+    cases owner with
+    | a1 => exact noInherited rfl noEarlierLegacy
+    | a2 => exact noEarlierLegacy
+  intro k lower upper
+  have stableSnapshot := typedSnapshotStaysInBoundedDrain r configured (fence + 1) k issue old owner target duty
+    (by omega) (fun j lo hi => draining j (by omega) (by omega))
+  have stableLegacy := R9BSilent.legacyCutsStayThroughLaterEpoch r limits cfg (fence + 1) k issue old duty
+    (by omega) (by
+      intro j lo hi
+      obtain ⟨current, seen, stamp⟩ := drainingUsesIssueEpoch r boot limits configured j issue owner target
+        (draining j (by omega) (by omega))
+      exact ⟨current, seen, by rw [stamp, epochs j (by omega) (by omega)]; omega⟩)
+  have noSnapshot := stableSnapshot.trans initialSnapshot
+  have noLegacy := stableLegacy.trans initialLegacy
+  exact ⟨noSnapshot, noLegacy, R9BSilent.typedRowsRequireSnapshot r boot k issue old duty noSnapshot noLegacy⟩
+
+#print axioms freshDrainHasNoRows
+
+/-- A fresh duty born during either switch direction was absent from the
+old typed cut, including the inherited worker cut under A1. -/
+theorem lateBirthInEitherDrainHasNoOldTypedRows (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {fence birth last issue old : Nat}
+    {owner target : Mode} (fenced : IssueFenceAt r issue old fence owner target)
+    (afterFence : fence < birth)
+    (duty : DutyId) (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
+    (draining : ∀ k, fence < k → k ≤ last → IssueDrainPhase (r.state k) issue owner target)
+    (epochs : ∀ k, fence < k → k ≤ last →
+      ((r.state k).native.drain.ledger (timed (r.state k)) issue).epoch = old + 1) :
+    ∀ k, fence < k → k ≤ last →
+      (r.state k).native.dutyDrain.snapshots (issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.legacyWorkerCuts (issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.proposals (issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.dispositions (issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.successors (issue, old, duty.native) = none := by
+  have absent := absentDutySourceWasAbsent r boot duty (Nat.le_of_lt afterFence) missing
+  have noEligible : NativeDutyDrain.eligible (timed (r.state fence)) issue duty.native = none := by
+    cases found : NativeDutyDrain.eligible (timed (r.state fence)) issue duty.native with
+    | none => rfl
+    | some debt => cases absent.symm.trans (NativeDutyDrain.eligibleSource found).1
+  exact freshDrainHasNoRows r boot configured fenced duty.native (fun _ => noEligible)
+    (fun _ empty => absentSourceCannotSeedLegacyCut _ _ _ _ _ absent empty) draining epochs
+
+#print axioms lateBirthInEitherDrainHasNoOldTypedRows
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

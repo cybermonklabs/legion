@@ -240,4 +240,21 @@ theorem workDutyOpenFromKnownSource (r : Runner Original) (boot : Boots r)
 
 #print axioms workDutyOpenFromKnownSource
 
+/-- An authored refusal that stays undecided retains the precise open
+source at every earlier cut after its birth. -/
+theorem refusalDutyOpenFromDebt (r : Runner Original) (boot : Boots r)
+    {first last : Nat} {key : EscalationKey} {id : RefusalAddress} {debt : NativeDutyDrain.Debt}
+    (later : first ≤ last)
+    (source : NativeDutyDrain.source (timed (r.state first)) (.refusal id) = some debt)
+    (opened : DutyOpen (r.state last) key (.refusal id)) :
+    DutyOpen (r.state first) key (.refusal id) := by
+  change ((timed (r.state first)).refusalDuties id).map _ = some debt at source
+  cases stored : (timed (r.state first)).refusalDuties id with
+  | none =>
+    rw [stored] at source
+    cases source
+  | some duty => exact refusalDutyOpenFromKnownSource r boot later stored opened
+
+#print axioms refusalDutyOpenFromDebt
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

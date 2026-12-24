@@ -1,5 +1,5 @@
 import Engine.Proofs.R9ADelivery.FenceLink
-import Engine.Proofs.R9ARecovery.Certified
+import Engine.Proofs.R9ARecovery.AdmittedCoverage
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 

@@ -47,6 +47,22 @@ theorem carryProposalIsNotInstallation {rules : Rules} {s t : RuleRunner.State} 
 #print axioms directDutySwitchExit
 #print axioms carryProposalIsNotInstallation
 
+/-- The first final write for this fence is after the fence itself.
+Moving the observation up to the fence with the same clock cannot
+turn a matching final row into a pre-observation one. -/
+theorem dutyDispositionMovesObservationToFence {rules : Rules} {r : Runner rules}
+    {initial old fence : Nat} {key : EscalationKey} {duty : DutyId}
+    (sameClock : DutyClock (r.state fence) duty = DutyClock (r.state initial) duty)
+    (written : DutyModeDispositionAt r initial key duty old fence) :
+    DutyModeDispositionAt r fence key duty old fence := by
+  obtain ⟨fenced, proposed, afterFence, drain, record, selected, sameKey, clock, exit⟩ := written
+  refine ⟨fenced, proposed, afterFence, drain, record, selected, sameKey, sameClock.trans clock, ?_⟩
+  rcases exit with ⟨_, noncarry, final, missing⟩ | ⟨carry, fresh, proposal, settled, later, _, rest⟩
+  · exact Or.inl ⟨by omega, noncarry, final, missing⟩
+  · exact Or.inr ⟨carry, fresh, proposal, settled, later, by omega, rest⟩
+
+#print axioms dutyDispositionMovesObservationToFence
+
 /-- The recorded proposal's key, clock and existing nudge come from its
 exact frozen source, not from a later generation of the same duty. -/
 theorem selectedProposalUsesFrozenSource {rules : Rules} {s t : RuleRunner.State} {p issue old duty record}
@@ -431,44 +447,6 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
       Or.inr ⟨rfl, _, _, installed, successor, sourceAtInstall, installedRow⟩⟩⟩
 
 #print axioms nativeCarrySettlesAtExactConclusion
-
-/-- A historical carry can supply the legacy exit only while the exact
-run, reservation and source have not returned to native ownership. -/
-theorem historicalLegacyCarryAtExactConclusion (r : Runner Original) (b : Boundary) (boot : Boots r)
-    {n fence settled old : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
-    {snapshot debt : NativeDutyDrain.Debt} {limits : NativeTiming.Limits}
-    (configured : (r.state settled).native.limits = some limits)
-    (fencedBefore : fence < settled) (settledBefore : settled < n)
-    (fenced : IssueFenceAt r key.issue old fence .a2 .a1)
-    (before : CutoverRunAt (r.state fence) key old res)
-    (captured : (r.state (fence + 1)).native.dutyDrain.snapshots (key.issue, old, duty.native) = some snapshot)
-    (snapshotKey : snapshot.key = key) (debtKey : debt.key = key)
-    (sameSince : debt.since = snapshot.since) (sameDeadline : debt.deadline = snapshot.deadline)
-    (keepsNudge : ∀ stamp, snapshot.nudged = some stamp → debt.nudged = some stamp)
-    (scope : ∀ k, fence < k → k ≤ settled →
-      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a2 .a1)
-    (cutover : CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false)
-    (unwritten : (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
-    (uninstalled : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
-    (resolution : (r.state settled).native.dutyDrain.resolve (timed (r.state settled)) key.issue old duty.native =
-      some ⟨debt, .carry⟩)
-    (source : NativeDutyDrain.source (timed (r.state settled)) duty.native = some debt)
-    (sameLegacyEra : ∀ k, settled < k → k ≤ n →
-      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
-      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
-    (legacy : LegacyDeciderOwns r n key ∨ LegacyCarriedReverseDrain r b settled n key duty res debt) :
-    LegacyCarriedDuty r b n key duty := by
-  obtain ⟨final, successor⟩ := checkedResolutionWritesExactRows r configured cutover unwritten uninstalled resolution
-  have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans source
-  obtain ⟨preserved, stored, _, since, deadline⟩ :=
-    dutySourceKeepsKeyAndClock r boot (settled + 1) n duty debt sourceAtInstall (by omega)
-  have clock := dutyClockReadsSource (r.state n) duty
-  rw [stored, Option.map_some, since, deadline] at clock
-  exact ⟨fence, settled, old, res, snapshot, debt, fencedBefore, settledBefore, fenced, before, captured,
-    snapshotKey, debtKey, sameSince, sameDeadline, keepsNudge, scope, cutover, final, successor, sourceAtInstall,
-    sameLegacyEra, clock.symm, legacy⟩
-
-#print axioms historicalLegacyCarryAtExactConclusion
 
 /-- A post-fence source without an old proposal or inherited legacy cut
 gets no final row or successor under the old fence at installation. -/
