@@ -22,10 +22,10 @@ function renderTimeline(
     modelCoverage?: Coverage["state"];
   } = {}
 ) {
-  const selection: Selection = {
+  const selection = {
     scope: { kind: "roots", roots: ["TEST-1"] },
     window: { from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T03:00:00.000Z" },
-  };
+  } satisfies Selection;
   const end = selection.window.to;
   const receipt: Receipt = {
     ...selection,
@@ -95,6 +95,7 @@ function renderTimeline(
       createElement(timeline.Component, {
         selection,
         setSelection: () => {},
+        onWindowRead: () => {},
         queryParameters: new URLSearchParams(),
         setQueryParameters: () => {},
       })

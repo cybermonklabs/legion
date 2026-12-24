@@ -43,17 +43,34 @@ try {
   );
   await text("Partial coverage");
   await text("Last good data");
-  assert.equal(
-    await evaluate("window.overviewRequests.length"),
-    1,
-    "First paint uses one rolling window request"
+  assert.deepEqual(
+    await evaluate("window.overviewRequests.map(query => [...new URLSearchParams(query)].sort())"),
+    [
+      [
+        ["hours", "24"],
+        ["related", "TEST-2"],
+        ["root", "TEST-1"],
+      ],
+    ],
+    "First paint requests the rolling window without client timestamps"
   );
   assert.equal(
     await evaluate(
-      'performance.getEntriesByType("resource").filter(e => /\\/api\\/timeline\\//.test(e.name)).length'
+      'performance.getEntriesByType("resource").filter(e => new URL(e.name).pathname.startsWith("/api/")).length'
     ),
-    0
+    1,
+    "No API preflight or detail request before the overview paints"
   );
+
+  await browser("select", 'select[aria-label="Window"]', "custom");
+  await text("Apply window");
+  assert.deepEqual(
+    await evaluate(`Array.from(document.querySelectorAll('input[type="datetime-local"]'),
+      i => new Date(i.value + "Z").toISOString())`),
+    ["2026-01-01T03:04:00.000Z", "2026-01-02T03:04:00.000Z"],
+    "Custom dates start from the bounds the server read"
+  );
+  await browser("press", "Escape");
 
   await click("Expand TEST-1");
   await text("Architect");
@@ -69,13 +86,13 @@ try {
   await text("A transcript entry from the fixture.");
   assert.deepEqual(
     await evaluate(
-      'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation")])'
+      'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
     ),
     [
-      ["roles", "fixture-generation"],
-      ["sessions", "fixture-generation"],
-      ["markers", "fixture-generation"],
-      ["transcript", "fixture-generation"],
+      ["roles", "fixture-generation", "24", false],
+      ["sessions", "fixture-generation", "24", false],
+      ["markers", "fixture-generation", "24", false],
+      ["transcript", "fixture-generation", "24", false],
     ]
   );
   await click("Close inspector");
@@ -118,7 +135,7 @@ try {
     "--timeout",
     "12000",
     "--fn",
-    'document.querySelector("[data-testid=timeline-result]") !== null'
+    'location.search.includes("hours=24") && !new URLSearchParams(location.search).has("from") && document.querySelector("[data-testid=timeline-result]") !== null'
   );
   console.log(
     "PASS /: one overview request, deferred ECharts, lazy evidence, inspector focus and chart zoom"

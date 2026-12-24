@@ -3,6 +3,7 @@ const role = "architect";
 const host = "fixture-host";
 const sessionId = "fixture-session-00a1b2";
 const generation = "fixture-generation";
+const generationEnd = "2026-01-02T03:04:00.000Z";
 const buckets = [0, 1, 2, 1, 0, 1, 1, 0];
 const timeByState = { model: 3_600_000, tool_work: 1_800_000, stalled: 720_000 };
 const timeByPart = {
@@ -20,9 +21,18 @@ const server = Bun.serve({
   port: Number(process.argv[2]),
   fetch(request) {
     const { pathname, searchParams: params } = new URL(request.url);
-    const from = params.get("from");
-    const to = params.get("to");
-    if (!from || !to) return invalid("Supply the selected window.");
+    const hours = params.get("hours");
+    const requestedFrom = params.get("from");
+    const requestedTo = params.get("to");
+    if (
+      (requestedFrom === null) !== (requestedTo === null) ||
+      (hours !== null && (requestedFrom !== null || (hours !== "24" && hours !== "168")))
+    )
+      return invalid("Supply one valid window selector.");
+    const to = requestedTo ?? generationEnd;
+    const from =
+      requestedFrom ??
+      new Date(Date.parse(to) - (hours === "168" ? 168 : 24) * 3_600_000).toISOString();
     const start = Date.parse(from);
     const end = Date.parse(to);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)

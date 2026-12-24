@@ -6,10 +6,10 @@ import { isStaleGeneration } from "./api";
 import { activityPageOptions } from "./pages";
 
 const path = "/api/example/records";
-const selection: Selection = {
+const selection = {
   scope: { kind: "project", project: "TEST" },
   window: { from: "2025-01-01T00:00:00Z", to: "2025-01-02T00:00:00Z" },
-};
+} satisfies Selection;
 const schema = z.strictObject({ receipt: receiptSchema, records: pageSchema(z.string()) });
 const receipt: Receipt = {
   ...selection,

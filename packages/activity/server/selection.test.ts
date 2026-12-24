@@ -4,8 +4,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { z } from "zod";
 import { pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel } from "./model";
-import { readPage } from "./pages";
-import { readSelection, type SelectionRead } from "./selection";
+import { withPage } from "./pages";
+import { type SelectionRead, withSelection } from "./selection";
 import { TimelineRead } from "./surfaces/timeline/read";
 
 const temp = temporaryDirectories("activity-selection");
@@ -75,8 +75,8 @@ for (const kind of ["selection", "page"]) {
       }
       const result =
         kind === "selection"
-          ? readSelection(racingReader, selection, response)
-          : readPage(racingReader, { url, selection }, position, [], (page) => response(page.read));
+          ? withSelection(racingReader, selection, response)
+          : withPage(racingReader, { url, selection }, position, [], (page) => response(page.read));
 
       expect(reader.current()?.id).toBe("second");
       expect(reader.db.query("SELECT title FROM issues WHERE issue_key = 'DEMO-2'").get()).toEqual({
@@ -106,7 +106,7 @@ for (const kind of ["selection", "page"]) {
         { issue_key: "DEMO-1", title: "Root" },
         { issue_key: "DEMO-2", title: "Before publish" },
       ]);
-      const latest = readSelection(reader, selection, response);
+      const latest = withSelection(reader, selection, response);
       expect(latest.receipt.coverage.find((row) => row.source === "intervals")).toEqual({
         source: "intervals",
         host: "later-worker",
@@ -120,11 +120,12 @@ for (const kind of ["selection", "page"]) {
   });
 }
 
-test("a rolling cursor pins the original window and rejects a different exact scope", async () => {
+test("a rolling cursor keeps clipped coverage and rejects changed selectors", async () => {
   const { reader, close } = await fixture();
   try {
+    const rolling: Selection = { scope: selection.scope, window: { hours: 24 } };
     const rows = Array.from({ length: pageSize + 1 }, (_, i) => String(i));
-    const { next } = readPage(reader, { url, selection }, position, [], ({ page }) =>
+    const { next } = withPage(reader, { url, selection: rolling }, position, [], ({ page }) =>
       page(
         rows,
         (row) => row,
@@ -134,24 +135,31 @@ test("a rolling cursor pins the original window and rejects a different exact sc
     if (next === null) throw new Error("Expected a cursor for the second page.");
     const nextUrl = new URL(url);
     nextUrl.searchParams.set("cursor", next);
-    const moved: Selection = {
-      ...selection,
-      window: { from: "1970-01-01T00:00:00.020Z", to: "1970-01-01T00:00:00.100Z" },
-    };
-    const second = readPage(
+    const second = withPage(
       reader,
-      { url: nextUrl, selection: moved },
+      { url: nextUrl, selection: rolling },
       position,
       [],
       ({ read, after }) => ({ receipt: read.receipt, after })
     );
-    expect(second.receipt.window).toEqual(selection.window);
+    expect(second.receipt.window).toEqual({
+      from: "1970-01-01T00:00:00.000Z",
+      to: "1970-01-01T00:00:00.100Z",
+    });
+    expect(second.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "read model", state: "partial" })
+    );
     expect(second.receipt.scope).toEqual({ kind: "roots", roots: ["DEMO-1"] });
     expect(second.after).toBe(String(pageSize - 1));
-    const other: Selection = { ...moved, scope: { kind: "roots", roots: ["DEMO-2"] } };
-    expect(() =>
-      readPage(reader, { url: nextUrl, selection: other }, position, [], () => null)
-    ).toThrow(expect.objectContaining({ code: "invalid_cursor" }));
+    for (const other of [
+      { ...rolling, scope: { kind: "roots", roots: ["DEMO-2"] } },
+      { ...rolling, window: { hours: 168 } },
+      { ...rolling, window: second.receipt.window },
+    ] satisfies Selection[]) {
+      expect(() =>
+        withPage(reader, { url: nextUrl, selection: other }, position, [], () => null)
+      ).toThrow(expect.objectContaining({ code: "invalid_cursor" }));
+    }
   } finally {
     close();
   }
@@ -161,7 +169,7 @@ test("a selection callback cannot hand back a promise", async () => {
   const { reader, close } = await fixture();
   try {
     expect(() =>
-      readSelection(reader, selection, () => Promise.resolve("not a sync read"))
+      withSelection(reader, selection, () => Promise.resolve("not a sync read"))
     ).toThrow(TypeError);
     expect(reader.db.inTransaction).toBe(false);
   } finally {
@@ -173,7 +181,7 @@ test("an explicit current generation does not make an older cursor valid", async
   const { writer, reader, close } = await fixture();
   try {
     const rows = Array.from({ length: pageSize + 1 }, (_, i) => String(i));
-    const { next } = readPage(
+    const { next } = withPage(
       reader,
       { url, selection },
       position,
@@ -190,11 +198,11 @@ test("an explicit current generation does not make an older cursor valid", async
     const nextUrl = new URL(url);
     nextUrl.searchParams.set("cursor", next);
     expect(
-      readPage(reader, { url: nextUrl, selection }, position, [], ({ after }) => after, "first")
+      withPage(reader, { url: nextUrl, selection }, position, [], ({ after }) => after, "first")
     ).toBe(String(pageSize - 1));
     writer.db.run("UPDATE generation SET id = 'second'");
     expect(() =>
-      readPage(reader, { url: nextUrl, selection }, position, [], () => null, "second")
+      withPage(reader, { url: nextUrl, selection }, position, [], () => null, "second")
     ).toThrow(expect.objectContaining({ code: "stale_generation" }));
   } finally {
     close();

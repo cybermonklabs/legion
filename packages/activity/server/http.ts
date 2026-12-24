@@ -149,7 +149,7 @@ export function createHandler(routes: readonly Route[], options: HandlerOptions 
     signal.addEventListener("abort", abort, { once: true });
     try {
       signal.throwIfAborted();
-      const selection = selectionFrom(url.searchParams, undefined, route.parameters);
+      const selection = selectionFrom(url.searchParams, route.parameters);
       const value = await Promise.race([
         route.handle({ request, url, signal, caller, selection }),
         cancelled,

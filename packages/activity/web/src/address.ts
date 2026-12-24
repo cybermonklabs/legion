@@ -3,6 +3,7 @@ import {
   SelectionError,
   selectionFrom,
   selectionParameters,
+  selectionParams,
 } from "../../shared/contract";
 import type { SurfaceQueryParameter } from "./surface";
 
@@ -18,12 +19,8 @@ const sharedNames = new Set<string>(selectionParameters.map(({ name }) => name))
 
 export function pageHref(path: string, address: Address, samePage: boolean): string {
   if (address.selection === null) return path;
-  if (samePage) return `${path}${address.search}`;
-  const shared = new URLSearchParams();
-  for (const [name, value] of new URLSearchParams(address.search)) {
-    if (sharedNames.has(name)) shared.append(name, value);
-  }
-  return shared.size === 0 ? path : `${path}?${shared}`;
+  const search = samePage ? address.search : `?${selectionParams(address.selection)}`;
+  return `${path}${search}`;
 }
 
 export function surfaceParameters(
@@ -40,8 +37,7 @@ export function surfaceParameters(
 export function readAddress(
   pathname: string,
   search: string,
-  fields: readonly SurfaceQueryParameter[] = [],
-  now?: number
+  fields: readonly SurfaceQueryParameter[] = []
 ): Address {
   const params = new URLSearchParams(search);
   const queryParameters = surfaceParameters(params, fields);
@@ -53,7 +49,7 @@ export function readAddress(
     return {
       pathname,
       search,
-      selection: selectionFrom(params, now, fields),
+      selection: selectionFrom(params, fields),
       queryParameters,
       error: null,
     };

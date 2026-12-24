@@ -91,7 +91,7 @@ export type SelectionRead = {
 };
 
 // Read the selection and its data in the same SQLite transaction so the receipt describes those rows.
-export function readSelection<T>(
+export function withSelection<T>(
   model: ReadModel,
   selection: Selection,
   read: (selection: SelectionRead) => T,
@@ -120,8 +120,9 @@ function resolveSelection(
     throw new HttpError(503, "model_unavailable", model.failure() ?? "No refresh has finished.");
   if (expectedGeneration !== undefined && expectedGeneration !== generation.id)
     throw staleGeneration();
-  const requestedFrom = Date.parse(window.from);
-  const requestedTo = Date.parse(window.to);
+  const rolling = "hours" in window;
+  const requestedTo = rolling ? generation.to : Date.parse(window.to);
+  const requestedFrom = rolling ? requestedTo - window.hours * 3_600_000 : Date.parse(window.from);
   const from = Math.max(requestedFrom, generation.from);
   const to = Math.min(requestedTo, generation.to);
   if (from >= to) {

@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { errorSchema, type Selection, selectionParams } from "../../shared/contract";
+import { errorSchema, type Receipt, type Selection, selectionParams } from "../../shared/contract";
 
 export class ActivityReadError extends Error {
   constructor(
@@ -14,7 +14,7 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
-export async function readActivity<T extends { receipt: Selection & { generation: string } }>(
+export async function readActivity<T extends { receipt: Receipt }>(
   path: string,
   schema: ZodType<T>,
   selection: Selection,

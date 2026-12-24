@@ -11,8 +11,8 @@ import {
 } from "../../../shared/timeline";
 import type { Parameter, Route, RouteContext } from "../../http";
 import { defineRoute, HttpError } from "../../http";
-import { cursorParameter, identifier, param, readPage } from "../../pages";
-import { iso, readSelection, staleGeneration } from "../../selection";
+import { cursorParameter, identifier, param, withPage } from "../../pages";
+import { iso, staleGeneration, withSelection } from "../../selection";
 import { TranscriptObservationError } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
@@ -55,7 +55,7 @@ export function routes({
     const issue = param(context.url, "issue", issueKeySchema, true);
     const host = param(context.url, "host", identifier, true);
     const session = param(context.url, "session", identifier, true);
-    return readPage(
+    return withPage(
       model,
       context,
       timePosition,
@@ -85,7 +85,7 @@ export function routes({
       schema: summarySchema,
       summary: "Read totals for the selected scope and window.",
       handle: ({ selection }) =>
-        readSelection(model, selection, (snapshot) => {
+        withSelection(model, selection, (snapshot) => {
           const read = new TimelineRead(model.db, snapshot);
           return { receipt: read.coverage(), totals: read.totals(false).totals };
         }),
@@ -97,7 +97,7 @@ export function routes({
         "Read activity in the selected window. Issues are ranked by activity across the stored generation.",
       parameters: [cursorParameter, { ...generationParameter, required: false }],
       handle(context) {
-        return readPage(
+        return withPage(
           model,
           context,
           issuePosition,
@@ -147,7 +147,7 @@ export function routes({
       handle(context) {
         const issue = param(context.url, "issue", issueKeySchema, true);
         const generation = param(context.url, "generation", identifier, true);
-        return readSelection(
+        return withSelection(
           model,
           context.selection,
           (snapshot) => {
@@ -174,7 +174,7 @@ export function routes({
       handle(context) {
         const issue = param(context.url, "issue", issueKeySchema, true);
         const role = param(context.url, "role", identifier, true);
-        return readPage(
+        return withPage(
           model,
           context,
           sessionPosition,
@@ -231,7 +231,7 @@ export function routes({
         const session = param(context.url, "session", identifier);
         if ((host === undefined) !== (session === undefined))
           throw new HttpError(400, "invalid_session", "Supply host and session together.");
-        return readPage(
+        return withPage(
           model,
           context,
           timePosition,

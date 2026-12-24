@@ -1,13 +1,20 @@
 import { EmptyState } from "@legion/design/compositions";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, useEffect, useState } from "react";
-import { type Scope, type Selection, selectionFrom, selectionParams } from "../../shared/contract";
-import { type Address, pageHref, readAddress, replaceParameters } from "./address";
+import {
+  type Scope,
+  type Selection,
+  selectionFrom,
+  selectionParams,
+  type Window,
+} from "../../shared/contract";
+import { pageHref, readAddress, replaceParameters } from "./address";
 import { resolveSurface, surfaces } from "./routes";
+import type { SurfaceProps } from "./surface";
 
-function currentAddress(now?: number): Address {
+function currentAddress() {
   const { pathname, search } = location;
-  return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters, now);
+  return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters);
 }
 
 function ScopePicker({
@@ -115,16 +122,18 @@ function ScopePicker({
 }
 
 function WindowPicker({
-  address,
+  window,
+  availableWindow,
   commit,
 }: {
-  address: Address & { selection: Selection };
+  window: Selection["window"];
+  availableWindow?: Window;
   commit: (params: URLSearchParams) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
-  const params = new URLSearchParams(address.search);
-  const value = params.has("from") ? "custom" : (params.get("hours") ?? "24");
+  const exact = "from" in window ? window : availableWindow;
+  const value = "hours" in window ? String(window.hours) : "custom";
   function custom(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -178,7 +187,7 @@ function WindowPicker({
                   type="datetime-local"
                   name="from"
                   step="0.001"
-                  defaultValue={address.selection.window.from.slice(0, -1)}
+                  defaultValue={exact?.from.slice(0, -1)}
                   required
                 />
               </label>
@@ -188,7 +197,7 @@ function WindowPicker({
                   type="datetime-local"
                   name="to"
                   step="0.001"
-                  defaultValue={address.selection.window.to.slice(0, -1)}
+                  defaultValue={exact?.to.slice(0, -1)}
                   required
                 />
               </label>
@@ -212,39 +221,30 @@ const scopeKeys = ["scope", "project", "root", "related"];
 const windowKeys = ["hours", "from", "to"];
 
 export function App() {
-  const [initialNow] = useState(() => Date.now());
-  const [address, setAddress] = useState(() => currentAddress(initialNow));
+  const [address, setAddress] = useState(currentAddress);
+  const [windowRead, setWindowRead] = useState<Parameters<SurfaceProps["onWindowRead"]>[0]>();
   const surface = resolveSurface(address.pathname);
   const View = surface?.Component;
   useEffect(() => {
-    const restore = () =>
-      setAddress(
-        currentAddress(
-          typeof history.state?.activityNow === "number" ? history.state.activityNow : undefined
-        )
-      );
-    history.replaceState({ ...history.state, activityNow: initialNow }, "");
+    const restore = () => setAddress(currentAddress());
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [initialNow]);
+  }, []);
   useEffect(() => {
     document.title = surface ? `${surface.label} · Activity · Legion` : "Activity · Legion";
   }, [surface]);
 
-  function navigate(href: string, now = Date.now()) {
+  function navigate(href: string) {
     if (href === `${location.pathname}${location.search}`) return;
-    history.pushState({ activityNow: now }, "", href);
-    setAddress(currentAddress(now));
+    history.pushState(null, "", href);
+    setAddress(currentAddress());
   }
 
   function follow(event: MouseEvent<HTMLAnchorElement>) {
     if (event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey)
       return;
     event.preventDefault();
-    navigate(
-      `${event.currentTarget.pathname}${event.currentTarget.search}`,
-      history.state?.activityNow
-    );
+    navigate(`${event.currentTarget.pathname}${event.currentTarget.search}`);
     window.scrollTo(0, 0);
   }
 
@@ -295,7 +295,8 @@ export function App() {
               }
             />
             <WindowPicker
-              address={{ ...address, selection }}
+              window={selection.window}
+              availableWindow={windowRead?.selection === selection ? windowRead.window : undefined}
               commit={(values) => update(windowKeys, values)}
             />
           </div>
@@ -307,6 +308,7 @@ export function App() {
           setSelection={(next) =>
             update([...scopeKeys, ...windowKeys], selectionParams(next), scopeReset(next.scope))
           }
+          onWindowRead={setWindowRead}
           queryParameters={address.queryParameters}
           setQueryParameters={(next) =>
             update(surface?.queryParameters?.map(({ name }) => name) ?? [], next)

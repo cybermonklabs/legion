@@ -6,10 +6,10 @@ const fields = [{ name: "since", resetOnScopeChange: true }, { name: "marker" }]
 test("accepts only a page's known parameters without widening the shared scope", () => {
   const search =
     "root=DEMO-1&related=DEMO-2&hours=168&since=2026-01-01T00%3A00%3A00Z&marker=a&marker=b";
-  const address = readAddress("/overview", search, fields, Date.parse("2026-01-08T00:00:00Z"));
+  const address = readAddress("/overview", search, fields);
   expect(address.selection).toEqual({
     scope: { kind: "roots", roots: ["DEMO-1", "DEMO-2"] },
-    window: { from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+    window: { hours: 168 },
   });
   expect([...address.queryParameters]).toEqual([
     ["since", "2026-01-01T00:00:00Z"],
@@ -21,9 +21,9 @@ test("accepts only a page's known parameters without widening the shared scope",
   expect(readAddress("/overview", "root=DEMO-1&hours=24", [{ name: "root" }]).selection).toBeNull();
   const other = new URL(pageHref("/timeline", address, false), "http://example.test");
   expect([...other.searchParams]).toEqual([
+    ["hours", "168"],
     ["root", "DEMO-1"],
     ["related", "DEMO-2"],
-    ["hours", "168"],
   ]);
   expect(pageHref("/overview", readAddress("/overview", `?${search}`, fields), true)).toBe(
     `/overview?${search}`

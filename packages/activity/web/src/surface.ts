@@ -1,9 +1,10 @@
 import type { ComponentType } from "react";
-import type { Selection } from "../../shared/contract";
+import type { Selection, Window } from "../../shared/contract";
 
 export interface SurfaceProps {
   selection: Selection;
   setSelection: (selection: Selection) => void;
+  onWindowRead: (value: { selection: Selection; window: Window }) => void;
   queryParameters: URLSearchParams;
   setQueryParameters: (next: URLSearchParams) => void;
 }
