@@ -15,7 +15,7 @@ import { roleMailboxSubject } from "./envoy-native-subjects";
  * only when it is what it wrote, so white space, another field order, a field twice, an unknown
  * field, a field of another lease result and an escape the writer does not write are each refused,
  * and one value has one text. A number is a whole number up to JSON_SEQUENCE_MAX, read as
- * `readNativeJson` reads one: from 1 for `holder_generation` and from 0 for every other number.
+ * `readNativeJson` reads one.
  *
  * A lease read's request is the body sent on `envoy.roles.v1.read.<kind>.<caller>`: `protocol`,
  * then `role` and `project`, the tokens of the role's mailbox subject. The caller is the one the
