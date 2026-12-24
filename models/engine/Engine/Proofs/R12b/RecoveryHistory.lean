@@ -1423,8 +1423,8 @@ private theorem workTailNoFreshWorker {merge arm n} {k : EscalationKey} {req : V
       · simp [put, same] at committed
     · simp [atRoot] at committed
   · cases committed
-  · change (Audit.omitWorkIntent (queuedRecoveryCut merge).fleet (nativeAnswerFleet merge) probe.decision).
-      fleet.engine.world.dispatch.work k.issue req = some payload at committed
+  · let split := Audit.omitWorkIntent (queuedRecoveryCut merge).fleet (nativeAnswerFleet merge) probe.decision
+    change split.fleet.engine.world.dispatch.work k.issue req = some payload at committed
     have exactIntent := Audit.omitWorkIntentExact (queuedRecoveryCut merge).fleet
       (nativeAnswerFleet merge) probe.decision
     by_cases atRoot : k.issue = probe.decision.key.issue
