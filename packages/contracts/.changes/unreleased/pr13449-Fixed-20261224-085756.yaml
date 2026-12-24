@@ -9,4 +9,4 @@ body: |-
   also say that they answer no restricted member (`403 RESTRICTED_MEMBER`).
 time: 2026-12-24T08:57:56Z
 custom:
-    Issue: INFRA-9882
+    Issue: pr13449

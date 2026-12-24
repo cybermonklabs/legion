@@ -8,4 +8,4 @@ body: |-
   that resolves nodes through the reference graph's loaders withholds the same nodes.
 time: 2026-12-24T08:57:56Z
 custom:
-    Issue: INFRA-9882
+    Issue: pr13449
