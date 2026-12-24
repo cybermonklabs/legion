@@ -746,6 +746,10 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	})
 }
 
+func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
+	return s.readClaimsOnly(ctx, "read every claim of project "+project, " where c.project = $1", project)
+}
+
 func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]supervise.Claim, error) {
 	return s.readClaimsOnly(ctx, "read the live claims of tree "+tree,
 		" where c.project = $1 and c.tree = $2 and not c.retired", project, tree)
