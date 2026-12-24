@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ var remergePause func(merge string)
 
 var gitWaitDelay = 10 * time.Second
 
+const defaultStall = 30 * time.Second
 const fetchedRefs = "refs/fetched/"
 
 var keepFetchedRefs = 1024
@@ -62,6 +64,8 @@ type repository struct {
 	home             string
 	url              string
 	fileOrigin       bool
+	httpOrigin       bool
+	stall            time.Duration
 	haveCommits      map[string]bool
 	compMu           sync.Mutex
 	compPool         []string
@@ -288,6 +292,8 @@ func (h *handler) repository(repo string) (*repository, error) {
 		home:             filepath.Join(h.gitDir, ".home"),
 		url:              h.origin + "/" + repo + ".git",
 		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
+		httpOrigin:       strings.HasPrefix(h.origin, "http://"),
+		stall:            h.stall,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -697,17 +703,16 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
 }
 
-func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question) []judgeResult {
-	results := make([]judgeResult, len(questions))
+func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, finish func(i int, res judgeResult)) {
 	defer r.workedN(ctx, int64(len(questions)))
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	dir, err := r.borrowComparison(ctx)
 	if err != nil {
-		for i := range results {
-			results[i].err = err
+		for i := range questions {
+			finish(i, judgeResult{err: err})
 		}
-		return results
+		return
 	}
 	defer r.returnComparison(dir)
 	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
@@ -715,55 +720,55 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	toCheck := make([]pendingStep, 0, len(questions))
 	for i, q := range questions {
 		if err := ctx.Err(); err != nil {
-			results[i].err = err
+			finish(i, judgeResult{err: err})
 			continue
 		}
 		l, err := r.land(ctx, g, base, q.Below, q.Head)
 		if err != nil {
-			results[i].err = err
+			finish(i, judgeResult{err: err})
 			continue
 		}
 		if l.stale {
-			results[i].err = errStackNotUpToDate
+			finish(i, judgeResult{err: errStackNotUpToDate})
 			continue
 		}
 		if l.conflicted {
-			results[i] = judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts}
+			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
 		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
 	}
 	if len(toCheck) == 0 {
-		return results
+		return
 	}
 
 	needMerge := make([]pendingStep, 0, len(toCheck))
 	for _, item := range toCheck {
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
 			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
 				r.shortCircuits.Add(1)
-				results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 				continue
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		needMerge = append(needMerge, item)
 	}
 	if len(needMerge) == 0 {
-		return results
+		return
 	}
 	if err := ctx.Err(); err != nil {
 		for _, item := range needMerge {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 		}
-		return results
+		return
 	}
 
 	var step1Stdin bytes.Buffer
@@ -790,7 +795,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		item := needMerge[i]
 		prot := questions[item.index].Protected
 		if !ours.conflicted {
-			results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+			finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 			continue
 		}
 		if hasMovedAsideSuffix(ours, item.change, prot) {
@@ -798,16 +803,16 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		b, err := r.beforeStep(ctx, g, item.parent, prot)
 		if err != nil {
-			results[item.index] = judgeResult{err: err}
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		if !b.before.conflicted {
-			results[item.index] = judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)}
+			finish(item.index, judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)})
 			continue
 		}
 		step3Items = append(step3Items, pendingStep3{item: item, ours: ours, before: b})
@@ -832,7 +837,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			}
 			caused, err := (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
 			if err == nil && len(caused) == 0 {
-				results[s.item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				finish(s.item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 				continue
 			}
 			fallbacks = append(fallbacks, s.item)
@@ -841,13 +846,12 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 
 	for _, item := range fallbacks {
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		v, files, err := g.steps(ctx, item.parent, item.change, questions[item.index].Protected)
-		results[item.index] = judgeResult{verdict: v, files: files, err: err}
+		finish(item.index, judgeResult{verdict: v, files: files, err: err})
 	}
-	return results
 }
 
 func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
@@ -1156,6 +1160,12 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
 		if g.repo.fileOrigin {
 			config = append(config, "-c", "protocol.file.allow=always")
+		}
+		if g.repo.httpOrigin {
+			config = append(config, "-c", "protocol.http.allow=always")
+		}
+		if sub := gitSubcommand(args); sub != "fetch" && sub != "push" && g.repo.stall > 0 {
+			config = append(config, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime="+strconv.Itoa(max(1, int(g.repo.stall/time.Second))))
 		}
 	}
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
