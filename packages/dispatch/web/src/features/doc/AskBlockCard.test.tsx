@@ -819,6 +819,38 @@ test("Ask back on an issue document's decision posts a clarification on the issu
   }
 });
 
+test("a decision block's Rewrite with instructions opens its box in the block's header, above the question", async () => {
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: {
+      at: new Date().toISOString(),
+      by: "person",
+      original: { body: ask.question },
+      state: "rewriting",
+    },
+    started: true,
+  });
+  const card = renderCard({ node: askNode({ urgency: "high" }) });
+  try {
+    await card.answerField();
+    await card.user.click(card.footer.getByRole("button", { name: "More actions" }));
+    await card.user.click(
+      await within(document.body).findByRole("menuitem", { name: "Rewrite with instructions…" })
+    );
+    const field = await card.header.findByRole("textbox", { name: "Rewrite with instructions" });
+    expect(field).toHaveFocus();
+    expect(card.footer.queryByRole("textbox", { name: "Rewrite with instructions" })).toBeNull();
+    await card.user.keyboard("Make it shorter.{Enter}");
+    await waitFor(() =>
+      expect(rewriteAsk.mock.calls).toEqual([[ask.id, keyedAttempt, "Make it shorter."]])
+    );
+    expect(card.header.queryByRole("textbox", { name: "Rewrite with instructions" })).toBeNull();
+  } finally {
+    card.unmount();
+    rewriteAsk.mockRestore();
+  }
+});
+
 test("Ask back on a project document's decision posts the clarification on the document", async () => {
   const documentAsk: Ask = {
     ...ask,

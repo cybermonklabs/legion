@@ -80,6 +80,75 @@ type SessionPull struct {
 	beforeNextPull func(sessionID string)
 
 	drain func() error
+
+	observer PullObserver
+	origin   PullOrigin
+	requests uint64
+}
+
+// PullOrigin names the relay run whose pull sends a session consumer's pull requests, as its
+// observer is told of each (PullRequest): the session, the relay and its run, and the binding the
+// run's relay started under, "" where the caller knows none. The caller puts it on the context it
+// calls SessionConsumers.Pull with (WithPullOrigin), and the pull reads it there once.
+type PullOrigin struct {
+	SessionID string
+	RelayID   string
+	RunID     string
+	BindID    string
+}
+
+type pullOriginKey struct{}
+
+// WithPullOrigin is ctx carrying origin, which SessionConsumers.Pull reads from its context, once,
+// for every request the pull sends; a context derived from the one returned, a call's timeout
+// among them, carries it too. Only a pull with an observer reads it (SetPullObserver).
+func WithPullOrigin(ctx context.Context, origin PullOrigin) context.Context {
+	return context.WithValue(ctx, pullOriginKey{}, origin)
+}
+
+// PullOriginOf is the origin ctx carries (WithPullOrigin), and whether it carries one.
+func PullOriginOf(ctx context.Context) (PullOrigin, bool) {
+	origin, ok := ctx.Value(pullOriginKey{}).(PullOrigin)
+	return origin, ok
+}
+
+// PullRequestKind says which of a pull's requests one is: the first, which Pull sends, or a
+// renewal, which Next sends once the request before it was delivered in full or ended.
+type PullRequestKind uint8
+
+const (
+	PullRequestFirst PullRequestKind = iota + 1
+	PullRequestRenewal
+)
+
+// String is the kind's name: "first" or "renewal".
+func (k PullRequestKind) String() string {
+	switch k {
+	case PullRequestFirst:
+		return "first"
+	case PullRequestRenewal:
+		return "renewal"
+	}
+	return "unknown"
+}
+
+// PullRequest is one pull request ($JS.API.CONSUMER.MSG.NEXT) a pull sends, as its observer is
+// told of it: the origin its Pull's context carried, the consumer it asks, the inbox the server
+// answers it on, and its ordinal among the pull's requests, counting from 1 for the first, with
+// its kind. A request the pull did not publish because its call's context ended first takes no
+// ordinal, so the request sent after it takes the same one.
+type PullRequest struct {
+	Origin   PullOrigin
+	Consumer string
+	Inbox    string
+	Ordinal  uint64
+	Kind     PullRequestKind
+}
+
+// PullObserver hears each pull request a pull sends (SessionConsumers.SetPullObserver).
+type PullObserver interface {
+	BeforeRequest(ctx context.Context, request PullRequest)
+	RequestSent(request PullRequest, err error)
 }
 
 type SessionPullFlushEnd int
@@ -123,17 +192,21 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	s.pendingMu.Lock()
-	flushEnded, drainBegun, beforeNextPull := s.flushEnded, s.drainBegun, s.beforeNextPull
+	flushEnded, drainBegun, observer, beforeNextPull := s.flushEnded, s.drainBegun, s.pullObserver, s.beforeNextPull
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
+		observer: observer,
+	}
+	if observer != nil {
+		p.origin, _ = PullOriginOf(ctx)
 	}
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
 	}
-	if err := p.pull(); err != nil {
+	if err := p.pull(ctx); err != nil {
 		p.Stop()
 		return nil, err
 	}
@@ -192,12 +265,29 @@ func pullStatus(msg *nats.Msg) (status, description string) {
 	return msg.Header.Get("Status"), msg.Header.Get("Description")
 }
 
-func (p *SessionPull) pull() error {
+func (p *SessionPull) pull(ctx context.Context) error {
+	var request PullRequest
+	if p.observer != nil {
+		kind := PullRequestRenewal
+		if p.requests == 0 {
+			kind = PullRequestFirst
+		}
+		request = PullRequest{Origin: p.origin, Consumer: p.name, Inbox: p.inbox, Ordinal: p.requests + 1, Kind: kind}
+		p.observer.BeforeRequest(ctx, request)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.requests++
 	p.mu.Lock()
 	p.heard = p.clock.Now()
 	p.mu.Unlock()
-	if err := p.watch.conn.PublishRequest(p.next, p.inbox, p.request); err != nil {
-		return Reconnecting(err)
+	err := Reconnecting(p.watch.conn.PublishRequest(p.next, p.inbox, p.request))
+	if p.observer != nil {
+		p.observer.RequestSent(request, err)
+	}
+	if err != nil {
+		return err
 	}
 	p.remaining = sessionPullBatch
 	return nil
@@ -209,7 +299,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 			if p.beforeNextPull != nil {
 				p.beforeNextPull(p.sessionID)
 			}
-			if err := p.pull(); err != nil {
+			if err := p.pull(ctx); err != nil {
 				return SessionMessage{}, err
 			}
 		}

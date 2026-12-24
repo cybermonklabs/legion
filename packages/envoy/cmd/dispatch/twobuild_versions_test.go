@@ -672,6 +672,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
 	currentReading := readEvery(reads, readThrough(t, current))
+	currentReading = manifest.withCompatibleResultsAbsentMarker(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, readThrough(t, previous))
 	var problems []string
 	currentLines, additions := manifest.differences(currentReading, acrossBuilds)

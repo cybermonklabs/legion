@@ -194,7 +194,7 @@ function renderPage(url = DELIVERY_URL, { inMain = false }: { inMain?: boolean }
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          {/* The shell draws Delivery inside main. */}
+          {}
           {inMain ? (
             <main>
               <DeliveryPage />

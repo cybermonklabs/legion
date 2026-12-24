@@ -253,7 +253,6 @@ test("the agent transcript renders assistant and reasoning text as Markdown", as
   try {
     const turn = await within(view.container).findByTestId("agent-message-assistant");
     const reasoning = within(turn).getByTestId("agent-reasoning");
-    await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
     await waitFor(() => expect(turn.querySelectorAll(CORE_1_DRAWN)).toHaveLength(2));
     expectBody(reasoning);
     expect(turn.querySelectorAll("h2")).toHaveLength(2);
@@ -720,7 +719,6 @@ describe("a Dispatch picture on every surface", () => {
     try {
       const assistant = await within(view.container).findByTestId("agent-message-assistant");
       const reasoning = within(assistant).getByTestId("agent-reasoning");
-      await userEvent.setup().click(within(reasoning).getByTestId("agent-reasoning-toggle"));
       await expectBlockPicture(reasoning);
       expect(within(assistant).getAllByRole("img", { name: "shot.png" })).toHaveLength(2);
       for (const testId of ["agent-message-user", "agent-message-other", "agent-dispatch-reply"]) {

@@ -1,4 +1,4 @@
-import type { Locator, Page, Request, Response, Route } from "@playwright/test";
+import type { APIResponse, Locator, Page, Request, Response, Route } from "@playwright/test";
 
 import type { KeptWrite } from "../web/src/features/writes/write-storage";
 
@@ -241,6 +241,21 @@ export interface KeyedAnswer {
   readonly replayed?: string;
 }
 
+function keyedAnswer(
+  request: Request,
+  answer: Pick<APIResponse, "headers" | "status">,
+  body: unknown
+): KeyedAnswer {
+  return {
+    code:
+      body !== null && typeof body === "object" && "code" in body ? String(body.code) : undefined,
+    key: request.headers()["idempotency-key"],
+    replayed: answer.headers()["idempotency-replayed"],
+    retryAfter: answer.headers()["retry-after"],
+    status: answer.status(),
+  };
+}
+
 export function watchAnswers(page: Page, method: string, path: string): KeyedAnswer[] {
   const answers: KeyedAnswer[] = [];
   page.on("response", async (response) => {
@@ -248,16 +263,55 @@ export function watchAnswers(page: Page, method: string, path: string): KeyedAns
       return;
     }
     const body: unknown = await response.json().catch(() => null);
-    answers.push({
-      code:
-        body !== null && typeof body === "object" && "code" in body ? String(body.code) : undefined,
-      key: response.request().headers()["idempotency-key"],
-      replayed: response.headers()["idempotency-replayed"],
-      retryAfter: response.headers()["retry-after"],
-      status: response.status(),
-    });
+    answers.push(keyedAnswer(response.request(), response, body));
   });
   return answers;
+}
+
+/**
+ *
+ */
+export async function routedAnswers<T>(
+  page: Page,
+  method: string,
+  path: string,
+  read: (request: Request, answer: Pick<APIResponse, "headers" | "status">, body: unknown) => T
+): Promise<T[]> {
+  const answers: T[] = [];
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const request = route.request();
+      try {
+        if (request.method() !== method) return await route.fallback();
+        const online = await page.evaluate(() => navigator.onLine).catch(() => false);
+        if (!online || request.failure() !== null) return await route.fallback();
+        let answer: APIResponse;
+        try {
+          answer = await route.fetch({ timeout: 0 });
+        } catch (error) {
+          await route.abort("failed");
+          const failed = { headers: () => ({}), status: () => 0 };
+          answers.push(read(request, failed, { code: "FETCH_FAILED", error: String(error) }));
+          return;
+        }
+        const body: unknown = await answer.json().catch(() => null);
+        await route.fulfill({ response: answer });
+        if ((await request.response()) !== null) answers.push(read(request, answer, body));
+      } catch (error) {
+        if (!page.isClosed()) throw error;
+      }
+    }
+  );
+  return answers;
+}
+
+export function watchRoutedAnswers(
+  page: Page,
+  method: string,
+  path: string
+): Promise<KeyedAnswer[]> {
+  return routedAnswers(page, method, path, keyedAnswer);
 }
 
 export async function dropFirstAnswer(

@@ -1,5 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+_SOURCE_WALK = [
+    "TestEveryHandlerThatLeavesAFactUnspentRetriesIt",
+    "TestUnspentPolicyWalkResolvesAliasedFactTypes",
+]
 
 go_library(
     name = "workflow",
@@ -48,6 +53,10 @@ go_test(
     name = "workflow_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
     data = [
         "handoff_line_extract.txt",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -64,6 +73,7 @@ go_test(
     ],
     shards = 10,  # keep
     tags = ["cpu:4"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
@@ -77,6 +87,7 @@ go_test(
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
@@ -109,11 +120,13 @@ go_test(
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 
@@ -124,6 +137,30 @@ go_tagged_inner(
     standalone = True,
     tag = "e2e",
     visibility = ["//packages/daemon:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "workflow_source_walk_test",
+    size = "small",
+    timeout = "short",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = [
+        "//packages/daemon:tree",
+        "//packages/envoy:go_tree",
+    ],
+    deadline = 60,
+    env = {},
+    services = [],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
 # keep

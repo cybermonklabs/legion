@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1361,6 +1362,89 @@ func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, re
 				builds.buildName(reader), builds.previousName(), text, words)
 		}
 	}
+}
+
+func pageDeleteHeader(capabilities ...string) http.Header {
+	header := asUser(dispatchTestLogin)
+	header.Set(contracts.DispatchWebBuildHeader, "/assets/index-twobuild-page.js")
+	for _, capability := range capabilities {
+		header.Add(contracts.DispatchWebCapabilitiesHeader, capability)
+	}
+	return header
+}
+
+// This build's delete writes no mark, so a rollback from a release of the marked delete lands on a
+// build that adds no row to artifact_deletions and raises no count that release left there. A
+// delete of a written document answers 409 ARTIFACT_NOT_UNTOUCHED and leaves the document as it
+// stood: no row of artifact_deletions where it had none, and the count as it stands where a
+// release of the marked delete deleted and restored the document before the rollback. The
+// delete-mark test hook stands in for that earlier delete and restore, since this build serves no
+// delete that marks. Each document is deleted at /api/v1 and /api/v2 by a person who names no
+// page, as the CLI does, by a page that names its build and the document-delete capability, and by
+// an earlier page, which names its build alone. The deletes run through this build, and through
+// the previous build too where it answers a restore of a live document 409
+// RESTORE_NOT_AVAILABLE, as a build that serves no restore does: where this build serves the
+// marked delete behind a flag that is off, that leg is the only one that judges the build a
+// rollback lands on. Beside a release of the marked delete, which answers that restore 200, and
+// beside a build before the restore route, whose router answers it 404 NOT_FOUND (no route), they
+// run through this build alone; any other answer fails the row, so that leg never drops out unseen.
+// The row fails at a build whose delete writes or raises a mark.
+func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	previous, current := builds.previous(), builds.current()
+	project := uniqueProjectKey(t, "NMRK")
+	current.createProject(t, project, "Documents whose delete writes no mark")
+	issue, _ := createDocument(t, current, project, "Written documents a delete leaves standing", "The spec.\n")
+	written, _ := uploadVersionedDocument(t, current, issue, "Written.md", "# Written\n\nWords somebody wrote.\n")
+	restored, _ := uploadVersionedDocument(t, current, issue, "Written, deleted and restored.md", "# Restored\n\nWords somebody wrote before a delete.\n")
+	for _, action := range []string{"mark", "clear"} {
+		current.call(t, http.MethodPost, "/api/v1/artifacts/"+restored+"/_test/delete-mark", `{"action":"`+action+`"}`, http.StatusNoContent)
+	}
+	var count int
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select delete_count from artifact_deletions where artifact_id = $1 and deleted_at is null and deleted_by is null
+	`, restored).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("after the delete-mark hook's mark and clear, document %s holds an unmarked row of artifact_deletions with delete count %d (%v), want 1", restored, count, err)
+	}
+
+	var cases []removalCase
+	for _, document := range []struct{ what, id string }{
+		{"a written document", written},
+		{"a written document deleted and restored before", restored},
+	} {
+		for _, caller := range []struct {
+			what   string
+			header http.Header
+		}{
+			{"a person who names no page", asUser(dispatchTestLogin)},
+			{"a page that holds the document-delete capability", pageDeleteHeader(contracts.WebCapabilityDocumentDelete)},
+			{"an earlier page", pageDeleteHeader()},
+		} {
+			cases = append(cases, removalCase{what: caller.what + "'s delete of " + document.what, id: document.id,
+				header: caller.header, status: http.StatusConflict, code: "ARTIFACT_NOT_UNTOUCHED"})
+		}
+	}
+	servers := []*dispatchProcess{current}
+	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); {
+	case answer.status == http.StatusConflict && answer.code() == "RESTORE_NOT_AVAILABLE":
+		servers = append(servers, previous)
+	case answer.status == http.StatusOK, answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND":
+		t.Logf("the %s answers the restore of a live document with %s: a release of the marked delete, or a build before the restore route, so the deletes run through the %s alone",
+			builds.previousName(), answer, builds.currentName())
+	default:
+		t.Fatalf("the %s answers the restore of a live document with %s, which no build answers that serves no restore (409 RESTORE_NOT_AVAILABLE), serves the marked delete (200) or predates the restore route (404 NOT_FOUND)",
+			builds.previousName(), answer)
+	}
+	for _, server := range servers {
+		for _, version := range []string{"v1", "v2"} {
+			requireRemovalAnswers(t, builds, server, version, cases)
+		}
+	}
+	requireNoDeletionState(t, builds, "after the deletes of written documents", restored)
 }
 
 func documentUpload(t *testing.T, name, markdown string) string {
