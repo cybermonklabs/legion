@@ -10,9 +10,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -23,7 +25,6 @@ const (
 
 const (
 	askPublishedLine = "outbox update ask published to the role topic"
-	askNoHolderLine  = "outbox update ask finished undelivered: no live session holds the role"
 	askLeftLine      = "outbox update ask finished without a publish: the claim no longer records its round"
 	askSuspendedLine = "outbox update ask finished without a publish: the daemon suspended the claim"
 	askAnsweredLine  = "outbox update ask finished without a publish: the role has answered its round"
@@ -31,15 +32,20 @@ const (
 
 func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
 	t.Helper()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "Asked", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
-			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued, UpdateRound: round}, ""); err != nil {
+			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateReady, UpdateRound: round}, ""); err != nil {
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
 	}
 	logs := &syncBuffer{}
-	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, logs
+	log := jsonLogger(logs)
+	return &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, supervisor: sup,
+		dispatch: &noticeDispatch{}, log: log, now: time.Now, alerts: noticeAlertsForTest(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}, logs
 }
 
 func askRow(t *testing.T, runner *outbox, role claim.Role) record.OutboxRow {
@@ -55,8 +61,12 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 			publisher := &outboxPublisher{}
 			runner, logs := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
 			row := askRow(t, runner, role)
+			if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("run the ask to the %s = %v, want the wait for Envoy's receipt of the publish", role, err)
+			}
+			sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
 			if err := runner.execute(context.Background(), row); err != nil {
-				t.Fatalf("run the ask to the %s: %v", role, err)
+				t.Fatalf("run the ask to the %s after Envoy's receipt = %v, want the row finished", role, err)
 			}
 			token := mustClaimToken(t, "LEGION-208", role)
 			topic := notify.RoleTopicPrefix + string(token)
@@ -90,20 +100,33 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	}
 }
 
-func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
+func TestPodUpdateAskNobodyHoldsIsKeptForTheRolesNextSession(t *testing.T) {
 	t.Parallel()
-	publisher := &outboxPublisher{err: fmt.Errorf("publish to the tester's topic: %w", notify.ErrNoHolder)}
+	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	topic := notify.RoleTopicPrefix + string(token)
+	publisher := &holderPublisher{}
+	publisher.setAbsent(topic)
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleTester: askedRound})
 	row := askRow(t, runner, claim.RoleTester)
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("the ask no session holds = %v, want the row finished", err)
+	if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the ask no session holds = %v, want the wait for Envoy's receipt of the kept ask", err)
 	}
-	lines := loggedLines(t, logs.String(), `"msg":"`+askNoHolderLine+`"`)
-	if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["row"] != float64(row.ID) || lines[0]["round"] != askedRound || lines[0]["pod"] != askedPod {
-		t.Fatalf("lines %q = %v in\n%s\nwant one Info line naming row %d, its round and its pod", askNoHolderLine, lines, logs.String(), row.ID)
+	kept := publisher.keptCopies()
+	if len(kept) != 1 || kept[0].topic != topic || kept[0].key != record.UpdateAskKey(token, row.ID, row.CreatedAt) {
+		t.Fatalf("Envoy kept %+v, want the one ask on %s under the row's key", kept, topic)
+	}
+	if marked := runner.supervisedClaim(token).UpdateTaskedAt; marked != nil {
+		t.Fatalf("Envoy kept the ask but nobody took it; want no mark, got %v", marked)
 	}
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the ask nobody took logged %v, want no published line", published)
+	}
+	reportTakingSession(t, runner, kept[0], "ses-tester")
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("finish the taken ask: %v", err)
+	}
+	if mark := runner.supervisedClaim(token).UpdateTaskedAt; mark == nil || len(publisher.keptCopies()) != 1 {
+		t.Fatalf("after the take, want one mark without another publish; mark %v, copies %+v", mark, publisher.keptCopies())
 	}
 }
 
@@ -139,45 +162,58 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
-	publisher := &outboxPublisher{}
+	timeout := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"}
+	publisher := &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: %w", timeout)}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
 	row := askRow(t, runner, claim.RoleImplementer)
-	for _, cause := range []error{
-		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
-		notify.ErrRefusedByHolder{Holder: "ses_i"},
-		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
-	} {
-		publisher.err = fmt.Errorf("publish to the implementer's topic: %w", cause)
-		err := runner.execute(context.Background(), row)
-		if err == nil || !errors.Is(err, cause) {
-			t.Fatalf("the ask answered %v = %v, want the answer as a failure, retried", cause, err)
+	for attempt := range 2 {
+		if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("attempt %d of the ask its holder did not confirm = %v, want the wait for the row's retry", attempt, err)
 		}
-		t.Logf("%T: %v", cause, err)
 	}
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the failed asks logged %v, want no published line", published)
 	}
 	second := askRow(t, runner, claim.RoleImplementer)
-	if err := runner.execute(context.Background(), second); err == nil {
-		t.Fatalf("the ask of row %d was taken while every publish fails, want its retry", second.ID)
+	if err := runner.execute(t.Context(), second); err != nil {
+		t.Fatalf("the duplicate row %d must finish without publishing: %v", second.ID, err)
 	}
 	publisher.err = nil
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("the attempt of row %d once the publish goes through = %v, want the row finished", row.ID, err)
+	if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the attempt of row %d once the publish goes through = %v, want the wait for Envoy's receipt", row.ID, err)
 	}
 	token, tester := mustClaimToken(t, "LEGION-208", claim.RoleImplementer), mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	keys := publisher.keys()
-	if len(keys) != 5 {
-		t.Fatalf("the attempts published under the keys %q, want five: row %d's four and row %d's one", keys, row.ID, second.ID)
+	want := record.UpdateAskKey(token, row.ID, row.CreatedAt)
+	if len(keys) != 3 {
+		t.Fatalf("publish keys = %q, want three attempts of row %d and none of duplicate %d", keys, row.ID, second.ID)
 	}
-	if first := keys[0]; keys[1] != first || keys[2] != first || keys[4] != first || keys[3] == first {
-		t.Fatalf("the attempts published under the keys %q, want row %d's one key on each of its attempts and row %d's own key",
-			keys, row.ID, second.ID)
-	}
-	for _, key := range []string{keys[0], keys[3]} {
-		if !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
-			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
+	for _, key := range keys {
+		if key != want || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
+			t.Fatalf("publish key %q must be the implementer's original ask key %q only", key, want)
 		}
+	}
+	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 1 {
+		t.Fatalf("published lines %v, want one: the attempt that went through", published)
+	}
+	sessionsTakeDelivered(t, runner, publisher.delivered(), runner.now())
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the retry of row %d after Envoy's receipt = %v, want the row finished", row.ID, err)
+	}
+	for _, cause := range []error{
+		notify.ErrRefusedByHolder{Holder: "ses_i"},
+		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
+	} {
+		t.Run(fmt.Sprintf("%T", cause), func(t *testing.T) {
+			publisher := &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: %w", cause)}
+			runner, _ := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
+			outputs := captureNoticeOutputs(t, runner)
+			row := askRow(t, runner, claim.RoleImplementer)
+			if err := runner.execute(context.Background(), row); err != nil {
+				t.Fatalf("the ask refused with %v = %v, want the row finished: the core writes it on its issue", cause, err)
+			}
+			outputs.requireCount(t, "LEGION-208", 1)
+		})
 	}
 }
 

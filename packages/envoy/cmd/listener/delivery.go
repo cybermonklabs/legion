@@ -192,6 +192,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			_ = msg.Ack()
 			return
 		}
+		if bus.RoleTakeBefore(msg.Header) != 0 {
+			_ = msg.Ack()
+			return
+		}
 		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata

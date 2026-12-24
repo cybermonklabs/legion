@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -67,12 +68,17 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
 	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
+	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL).WithSourceSession(dispatch.DaemonSession(w.dispatchProject))
+	w.outbox = w.newOutbox(publisher,
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.coreClock = supervision.plan.clock
+	w.outbox.noticeKeep = supervision.plan.noticeKeep
+	if now := supervision.plan.outboxNow; now != nil {
+		w.outbox.now = now
+	}
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
@@ -95,7 +101,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	if w.engine != nil {
 		supervision.finalKept = w.engine.CountLateFinal
 	}
-	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
 		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
 	}

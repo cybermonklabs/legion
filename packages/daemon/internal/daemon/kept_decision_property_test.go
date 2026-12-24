@@ -39,39 +39,56 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
-	keptPropertyRuns     = 30
-	keptPropertySteps    = 100
-	keptPropertyTest     = "TestKeptDecisionsReachTheCurrentArchitectOnce"
-	keptQuiesceBound     = 400
-	keptRoot             = "LEGION-1"
-	keptChild            = "LEGION-2"
+	keptPropertyRuns  = 30
+	keptPropertySteps = 100
+
+	keptPropertyTest = "TestKeptDecisionsReachTheCurrentArchitectOnce"
+
+	keptQuiesceBound = 400
+
+	keptRoot = "LEGION-1"
+
+	keptChild = "LEGION-2"
+
 	keptChildPullRequest = 42
-	keptGrandchild       = "LEGION-3"
-	keptQueued           = "LEGION-4"
-	keptBlocker          = "LEGION-9"
-	keptTogether         = 3
-	keptCrashLapseSteps  = 3
+
+	keptGrandchild = "LEGION-3"
+
+	keptQueued = "LEGION-4"
+
+	keptBlocker = "LEGION-9"
+
+	keptTogether = 3
+
+	keptCrashLapseSteps = 3
 )
 
 type keptTelling struct {
-	ref              string
-	prompt           bool
-	hears            bool
-	retold           bool
+	ref string
+
+	prompt bool
+	hears  bool
+
+	retold bool
+
 	afterFailedWrite bool
-	named            uint64
-	root             uint64
-	row              int64
-	tree             string
-	issueTree        string
-	how              string
-	step             int
+
+	named uint64
+	root  uint64
+
+	row int64
+
+	tree      string
+	issueTree string
+	how       string
+	step      int
 }
 
 type keptRef struct {
@@ -83,11 +100,16 @@ type keptPublishMode int
 
 const (
 	keptDelivers keptPublishMode = iota
+
 	keptNoHolder
+
 	keptRefuses
 	keptReceiptTimeout
+
 	keptDenied
+
 	keptDeliveryFailed
+
 	keptModes
 )
 
@@ -109,17 +131,20 @@ func (m keptPublishMode) String() string {
 }
 
 type keptRace struct {
-	what    string
-	mode    keptPublishMode
-	run     func() error
+	what string
+	mode keptPublishMode
+	run  func() error
+
 	ran     bool
 	err     error
 	outcome string
-	unrun   func() error
+
+	unrun func() error
 }
 
 type keptPublisher struct {
 	fakeRoleListener
+
 	t         *testing.T
 	mu        sync.Mutex
 	mode      keptPublishMode
@@ -133,14 +158,18 @@ type keptPublisher struct {
 	genMu     sync.Mutex
 	genAt     map[string]uint64
 	genErr    error
+	take      func(context.Context, string, string) error
 }
 
 func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
 	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
-func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	return false, "", p.publish(topic, message, unmarked(payload), key, true)
+func (p *keptPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, _ notify.NoticeWindow) (notify.Delivery, error) {
+	if err := p.publish(topic, message, unmarked(payload), key, true); err != nil {
+		return notify.Delivery{}, err
+	}
+	return notify.Delivery{}, p.take(ctx, topic, key)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -148,10 +177,12 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 	catchUp := isNotice && notice.CatchUp != nil
 	var raced *keptRace
 	if catchUp {
+
 		p.noteGeneration(topic, key)
 		raced = p.disarm()
 	}
 	if raced != nil {
+
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -215,7 +246,7 @@ func (p *keptPublisher) answer(topic string, payload any, key string, raced *kep
 		return mode, fmt.Errorf("publish notice to %s: listener returned 504 Gateway Timeout: %w", topic,
 			notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, EventID: key})
 	case keptReceiptTimeout:
-		if notice, ok := payload.(record.Notice); ok && (raced != nil || notice.Resends == 0) {
+		if _, ok := payload.(record.Notice); ok {
 			return mode, fmt.Errorf("publish notice to %s: listener returned 504 Gateway Timeout: %w", topic,
 				notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-other"})
 		}
@@ -257,10 +288,9 @@ func (p *keptPublisher) published() []outboxPublish {
 
 type keptForgetStore struct {
 	record.Store
-	fails          atomic.Bool
-	run            *keptRun
+	fails atomic.Bool
+
 	failedTellings sync.Map
-	failsToldMark  atomic.Bool
 }
 
 func (s *keptForgetStore) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, root string, kept record.KeptDecisions, row int64) error {
@@ -392,6 +422,7 @@ func (c *keptConn) Prompt(ctx context.Context, send runtime.Send, message string
 	select {
 	case <-gate.release:
 	case <-ctx.Done():
+
 		return ctx.Err()
 	}
 	if gate.refusal != nil {
@@ -410,29 +441,36 @@ func (r keptRefusal) RefusalOutcome() runtime.Outcome {
 }
 
 type keptCounts struct {
-	refusedLaunches      int
-	failedClaim          int
-	retriedFailed        int
-	endedCatchUps        int
-	endedByFailure       int
-	raced                int
-	together             int
-	handovers            int
-	handoversWithoutRun  int
-	orphans              int
-	adoptions            int
-	closes               int
-	streamed             int
-	foreign              int
-	mergeReadyParks      int
-	mergeReadyHandOvers  int
-	handedInPublish      int
-	handedBeforeConfirm  int
-	supersededTimeouts   int
+	refusedLaunches int
+
+	failedClaim int
+
+	retriedFailed int
+
+	endedCatchUps  int
+	endedByFailure int
+
+	raced               int
+	together            int
+	handovers           int
+	handoversWithoutRun int
+	orphans             int
+	adoptions           int
+	closes              int
+	streamed            int
+	foreign             int
+
+	mergeReadyParks     int
+	mergeReadyHandOvers int
+
+	handedInPublish     int
+	handedBeforeConfirm int
+
 	refusedConfirmations int
 	lateRefusals         int
 	interruptedTasks     int
-	publishes            [keptModes]int
+
+	publishes [keptModes]int
 }
 
 func (c *keptCounts) add(other keptCounts) {
@@ -454,7 +492,6 @@ func (c *keptCounts) add(other keptCounts) {
 	c.mergeReadyHandOvers += other.mergeReadyHandOvers
 	c.handedInPublish += other.handedInPublish
 	c.handedBeforeConfirm += other.handedBeforeConfirm
-	c.supersededTimeouts += other.supersededTimeouts
 	c.refusedConfirmations += other.refusedConfirmations
 	c.lateRefusals += other.lateRefusals
 	c.interruptedTasks += other.interruptedTasks
@@ -469,7 +506,7 @@ func (c keptCounts) String() string {
 		"%d publishes held open for an interleaving, %d steps ran rows at once, %d members handed over (%d without their run), "+
 		"%d children orphaned by a person's todo, %d queued roots adopted, %d trees closed, "+
 		"%d parks left a merge-ready child behind a lingering root that is not done, of which %d members such a close handed over, "+
-		"%d restarts met a streaming agent, %d foreign turns, %d receipt timeouts the re-hold queued no copy for, "+
+		"%d restarts met a streaming agent, %d foreign turns, "+
 		"%d hand-overs inside a catch-up's publish, %d hand-overs between a held task and its confirmation; "+
 		"%d sends refused busy after a turn of the agent's own confirmed them, %d replayed refusals took a confirmation back, "+
 		"%d processes died in a task's turn; "+
@@ -477,20 +514,22 @@ func (c keptCounts) String() string {
 		c.refusedLaunches, c.failedClaim, c.retriedFailed, c.endedCatchUps, c.endedByFailure,
 		c.raced, c.together, c.handovers, c.handoversWithoutRun, c.orphans, c.adoptions, c.closes,
 		c.mergeReadyParks, c.mergeReadyHandOvers,
-		c.streamed, c.foreign, c.supersededTimeouts, c.handedInPublish, c.handedBeforeConfirm,
+		c.streamed, c.foreign, c.handedInPublish, c.handedBeforeConfirm,
 		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks,
 		c.publishes[keptDelivers], c.publishes[keptNoHolder], c.publishes[keptRefuses],
 		c.publishes[keptReceiptTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed])
 }
 
 type keptTree struct {
-	key     string
-	issue   record.Issue
-	token   claim.Token
-	conn    *keptConn
-	topic   string
+	key   string
+	issue record.Issue
+	token claim.Token
+	conn  *keptConn
+	topic string
+
 	prompts int
-	handed  bool
+
+	handed bool
 }
 
 type keptDeparture struct {
@@ -499,7 +538,8 @@ type keptDeparture struct {
 }
 
 type keptRun struct {
-	t     *testing.T
+	t *testing.T
+
 	ctx   context.Context
 	seed  int64
 	rng   *rand.Rand
@@ -525,38 +565,43 @@ type keptRun struct {
 	queued     *keptTree
 	roots      []*keptTree
 
-	decided                          int
-	at                               time.Time
-	tracked                          []keptRef
-	told                             map[string][]keptTelling
-	rowGen                           map[int64]uint64
-	refIssue                         map[string]string
-	decoded                          map[int64]record.OutboxPayload
-	sent                             map[string]bool
-	keys                             map[string]bool
-	applied                          map[string]bool
-	resent                           map[string]int64
-	refused                          map[string]bool
-	owedTree                         map[string]string
-	departed                         map[string][]keptDeparture
-	treeBefore                       map[string]string
-	owedBefore                       map[string]bool
-	rowsBefore                       int64
-	closeLog                         *keptLog
-	closed                           map[uint64]bool
-	publishd                         int
-	counts                           keptCounts
-	seekHeldHandOver                 bool
-	crashed                          map[int64]keptCrashLease
-	audit                            *keptLaneAudit
-	faults                           keptFaultMarkers
-	delivering                       atomic.Int64
-	seekToldAgainAfterAFailedWrite   bool
-	seekDropBesideADeliveringTelling bool
-	seekSpentRehold                  bool
-	spentHold                        *keptTree
-	seekPlan                         keptSeekPlan
-	spentLines                       keptSpentLines
+	decided  int
+	at       time.Time
+	tracked  []keptRef
+	told     map[string][]keptTelling
+	rowGen   map[int64]uint64
+	refIssue map[string]string
+	decoded  map[int64]record.OutboxPayload
+
+	sent    map[string]bool
+	keys    map[string]bool
+	applied map[string]bool
+
+	resent map[string]int64
+
+	refused map[string]bool
+
+	owedTree map[string]string
+
+	departed map[string][]keptDeparture
+
+	treeBefore map[string]string
+	owedBefore map[string]bool
+	rowsBefore int64
+
+	closeLog *keptLog
+
+	closed   map[uint64]bool
+	publishd int
+	counts   keptCounts
+
+	seekHeldHandOver bool
+
+	crashed map[int64]keptCrashLease
+
+	audit   *keptLaneAudit
+	board   *noticeDispatch
+	drainAt time.Time
 }
 
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
@@ -565,6 +610,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
+
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
@@ -636,7 +682,8 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	run := &keptRun{
 		t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
 		pool: pool, records: records,
-		engine:     engine,
+		engine: engine,
+
 		admission:  admit.New(records, engine, 5, "LEGION", quietLogger()),
 		trees:      trees,
 		claims:     keptClaimStore{Store: trees},
@@ -659,7 +706,16 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		applied:    map[string]bool{},
 		resent:     map[string]int64{},
 	}
-	records.run = run
+	run.board = &noticeDispatch{}
+	run.publisher.take = func(ctx context.Context, topic, key string) error {
+		role, ok := strings.CutPrefix(topic, notify.RoleTopicPrefix)
+		if !ok {
+			return fmt.Errorf("a kept notice went to %q instead of a role", topic)
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Key: key, At: time.Now()}
+		_, err := intake.ApplyFact(ctx, run.pool, "envoy", "property-take/"+role+"/"+key, report, noticeReports{r: run.runner})
+		return err
+	}
 	run.publisher.atPublish = run.rootGeneration
 	parent, childKey := keptRoot, keptChild
 	run.root = &keptTree{key: keptRoot, token: mustClaimToken(t, keptRoot, claim.RoleArchitect), conn: newKeptConn(),
@@ -668,18 +724,21 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 			Project: "LEGION", Tree: keptRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			Rank: "A", LastDispatchSeq: 1},
 	}
+
 	run.child = &keptTree{key: keptChild, token: mustClaimToken(t, keptChild, claim.RoleArchitect), conn: newKeptConn(),
 		topic: architectTopic(t, keptChild),
 		issue: record.Issue{Key: keptChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Parent: &parent, Title: "Child", Phase: phase.Planning, Generation: 1,
 			Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
 	}
+
 	run.grandchild = &keptTree{key: keptGrandchild, token: mustClaimToken(t, keptGrandchild, claim.RoleArchitect), conn: newKeptConn(),
 		topic: architectTopic(t, keptGrandchild),
 		issue: record.Issue{Key: keptGrandchild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Parent: &childKey, Title: "Grandchild", Phase: phase.Implementing,
 			Generation: 1, Status: "in_progress", Rank: "C", LastDispatchSeq: 1},
 	}
+
 	run.queued = &keptTree{key: keptQueued, token: mustClaimToken(t, keptQueued, claim.RoleArchitect), conn: newKeptConn(),
 		topic: architectTopic(t, keptQueued),
 		issue: record.Issue{Key: keptQueued, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -691,12 +750,14 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	run.putIssue(run.child.issue)
 	run.putIssue(run.grandchild.issue)
 	run.putIssue(run.queued.issue)
+
 	if err := run.takeSlot(keptRoot); err != nil {
 		run.fatalf("give %s the slot its run holds: %v", keptRoot, err)
 	}
 	run.mirror(keptBlocker, "in_progress", 1)
 	run.mirror(keptQueued, "todo", 1, keptBlocker)
 	run.restart()
+
 	run.enqueueStart()
 	return run
 }
@@ -732,13 +793,15 @@ func (r *keptRun) restart() {
 	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
+
 		RootHears:      answers.rootHears,
 		RootTask:       answers.rootTask,
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
 		RefreshGate:    supervise.NewRefreshGate(0),
-		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	r.t.Cleanup(sup.stop)
 	var unfinished []claim.Token
@@ -750,9 +813,10 @@ func (r *keptRun) restart() {
 	}
 	r.sup = sup
 	r.runner = &outbox{
-		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
+		log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
+		dispatch: r.board, alerts: noticeAlertsForTest(r.t, quietLogger()),
 		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
-		project: "legion", stateDir: r.stateDir, now: time.Now,
+		project: "legion", stateDir: r.stateDir, now: r.outboxNow,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
 		}},
@@ -779,10 +843,8 @@ func (r *keptRun) drive() {
 		r.lapseCrashes(false)
 		r.snapshotRows()
 		r.noteBefore()
-		r.seekPlan = r.faultSeekPlan()
 		enabled := r.enabled()
 		enabled[r.rng.IntN(len(enabled))]()
-		r.seekPlan = keptSeekPlan{}
 		r.noteMoves()
 		r.observe()
 		r.deliverRowsTheRunDoesNotDrive()
@@ -791,14 +853,7 @@ func (r *keptRun) drive() {
 }
 
 func (r *keptRun) enabled() []func() {
-	if sought := r.faultSeekSteps(); sought != nil {
-		return sought
-	}
-	ops := []func(){r.toggleForget}
-	if !r.spentHolding() {
-		ops = append(ops, r.togglePublisher)
-	}
-	ops = append(ops, r.toggleLaunch, r.restartDaemon)
+	ops := []func(){r.toggleForget, r.togglePublisher, r.toggleLaunch, r.restartDaemon}
 	if !r.architectHears(r.root) {
 		ops = append(ops, r.decide)
 	}
@@ -811,7 +866,7 @@ func (r *keptRun) enabled() []func() {
 	if !r.queued.handed && r.waitsForItsSlot(r.queued) {
 		ops = append(ops, r.decideQueued)
 	}
-	if r.root.issue.Status == "in_progress" && !r.root.issue.Lingers() && !r.spentHoldOn(r.root) {
+	if r.root.issue.Status == "in_progress" && !r.root.issue.Lingers() {
 		ops = append(ops, r.park)
 	}
 	if record.OutOfWorkflow(r.root.issue.Status) && !r.root.issue.Lingers() {
@@ -823,6 +878,7 @@ func (r *keptRun) enabled() []func() {
 	reserved := r.reservesMembers()
 	if !reserved && r.handOverEnabled(r.child) {
 		ops = append(ops, r.handOverChild)
+
 		if r.handsOverEveryMember() {
 			ops = append(ops, r.handOverChildWithoutItsRun)
 		}
@@ -834,7 +890,7 @@ func (r *keptRun) enabled() []func() {
 		ops = append(ops, r.orphanChild)
 	}
 	if !r.queued.handed {
-		if target := r.adoptionTarget(); target != nil && !r.spentHoldOn(target) {
+		if target := r.adoptionTarget(); target != nil {
 			ops = append(ops, r.adoptQueued)
 		}
 	}
@@ -874,7 +930,7 @@ func (r *keptRun) enabled() []func() {
 		if r.lateRefusalEnabled(tree) {
 			ops = append(ops, func() { r.lateRefusalAfterAConfirmation(tree) })
 		}
-		if r.deathEnabled(tree) && !r.spentHoldOn(tree) {
+		if r.deathEnabled(tree) {
 			ops = append(ops, func() { r.deathInTheTasksTurn(tree) })
 		}
 	}
@@ -1066,7 +1122,9 @@ func keptOutcome(outcome record.RelayOutcome) string {
 
 const (
 	keptParkClosed = iota
+
 	keptParkOutright
+
 	keptParkOverAMergeReadyChild
 	keptParkModes
 )
@@ -1086,6 +1144,7 @@ func (r *keptRun) park() {
 	}
 	r.root.issue.Phase, r.root.issue.Status, r.root.issue.LingerUntil = phase.Done, status, nil
 	if lingers {
+
 		until := time.Now()
 		r.root.issue.LingerUntil = &until
 	}
@@ -1128,6 +1187,7 @@ func (r *keptRun) readmitRoot() error {
 	r.root.issue.Generation++
 	r.root.issue.TreeGeneration = r.root.issue.Generation
 	r.root.issue.Status, r.root.issue.Phase, r.root.issue.LingerUntil = "in_progress", phase.Admitted, nil
+
 	if err := putReadmittedRoot(r.ctx, r.pool, r.records, r.root.issue); err != nil {
 		return err
 	}
@@ -1445,6 +1505,7 @@ func (r *keptRun) closeTheTree(first *keptTree) error {
 				keptRoot, ref, logged)
 		}
 	}
+
 	order := []*keptTree{r.child, r.grandchild, r.queued}
 	if first != nil {
 		order = append([]*keptTree{first}, slices.DeleteFunc(order, func(member *keptTree) bool { return member == first })...)
@@ -1515,9 +1576,6 @@ func (r *keptRun) runRow() {
 	due := r.claimable()
 	pick := r.soughtStart(due)
 	if pick < 0 {
-		pick = r.soughtRow(due)
-	}
-	if pick < 0 {
 		pick = r.rng.IntN(len(due))
 	}
 	row := due[pick]
@@ -1526,7 +1584,7 @@ func (r *keptRun) runRow() {
 		r.fatalf("decode outbox row %d: %v", row.ID, err)
 	}
 	claimed, runErr := r.runOne(keptSiteRunRow, &row, payload)
-	crashed := claimed && runErr == nil && (r.rng.IntN(6) == 0 || r.crashesForTheDrop(row))
+	crashed := claimed && runErr == nil && r.rng.IntN(6) == 0
 	if claimed && runErr == nil && !crashed {
 		if err := r.finishRow(row); err != nil {
 			r.fatalf("finish outbox row %d: %v", row.ID, err)
@@ -1602,10 +1660,7 @@ func (r *keptRun) runTogether() {
 func (r *keptRun) raceRow() {
 	due := r.claimable()
 	catchUps := r.keptCatchUps(due)
-	pick := r.soughtRace(catchUps)
-	if pick < 0 {
-		pick = r.rng.IntN(len(catchUps))
-	}
+	pick := r.rng.IntN(len(catchUps))
 	row := catchUps[pick]
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -1615,19 +1670,8 @@ func (r *keptRun) raceRow() {
 	if len(ops) == 0 {
 		r.fatalf("no operation to interleave with the publish of outbox row %d", row.ID)
 	}
-	op := r.soughtRaceOp(row, ops)
-	if op < 0 {
-		op = r.rng.IntN(len(ops))
-	}
-	race := r.prepareRace(ops[op])
-	mode, sought := r.soughtRaceMode(row)
-	if !sought {
-		mode = []keptPublishMode{keptDelivers, keptReceiptTimeout}[r.rng.IntN(2)]
-	}
-	race.mode = mode
-	r.markDelivering(race, row.ID)
-	answered := r.publisher.answers()
-	spent := r.spentLines.mark()
+	race := r.prepareRace(ops[r.rng.IntN(len(ops))])
+	race.mode = []keptPublishMode{keptDelivers, keptReceiptTimeout}[r.rng.IntN(2)]
 	r.publisher.arm(race)
 	claimed, runErr := r.runOne(keptSiteRaceCatchUp, &row, payload)
 	r.publisher.disarm()
@@ -1648,23 +1692,6 @@ func (r *keptRun) raceRow() {
 	}
 	r.tracef("race-row id=%d what=%s answer=%s during=%s ran=%t [%s] outcome=%s", row.ID, keptRowWhat(payload),
 		race.mode, race.what, race.ran, race.outcome, keptRunOutcome(claimed, runErr, false))
-	if r.publisher.answers()[keptReceiptTimeout] > answered[keptReceiptTimeout] {
-		if r.copiesOf(row.ID) == 0 {
-			r.counts.supersededTimeouts++
-			r.tracef("the re-hold of row %d queued no copy: the publish was superseded while it ran or its re-holds are spent, so what it claimed is handed over", row.ID)
-		}
-		if runErr == nil {
-			r.markSpentRehold(row, payload, spent)
-		}
-	}
-}
-
-func (r *keptRun) copiesOf(row int64) int {
-	var copies int
-	if err := r.pool.QueryRow(r.ctx, "select count(*) from outbox where (payload->>'resend_of')::bigint = $1", row).Scan(&copies); err != nil {
-		r.fatalf("count the copies of outbox row %d: %v", row, err)
-	}
-	return copies
 }
 
 type keptRaceOp struct {
@@ -2059,6 +2086,7 @@ func (r *keptRun) ready(tree *keptTree) {
 	r.sup.deps.Conns.(*fake.Conns).Register(tree.token, tree.conn)
 	launch := machine.Claim().Generation
 	r.handle(machine, supervise.StreamHello{Claim: tree.token, Generation: launch})
+
 	session := "ses-architect-" + tree.key
 	if state := machine.Claim().State; state == supervise.StateShimConnected || state == supervise.StateRegistered || supervise.SaidReady(state) {
 		r.handle(machine, supervise.RequestRegister{Claim: tree.token, Generation: launch, Session: session, SessionFile: "/tmp/" + session + ".jsonl"})
@@ -2249,6 +2277,7 @@ func (r *keptRun) busyRefusalAfterAConfirmation(tree *keptTree) {
 		r.readmit()
 	}
 	gate := tree.conn.hold(keptBusy)
+
 	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	if !keptArrived(gate) {
@@ -2261,10 +2290,13 @@ func (r *keptRun) busyRefusalAfterAConfirmation(tree *keptTree) {
 		<-gate.arrived
 	}
 	sent := keptPendingID(machine.Claim())
+
 	r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
 	confirmed := machine.Claim().Pending != nil && !machine.Claim().Pending.ConfirmedAt.IsZero()
+
 	close(gate.release)
 	r.waitMachines()
+
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	r.waitMachines()
 	if confirmed {
@@ -2316,11 +2348,13 @@ func (r *keptRun) lateRefusalAfterAConfirmation(tree *keptTree) {
 		r.endTurnUnconfirmed(tree, machine, "late-refusal", sent)
 		return
 	}
+
 	r.sup.deps.Conns.(*fake.Conns).Register(tree.token, tree.conn)
 	r.handle(machine, supervise.StreamLateRefusal{Claim: tree.token, DeliveryID: sent, Error: keptBusy.reason,
 		Outcome: keptBusy.RefusalOutcome(), Replayed: true, ConnSequence: tree.conn.Sequence()})
 	r.waitMachines()
 	r.noteTakeBack(tree, sent)
+
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	r.waitMachines()
 	r.counts.lateRefusals++
@@ -2362,6 +2396,7 @@ func (r *keptRun) deathInTheTasksTurn(tree *keptTree) {
 	r.counts.interruptedTasks++
 	r.tracef("death tree=%s delivery=%s pending=%s architect=%s: the process died in the task's turn", tree.key,
 		sent, keptPendingID(machine.Claim()), keptClaimState(r.claimState(tree)))
+
 	if r.readyEnabled(tree) {
 		r.ready(tree)
 	}
@@ -2591,6 +2626,11 @@ func (r *keptRun) runLeftoverRow() {
 	}
 	r.expedite(row.ID)
 	claimed, runErr := r.runOne(keptSiteLeftovers, &row, payload)
+	if claimed && row.Kind == record.OutboxKindNotice {
+		if due, ok := wait.UntilAt(runErr); ok && due.After(r.drainAt) {
+			r.drainAt = due
+		}
+	}
 	if claimed && runErr == nil {
 		if err := r.finishRow(row); err != nil {
 			r.fatalf("finish outbox row %d: %v", row.ID, err)
@@ -2598,6 +2638,14 @@ func (r *keptRun) runLeftoverRow() {
 	}
 	r.tracef("run-row id=%d issue=%s kind=%s what=%s outcome=%s", row.ID, row.Issue, row.Kind, keptRowWhat(payload),
 		keptRunOutcome(claimed, runErr, false))
+}
+
+func (r *keptRun) outboxNow() time.Time {
+	now := time.Now()
+	if r.drainAt.After(now) {
+		return r.drainAt
+	}
+	return now
 }
 
 func (r *keptRun) expedite(id int64) {
@@ -2625,6 +2673,7 @@ func (r *keptRun) held() {
 			line := fmt.Sprintf("at step %d by %s, the architect of %s, while %s stood in the tree of %s",
 				telling.step, telling.how, telling.tree, tracked.issue, telling.issueTree)
 			if (telling.retold || telling.afterFailedWrite) && told[telling.tree] {
+
 				retold++
 				continue
 			}
@@ -2800,9 +2849,6 @@ func (r *keptRun) tell(telling keptTelling) {
 		if !before.prompt && r.records.tellingFailed(before.row) {
 			excused++
 		}
-	}
-	if earlier > 0 && excused > 0 {
-		r.markToldAgainAfterAFailedWrite(telling.ref, telling.tree)
 	}
 	switch {
 	case earlier == 0:

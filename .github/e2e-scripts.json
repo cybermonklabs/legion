@@ -1252,6 +1252,10 @@
       "needs": "a live multi-repository run on the production cluster: it is the operator's acceptance observer, reads that run's daemon, Dispatch, GitHub and kubectl, and starts nothing of its own"
     },
     {
+      "script": "notice-core-rig.sh",
+      "needs": "an isolated Linux checkout with a receipt-capable head listener, the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), Go, Git, jj 0.38 or later, awk, tar, Python 3 and Bun with the checkout's dependencies; it runs on the real daemon, listener, NATS and scratch Dispatch, with no model or deployment credential"
+    },
+    {
       "script": "pane-user-sudo.sh",
       "needs": "root in a throwaway Linux container: useradd, sudo, tmux, go. It makes Unix accounts, writes a rule into /etc/sudoers.d and starts a PostgreSQL cluster, so it runs on no shared box and in no GitHub-hosted job; it installs tmux, sudo, PostgreSQL, the pinned jj and Debian's gh itself (lib/pane-user-box.sh), builds legion from the checkout at the path its sudo rule names, and runs the daemon, its panes and six Go rows as the daemon user it makes"
     },

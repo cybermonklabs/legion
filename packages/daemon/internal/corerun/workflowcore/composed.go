@@ -289,8 +289,8 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.IssueAlert:
-		text := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point; no agent carries it, "+
-			"and it joins the project's outage item if it is still open at its outage point.", ref.Kind, ref.Subject, ref.Episode)
+		text := fmt.Sprintf("Architect of %s: read the step on this issue and decide how to resolve this obligation.\n\nObligation %s %s episode %d remains open.",
+			subject, ref.Kind, ref.Subject, ref.Episode)
 		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
 		if err != nil {
 			return fmt.Errorf("read the alert point's start error: %w", err)
@@ -298,11 +298,10 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if found {
 			text += " Its start failed: " + strings.TrimSuffix(startError, ".") + "."
 		}
-		message, alert := record.ObligationAlert(text, *ref)
-		if err := c.Core.flow.Enqueue(ctx, tx, subject, message); err != nil {
+		if err := c.Core.flow.Enqueue(ctx, tx, subject, record.MessagePost{Body: text}); err != nil {
 			return fmt.Errorf("write the alert point of %s %s episode %d on its issue: %w", ref.Kind, ref.Subject, ref.Episode, err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, subject, alert)
+		return nil
 	case composed.OutageJoin:
 		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
 		if err != nil {
@@ -316,15 +315,15 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, subject); err != nil {
 			return fmt.Errorf("record the outage's origin: %w", err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, subject, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
-			Effect: int64(effect.ID), Obligation: ref, LastError: lastError})
+		return corerun.CarryWorkflowOutage(ctx, tx, subject, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
+			Effect: int64(effect.ID), Obligation: ref, LastError: lastError}, c.Core.flow.Enqueue)
 	case composed.OutageEnd:
 		var issue string
 		if err := tx.QueryRow(ctx, `select issue from core_outage_origins where core = $1 and project = $2 and item = $3`,
 			Name, project, effect.Item).Scan(&issue); err != nil {
 			return fmt.Errorf("read the outage's origin: %w", err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "end", Item: effect.Item, Effect: int64(effect.ID)})
+		return corerun.CarryWorkflowOutage(ctx, tx, issue, record.CoreOutage{Project: project, Action: "end", Item: effect.Item, Effect: int64(effect.ID)}, c.Core.flow.Enqueue)
 	case composed.RefuseOpen, composed.RefuseEnd, composed.RefuseMoot:
 		return fmt.Errorf("the composed table refused %s of %s/%s episode %d", effect.Kind, ref.Kind, ref.Subject, ref.Episode)
 	}

@@ -323,17 +323,13 @@ func launchedController(ctx context.Context, st *store.Store, project string) (s
 	return c, nil
 }
 
-func claimReadyHook(keeper *controllerKeeper, workflow func(supervise.Claim)) func(supervise.Claim) {
+func claimReadyHook(keeper *controllerKeeper) func(supervise.Claim) {
 	if keeper == nil {
-		return workflow
+		return nil
 	}
 	return func(c supervise.Claim) {
 		if c.Role == claim.RoleController {
 			keeper.ready(c)
-			return
-		}
-		if workflow != nil {
-			workflow(c)
 		}
 	}
 }

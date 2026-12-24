@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -29,7 +28,7 @@ import (
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
-func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
+func TestPhaseWorkReachesItsWorkerWithAFirstMessagePending(t *testing.T) {
 	run := startFirstMessagePhase(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof")
 	r, issue, implementer, tester, call := run.r, run.issue, run.implementer, run.tester, run.call
 	pointFirstMessageModel(t, r, run.model.url)
@@ -61,56 +60,46 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		t.Fatalf("implementer handoff: %s", answer.text)
 	}
 	r.await("testing to open while the first message is held", 3*time.Minute, func() bool { return r.issue(issue).Phase == phase.Testing })
-	var phaseStart int64
-	r.await("the tester's phase start to be queued", 3*time.Minute, func() bool {
-		err := r.st.Pool().QueryRow(testwait.Context(t), `select id from outbox
-			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-			and payload->>'role' = 'tester' and payload->>'phase' = 'testing'`, issue).Scan(&phaseStart)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("read the tester's phase start: %v", err)
-		}
-		return true
-	})
-	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, issue, nil, time.Now().Add(time.Hour))
-		if err != nil {
-			return err
-		}
-		for _, row := range due {
-			if row.ID == phaseStart {
-				t.Fatalf("phase start %d is due before the first message starts a turn", phaseStart)
+	r.step("the-task-reaches-its-worker-before-the-first-message", func() {
+		if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+			held, found := r.heldClaim(tester)
+			if !found || held.SessionFile == "" {
+				return false
 			}
+			body, err := os.ReadFile(held.SessionFile)
+			if err != nil {
+				return false
+			}
+			for _, input := range sessionsReadTranscript(body).inputs {
+				if strings.Contains(input, "Prove the first message.") {
+					return true
+				}
+			}
+			return false
+		}) {
+			held, _ := r.heldClaim(tester)
+			r.fails("task-delayed-behind-first-message", "testing opened but its task did not reach %s while its first message was held: %+v", tester, held.Pending)
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read due starts: %v", err)
-	}
-	during, found := r.heldClaim(tester)
-	if !found || during.Pending != nil {
-		t.Fatalf("tester before releasing the message = %+v, found %t; want no phase delivery", during, found)
-	}
-	r.front.unblockRole(tester)
-	firstMessageAwaitInput(t, r, tester, text)
+		if copies := firstMessageInputCount(t, r, tester, text); copies != 0 {
+			r.fails("first-message-stayed-pending", "found %d copies of %q before the role was released", copies, text)
+		}
+	})
 	before, found := r.heldClaim(tester)
 	if !found || before.Session == "" {
-		t.Fatal("tester has no session after its first message")
+		t.Fatal("tester has no session after taking the task")
 	}
 	storedBefore, found := firstMessageRecordedClaim(t, r, tester)
 	if !found || storedBefore.SessionAgent != "step:2:p" {
-		t.Fatalf("tester agent before its phase = %q, found %t; want step:2:p", storedBefore.SessionAgent, found)
+		t.Fatalf("tester agent while the message is held = %q, found %t; want step:2:p", storedBefore.SessionAgent, found)
 	}
-	waitFirstMessageStartSettled(t, r, issue, tester)
-	r.await("testing work in the same tester session", 3*time.Minute, func() bool {
-		held, exists := r.heldClaim(tester)
-		if !exists || held.SessionFile == "" {
-			return false
-		}
-		data, err := os.ReadFile(held.SessionFile)
-		return err == nil && strings.Contains(string(data), "Phase: testing")
+	r.front.unblockRole(tester)
+	r.await("the retained first message to reach the same tester after its task", 3*time.Minute, func() bool {
+		return firstMessageInputCount(t, r, tester, text) > 0
 	})
+	waitFirstMessageStartSettled(t, r, issue, tester)
+	if copies := firstMessageInputCount(t, r, tester, text); copies != 1 {
+		t.Fatalf("the retained message reached the tester %d times, want exactly once", copies)
+	}
 	after, found := r.heldClaim(tester)
 	if !found || after.Session != before.Session || r.rt.current(tester).pid != pid {
 		t.Fatalf("tester changed session or process: before %s/%d, after %+v", before.Session, pid, after)

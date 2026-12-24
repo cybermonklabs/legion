@@ -14,6 +14,25 @@ go_library(
     ],
 )
 
+# keep
+filegroup(
+    name = "publish_capture_fixtures",
+    srcs = glob(
+        [
+            "testdata/publish/*.json",
+            "testdata/publish/*.request.json.gz",
+            "testdata/publish-kept/200-holder.json",
+            "testdata/publish-kept/202-unclaimed.json",
+            "testdata/publish-kept/403-capability.json",
+            "testdata/publish-kept/403-publish-denied.json",
+            "testdata/publish-kept/503-maybe-stored-in-process.json",
+            "testdata/publish-kept/listener.rev",
+        ],
+        allow_empty = False,
+    ),
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
 go_test(
     name = "notify_test",
     size = "small",
@@ -23,6 +42,8 @@ go_test(
         "envelope_role_field_test.go",
         "notify_test.go",
         "publish_answers_test.go",
+        "publish_capture_operator_test.go",
+        "publish_kept_answers_test.go",
         "publish_request_test.go",
         "role_holder_test.go",
         "session_test.go",

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The Envoy consumer-name store accepts Legion's project-scoped notice-report consumer
+    (`legion-go-<project>-notice-reports`) for deployments using `consumer_names: fresh`.
+
+    A Legion daemon can request a take receipt for a role message that may reach only its live
+    holder before an absolute deadline. Envoy does not wake the role or copy the message to a
+    later holder.
+time: 2026-12-21T20:44:48Z
+custom:
+    Issue: INFRA-3570

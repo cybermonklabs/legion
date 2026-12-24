@@ -61,7 +61,7 @@ func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t
 					rig.waits(t, "for a claim of a root at work in a tree that runs")
 					return
 				}
-				rig.nobodyHolds(t, tc.kept, false, "for a claim of a root that waits in the line", 0, 0)
+				rig.nobodyHolds(t, false, "for a claim of a root that waits in the line", 0, 0)
 			})
 		}
 	}

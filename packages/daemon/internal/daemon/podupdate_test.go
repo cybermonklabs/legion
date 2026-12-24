@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -228,7 +229,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
 		second: map[string]bool{}, wakePace: opts.wakePace, pod: opts.pod}
-	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, dispatchProject: "LEGION", notices: rig.listener, supervisor: sup, log: log,
+		now: clock.Now, alerts: noTopicAlerts(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 	for _, role := range roles {
 		if !role.session {
 			continue
@@ -410,20 +412,79 @@ func (r *podUpdateRig) runLane() {
 func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	r.t.Helper()
 	r.asks()
-	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish", row.ID), func() bool {
+	finished := false
+	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish or be kept", row.ID), func() bool {
 		r.settleAll()
 		err := r.lane.execute(r.ctx, row)
 		if errors.Is(err, wait.ErrWaiting) {
+			if r.keptAsk(row) {
+				return true
+			}
+			r.takeAsk(row, deliveredBy(r.listener))
 			return false
 		}
 		if err != nil {
 			r.t.Fatalf("run update ask %d: %v", row.ID, err)
 		}
+		finished = true
 		return true
 	})
+	if !finished {
+		return
+	}
 	if _, err := r.pool.Exec(r.ctx, "delete from outbox where id = $1", row.ID); err != nil {
 		r.t.Fatalf("finish update ask %d: %v", row.ID, err)
 	}
+}
+
+func (r *podUpdateRig) keptAsk(row record.OutboxRow) bool {
+	for _, p := range r.listener.keptCopies() {
+		if id, ok := record.NoticeRowOfKey(p.key); ok && id == row.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *podUpdateRig) takeAsk(row record.OutboxRow, publishes []outboxPublish) {
+	r.t.Helper()
+	for _, p := range publishes {
+		if id, ok := record.NoticeRowOfKey(p.key); !ok || id != row.ID {
+			continue
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(p.topic, notify.RoleTopicPrefix), Key: p.key,
+			At: r.clock.Now().UTC(), Report: fmt.Sprintf("taken-%s-%d", p.topic, row.ID)}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := noticeReports{r: r.lane}.Apply(ctx, tx, report)
+			return err
+		}); err != nil {
+			r.t.Fatalf("apply Envoy's receipt of update ask %d: %v", row.ID, err)
+		}
+		return
+	}
+}
+
+func (r *podUpdateRig) handKept(role claim.Role) {
+	r.t.Helper()
+	kept := r.listener.keptCopies()
+	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
+		for _, p := range kept {
+			if id, ok := record.NoticeRowOfKey(p.key); ok && id == row.ID && p.topic == r.roleTopic(role) {
+				r.takeAsk(row, []outboxPublish{p})
+			}
+		}
+	}
+	r.runLane()
+}
+
+func (r *podUpdateRig) askCopiesTo(role claim.Role) int {
+	n := r.deliveredTo(role)
+	for _, p := range r.listener.keptCopies() {
+		if p.topic == r.roleTopic(role) {
+			n++
+		}
+	}
+	return n
 }
 
 func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(supervise.Claim) bool) supervise.Claim {
@@ -535,7 +596,7 @@ func (r *podUpdateRig) registerInto(role claim.Role, pod string) {
 
 func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	r.t.Helper()
-	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload from outbox where kind = $1 order by id", string(kind))
+	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload, created_at from outbox where kind = $1 order by id", string(kind))
 	if err != nil {
 		r.t.Fatalf("read the %s rows: %v", kind, err)
 	}
@@ -543,7 +604,7 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	var rows []record.OutboxRow
 	for query.Next() {
 		var row record.OutboxRow
-		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 			r.t.Fatalf("read a %s row: %v", kind, err)
 		}
 		rows = append(rows, row)
@@ -1554,7 +1615,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
 		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod}
-	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION", notices: next.listener, supervisor: sup, log: r.log,
+		now: r.clock.Now, alerts: noTopicAlerts(r.t, r.log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	next.s = s
 	return next
 }

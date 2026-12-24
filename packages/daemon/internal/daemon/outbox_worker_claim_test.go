@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -102,28 +104,40 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("ready key a's agent: %v", err)
 	}
 
-	ask := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now()))
-	if err := runner.execute(ctx, ask); err != nil {
-		t.Fatalf("the update ask: %v", err)
-	}
-	topic := notify.RoleTopicPrefix + string(keyed)
-	if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic || published[0].message != "Push your work." {
-		t.Fatalf("the update ask was published as %+v, want it on %s", published, topic)
+	takeAsk := func(row record.OutboxRow, token claim.Token, text string, count int) {
+		t.Helper()
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("execute the update ask for %s: %v, want it held until Envoy's take", token, err)
+		}
+		published := publisher.delivered()
+		topic := notify.RoleTopicPrefix + string(token)
+		key := record.UpdateAskKey(token, row.ID, row.CreatedAt)
+		if len(published) != count || published[count-1].topic != topic || published[count-1].key != key || published[count-1].message != text {
+			t.Fatalf("update asks published as %+v; want %d with the latest on %s under %q saying %q", published, count, topic, key, text)
+		}
+		takePublishedNotice(t, runner, published[count-1], runner.now())
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("settle the update ask for %s after its take: %v", token, err)
+		}
+		if err := runner.finish(ctx, row); err != nil {
+			t.Fatalf("finish the update ask for %s: %v", token, err)
+		}
+		if sent := publisher.publishes(); len(sent) != count {
+			t.Fatalf("after the take, got %d sends, want the %d already sent", len(sent), count)
+		}
 	}
 
+	ask := leasedOutboxRow(t, pool, records,
+		mustOutboxRow(t, issue.Key, record.UpdateAsk{Role: claim.RoleTester, Claim: keyed, Round: "r1", Text: "Push your work."}, time.Now()))
+	takeAsk(ask, keyed, "Push your work.", 1)
+
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateReady, Generation: 1, Session: "ses-tester", SessionFile: "/tmp/tester.jsonl", UpdateRound: "r1"}, ""); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
 	before := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),
 		Payload: json.RawMessage(`{"role":"tester","round":"r1","text":"Push yours too."}`)})
-	if err := runner.execute(ctx, before); err != nil {
-		t.Fatalf("the update ask of the tester's own claim: %v", err)
-	}
-	ownTopic := notify.RoleTopicPrefix + string(own)
-	if published := publisher.publishes(); len(published) != 2 || published[1].topic != ownTopic || published[1].message != "Push yours too." {
-		t.Fatalf("the update ask of the tester's own claim was published as %+v, want it on %s", published, ownTopic)
-	}
+	takeAsk(before, own, "Push yours too.", 2)
 
 	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
 		Generation: 1}, time.Now())
@@ -253,18 +267,39 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 				t.Fatalf("name key a's claim on the tester's step: %v", err)
 			}
 			publisher := &outboxPublisher{}
-			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)})
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("run the hook prompt: %v", err)
+			runner := workerClaimRunner(t, pool, records, publisher, tc.want)
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(),
+				CreatedAt: time.Now(), Payload: json.RawMessage(tc.payload)})
+			if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("run the hook prompt = %v, want it delivered and waiting for Envoy's receipt", err)
 			}
 			topic := notify.RoleTopicPrefix + string(tc.want)
-			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic {
-				t.Fatalf("the hook prompt was published as %+v, want it on %s", published, topic)
+			key := record.OutboxPublishKey(row.ID, row.CreatedAt)
+			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic || published[0].key != key {
+				t.Fatalf("the hook prompt was published as %+v, want it on %s under %q", published, topic, key)
 			}
 		})
 	}
+}
+
+func workerClaimRunner(t *testing.T, pool *store.Pool, records record.Store, publisher outboxNotices, holder claim.Token) *outbox {
+	t.Helper()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	var role claim.Role
+	for _, r := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleArchitect, claim.RolePlanner} {
+		if mustClaimToken(t, "LEGION-208", r) == holder {
+			role = r
+		}
+	}
+	if role == "" {
+		t.Fatalf("%s is no claim of a role of LEGION-208", holder)
+	}
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: holder, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: role, State: supervise.StateWorking, Session: "ses-" + string(role)}, ""); err != nil {
+		t.Fatalf("create the claim %s: %v", holder, err)
+	}
+	return &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, supervisor: sup,
+		log: quietLogger(), now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
@@ -300,16 +335,17 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 				t.Fatalf("name %s on the tester's step: %v", tc.step, err)
 			}
 			publisher := &outboxPublisher{}
-			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)})
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("run the phase-ended message: %v", err)
+			runner := workerClaimRunner(t, pool, records, publisher, tc.want)
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(),
+				CreatedAt: time.Now(), Payload: json.RawMessage(tc.payload)})
+			if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("run the phase-ended message = %v, want it delivered and waiting for Envoy's receipt", err)
 			}
 			topic := notify.RoleTopicPrefix + string(tc.want)
-			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic ||
+			key := record.OutboxPublishKey(row.ID, row.CreatedAt)
+			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic || published[0].key != key ||
 				published[0].message != endedByTheWait.Message(issue) {
-				t.Fatalf("the phase-ended message was published as %+v, want the tester's message on %s", published, topic)
+				t.Fatalf("the phase-ended message was published as %+v, want the tester's message on %s under %q", published, topic, key)
 			}
 		})
 	}

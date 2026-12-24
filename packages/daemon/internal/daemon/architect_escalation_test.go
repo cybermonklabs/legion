@@ -81,17 +81,21 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 		t.Fatalf("published the payload %s, want the architect's escalation with its words, as an escalation of the daemon's", *published[0].Payload)
 	}
 
+	sessionsTakeDelivered(t, runner, []outboxPublish{{topic: published[0].Topic, key: published[0].DedupeKey}}, runner.now())
+	if rows := queued(); rows != 0 {
+		t.Fatalf("%d controller notices remain after the take receipt, want no row for the completed escalation", rows)
+	}
 	if answered := escalate(architect, first); answered.Code != http.StatusOK {
 		t.Fatalf("the escalation sent again after its publish = %d %s, want 200", answered.Code, answered.Body)
 	}
 	if rows := queued(); rows != 0 {
-		t.Fatalf("%d controller notices queued by the escalation sent again after its publish, want none", rows)
+		t.Fatalf("%d controller notices stand after replay of the completed escalation, want none", rows)
 	}
 	if answered := escalate(architect, second); answered.Code != http.StatusOK {
 		t.Fatalf("a second escalation = %d %s, want 200", answered.Code, answered.Body)
 	}
 	if rows := queued(); rows != 1 {
-		t.Fatalf("%d controller notices queued by a second escalation, want one", rows)
+		t.Fatalf("%d controller notices stand after the second escalation, want one", rows)
 	}
 }
 

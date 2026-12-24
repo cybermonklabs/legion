@@ -38,6 +38,7 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	r.waits(mnwChild, 1, record.RequesterPerson)
 
 	r.readMerge(mnwChild, 20)
+
 	r.ranked()
 
 	got := r.started(mnwChild, 2, record.RequesterPerson)
@@ -48,6 +49,7 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	if after := r.gates(mnwChild); !reflect.DeepEqual(after, gates) {
 		t.Fatalf("%s's gate after its next change started = %v, want the approved design %v", mnwChild, after, gates)
 	}
+
 	if told := r.noticed(mnwChild, "child-status"); told != 1 {
 		t.Fatalf("child-status notices of %s = %d, want one, the start of its change's first phase: a re-entry adds another", mnwChild, told)
 	}
@@ -72,23 +74,40 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controllerTold := func(want int, when, why string) {
+	controllerTopic := notify.RoleTopicPrefix + string(claim.ControllerToken(mnwToken))
+	taken := 0
+	takeControllerPublishes := func(wantUnread int) {
+		t.Helper()
+		if standing := r.standing(mnwMergeUnread); standing != wantUnread {
+			t.Fatalf("merge-unread controller notice rows before the take = %d, want %d", standing, wantUnread)
+		}
+		published := r.envoy.acceptedOn(controllerTopic)
+		if len(published) > taken {
+			for _, p := range published[taken:] {
+				takePublishedNotice(t, r.runner, outboxPublish{topic: p.Topic, key: p.DedupeKey}, r.clock())
+			}
+			taken = len(published)
+			r.turn()
+		}
+		if standing := r.standing(mnwMergeUnread); standing != 0 {
+			t.Fatalf("merge-unread controller notice rows after the take = %d, want none", standing)
+		}
+	}
+
+	controllerStored := func(want int, when, why string) {
 		t.Helper()
 		delivered := r.delivered(mnwMergeUnread)
 		if len(delivered) != want {
-			t.Errorf("merge-unread notices the controller's role topic took %s = %d, want %d: %s", when, len(delivered), want, why)
+			t.Errorf("merge-unread notices Envoy stored on the controller's role topic %s = %d, want %d: %s", when, len(delivered), want, why)
 		}
 		for _, notice := range delivered {
 			if notice.Kind != record.MergeUnreadNotice || !strings.Contains(notice.Reason, mnwChild) {
-				t.Errorf("a notice the controller took %s is of kind %s and reads %q, want kind %s naming %s", when, notice.Kind, notice.Reason,
+				t.Errorf("a notice stored for the controller %s is of kind %s and reads %q, want kind %s naming %s", when, notice.Kind, notice.Reason,
 					record.MergeUnreadNotice, mnwChild)
 			}
 			if kept := r.retained(notice.Key); notice.Reason != kept.Reason {
-				t.Errorf("a merge-unread notice the controller took %s reads %q, want the reason queued for it, %q", when, notice.Reason, kept.Reason)
+				t.Errorf("a merge-unread notice stored for the controller %s reads %q, want the reason queued for it, %q", when, notice.Reason, kept.Reason)
 			}
-		}
-		if standing := r.standing(mnwMergeUnread); standing != 0 {
-			t.Errorf("merge-unread controller notice rows standing %s = %d, want none: each is published", when, standing)
 		}
 		if onArchitect := r.envoy.acceptedOn(notify.RoleTopicPrefix + string(architect)); len(onArchitect) != 0 {
 			t.Errorf("%s's architect's role topic took %+v %s, want nothing: merge-unread is the controller's", mnwChild, onArchitect, when)
@@ -110,18 +129,24 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 		t.Fatalf("the search read Dispatch's issue %d and results %d times and sent GitHub %d GETs, want one of each read and no GET",
 			board.counted("issue"), board.counted("results"), github.count(""))
 	}
-	controllerTold(1, "once the search ended", "one, at once")
+	takeControllerPublishes(1)
+	controllerStored(1, "once the search ended", "one, at once")
 
 	sent := gets()
 	start := r.clock()
 	for day := 1; day <= 2; day++ {
 		midnight := start.Truncate(24 * time.Hour).Add(time.Duration(day) * 24 * time.Hour)
-		for _, after := range []time.Duration{30 * time.Minute, 6 * time.Hour, 12 * time.Hour, 18 * time.Hour, 23*time.Hour + 30*time.Minute} {
+		for tick, after := range []time.Duration{30 * time.Minute, 6 * time.Hour, 12 * time.Hour, 18 * time.Hour, 23*time.Hour + 30*time.Minute} {
 			r.at(midnight.Add(after))
 			r.tick()
 			r.turn()
+			if tick == 0 {
+				takeControllerPublishes(1)
+			} else {
+				takeControllerPublishes(0)
+			}
 		}
-		controllerTold(1+day, fmt.Sprintf("after the ticks of day %d (%s)", day, midnight.Format(time.DateOnly)),
+		controllerStored(1+day, fmt.Sprintf("after the ticks of day %d (%s)", day, midnight.Format(time.DateOnly)),
 			"one at once and one for each day's first tick")
 	}
 	if gets() != sent {

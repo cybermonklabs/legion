@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateRig {
@@ -44,11 +46,11 @@ func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	listener := &holderPublisher{}
 	listener.holds(legionController, "ses_controller")
 	runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, notices: listener, supervisor: r.sup,
-		project: podUpdateProject, dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		project: podUpdateProject, dispatchProject: "LEGION", now: time.Now, alerts: noTopicAlerts(r.t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
 		for _, row := range r.rows(kind) {
 			row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-			if err := runner.execute(r.ctx, row); err != nil {
+			if err := runner.execute(r.ctx, row); err != nil && !errors.Is(err, wait.ErrWaiting) {
 				r.t.Fatalf("run the %s row %d: %v", kind, row.ID, err)
 			}
 		}
@@ -134,6 +136,7 @@ func TestARoundItsRootArchitectsSuspensionHoldsIsWrittenOnTheIssue(t *testing.T)
 			publisher := &holderPublisher{}
 			publisher.setAbsent(architectTopic(t, podUpdateIssue))
 			runner := noticeRunner(t, rig, publisher)
+			outputs := captureNoticeOutputs(t, runner)
 			stalled := 0
 			for _, row := range rig.rows(record.OutboxKindNotice) {
 				var notice record.Notice
@@ -152,12 +155,10 @@ func TestARoundItsRootArchitectsSuspensionHoldsIsWrittenOnTheIssue(t *testing.T)
 			if stalled != 1 {
 				t.Fatalf("the sweep wrote %d update-stalled notices, want one", stalled)
 			}
-			messages := podNoticeMessages(t, rig.pool, podUpdateIssue)
-			if len(messages) != 1 {
-				t.Fatalf("messages on %s = %q, want one", podUpdateIssue, messages)
-			}
+			messages := outputs.requireCount(t, podUpdateIssue, 1)
 			architect := rig.tokens[claim.RoleArchitect]
-			for _, want := range []string{"update-stalled notice", "suspended architect " + string(architect) + " (suspended)", "legion claims resume --claim " + string(architect)} {
+			for _, want := range []string{string(record.UpdateStalledNotice), "suspended architect " + string(architect) + " (suspended)",
+				"legion claims resume --claim " + string(architect)} {
 				if !strings.Contains(messages[0], want) {
 					t.Errorf("the message on the issue %q does not say %q", messages[0], want)
 				}

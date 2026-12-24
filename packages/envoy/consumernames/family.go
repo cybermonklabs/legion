@@ -63,7 +63,7 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+var daemonKinds = []string{"dispatch", "github", "wake", "ready", "notice-reports"}
 
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {

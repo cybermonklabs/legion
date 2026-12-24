@@ -1903,7 +1903,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			published, _ := notice.Published(41)
 			copied := published.WithPacingOf(notice)
 			if _, err := NewOutboxRow("LEGION-208", copied, paced); err != nil {
-				t.Fatalf("the re-held copy of a published %s notice is refused, so its architect is never told: %v", notice.Kind, err)
+				t.Fatalf("the published %s notice, its pacing put back, is refused, so its architect is never told a field its kind requires: %v", notice.Kind, err)
 			}
 
 			wire, err := json.Marshal(published)
@@ -1914,14 +1914,14 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			decoder := json.NewDecoder(strings.NewReader(string(wire)))
 			decoder.DisallowUnknownFields()
 			if err := decoder.Decode(&back); err != nil {
-				t.Fatalf("the published %s notice does not read back as a notice, so no re-hold of it can be built: %v", notice.Kind, err)
+				t.Fatalf("the published %s notice does not read back as a notice with unknown fields refused: %v", notice.Kind, err)
 			}
 			want := notice.WithPacingOf(Notice{})
 			want.ResendOf, back.ResendOf = 0, 0
 			if !reflect.DeepEqual(back, want) {
 				gotWire, _ := json.Marshal(back)
 				wantWire, _ := json.Marshal(want)
-				t.Fatalf("the published %s notice is %s, want %s: a published notice that is not the notice the daemon wrote means the re-held copy is not the one its architect was owed", notice.Kind, gotWire, wantWire)
+				t.Fatalf("the published %s notice is %s, want %s: a published notice that is not the notice the daemon wrote is not the one its architect was owed", notice.Kind, gotWire, wantWire)
 			}
 		})
 	}

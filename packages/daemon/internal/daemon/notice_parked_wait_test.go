@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -22,8 +23,8 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 		waited string
 		level  string
 	}{
-		{"a launch the wake pacing parks", true, "a notice of LEGION-1 waits for its architect's launch, which the wake pacing holds until", "DEBUG"},
-		{"a released pod the row's wake brings back", false, "a notice of LEGION-1 waits for the released pod of LEGION-1's architect to come back", "WARN"},
+		{"a launch the wake pacing parks", true, "the phase-finished notice of LEGION-1 waits for its architect's launch, which the wake pacing holds until", "DEBUG"},
+		{"a released pod the row's wake brings back", false, "the phase-finished notice of LEGION-1 waits for the released pod of LEGION-1's architect to come back", "WARN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,6 +58,7 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 				t.Fatalf("record the released architect's claim: %v", err)
 			}
 			publisher := &holderPublisher{}
+			publisher.setAbsent(notify.RoleTopicPrefix + string(token))
 			logs := &syncBuffer{}
 			now := time.Now().UTC()
 			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees, notices: publisher,
@@ -71,13 +73,15 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 				t.Fatalf("run the notice: %v", err)
 			}
 			waits := linesOf(t, logs, "outbox row waits")
-			if len(waits) != 1 || waits[0]["level"] != tc.level || !strings.Contains(fmt.Sprint(waits[0]["error"]), errNoticeWaits.Error()) ||
+			if len(waits) != 1 || waits[0]["level"] != tc.level ||
 				!strings.Contains(fmt.Sprint(waits[0]["error"]), tc.waited) {
 				t.Fatalf("the notice logged %v at attempt %d, want one wait at %s, held for its architect and naming %q:\n%s",
 					waits, waitWarnAttempts, tc.level, tc.waited, logs.String())
 			}
-			if attempts, _ := publisher.snapshot(); attempts != 0 {
-				t.Fatalf("the waiting notice published %d times, want none", attempts)
+			attempts, delivered := publisher.snapshot()
+			kept := publisher.keptCopies()
+			if attempts != 1 || len(kept) != 1 || len(delivered) != 0 {
+				t.Fatalf("the waiting notice made %d publish attempts, kept %+v and delivered %+v; want one kept copy and no delivery", attempts, kept, delivered)
 			}
 			row, present := readHeldRow(t, pool, "LEGION-1")
 			if !present || row.attempts != waitWarnAttempts+1 {

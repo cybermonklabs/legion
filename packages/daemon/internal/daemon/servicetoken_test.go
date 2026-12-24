@@ -191,7 +191,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 
 func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T) {
 	t.Parallel()
-	hub, admin, stream := tokenHub(t, readServiceToken)
+	hub, _, stream := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := daemonGrantConfig(hub.URL())
 	credential, err := natsauth.DaemonCredential("", tokenFile(t, token), cfg.NatsURLs, "", lookup(nil))
@@ -226,41 +226,6 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		}
 	}
 
-	exception := make(chan []byte, 1)
-	subscription, err := subscribeNoticeExceptions(conn, func(data []byte) {
-		select {
-		case exception <- append([]byte(nil), data...):
-		default:
-		}
-	})
-	if err != nil {
-		t.Fatalf("subscribe to role-lane exceptions: %v", err)
-	}
-	defer subscription.Unsubscribe()
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the exceptions subscription: %v", err)
-	}
-	if err := admin.Publish("notifications.envoy.exceptions.notifications.role.example", []byte("retry this notice")); err != nil {
-		t.Fatalf("publish the role-lane exception as the admin: %v", err)
-	}
-	if err := admin.Flush(); err != nil {
-		t.Fatalf("flush the role-lane exception: %v", err)
-	}
-	var got []byte
-	testwait.Eventually(t, "the daemon receiving the role-lane exception, or a refusal of its subscription", func() bool {
-		select {
-		case got = <-exception:
-			return true
-		default:
-			return tokenPermissionRefusals(logs, hub) != ""
-		}
-	})
-	if got == nil {
-		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions:\n%s", tokenPermissionRefusals(logs, hub))
-	}
-	if string(got) != "retry this notice" {
-		t.Fatalf("the role-lane exception = %q, want %q", got, "retry this notice")
-	}
 	if refusals := tokenPermissionRefusals(logs, hub); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)
 	}

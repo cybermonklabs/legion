@@ -138,14 +138,24 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 ### The pure cores and their runner
 
-- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so tests can exercise each step as a function of its state and event.
+- `internal/core` holds the workflow step (`core/workflow`), the composed daemon step (`core/daemon`) and the notice step (`core/notice`).
+  A step is a function of its state and inputs: it reads no clock, database, network or random source and starts no goroutine.
+  Within the daemon module, core packages depend only on other core packages.
 
-- `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
+- `internal/corerun` runs the composed workflow step:
+  it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries out the effects and delivers the obligation points through `corerun.Core`.
+  The notice runner (`internal/daemon/notice_run.go`) applies the notice step under the project's notice-state lock and commits the next state with its pending effects.
+  The outbox carries out those effects (`internal/daemon/notice_core.go`), and intake feeds Envoy's reports back to the step (`internal/daemon/notice_reports.go`).
 
 - `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and carries each effect through the engine's own writes, which it reaches through an interface of its own (`Engine`), the port.
   Imports run one way: the adapter imports neither `internal/workflow` nor `internal/daemon`, and `internal/workflow` imports no adapter but takes its door to the core as an argument of `workflow.New` (`workflow.CoreDoor`), which the daemon builds over its runner and a test over `internal/workflow/workflowtest`.
 
-- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: a core stores no deadline or point, and the table alone times an obligation's work point, its owner's and the controller's notices and its outage.
+- The composed step (`core/daemon`) gives each workflow event to the core that owns it.
+  Its obligation table tracks work points, notices to the owner and controller, and outages.
+  The workflow opens, closes and withdraws obligations through `core.Open`, `core.Close` and `core.Moot`.
+  The notice core opens no workflow obligation.
+  Its state occupies a separate local row per project (`core = 'notice'` in `core_obligation_tables`).
+  `internal/record/store_notice_state.go` owns the SQL for that row and the format that links a notice to its outbox row.
 
 - An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
 
@@ -153,6 +163,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+  A take receipt confirms delivery. If the notice cannot reach its recipient, Dispatch keeps it on the issue for its current architect, without an operator alert or a controller copy.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
@@ -222,11 +233,25 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend or compact an agent, or give it a fresh session, and it may resume any agent.
+- The controller is the project's persistent session; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
   The architect that owns an issue, the one its pod notices reach, holds `replace_pod` and `confirm_pod_release` for that issue's pod too, and `resume_agent` for that issue's agents, so it asks the controller for none of them.
 
-- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
+- A person's design decision on a parked tree is for the tree's architect, not the controller.
+  The daemon keeps the decision for the architect's next start or catch-up when no architect can hear it.
+
+- An ordinary role notice goes only to its intended role.
+  Envoy's `200` (stored) and `202` (kept) answers leave the notice pending; only a receipt that the session took it confirms delivery.
+  The daemon retries a publish that could not connect within the same keep window.
+  If it got a connection but lost the answer, it waits for the copy Envoy may have kept instead of publishing again.
+  A kept notice can start or resume the existing eligible role through Envoy's wake path when the workflow gates allow it.
+  If the recipient cannot take the notice, the daemon leaves it on its Dispatch issue for the current architect. It does not send an alert or a controller copy.
+  This also applies after Envoy reports expiry or the deadline passes: one hour of keep from the first publish plus one hour for the expiry report.
+  Failures to publish, start the role or post the issue message share the project's outage item with workflow failures.
+  Each failed operation contributes once and is cleared when it succeeds or will not be retried.
+  A normal wait for the role does not contribute.
+  A project-release ask cannot wake a role. A stored ask or a role's reply without Envoy's take
+  receipt does not let the release delete the pod. The take must precede the release deadline.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

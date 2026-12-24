@@ -3,11 +3,10 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,9 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -127,6 +124,7 @@ func noticeRows(t *testing.T, pool *store.Pool) []noticeRow {
 	var held []noticeRow
 	for rows.Next() {
 		var row noticeRow
+
 		var pacedAt *time.Time
 		if err := rows.Scan(&row.id, &pacedAt, &row.createdAt, &row.nextAt); err != nil {
 			t.Fatalf("scan a notice row: %v", err)
@@ -205,6 +203,7 @@ func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *tes
 		t.Fatalf("notice rows after %d starts = %d, want one catch-up each", starts, len(rows))
 	}
 	for _, row := range rows {
+
 		if drift := row.pacedAt.Sub(row.nextAt); !row.paced() || drift > time.Microsecond || drift < -time.Microsecond {
 			t.Fatalf("catch-up row %d reserved %s and is due at %s, want the row's moment to be the one the pacing gave it: a ready pulls a row the pacing reserved no moment for forward and the wave goes out at once",
 				row.id, row.pacedAt, row.nextAt)
@@ -230,139 +229,6 @@ func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *tes
 		if inMinute > testWakeRate+testWakeBurst {
 			t.Fatalf("the minute from %s holds %d catch-ups, want at most %d: the rate plus the burst",
 				row.nextAt, inMinute, testWakeRate+testWakeBurst)
-		}
-	}
-}
-
-func TestAReadyLeavesAPacedCatchUpAtItsOwnMoment(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	now := wakeOrigin
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-
-	due := now.Add(5 * testWakeInterval)
-	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	held := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, now.Add(time.Minute))
-	enqueueOutbox(t, pool, records, held)
-
-	if err := runner.releaseWaiting(ctx, architect); err != nil {
-		t.Fatalf("release the notices waiting for %s: %v", architect, err)
-	}
-
-	for _, row := range noticeRows(t, pool) {
-		switch {
-		case row.id == paced && !row.nextAt.Equal(due):
-			t.Fatalf("the paced catch-up is due at %s after the ready, want %s: a ready that pulls it forward lets the wave out at once",
-				row.nextAt, due)
-		case row.id != paced && !row.nextAt.Equal(now):
-			t.Fatalf("the notice waiting on its backoff is due at %s after the ready, want %s: its architect is back", row.nextAt, now)
-		}
-	}
-}
-
-func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	now := wakeOrigin
-	publisher := &holderPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-
-	due := now.Add(4 * testWakeInterval)
-	pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
-		Phase: phase.Planning, Summary: "the planner finished"}, now))
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox while the catch-up waits: %v", err)
-	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
-		t.Fatalf("published %+v while the catch-up waits, want nothing: the architect is woken once, by its catch-up", delivered)
-	}
-
-	now = due
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox at the catch-up's moment: %v", err)
-	}
-	_, delivered := publisher.snapshot()
-	kinds := make([]string, len(delivered))
-	for i, published := range delivered {
-		kinds[i] = string(published.payload.(record.Notice).Kind)
-	}
-	if fmt.Sprint(kinds) != "[catch-up phase-finished]" {
-		t.Fatalf("published %v, want the catch-up then the notice behind it", kinds)
-	}
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows left, want none: both went", rows)
-	}
-}
-
-func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	now := wakeOrigin
-	var logged bytes.Buffer
-	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-
-	due := now.Add(40 * time.Minute)
-	paced := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, due)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: "max_fix_attempts"}, now))
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox while the catch-up waits: %v", err)
-	}
-	var fenced noticeRow
-	for _, row := range noticeRows(t, pool) {
-		if row.id != paced {
-			fenced = row
-		}
-	}
-	if !fenced.nextAt.Equal(due) {
-		t.Fatalf("the fenced row is due at %s, want the catch-up's own moment %s rather than its backoff at %s",
-			fenced.nextAt, due, now.Add(fault.Backoff(0)))
-	}
-
-	attempts := func() int {
-		var attempts int
-		if err := pool.QueryRow(ctx, "select attempts from outbox where id = $1", fenced.id).Scan(&attempts); err != nil {
-			t.Fatalf("read the fenced row's attempts: %v", err)
-		}
-		return attempts
-	}
-	now = now.Add(30 * time.Minute)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox half way through the hold: %v", err)
-	}
-	if got := attempts(); got != 1 {
-		t.Fatalf("the fenced row has %d attempts half way through the hold, want the one it waited on", got)
-	}
-	for line := range strings.Lines(logged.String()) {
-		var entry struct{ Level, Msg string }
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode log line %q: %v", line, err)
-		}
-		if entry.Level == slog.LevelWarn.String() || entry.Level == slog.LevelError.String() {
-			t.Fatalf("the fence logged %s %q, want nothing above info: a wake waiting its turn is not something an operator should look at",
-				entry.Level, entry.Msg)
 		}
 	}
 }
@@ -442,7 +308,9 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	want := map[string]any{
 		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
 		"kind": "catch-up", "waited": true, "waitedFor": float64(held), "paced": true,
+
 		"queue": "other", "turnsWaited": float64(3), "letOutAt": now.UTC().Format(time.RFC3339Nano),
+
 		"dueAtJoin": wakeOrigin.Add(held).Format(time.RFC3339Nano), "passedBy": float64(0), "leftAhead": float64(0),
 		"laterThanDue": float64(0), "rate": float64(testWakeRate), "burst": float64(testWakeBurst),
 	}
@@ -550,56 +418,6 @@ func TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven(t *tes
 	}
 }
 
-func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
-	now := wakeOrigin
-	var logged bytes.Buffer
-	publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_live")}
-	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-
-	held := 3 * testWakeInterval
-	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, now.Add(held))
-	now = now.Add(held)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the paced catch-up at its moment: %v", err)
-	}
-	if lines := wakeLines(t, logged.String()); len(lines) != 0 {
-		t.Fatalf("the publish nobody confirmed wrote %d wake lines, want none: it woke no architect: %s", len(lines), logged.String())
-	}
-	copied := noticeRows(t, pool)
-	if len(copied) != 1 || copied[0].id == id || !copied[0].pacedAt.Equal(wakeOrigin.Add(held)) {
-		t.Fatalf("the rows after the unconfirmed publish are %+v, want one copy of row %d reserved for %s", copied, id, wakeOrigin.Add(held))
-	}
-
-	publisher.err = nil
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the copy: %v", err)
-	}
-
-	lines := wakeLines(t, logged.String())
-	if len(lines) != 1 {
-		t.Fatalf("wake lines over the two publishes = %d, want the one the copy wrote: %s", len(lines), logged.String())
-	}
-	if waitedFor := lines[0]["waitedFor"]; waitedFor != float64(held) {
-		t.Fatalf("the wake line waited for %v, want %v, the wait the reservation gave the row this copies", waitedFor, float64(held))
-	}
-	published := publisher.publishes()
-	if len(published) != 2 || !published[1].payload.(record.Notice).PacedAt.IsZero() {
-		t.Fatalf("the copy published %+v, want a notice carrying no reserved moment: the architect is told what the catch-up says, not what the pacing did", published)
-	}
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows left, want none: the copy published", rows)
-	}
-}
-
 func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -611,10 +429,10 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	var logged bytes.Buffer
-	publisher := &holderPublisher{}
-	publisher.setAbsent(architectTopic(t, "LEGION-1"))
+	publisher := &hookPublisher{answer: errors.New(`publish notice: listener returned 503 Service Unavailable: {"error":"the bus did not answer"}`)}
+	board := &refusingNoticeBoard{postingDispatch: postingDispatch{t: t}}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+		notices: publisher, supervisor: sup, dispatch: board, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	held := 3 * testWakeInterval
 	reserved := now.Add(held)
@@ -632,7 +450,9 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 			retried.id, retried.pacedAt, retried.nextAt, id, reserved)
 	}
 
-	publisher.setAbsent()
+	publisher.mu.Lock()
+	publisher.answer = nil
+	publisher.mu.Unlock()
 	now = retried.nextAt
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the paced catch-up again on its backoff: %v", err)
@@ -645,49 +465,33 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 		t.Fatalf("the wake line waited for %v, want %v, the wait the reservation gave rather than the backoff's",
 			waitedFor, float64(held))
 	}
+
+	if len(board.joins) != 1 || len(board.ends) != 0 {
+		t.Fatalf("after the retry Dispatch got joins %+v and ends %v, want one join with its end still due", board.joins, board.ends)
+	}
+	join := board.joins[0]
+	if join.Project != "LEGION" || join.Kind != "notice-publish" || join.Subject != "LEGION-1" || join.Episode != id || join.Item <= 0 {
+		t.Fatalf("Dispatch got outage join %+v, want the failed publish of catch-up row %d on LEGION-1", join, id)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outage end due after the successful retry: %v", err)
+	}
+	if len(board.joins) != 1 || len(board.ends) != 1 || board.ends[0] != join.Item {
+		t.Fatalf("Dispatch got joins %+v and ends %v, want the single join and one end of item %d", board.joins, board.ends, join.Item)
+	}
+	if _, held := outboxRowOf(t, pool, id); !held {
+		t.Fatalf("catch-up row %d ended before Envoy's take", id)
+	}
+	published := publisher.published()
+	if len(published) != 1 || published[0].key != rowKey(t, pool, id) || published[0].topic != architectTopic(t, "LEGION-1") {
+		t.Fatalf("published %+v, want only catch-up row %d to the LEGION-1 architect", published, id)
+	}
+	sessionsTakeDelivered(t, runner, published, now)
 	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows left, want none: the catch-up published", rows)
+		t.Fatalf("%d outbox rows left after Dispatch's outage end and Envoy's take, want none: %v", rows, standingRows(t, pool))
 	}
-}
-
-func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	now := wakeOrigin
-	publisher := &holderPublisher{}
-	publisher.setAbsent(architectTopic(t, "LEGION-1"))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-
-	reserved := now.Add(3 * testWakeInterval)
-	id := pacedCatchUp(t, pool, records, "LEGION-1", 1, now, reserved)
-	for _, at := range []time.Time{reserved, reserved.Add(time.Second)} {
-		now = at
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the paced catch-up at %s: %v", at, err)
-		}
-	}
-	backedOff := noticeRows(t, pool)[0]
-	if want := reserved.Add(3 * time.Second); !backedOff.nextAt.Equal(want) {
-		t.Fatalf("after its failed attempts row %d is due at %s, want its backoff at %s", backedOff.id, backedOff.nextAt, want)
-	}
-
-	now = reserved.Add(2 * time.Second)
-	if err := runner.releaseWaiting(ctx, architect); err != nil {
-		t.Fatalf("release the notices waiting for %s: %v", architect, err)
-	}
-	released := noticeRows(t, pool)[0]
-	if released.id != id || !released.nextAt.Equal(now) {
-		t.Fatalf("after the ready row %d is due at %s, want row %d due at %s: its turn came and the attempt that failed is what it waits on",
-			released.id, released.nextAt, id, now)
-	}
-	if !released.pacedAt.Equal(reserved) {
-		t.Fatalf("the released row reserved %s, want %s left as the pacing wrote it", released.pacedAt, reserved)
+	if lines := wakeLines(t, logged.String()); len(lines) != 1 {
+		t.Fatalf("wake lines after Dispatch's outage end and Envoy's take = %d, want the original one: %s", len(lines), logged.String())
 	}
 }
 
@@ -698,6 +502,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", catchUps: pacing}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+
 	pacing.pacer.Join(wakepace.Second)
 	keys := []string{"LEGION-3", "LEGION-2", "LEGION-1"}
 	var ids []int64

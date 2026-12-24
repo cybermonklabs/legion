@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -102,23 +103,43 @@ type overrides struct {
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
-	statusWriteRead         func(ctx context.Context, route, issue string)
-	dropConsumedEvent       func(intake.Fact) bool
-	failOutboxFinish        func(record.OutboxRow) error
-	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
-	bootSupervisor          func(*supervisor)
-	keepRetiredMachines     bool
-	streamWaitBegan         func(claim.Token)
-	beforeDecision          func(claim.Token, supervise.Event)
-	experimentSource        func(uint64) (uint64, error)
-	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
-	totalsClock             supervise.Clock
-	beforeKeepFinal         func(stream.FinalTotals)
-	finalsWaitBegan         func(agents []claim.Token)
-	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
-	holdCatchUp             func(ctx context.Context)
-	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
-	editSandboxOptions      func(*sandbox.Options)
+
+	statusWriteRead func(ctx context.Context, route, issue string)
+
+	dropConsumedEvent func(intake.Fact) bool
+
+	failOutboxFinish func(record.OutboxRow) error
+	noticeAlerts     *alertline.Route
+	noticeKeep       time.Duration
+	outboxNow        func() time.Time
+
+	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+
+	bootSupervisor func(*supervisor)
+
+	keepRetiredMachines bool
+
+	streamWaitBegan func(claim.Token)
+
+	beforeDecision func(claim.Token, supervise.Event)
+
+	experimentSource func(uint64) (uint64, error)
+
+	totalsRead func(agents []claim.Token, reads workflow.FactReads)
+
+	totalsClock supervise.Clock
+
+	beforeKeepFinal func(stream.FinalTotals)
+
+	finalsWaitBegan func(agents []claim.Token)
+
+	taskConfirmedApplied func(token claim.Token, delivery string, err error)
+
+	holdCatchUp func(ctx context.Context)
+
+	launchMarkRefused func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
+
+	editSandboxOptions func(*sandbox.Options)
 }
 
 type plan struct {
@@ -225,15 +246,26 @@ type plan struct {
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
-	streamWaitBegan         func(claim.Token)
-	beforeDecision          func(claim.Token, supervise.Event)
-	streamListen            func(network, address string) (net.Listener, error)
-	fleetAlerts             func(*fleetalert.Writer)
-	totalsClock             supervise.Clock
-	beforeKeepFinal         func(stream.FinalTotals)
-	paneModes               paneuser.Modes
-	paneActs                paneActs
-	projectHold             *projectHold
+	noticeKeep              time.Duration
+	outboxNow               func() time.Time
+
+	streamWaitBegan func(claim.Token)
+
+	beforeDecision func(claim.Token, supervise.Event)
+
+	streamListen func(network, address string) (net.Listener, error)
+
+	fleetAlerts func(*fleetalert.Writer)
+
+	totalsClock supervise.Clock
+
+	beforeKeepFinal func(stream.FinalTotals)
+
+	paneModes paneuser.Modes
+
+	paneActs paneActs
+
+	projectHold *projectHold
 }
 
 func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
@@ -320,6 +352,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
+		noticeKeep: o.noticeKeep, outboxNow: o.outboxNow,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,

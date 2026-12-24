@@ -13,4 +13,5 @@ if [ $# -gt 0 ]; then
   exit 2
 fi
 
-live_rig_proof 'message refused rig' message-refused-rig '^TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive$' "${MESSAGE_REFUSED_RIG_EVIDENCE_DIR:-}" pass standin
+export LEGION_E2E_CHECKOUT_ROOT="$root" LEGION_E2E_REPO_ROOT="$root"
+live_rig_proof 'message refused rig' message-refused-rig '^TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive$' "${MESSAGE_REFUSED_RIG_EVIDENCE_DIR:-}" pass standin checkout

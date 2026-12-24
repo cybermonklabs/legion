@@ -2,6 +2,7 @@ package workflowcore_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ func alertsAndMessages(r *rig) (alerts, controllers []record.ControllerNotice, m
 	return alerts, controllers, payloads[record.MessagePost](r, record.OutboxKindDispatchMessage)
 }
 
-func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
+func TestTheSecondObligationPointKeepsOnlyAnIssueMessage(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	runner := r.daemon()
@@ -60,24 +61,17 @@ func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
 		t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
 	}
 	alerts, controllers, messages := alertsAndMessages(r)
-	want := record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}
-	if len(alerts) != 1 || alerts[0].Obligation == nil || *alerts[0].Obligation != want {
-		t.Fatalf("alerts = %+v, want one for %+v", alerts, want)
+	if len(messages) != 1 || !strings.Contains(messages[0].Body, "LEGION-208/default/2/implementer/1") {
+		t.Fatalf("issue messages = %+v; want one naming the open step obligation", messages)
 	}
-	if class, _ := record.ControllerNoticeClass(alerts[0].Kind); class != record.ClassAlert {
-		t.Fatalf("the alert's class = %q, want %q: the outbox gives it the alert route, never the controller", class, record.ClassAlert)
-	}
-	if len(controllers) != 0 {
-		t.Fatalf("controller notices = %+v, want none: the alert point tells no controller", controllers)
-	}
-	if len(messages) != 1 || messages[0].Body != alerts[0].Reason {
-		t.Fatalf("issue messages = %+v, want one whose body is the alert's text %q", messages, alerts[0].Reason)
+	if len(alerts) != 0 || len(controllers) != 0 {
+		t.Fatalf("queued %d operator alerts and %d controller copies; want neither", len(alerts), len(controllers))
 	}
 }
 
 func TestTheAlertPointCarriesTheRecordedStartError(t *testing.T) {
 	t.Parallel()
-	const open = "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it, and it joins the project's outage item if it is still open at its outage point."
+	const open = "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open."
 	for _, tc := range []struct {
 		name, recorded, want string
 	}{
@@ -104,12 +98,12 @@ func TestTheAlertPointCarriesTheRecordedStartError(t *testing.T) {
 			if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
 				t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
 			}
-			alerts, _, messages := alertsAndMessages(r)
-			if len(alerts) != 1 || alerts[0].Reason != tc.want {
-				t.Fatalf("alerts = %+v, want one whose text is exactly %q", alerts, tc.want)
+			alerts, controllers, messages := alertsAndMessages(r)
+			if len(alerts) != 0 || len(controllers) != 0 {
+				t.Fatalf("queued %d operator alerts and %d controller copies; want neither", len(alerts), len(controllers))
 			}
-			if len(messages) != 1 || messages[0].Body != tc.want {
-				t.Fatalf("issue messages = %+v, want one whose body is exactly %q", messages, tc.want)
+			if len(messages) != 1 || !strings.HasSuffix(messages[0].Body, tc.want) {
+				t.Fatalf("issue messages = %+v, want one ending with %q", messages, tc.want)
 			}
 		})
 	}

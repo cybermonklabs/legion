@@ -30,7 +30,7 @@ func (unavailableHolds) HoldSessions(context.Context, string, claim.Token, []sup
 	return nil, errors.New("hold store unavailable")
 }
 
-func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
+func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario string, publishKept bool) heldTopicResult {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -80,17 +80,17 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	topic := notify.RoleTopicPrefix + string(token)
 	message := ""
 	for attempt := range 2 {
-		if operation == "publish" {
-			_, err = runner.publishTo(ctx, row, topic, "message", "payload", "dedupe")
+		if publishKept {
+			_, err = runner.publishKeptNotice(ctx, row, topic, "message", "payload", "dedupe", noticeKeep)
 		} else {
-			_, err = runner.publishKept(ctx, row, topic, "message", "payload", "dedupe")
+			_, err = runner.publishKeptNotice(ctx, row, topic, "message", "payload", "dedupe", 0)
 		}
 		current := ""
 		if err != nil {
 			current = err.Error()
 		}
 		if attempt != 0 && current != message {
-			t.Fatalf("second %s answered %q, first answered %q", operation, current, message)
+			t.Fatalf("second publish answered %q, first answered %q", current, message)
 		}
 		message = current
 	}
@@ -108,10 +108,13 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 func TestRetiredHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid", "store failure"} {
-		for _, operation := range []string{"publish", "publish kept"} {
-			t.Run(scenario+"/"+operation, func(t *testing.T) {
-				retained := retiredHeldTopicOutcome(t, true, scenario, operation)
-				evicted := retiredHeldTopicOutcome(t, false, scenario, operation)
+		for _, op := range []struct {
+			name string
+			keep bool
+		}{{"publish", false}, {"publish kept", true}} {
+			t.Run(scenario+"/"+op.name, func(t *testing.T) {
+				retained := retiredHeldTopicOutcome(t, true, scenario, op.keep)
+				evicted := retiredHeldTopicOutcome(t, false, scenario, op.keep)
 				if !reflect.DeepEqual(retained, evicted) {
 					t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
 				}

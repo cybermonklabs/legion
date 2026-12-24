@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -202,8 +203,13 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 }
 
 func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
-	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
+	log := quietLogger()
+	route, err := alertline.NewRoute(context.Background(), log, "LEGION", "")
+	if err != nil {
+		panic(err)
+	}
+	return &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		dispatch: &noticeDispatch{}, project: "legion", now: now, alerts: route, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 }
 
 func architectStarts(t *testing.T, pool *store.Pool, key string) int {
@@ -553,8 +559,7 @@ func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, iss
 }
 
 func ownerToldMarkOf(launch uint64, session string) record.OwnerTold {
-	told, _ := ownerToldMark(supervise.Claim{Generation: launch, Session: session}, session)
-	return told
+	return record.OwnerTold{Launch: launch, Session: session}
 }
 
 const ownerToldMigration = 20261128211638

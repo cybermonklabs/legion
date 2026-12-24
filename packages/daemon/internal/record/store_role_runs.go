@@ -12,11 +12,19 @@ import (
 )
 
 func (s *Postgres) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error) {
-	runs, err := s.RoleRuns(ctx, tx, []RoleRunKey{RunKey(token, issue, role)})
+	return s.roleRun(ctx, tx, RunKey(token, issue, role), false)
+}
+
+func (s *Postgres) NoticeRoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error) {
+	return s.roleRun(ctx, tx, RunKey(token, issue, role), true)
+}
+
+func (s *Postgres) roleRun(ctx context.Context, tx pgx.Tx, key RoleRunKey, includeOtherRoleStarts bool) (RoleRun, error) {
+	runs, err := s.roleRuns(ctx, tx, []RoleRunKey{key}, includeOtherRoleStarts)
 	if err != nil {
 		return RoleRun{}, err
 	}
-	return runs[token], nil
+	return runs[key.token], nil
 }
 
 type roleRunIdentity struct {
@@ -28,6 +36,10 @@ type roleRunIdentity struct {
 }
 
 func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (map[claim.Token]RoleRun, error) {
+	return s.roleRuns(ctx, tx, keys, false)
+}
+
+func (s *Postgres) roleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey, includeOtherRoleStarts bool) (map[claim.Token]RoleRun, error) {
 	runs := make(map[claim.Token]RoleRun, len(keys))
 	if len(keys) == 0 {
 		return runs, nil
@@ -35,8 +47,9 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	tokens := make([]string, 0, len(keys))
 	issues := make([]string, 0, len(keys))
 	seenIssues := make(map[string]struct{}, len(keys))
-	candidates := make(map[roleRunIdentity]claim.Token, 2*len(keys))
-	for _, key := range keys {
+	candidates := make(map[roleRunIdentity]int, 3*len(keys))
+	for i := range keys {
+		key := &keys[i]
 		project, err := claim.ProjectToken(keyProject(key.issue))
 		if err != nil {
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.issue, key.role, key.token, err)
@@ -45,8 +58,14 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if err != nil {
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.issue, key.role, key.token, err)
 		}
-		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.starts, 10), start: true, named: named}] = key.token
-		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.others, 10), named: named}] = key.token
+		if includeOtherRoleStarts && key.token != "" {
+			candidates[roleRunIdentity{issue: key.issue, start: true, named: key.token}] = i
+		}
+		if !includeOtherRoleStarts || named == "" {
+			candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.startGeneration(key.role), 10),
+				start: true, named: named}] = i
+		}
+		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.generation, 10), named: named}] = i
 		if _, seen := seenIssues[key.issue]; !seen {
 			seenIssues[key.issue] = struct{}{}
 			issues = append(issues, key.issue)
@@ -76,8 +95,17 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			rows.Close()
 			return nil, fmt.Errorf("read the queued role runs of %d issues: %w", len(issues), err)
 		}
-		token, wanted := candidates[roleRunIdentity{issue: row.Issue, role: role, generation: generation, start: start, named: named}]
+		identity := roleRunIdentity{issue: row.Issue, start: start, named: named}
+		claimWideStart := includeOtherRoleStarts && start && named != ""
+		if !claimWideStart {
+			identity.role, identity.generation = role, generation
+		}
+		i, wanted := candidates[identity]
 		if !wanted {
+			continue
+		}
+		key := &keys[i]
+		if claimWideStart && generation != strconv.FormatUint(key.startGeneration(claim.Role(role)), 10) {
 			continue
 		}
 		decoded, err := DecodeOutboxPayload(row)
@@ -90,6 +118,11 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			rows.Close()
 			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
+		if start && (request.Op != "start" || request.Claim != named ||
+			request.Generation != key.startGeneration(request.Role) || !claimWideStart && request.Role != key.role) {
+			continue
+		}
+		token := key.token
 		run := runs[token]
 		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
 			Running: running, Age: age, QueuedAt: row.CreatedAt})

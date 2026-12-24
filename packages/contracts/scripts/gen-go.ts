@@ -190,7 +190,6 @@ import {
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
-  SESSION_CLAIM_STALE_MS,
   SESSION_HEARTBEAT_MS,
   SESSION_LIVE_WINDOW_MS,
 } from "../src/envoy-session";
@@ -1265,12 +1264,6 @@ ${goNamedValues("HistoricalTreeMember", HISTORICAL_TREE_MEMBER_CLASSES)}
 // that arrangement, so the pane's refresh and the listener's window cannot drift apart.
 const SessionHeartbeat = ${SESSION_HEARTBEAT_MS} * time.Millisecond
 const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
-
-// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
-// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
-// freshness uses the session registry's live/gone windows instead. Generated from
-// SESSION_CLAIM_STALE_MS in packages/contracts.
-const SessionClaimStale = ${SESSION_CLAIM_STALE_MS} * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
 // ListenerCallRetryDelay the longest wait before the next attempt, which the client draws

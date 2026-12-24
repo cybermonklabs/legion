@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -185,21 +186,34 @@ func noticeRunner(t *testing.T, rig *podUpdateRig, publisher *holderPublisher) *
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
 	publisher.holds(legionController, "ses_controller")
 	return &outbox{pool: rig.pool, records: rig.records, project: podUpdateProject, dispatchProject: "LEGION", supervisor: rig.sup,
-		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 	t.Helper()
 	ctx := context.Background()
+	rows := make([]record.OutboxRow, 0, len(ids))
 	for _, id := range ids {
 		var row record.OutboxRow
 		var kind string
-		if err := pool.QueryRow(ctx, `select id, kind, issue, payload from outbox where id = $1`, id).Scan(&row.ID, &kind, &row.Issue, &row.Payload); err != nil {
+		if err := pool.QueryRow(ctx, `select id, kind, issue, payload, created_at from outbox where id = $1`, id).
+			Scan(&row.ID, &kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 			t.Fatalf("read outbox row %d: %v", id, err)
 		}
 		row.Kind, row.LeaseToken = record.OutboxKind(kind), leaseOutboxRow(t, pool, id)
-		if err := runner.execute(ctx, row); err != nil {
+		if err := runner.execute(ctx, row); err != nil && !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("run outbox row %d: %v", id, err)
+		}
+		rows = append(rows, row)
+	}
+	delivered := deliveredBy(runner.notices)
+	if len(delivered) == 0 {
+		return
+	}
+	sessionsTakeDelivered(t, runner, delivered, runner.now())
+	for _, row := range rows {
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("run outbox row %d after Envoy's receipts: %v", row.ID, err)
 		}
 	}
 }
@@ -273,6 +287,7 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	rig.runner.notices = publisher
 	publisher.setAbsent(architectTopic(t, rig.issue.Tree))
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
+	publisher.holds(legionController, "ses_controller")
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
 
@@ -286,11 +301,14 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	}
 	if _, delivered := publisher.snapshot(); len(noReaderPublishes(delivered, architectTopic(t, rig.issue.Tree))) != 0 ||
 		len(noReaderPublishes(delivered, controllerRoleTopic)) != 0 {
-		t.Fatalf("published %+v while no recipient held its role, want nothing", delivered)
+		t.Fatalf("delivered %+v while no recipient held its role, want nothing", delivered)
+	}
+	if kept := noReaderPublishes(publisher.keptCopies(), architectTopic(t, rig.issue.Tree)); len(kept) != 1 {
+		t.Fatalf("Envoy kept %d notices for the architect's next session, want its one", len(kept))
 	}
 
 	publisher.setAbsent()
-	publisher.holds(legionController, "ses_controller")
+	sessionsTakeDelivered(t, rig.runner, publisher.keptCopies(), rig.runner.now())
 	if _, err := rig.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1`, rig.issue.Key); err != nil {
 		t.Fatalf("make the waiting rows due: %v", err)
 	}
@@ -300,7 +318,7 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the records of %s: %v", rig.issue.Key, err)
 	}
-	wantToldTheArchitectOnce(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
+	wantToldTheArchitectOnce(t, append(publisher.keptCopies(), delivered...), rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
 }
 
 func TestAnOrdinaryFailedReadIsStillRetriedHourly(t *testing.T) {

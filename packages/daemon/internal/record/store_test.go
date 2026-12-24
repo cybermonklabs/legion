@@ -3125,6 +3125,89 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 	})
 }
 
+func TestRoleRunReadsOnlyTheNamedClaimsCurrentStarts(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const (
+		issueKey = "LEGION-208"
+		token    = claim.Token("legion-legion-legion-208-implementer-2")
+		other    = claim.Token("legion-legion-legion-208-implementer-3")
+		slot     = claim.Role("implementer-2")
+	)
+	issue := Issue{Key: issueKey, Tree: issueKey, Generation: 7, TreeGeneration: 3}
+	worker := SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleImplementer, Claim: token, Generation: 7}
+	architect := SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleArchitect, Claim: token, Generation: 3}
+	ownStop := SuperviseRequest{Op: "suspend", Tree: issueKey, Role: slot, Generation: 7}
+	inTx(t, st, func(tx pgx.Tx) {
+		otherStart := worker
+		otherStart.Claim = other
+		unnamed := worker
+		unnamed.Claim = ""
+		staleWorker := worker
+		staleWorker.Generation = 3
+		staleArchitect := architect
+		staleArchitect.Generation = 7
+		otherRoleStop := ownStop
+		otherRoleStop.Role, otherRoleStop.Claim = claim.RoleImplementer, token
+		for _, request := range []SuperviseRequest{
+			worker, otherStart, unnamed, staleWorker, staleArchitect, ownStop, otherRoleStop, architect,
+		} {
+			row, err := NewOutboxRow(issueKey, request, time.Now())
+			must(t, err)
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+			('supervise', $1, jsonb_build_object('op', 'start', 'role', 'implementer', 'generation', 7, 'claim', $2::text), 0, now(), ''),
+			('supervise', $1, jsonb_build_object('op', 'start', 'role', 'architect', 'generation', 7, 'claim', $3::text), 0, now(), '')`,
+			issueKey, other, token)
+		must(t, err)
+	})
+
+	inTx(t, st, func(tx pgx.Tx) {
+		run, err := records.NoticeRoleRun(ctx, tx, token, issue, slot)
+		must(t, err)
+		got := make([]SuperviseRequest, 0, len(run.Queued))
+		for _, row := range run.Queued {
+			got = append(got, row.Request)
+		}
+		if want := []SuperviseRequest{worker, ownStop, architect}; !slices.Equal(got, want) {
+			t.Fatalf("queued requests = %+v, want %+v", got, want)
+		}
+
+		ordinary, err := records.RoleRun(ctx, tx, token, issue, slot)
+		must(t, err)
+		if len(ordinary.Queued) != 1 || ordinary.Queued[0].Request != ownStop {
+			t.Fatalf("queued requests of %s = %+v, want only its own suspend", slot, ordinary.Queued)
+		}
+
+		_, err = tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{generation}', '3')
+			where issue = $1 and kind = 'supervise' and payload->>'claim' = $2 and not (payload ? 'tree')`,
+			issueKey, token)
+		must(t, err)
+		if _, err := records.RoleRun(ctx, tx, token, issue, slot); err != nil {
+			t.Fatalf("the role-scoped read decoded another role's start: %v", err)
+		}
+		if _, err := records.NoticeRoleRun(ctx, tx, token, issue, slot); err == nil || !strings.Contains(err.Error(), "supervise start requires tree") {
+			t.Fatalf("the notice read of the named claim's current malformed start returned %v, want a decode error", err)
+		}
+	})
+}
+
+func TestRoleRunCountsOnlyQueuedWorkStarts(t *testing.T) {
+	run := RoleRun{Queued: []QueuedSupervise{
+		{Request: SuperviseRequest{Op: "start", News: true}},
+		{Request: SuperviseRequest{Op: "suspend"}},
+	}}
+	if run.HasQueuedWorkStart() {
+		t.Fatal("a news-only start and a suspend cannot bring work")
+	}
+	run.Queued = append(run.Queued, QueuedSupervise{Request: SuperviseRequest{Op: "start"}})
+	if !run.HasQueuedWorkStart() {
+		t.Fatal("the ordinary start must count even without a durable claim")
+	}
+}
+
 func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

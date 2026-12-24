@@ -98,7 +98,7 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	client := &changeSetDispatch{}
+	client := &changeSetDispatch{Client: &noticeDispatch{postingDispatch: postingDispatch{t: t}}, t: t}
 	r := &newsReconcileRig{t: t, ctx: context.Background(), pool: pool, records: records, client: client, sup: sup, rt: rt}
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, dispatch: client,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now,

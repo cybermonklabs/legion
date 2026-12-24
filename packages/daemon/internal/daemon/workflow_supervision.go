@@ -73,6 +73,7 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 }
 
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
+
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	if err := w.applyTerminal(ctx, c, state); err != nil {
 		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
@@ -106,6 +107,7 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 		}
 		fact = ready
 	case supervise.StateFailed:
+
 		fact = intake.ClaimFailedOf(c, w.limits)
 	default:
 		return fmt.Errorf("claim %s has non-terminal workflow state %s", c.Token, state)
@@ -123,18 +125,12 @@ func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
 	return fmt.Sprintf("supervise:%s:%d:%s", c.Token, c.Generation, state)
 }
 
-func (w *workflowRuntime) claimReady(c supervise.Claim) {
-	if c.Role != claim.RoleArchitect {
-		return
-	}
-	w.readied.add(c.Token)
-}
-
 func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return
 	}
 	go func() {
+
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
@@ -176,8 +172,10 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 		return
 	}
 	go func() {
+
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
+
 		if repeats {
 			if applied, err := intake.Applied(ctx, w.pool, "supervise", []string{id}); err == nil && applied[id] {
 				return
@@ -194,10 +192,13 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
+
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
+
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
 	go func() {
+
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -215,22 +216,4 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}
 	}()
-}
-
-func (w *workflowRuntime) releaseReadied(ctx context.Context) {
-	for {
-		architects, ok := w.readied.take(ctx)
-		if !ok {
-			return
-		}
-		if len(architects) == 0 {
-			continue
-		}
-		release, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
-		err := w.outbox.releaseWaiting(release, architects...)
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			w.log.Error("release the notices waiting for ready architects", "architects", architects, "error", err)
-		}
-	}
 }

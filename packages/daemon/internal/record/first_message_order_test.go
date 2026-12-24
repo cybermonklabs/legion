@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
+func TestAPhaseStartIsDueWithTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -52,8 +52,8 @@ func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 		}
 		return ids
 	}
-	if due := read(); !due[first] || due[phaseStart] || !due[other] {
-		t.Fatalf("due rows = %v, want first-message row %d and other role %d, but not phase start %d", due, first, other, phaseStart)
+	if due := read(); !due[first] || !due[phaseStart] || !due[other] {
+		t.Fatalf("due rows = %v, want pending first-message row %d and both phase starts %d and %d", due, first, phaseStart, other)
 	}
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, first); err != nil {
 		t.Fatalf("finish the first-message start: %v", err)

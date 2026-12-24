@@ -62,8 +62,16 @@ func TestAnAlertIsNeverPublishedToTheControllersRoleTopic(t *testing.T) {
 			if _, messages := topic.state(); len(messages) != 1 || messages[0]["summary"] == "" {
 				t.Fatalf("the alert topic took %v, want the alert once", messages)
 			}
+			if rows := outboxRows(t, runner.pool); rows != 1 {
+				t.Fatalf("%d outbox rows before the controller takes its wake, want the wake alone", rows)
+			}
+			published := listener.publishes()[0]
+			takePublishedNotice(t, runner, outboxPublish{topic: published.Topic, key: published.DedupeKey}, time.Now())
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatalf("finish the wake after its take: %v", err)
+			}
 			if rows := outboxRows(t, runner.pool); rows != 0 {
-				t.Fatalf("%d outbox rows after the drain, want both rows finished", rows)
+				t.Fatalf("%d outbox rows after the controller take, want both rows finished", rows)
 			}
 		})
 	}

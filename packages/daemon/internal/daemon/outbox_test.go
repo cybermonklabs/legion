@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -1248,46 +1247,106 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
+	pool := isolatedOutboxPool(t)
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
 
-	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("execute controller notice: %v", err)
+	runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, log: quietLogger(),
+		now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	outputs := captureNoticeOutputs(t, runner)
+	if err := runner.execute(t.Context(), row); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("execute controller notice = %v, want the row held until Envoy's take", err)
 	}
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
 	}
-	if got, want := publisher.keys(), []string{record.OutboxPublishKey(row.ID, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
+	if got, want := publisher.keys(), []string{record.OutboxPublishKey(row.ID, row.CreatedAt)}; !slices.Equal(got, want) {
 		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
 	}
 	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
 	}
+	sessionsTakeDelivered(t, runner, publisher.delivered(), runner.now())
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("settle controller notice after its take: %v", err)
+	}
+	if err := runner.finish(t.Context(), row); err != nil {
+		t.Fatalf("finish the controller notice's row: %v", err)
+	}
+	if got := outboxRows(t, pool); got != 0 || len(publisher.publishes()) != 1 {
+		t.Fatalf("%d rows and %d Envoy publications after the take; want no row and exactly one publication", got, len(publisher.publishes()))
+	}
+	outputs.requireCount(t, row.Issue, 0)
 }
 
-func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
+func TestOutboxNoticeKeepsPublisherFailureOwedUntilReceipt(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-2", Title: "Root", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	publisher := &outboxPublisher{err: errors.New("listener unavailable")}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-
-	if err := (&outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
-		t.Fatalf("notice failure = %v, want listener failure", err)
+	r := newCoreRig(t, false, false)
+	const issue = "LEGION-1"
+	architectClaimOn(t, r.sup, issue, supervise.StateWorking, "ses_arch")
+	topic := architectTopic(t, issue)
+	r.listener.failFirst(topic, 1)
+	id := r.queue(issue, phaseFinished)
+	key := rowKey(t, r.pool, id)
+	r.run()
+	if sent := r.listener.to(topic); len(sent) != 1 {
+		t.Fatalf("first publish attempts = %+v; want the single failed attempt to the live architect", sent)
 	}
+	if _, held := r.nextAt(id); !held {
+		t.Fatalf("the failed publish removed row %d; want the original row still owed", id)
+	}
+	r.notOnItsIssue(issue)
+	r.after(time.Minute)
+	published := r.listener.to(topic)
+	if len(published) != 2 || published[0].key != key || published[1].key != key {
+		t.Fatalf("attempts = %+v; want both publishes under the original wire key %s", published, key)
+	}
+	if _, held := r.nextAt(id); !held {
+		t.Fatalf("the accepted retry removed row %d before a take", id)
+	}
+	takePublishedNotice(t, r.runner, published[1], r.clock)
+	r.run()
+	if _, held := r.nextAt(id); held {
+		t.Fatalf("row %d still queued after the take", id)
+	}
+	r.notOnItsIssue(issue)
+	_, alerts := r.alerts.state()
+	if len(alerts) != 0 {
+		t.Fatalf("the architect took the notice, yet the alert topic accepted %+v", alerts)
+	}
+}
+
+func TestOutboxLegacyNoticeCopyKeepsItsUndatedKeyUntilReceipt(t *testing.T) {
+	t.Parallel()
+	r := newCoreRig(t, false, false)
+	const issue, origin = "LEGION-1", 10000
+	architectClaimOn(t, r.sup, issue, supervise.StateWorking, "ses_arch")
+	topic := architectTopic(t, issue)
+	legacy := phaseFinished
+	legacy.ResendOf = origin
+	id := r.queue(issue, legacy)
+	const key = "legion-outbox:10000"
+	r.run()
+	published := r.listener.to(topic)
+	if len(published) != 1 || published[0].key != key {
+		t.Fatalf("publishes = %+v, want one under the original undated key %s", published, key)
+	}
+	if _, held := r.nextAt(id); !held {
+		t.Fatalf("storage finished legacy copy %d before its take", id)
+	}
+	takePublishedNotice(t, r.runner, published[0], r.clock)
+	r.run()
+	if _, held := r.nextAt(id); held {
+		t.Fatalf("legacy copy %d still queued after its take", id)
+	}
+	r.notOnItsIssue(issue)
 }
 
 func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -1295,414 +1354,79 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 			`"holder":"ses_impl","holder_state":"unresponsive","last_seen":1,"claim_released":false}`)
 	}))
 	defer server.Close()
-	client := &outboxDispatch{}
-	runner := &outbox{pool: pool, records: records, notices: notify.New(server.URL, ""), dispatch: client, now: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }}
-
-	if err := runner.execute(context.Background(), row); !errors.Is(err, notify.ErrHolderUnresponsive) {
-		t.Fatalf("execute = %v, want the message kept for an unresponsive holder", err)
+	runner, row := roleMessageRunner(t, notify.New(server.URL, ""))
+	outputs := captureNoticeOutputs(t, runner)
+	if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("execute = %v, want the message held for an unresponsive holder and the row waiting", err)
 	}
-	if len(client.messages) != 0 {
-		t.Fatalf("Dispatch messages = %q, want none while the role's holder is only unresponsive", client.messages)
-	}
+	outputs.requireCount(t, row.Issue, 0)
 }
 
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
-	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"reason":"capability","holder":"ses_impl"}: %w`,
-		notify.ErrRefusedByHolder{Holder: "ses_impl"})}
-	client := &outboxDispatch{}
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher, dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute a role message its holder refused: %v", err)
-	}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_impl"`
-	publisher.err = fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"error":%q}: %w`, denial, notify.ErrPublishDenied{Message: denial})
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute a role message the listener was denied: %v", err)
+	for name, refusal := range map[string]error{
+		"a holder that does not advertise the mode": fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"reason":"capability","holder":"ses_impl"}: %w`,
+			notify.ErrRefusedByHolder{Holder: "ses_impl"}),
+		"a forward the listener's grant denies": fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"error":%q}: %w`, denial, notify.ErrPublishDenied{Message: denial}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			runner, row := roleMessageRunner(t, &outboxPublisher{err: refusal})
+			outputs := captureNoticeOutputs(t, runner)
+			if err := runner.execute(context.Background(), row); err != nil {
+				t.Fatalf("execute a role message refused: %v, want the row finished on its issue", err)
+			}
+			outputs.requireCount(t, row.Issue, 1)
+		})
 	}
 	for _, reason := range []string{notify.ReasonReceiptTimeout, notify.ReasonDeliveryFailed} {
-		publisher.err = fmt.Errorf("publish notice to notifications.role.implementer: listener returned 504 Gateway Timeout: %w", notify.ErrNotDelivered{Reason: reason, Holder: "ses_impl"})
-		var notDelivered notify.ErrNotDelivered
-		if err := runner.execute(context.Background(), row); !errors.As(err, &notDelivered) || notDelivered.Reason != reason {
-			t.Fatalf("a role message answered %s = %v, want the answer as a failure, retried", reason, err)
-		}
-	}
-	if got := client.messages; len(got) != 0 {
-		t.Fatalf("Dispatch messages = %q, want none: a role message posts nothing to the issue", got)
-	}
-}
-
-func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	queued := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	fate := func(err error) string {
-		switch {
-		case err == nil:
-			return "finished"
-		case permanentRefusal(queued, err):
-			return "finished refused"
-		default:
-			return "retried"
-		}
-	}
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   string
-	}{
-		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, "finished refused"},
-		{"the listener's 400 for a required field", http.StatusBadRequest, listenerFieldRequired, "finished refused"},
-		{"control: the 404 of a role nobody holds", http.StatusNotFound, listenerNoHolder, "finished"},
-		{"control: the 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "retried"},
-	} {
-		listener := newListenerStandIn(t, tc.status, tc.body)
-		runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: listener.publisher, dispatch: &outboxDispatch{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-		err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, queued))
-		if got := fate(err); got != tc.want {
-			t.Errorf("a role message answered %s: %s (%v), want %s", tc.name, got, err, tc.want)
-		}
-	}
-}
-
-func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, held := range []struct {
-		name  string
-		queue func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
-	}{
-		{"a role message a pause held for the role it stopped", queuePauseHeldRoleMessage},
-		{"a merge-conflict notice", queueConflictNotice},
-	} {
-		for _, answer := range []struct {
-			name    string
-			status  int
-			body    string
-			refused bool
-		}{
-			{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, true},
-			{"control: the listener's 404 for a role nobody holds", http.StatusNotFound, listenerNoHolder, false},
-		} {
-			t.Run(held.name+", "+answer.name, func(t *testing.T) {
-				listener := newListenerStandIn(t, answer.status, answer.body)
-				runner, id, topic := held.queue(t, listener)
-				row := claimedRow(t, runner, id)
-
-				err := runner.execute(ctx, row)
-				waits, permanent := errors.Is(err, wait.ErrWaiting), permanentRefusal(row, err)
-				runner.settle(ctx, row, err)
-
-				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic {
-					t.Fatalf("UNKNOWN: publishes = %+v, want the row's one publish to %s, so the listener's answer was met", published, topic)
-				}
-				_, kept := outboxRowOf(t, runner.pool, id)
-				if answer.refused {
-					var refused notify.ErrMessageRefused
-					if !errors.As(err, &refused) || refused.Status != answer.status || waits || !permanent || kept {
-						t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want the listener's %d refusal of the message itself, no wait, and the row finished at this run",
-							err, waits, permanent, kept, answer.status)
-					}
-					return
-				}
-				if !errors.Is(err, notify.ErrNoHolder) || !waits || permanent || !kept {
-					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want a wait on the role nobody holds and the row kept for its next attempt",
-						err, waits, permanent, kept)
-				}
-			})
-		}
-	}
-}
-
-func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name    string
-		state   supervise.ClaimState
-		session string
-		status  int
-		body    string
-		want    string
-	}{
-		{"an architect that holds its role, answered the listener's 413", supervise.StateWorking, "ses_live",
-			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
-		{"an architect that holds its role, answered the listener's 400", supervise.StateWorking, "ses_live",
-			http.StatusBadRequest, listenerFieldRequired, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateRetired, "",
-			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateRetired, "",
-			http.StatusBadRequest, listenerFieldRequired, "refused"},
-		{"control: an architect that relaunches, answered the listener's 404", supervise.StateLaunching, "",
-			http.StatusNotFound, listenerNoHolder, "waits"},
-		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateRetired, "",
-			http.StatusNotFound, listenerNoHolder, "finished undelivered"},
-		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live",
-			http.StatusGatewayTimeout, listenerReceiptTimeout, "copied"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			listener := newListenerStandIn(t, tc.status, tc.body)
-			runner, id, topic := queueNotice(t, listener, tc.state, tc.session)
-			row := claimedRow(t, runner, id)
-
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			runner, row := roleMessageRunner(t, &outboxPublisher{err: fmt.Errorf("publish notice to notifications.role.implementer: listener returned 504 Gateway Timeout: %w",
+				notify.ErrNotDelivered{Reason: reason, Holder: "ses_impl"})})
+			outputs := captureNoticeOutputs(t, runner)
+			ctx := t.Context()
+			now := runner.now().UTC().Truncate(time.Microsecond)
+			runner.now = func() time.Time { return now }
 			err := runner.execute(ctx, row)
-			waits, permanent := errors.Is(err, wait.ErrWaiting), permanentRefusal(row, err)
-			runner.settle(ctx, row, err)
+			if reason == notify.ReasonDeliveryFailed {
+				var failed noticeOperationFailure
+				var undelivered notify.ErrNotDelivered
+				if !errors.As(err, &failed) || !errors.As(err, &undelivered) ||
+					undelivered.Reason != reason || errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("delivery_failed = %v, want a retryable publish failure, not a holder wait", err)
+				}
+			} else if !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("receipt_timeout = %v, want a receipt wait", err)
+			}
 
-			if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic {
-				t.Fatalf("UNKNOWN: publishes = %+v, want the notice's one publish to %s, so the listener's answer was met", published, topic)
+			runner.settle(ctx, row, err)
+			var due time.Time
+			var attempts int
+			if err := runner.pool.QueryRow(ctx, `select next_at, attempts from outbox
+				where id = $1 and lease_token = '' and lease_until is null`, row.ID).Scan(&due, &attempts); err != nil {
+				t.Fatalf("read the original unleased row %d after %s: %v", row.ID, reason, err)
 			}
-			_, kept := outboxRowOf(t, runner.pool, id)
-			queued := queuedNotices(t, runner.pool)
-			switch tc.want {
-			case "refused":
-				var refused notify.ErrMessageRefused
-				if !errors.As(err, &refused) || refused.Status != tc.status || waits || !permanent || kept || len(queued) != 0 {
-					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t, notices queued %v; want the listener's %d refusal of the message itself, no wait, the row finished at this run and no copy",
-						err, waits, permanent, kept, queued, tc.status)
-				}
-			case "waits":
-				if !errors.Is(err, errNoticeWaits) || !errors.Is(err, notify.ErrNoHolder) || permanent || !kept || len(queued) != 1 {
-					t.Fatalf("the run = %v (refused for good: %t), row kept: %t, notices queued %v; want the notice held for its architect, the row kept alone",
-						err, permanent, kept, queued)
-				}
-			case "finished undelivered":
-				if err != nil || kept || len(queued) != 0 {
-					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished undelivered with no error and no copy", err, kept, queued)
-				}
-			case "copied":
-				if err != nil || kept || len(queued) != 1 || !strings.Contains(queued[0], fmt.Sprintf(`"resend_of": %d`, id)) {
-					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished and one copy of it queued", err, kept, queued)
-				}
+			if wantDue := now.Add(time.Second); attempts != 1 || !due.Equal(wantDue) {
+				t.Fatalf("retry on row %d after %s is due at %v with %d attempts, want %v and one attempt",
+					row.ID, reason, due, attempts, wantDue)
 			}
+			outputs.requireCount(t, row.Issue, 0)
 		})
 	}
 }
 
-func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rows := []struct {
-		name      string
-		kind      record.OutboxKind
-		queue     func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
-		recipient store.NoReaderRecipient
-	}{
-		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt, ""},
-		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded, ""},
-		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt, ""},
-		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
-		}, ""},
-		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
-		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
-		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
-		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
-		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
-		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
-		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
-		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
-	}
-	answers := []struct {
-		name          string
-		status        int
-		body          string
-		refusal       string
-		refusesRecord bool
-	}{
-		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, false},
-		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, listenerFieldRequiredError, false},
-		{"the listener's 413, the store refusing the record of the read", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, true},
-		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "", false},
-	}
-	for _, kind := range rows {
-		for _, answer := range answers {
-			if answer.refusesRecord && kind.recipient == "" {
-				continue
-			}
-			t.Run(kind.name+", "+answer.name, func(t *testing.T) {
-				listener := newListenerStandIn(t, answer.status, answer.body)
-				runner, id, topic := kind.queue(t, listener)
-				logs := &syncBuffer{}
-				runner.log = jsonLogger(logs)
-				queued, ok := outboxRowOf(t, runner.pool, id)
-				if !ok || queued.Kind != kind.kind {
-					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
-				}
-				before, keyOf := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
-				var read store.NoReaderObservation
-				if kind.recipient != "" {
-					read = noReaderObservation(t, runner.pool)
-				}
-				recordIs := func(when, outcome string) {
-					t.Helper()
-					if kind.recipient == "" {
-						return
-					}
-					mine, other := noReaderEnds(noReaderObservation(t, runner.pool), kind.recipient)
-					_, otherBefore := noReaderEnds(read, kind.recipient)
-					if !strings.HasPrefix(mine.Outcome, outcome) || (outcome == "" && mine.Outcome != "") || !mine.DeliveredAt.IsZero() || other != otherBefore {
-						t.Fatalf("%s: the %s's end of the record = %+v and the other end %+v; want the outcome %q with no moment of delivery, and the other end as it was: %+v",
-							when, kind.recipient, mine, other, outcome, otherBefore)
-					}
-					if outcome != "" && !strings.Contains(mine.Outcome, answer.refusal) {
-						t.Fatalf("%s: the %s's outcome = %q, want it to say the listener's refusal %q", when, kind.recipient, mine.Outcome, answer.refusal)
-					}
-				}
-				var lift func()
-				if answer.refusesRecord {
-					lift = refuseWrites(t, runner.pool, "workspace_no_reader_observations", "true")
-				}
-
-				if err := runner.runRow(ctx, queued); err != nil {
-					t.Fatalf("run row %d: %v", id, err)
-				}
-
-				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != keyOf(published[0].Message) {
-					t.Fatalf("publishes = %+v, want the row's one publish to %s under its key for its text", published, topic)
-				}
-				refusedLines := loggedLines(t, logs.String(), messageRefusedLine)
-				if answer.refusal == "" {
-					retried, kept := outboxRowOf(t, runner.pool, id)
-					if !kept || retried.Attempts != queued.Attempts+1 || len(refusedLines) != 0 {
-						t.Fatalf("after the 503 the row is kept: %t with %d attempts, and the refusal lines are %v; want the row retried on its backoff, %d attempts, and no refusal line",
-							kept, retried.Attempts, refusedLines, queued.Attempts+1)
-					}
-					recordIs("after the 503", "")
-					return
-				}
-				if answer.refusesRecord {
-					unrecorded := loggedMessages(t, logs.String(), "outbox row finish not recorded")
-					if _, kept := outboxRowOf(t, runner.pool, id); !kept || len(refusedLines) != 0 || len(unrecorded) != 1 || unrecorded[0]["row"] != float64(id) {
-						t.Fatalf("after the store refused the record the row is kept: %t, with the refusal lines %v and the unrecorded finishes %v; want the row kept for its retry, no refusal line and one line of the finish not recorded for row %d",
-							kept, refusedLines, unrecorded, id)
-					}
-					recordIs("after the store refused the record", "")
-					lift()
-					expired := runner.now().Add(outboxLease + time.Second)
-					runner.now = func() time.Time { return expired }
-					if err := runner.runRow(ctx, queued); err != nil {
-						t.Fatalf("run row %d again: %v", id, err)
-					}
-					if published := listener.publishes(); len(published) != 2 {
-						t.Fatalf("publishes = %+v, want the row's two publishes, one for each run", published)
-					}
-					if _, kept := outboxRowOf(t, runner.pool, id); kept {
-						t.Fatalf("the row is kept after its run once the store takes the record, want it finished:\n%s", logs.String())
-					}
-					if refused := loggedLines(t, logs.String(), messageRefusedLine); len(refused) != 1 || refused[0]["row"] != float64(id) {
-						t.Fatalf("the refusal lines are %v, want the one line of the run that finished row %d", refused, id)
-					}
-					recordIs("after the run once the store takes the record", refusedNoReaderOutcome)
-					return
-				}
-				want := slices.DeleteFunc(slices.Clone(before), func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", id)) })
-				if left := queuedRows(t, runner.pool); !slices.Equal(left, want) {
-					t.Fatalf("the outbox holds %v after the run, want %v: the refused row finished at its run, and no other row written:\n%s", left, want, logs.String())
-				}
-				errorLines := loggedLines(t, logs.String(), `"level":"ERROR"`)
-				if len(errorLines) != 1 || errorLines[0]["msg"] != messageRefusedLine {
-					t.Fatalf("the lines at Error are %v, want the one line %q:\n%s", errorLines, messageRefusedLine, logs.String())
-				}
-				line := errorLines[0]
-				for field, want := range map[string]any{"row": float64(id), "kind": string(kind.kind), "issue": queued.Issue, "attempts": float64(queued.Attempts)} {
-					if line[field] != want {
-						t.Errorf("the refusal line's %s = %v, want %v", field, line[field], want)
-					}
-				}
-				said, _ := line["error"].(string)
-				if want := fmt.Sprintf("the listener refused the message itself (%d: %s)", answer.status, answer.refusal); !strings.Contains(said, topic) || !strings.Contains(said, want) {
-					t.Errorf("the refusal line's error = %q, want it to name the topic %s and %q", said, topic, want)
-				}
-				if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
-					t.Errorf("logged %v, want no failed row: the refusal line is the row's one line", failed)
-				}
-				recordIs("after the refusal", refusedNoReaderOutcome)
-			})
-		}
-	}
-	held := map[record.OutboxKind]bool{}
-	for _, kind := range rows {
-		held[kind.kind] = true
-	}
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			if kind.WaitsForRole() != held[kind] {
-				t.Errorf("%s: WaitsForRole() = %t, and this test holds a row of it: %t; want a row for every kind that publishes to one role and for no other", kind, kind.WaitsForRole(), held[kind])
-			}
-		}
-	}
-}
-
-const (
-	listenerTooLargeError      = "too large to publish whole: an envelope of 1573391 bytes against the server's max payload of 1048576 bytes"
-	listenerFieldRequiredError = "message is required"
-	listenerTooLarge           = `{"error":"` + listenerTooLargeError + `"}`
-	listenerFieldRequired      = `{"error":"` + listenerFieldRequiredError + `","expected":["message"]}`
-	listenerNoHolder           = `{"error":"no holder for the role","reason":"unclaimed","claim_revision":0}`
-	listenerReceiptTimeout     = `{"error":"event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:1","holder":"ses_live","attempts":2}`
-	listenerBusDown            = `{"error":"envoy: the message bus did not answer: context deadline exceeded"}`
-)
-
-type listenerStandIn struct {
-	publisher *notify.HTTPPublisher
-	mu        sync.Mutex
-	status    int
-	body      string
-	holders   map[string]string
-	published []listenerwire.PublishRequest
-}
-
-func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn {
+func roleMessageRunner(t *testing.T, publisher outboxNotices) (*outbox, record.OutboxRow) {
 	t.Helper()
-	listener := &listenerStandIn{status: status, body: body, holders: map[string]string{}}
-	server := httptest.NewServer(listener)
-	t.Cleanup(server.Close)
-	listener.publisher = notify.New(server.URL, "")
-	return listener
-}
-
-func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
-		if holder, held := l.holders[role]; held {
-			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "capabilities": []string{}})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = fmt.Fprintf(w, `{"error":"role %s is unclaimed","reason":"unclaimed"}`, role)
-		return
+	runner, sup, pool := hookRunner(t, publisher)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleImplementer, State: supervise.StateReady, Session: "ses_impl"}, ""); err != nil {
+		t.Fatalf("create the implementer's claim: %v", err)
 	}
-	var request listenerwire.PublishRequest
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&request) != nil {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"error":"not found"}`)
-		return
-	}
-	l.published = append(l.published, request)
-	w.WriteHeader(l.status)
-	_, _ = io.WriteString(w, l.body)
-}
-
-func (l *listenerStandIn) holds(role, session string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.holders[role] = session
-}
-
-func (l *listenerStandIn) publishes() []listenerwire.PublishRequest {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.published)
+	return runner, leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
+		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now()))
 }
 
 func claimedRow(t *testing.T, runner *outbox, id int64) record.OutboxRow {
@@ -1732,174 +1456,11 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 	return row, true
 }
 
-func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
-	t.Helper()
-	var keyed int64
-	var kind record.OutboxKind
-	var payload []byte
-	var createdAt time.Time
-	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id), created_at
-		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
-		t.Fatalf("read the key of outbox row %d: %v", id, err)
-	}
-	key := record.OutboxPublishKey(keyed, createdAt)
-	switch kind {
-	case record.OutboxKindUpdateAsk:
-		var ask record.UpdateAsk
-		if err := json.Unmarshal(payload, &ask); err != nil {
-			t.Fatalf("read the update ask of outbox row %d: %v", id, err)
-		}
-		if ask.Claim == "" {
-			t.Fatalf("the update ask of outbox row %d names no claim", id)
-		}
-		key := record.UpdateAskKey(ask.Claim, id, createdAt)
-		return func(string) string { return key }
-	case record.OutboxKindMergeQueueRemoval:
-		return func(message string) string { return heldKey(key, message) }
-	case record.OutboxKindMergeForward:
-		var forward record.MergeForwardMessage
-		if err := json.Unmarshal(payload, &forward); err != nil {
-			t.Fatalf("read the merge-forward message of outbox row %d: %v", id, err)
-		}
-		if supervise.MergerRulesApply(forward.Role, forward.Phase) &&
-			(forward.Step == record.MergeForwardAsk || forward.Step == record.MergeForwardLanded) {
-			return func(message string) string { return heldKey(key, message) }
-		}
-	}
-	return func(string) string { return key }
-}
-
-func queuedRows(t *testing.T, pool *store.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), "select id, kind, issue, next_at from outbox where "+notStateRows+" order by id")
-	if err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-		var id int64
-		var kind, issue string
-		var due time.Time
-		err := row.Scan(&id, &kind, &issue, &due)
-		return fmt.Sprintf("%d %s on %s due %s", id, kind, issue, due.UTC().Format(time.RFC3339)), err
-	})
-	if err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	return queued
-}
-
-func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
-}
-
-func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
-}
-
-func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", listener.publisher, quietLogger())
-	holdSlot(t, pool, "LEGION-208")
-	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleReviewer, Claim: reviewer,
-		Body: "The review round cap is reached. Agree one list of every finding still open with the task's other agents, and write one final patch that closes it."},
-		time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(reviewer)
-}
-
-func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimState, session string) (*outbox, int64, string) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", state, session)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
-}
-
-func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	return runner, noticeRowID(t, pool), controllerRoleTopic
-}
-
-func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
-func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
-		Why: record.ConflictMergeNext, AskedAt: time.Now()}
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, "retro", record.PullRequestOpen, asked)
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
-		Head: "sha-1", Base: "main", Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
-func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool := hookRunner(t, listener.publisher)
-	startedClaim(t, sup, claim.RoleImplementer)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(token)
-}
-
-func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	ctx := context.Background()
-	runner, id, topic := queueRoleMessage(t, listener)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	var pause int64
-	if err := runner.pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-		values ('LEGION', now() - interval '1 hour', 'operator', 'a pause of the test', now() - interval '10 minutes', 'operator', '') returning id`).Scan(&pause); err != nil {
-		t.Fatalf("record a pause: %v", err)
-	}
-	if _, err := runner.pool.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
-		values ($1, 'LEGION', $2, 'LEGION-208', 'implementer', now() - interval '50 minutes', now() - interval '50 minutes', $3)`,
-		pause, string(token), string(store.PauseStopStopped)); err != nil {
-		t.Fatalf("record pause %d's stop of %s: %v", pause, token, err)
-	}
-	if _, err := runner.pool.Exec(ctx, `update outbox set held_by_pause = $2 where id = $1`, id, pause); err != nil {
-		t.Fatalf("mark row %d held by pause %d: %v", id, pause, err)
-	}
-	if owed, err := runner.heldMessageOwed(ctx, record.OutboxRow{ID: id, Issue: "LEGION-208", HeldByPause: pause}, runner.supervisedClaim(token)); err != nil || owed != pause {
-		t.Fatalf("UNKNOWN: the held row is owed under pause %d (%v), want pause %d, so it waits on a role nobody holds", owed, err, pause)
-	}
-	return runner, id, topic
-}
-
-func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	return queueConflictNoticeOn(t, listener.publisher)
-}
-
-func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
+func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64) {
 	t.Helper()
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
+	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
 		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
@@ -1914,52 +1475,7 @@ func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int6
 	if message, ok := payload.(record.RoleMessage); err != nil || !ok || message.Conflict == nil {
 		t.Fatalf("UNKNOWN: the role message the confirmed conflict queued is %#v (%v), want a merge-conflict notice", payload, err)
 	}
-	at := time.Now().Add(4 * time.Minute)
-	runner.now = func() time.Time { return at }
-	return runner, messages[0].ID, notify.RoleTopicPrefix + string(tester)
-}
-
-func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool := hookRunner(t, listener.publisher)
-	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
-		t.Fatalf("create the tester's claim: %v", err)
-	}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Claim: tester, Round: askedRound, Pod: askedPod, Text: askedText},
-		time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
-}
-
-func queueNoReaderNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	return rig.runner, rig.row, architectTopic(t, "LEGION-1")
-}
-
-func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	ctx := context.Background()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	if _, err := rig.pool.Exec(ctx, `delete from outbox where id = $1`, rig.row); err != nil {
-		t.Fatalf("finish the architect's row %d: %v", rig.row, err)
-	}
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, "LEGION-1", rig.copyOf(1), rig.clock))
-	var id int64
-	if err := rig.pool.QueryRow(ctx, `select id from outbox where kind = 'notice' and (payload->>'resend_of')::bigint = $1`, rig.row).Scan(&id); err != nil {
-		t.Fatalf("read the copy of the architect's row %d: %v", rig.row, err)
-	}
-	return rig.runner, id, architectTopic(t, "LEGION-1")
-}
-
-func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	id := rig.earlierControllerCopy(t)
-	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	return rig.runner, id, controllerRoleTopic
+	return runner, messages[0].ID
 }
 
 func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
@@ -1973,38 +1489,30 @@ func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservati
 	return read.Observations[0]
 }
 
-func noReaderEnds(observation store.NoReaderObservation, recipient store.NoReaderRecipient) (mine, other store.NoReaderDelivery) {
-	if recipient == store.NoReaderController {
-		return observation.Controller, observation.Architect
-	}
-	return observation.Architect, observation.Controller
-}
-
 func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &outboxPublisher{}
-	runner, sup, pool := hookRunner(t, publisher)
-	implementer := releasedClaim(t, sup, claim.RoleImplementer)
+	runner, _, pool := hookRunner(t, publisher)
+	implementer := recordedReleasedClaim(t, runner, claim.RoleImplementer)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
 		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the role message: %v", err)
+	for run := range 2 {
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run %d of the outbox: %v", run, err)
+		}
 	}
 
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("publishes = %#v, want none: the released role is not told", published)
+	if published := publisher.publishes(); len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(token) || !published[0].keep {
+		t.Fatalf("publishes = %#v, want the one message published kept to %s", published, notify.RoleTopicPrefix+string(token))
 	}
-	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the message finished", left)
+	if left := outboxRows(t, pool); left != 1 {
+		t.Fatalf("outbox rows left = %d, want the message's row alone, held until a session takes it", left)
 	}
-	if held := implementer.Claim(); !held.Released() {
-		t.Fatalf("the implementer is %s by %s, want it still released: the message is no wake", held.State, held.SuspendedBy)
-	}
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 0 {
-		t.Fatalf("recorded wakes = %d, want none: the message is no wake", resumes)
+	if held := implementer.Claim(); held.Released() || podResumes(t, pool, "LEGION-208") != 1 {
+		t.Fatalf("the implementer is %s by %s with %d wakes recorded, want the role woken once for the message", held.State, held.SuspendedBy, podResumes(t, pool, "LEGION-208"))
 	}
 }
 
@@ -2036,8 +1544,9 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(token) || published[0].message != "CI settled at head" {
 		t.Fatalf("publishes = %#v, want the one message to %s", published, notify.RoleTopicPrefix+string(token))
 	}
+	sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
 	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the message finished", left)
+		t.Fatalf("outbox rows left = %d, want the message finished at Envoy's receipt: %q", left, standingRows(t, pool))
 	}
 }
 
@@ -2047,29 +1556,28 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	noHolder := fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)
 	for _, tc := range []struct {
-		name      string
-		released  bool
-		ready     bool
-		resume    bool
-		answer    error
-		wait      bool
-		publishes int
+		name     string
+		released bool
+		ready    bool
+		resume   bool
+		answer   error
 	}{
-		{name: "released, its wake's start queued", released: true, resume: true, wait: true},
+		{name: "released, its wake's start queued", released: true, resume: true},
 		{name: "released, no wake coming", released: true},
-		{name: "launched under the wake, its session not holding the topic yet", resume: true, answer: noHolder, wait: true, publishes: 1},
-		{name: "launched under the wake, its session holding the topic", resume: true, publishes: 1},
-		{name: "launched with no wake, no holder", answer: noHolder, publishes: 1},
-		{name: "a session that said ready, no holder, a resume still open", ready: true, resume: true, answer: noHolder, wait: true, publishes: 1},
-		{name: "a session that said ready, no holder, no open resume", ready: true, answer: noHolder, publishes: 1},
+		{name: "launched under the wake, its session not holding the topic yet", resume: true, answer: noHolder},
+		{name: "launched under the wake, its session holding the topic", resume: true},
+		{name: "launched with no wake, no holder", answer: noHolder},
+		{name: "a session that said ready, no holder, a resume still open", ready: true, resume: true, answer: noHolder},
+		{name: "a session that said ready, no holder, no open resume", ready: true, answer: noHolder},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			publisher := &outboxPublisher{err: tc.answer}
 			runner, sup, pool := hookRunner(t, publisher)
+			outputs := captureNoticeOutputs(t, runner)
 			switch {
 			case tc.released:
-				releasedClaim(t, sup, claim.RoleImplementer)
+				recordedReleasedClaim(t, runner, claim.RoleImplementer)
 			case tc.ready:
 				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 					Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
@@ -2086,13 +1594,13 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 			}
 			row := leasedOutboxRow(t, pool, runner.records,
 				mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
-			err := runner.execute(ctx, row)
-			if waits := wait.OnlyRoutine(err); waits != tc.wait || (!tc.wait && err != nil) {
-				t.Fatalf("the row's run = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.wait)
+			if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the row's run = %v, want a wait: the message is owed to the role", err)
 			}
-			if published := publisher.publishes(); len(published) != tc.publishes {
-				t.Fatalf("publishes = %#v, want %d", published, tc.publishes)
+			if published := publisher.publishes(); len(published) != 1 || !published[0].keep {
+				t.Fatalf("publishes = %#v, want the one message, kept", published)
 			}
+			outputs.requireCount(t, row.Issue, 0)
 		})
 	}
 }
@@ -2103,24 +1611,25 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	noHolder := fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)
 	for _, tc := range []struct {
-		name      string
-		released  bool
-		state     supervise.ClaimState
-		turned    time.Duration
-		held      bool
-		publishes int
+		name     string
+		released bool
+		state    supervise.ClaimState
+		turned   time.Duration
+		held     bool
+		onIssue  bool
 	}{
 		{name: "answered no holder 90 s after the first turn, then held", state: supervise.StateWorking, turned: 90 * time.Second, held: true},
 		{name: "answered no holder an hour after the first turn, then held", state: supervise.StateWorking, turned: time.Hour, held: true},
 		{name: "the claim released since its first turn", released: true, turned: 90 * time.Second},
-		{name: "the claim gone", state: supervise.StateFailed, turned: 90 * time.Second, publishes: 1},
+		{name: "the claim gone", state: supervise.StateFailed, turned: 90 * time.Second, onIssue: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			publisher := &outboxPublisher{err: noHolder}
 			runner, sup, pool := hookRunner(t, publisher)
+			outputs := captureNoticeOutputs(t, runner)
 			if tc.released {
-				releasedClaim(t, sup, claim.RoleImplementer)
+				recordedReleasedClaim(t, runner, claim.RoleImplementer)
 			} else if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 				Role: claim.RoleImplementer, State: tc.state}, ""); err != nil {
 				t.Fatalf("create the implementer's claim: %v", err)
@@ -2133,21 +1642,30 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 			row := leasedOutboxRow(t, pool, runner.records,
 				mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 			err := runner.execute(ctx, row)
-			if waits := wait.OnlyRoutine(err); waits != tc.held || (!tc.held && err != nil) {
-				t.Fatalf("the row's run with no holder = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.held)
-			}
-			if !tc.held {
-				if published := publisher.publishes(); len(published) != tc.publishes {
-					t.Fatalf("publishes = %#v, want %d", published, tc.publishes)
+			if tc.onIssue {
+				if err != nil || len(publisher.publishes()) != 0 {
+					t.Fatalf("the row's run = %v with %d publishes, want it finished on its issue with nothing published", err, len(publisher.publishes()))
 				}
+				outputs.requireCount(t, row.Issue, 1)
+				return
+			}
+			if !errors.Is(err, wait.ErrWaiting) || len(publisher.publishes()) != 1 {
+				t.Fatalf("the row's run with no holder = %v with %d publishes, want one publish and the row waiting", err, len(publisher.publishes()))
+			}
+			outputs.requireCount(t, row.Issue, 0)
+			if !tc.held {
 				return
 			}
 			publisher.err = nil
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("the row's run once the topic is held = %v, want it delivered", err)
+			if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the row's run once the topic is held = %v, want it delivered and waiting for Envoy's receipt", err)
 			}
 			if published := publisher.publishes(); len(published) != 2 {
 				t.Fatalf("publishes = %#v, want the held try and the delivery", published)
+			}
+			sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("the row's run after Envoy's receipt = %v, want it finished: the core holds the message no more", err)
 			}
 		})
 	}
@@ -2159,9 +1677,11 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	publisher := &outboxPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
-		t.Fatalf("create the working implementer: %v", err)
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+			Role: role, State: supervise.StateWorking}, ""); err != nil {
+			t.Fatalf("create the working %s: %v", role, err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
 		values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now() - interval '5 minutes', now() - interval '4 minutes')`, string(token)); err != nil {
@@ -2169,35 +1689,40 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	}
 	queue := func(role claim.Token, body string) record.OutboxRow {
 		t.Helper()
-		row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(role), Body: body}, time.Now().Add(-time.Minute))
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			row.ID, err = runner.records.EnqueueID(ctx, tx, row)
-			return err
-		}); err != nil {
-			t.Fatalf("queue the role message %q: %v", body, err)
-		}
-		return row
+		return leasedOutboxRow(t, pool, runner.records,
+			mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(role), Body: body}, time.Now().Add(-time.Minute)))
 	}
 	older := queue(token, "CI settled at head: the older list")
 	tester := queue(mustClaimToken(t, "LEGION-208", claim.RoleTester), "CI settled at head: the tester's list")
 	newer := queue(token, "CI settled at head: the newer list")
+	delivered := func(row record.OutboxRow, what string) {
+		t.Helper()
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "Envoy's dead letter or receipt") {
+			t.Fatalf("%s's run = %v, want it delivered and waiting for Envoy's receipt", what, err)
+		}
+	}
 
-	if err := runner.execute(ctx, newer); !wait.OnlyRoutine(err) {
-		t.Fatalf("the newer row's run while the older row is queued = %v, want a routine wait", err)
+	if err := runner.execute(ctx, newer); !wait.OnlyRoutine(err) || len(publisher.publishes()) != 0 {
+		t.Fatalf("the newer row's run while the older row is queued = %v with %d publishes, want a routine wait and nothing published", err, len(publisher.publishes()))
 	}
-	if err := runner.execute(ctx, tester); err != nil {
-		t.Fatalf("the tester's row's run = %v, want it delivered: no older row of its role is queued", err)
+	delivered(tester, "the tester's row: no older row of its role is queued")
+	delivered(older, "the older row")
+	if err := runner.execute(ctx, newer); !wait.OnlyRoutine(err) || len(publisher.publishes()) != 2 {
+		t.Fatalf("the newer row's run before the older row's receipt = %v with %d total publishes; want no new publish",
+			err, len(publisher.publishes()))
 	}
+	olderPublish := publisher.publishes()[1]
+	if olderPublish.topic != notify.RoleTopicPrefix+string(token) || olderPublish.key != rowKey(t, pool, older.ID) {
+		t.Fatalf("the older row was published as %+v, want its dated key and recipient", olderPublish)
+	}
+	takePublishedNotice(t, runner, olderPublish, runner.now())
 	if err := runner.execute(ctx, older); err != nil {
-		t.Fatalf("the older row's run = %v, want it delivered", err)
+		t.Fatalf("settle the older row after its take: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `delete from outbox where id = $1`, older.ID); err != nil {
-		t.Fatalf("finish the older row: %v", err)
+	if err := runner.finish(ctx, older); err != nil {
+		t.Fatalf("finish the older row under its lease: %v", err)
 	}
-	if err := runner.execute(ctx, newer); err != nil {
-		t.Fatalf("the newer row's run once the older row finished = %v, want it delivered", err)
-	}
+	delivered(newer, "the newer row once the older row finished")
 	var bodies []string
 	for _, published := range publisher.publishes() {
 		bodies = append(bodies, published.message)
@@ -3875,9 +3400,10 @@ func outboxTreeStore(t *testing.T, pool *store.Pool, roots ...string) *store.Sto
 
 type outboxPublisher struct {
 	fakeRoleListener
-	mu      sync.Mutex
-	publish []outboxPublish
-	err     error
+	mu       sync.Mutex
+	publish  []outboxPublish
+	accepted []outboxPublish
+	err      error
 }
 
 type outboxPublish struct {
@@ -3891,14 +3417,17 @@ func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payl
 	return "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	return false, "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *outboxPublisher) PublishKeptNotice(_ context.Context, topic, message string, payload any, key string, window notify.NoticeWindow) (notify.Delivery, error) {
+	return notify.Delivery{}, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: window.KeepFor > 0})
 }
 
 func (p *outboxPublisher) record(published outboxPublish) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.publish = append(p.publish, published)
+	if p.err == nil {
+		p.accepted = append(p.accepted, published)
+	}
 	return p.err
 }
 
@@ -3906,6 +3435,12 @@ func (p *outboxPublisher) publishes() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]outboxPublish(nil), p.publish...)
+}
+
+func (p *outboxPublisher) delivered() []outboxPublish {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.accepted)
 }
 
 func (p *outboxPublisher) topics() []string {
@@ -4531,9 +4066,11 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, postErr: refusal, statusErr: refusal}
 	publisher := &holderPublisher{}
 	logs := &syncBuffer{}
+	alerts := &pubsubStandin{}
 	runner := &outbox{
 		project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: sup,
+		alerts:        alertRouteTo(t, logs, alerts),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -4597,11 +4134,13 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 
 	type refusalNotice struct {
 		id     int64
+		issue  string
+		tries  int
 		notice record.Notice
 	}
 	refusalNotices := func() []refusalNotice {
 		t.Helper()
-		rows, err := pool.Query(ctx, "select id, payload from outbox where kind = $1 order by id", string(record.OutboxKindNotice))
+		rows, err := pool.Query(ctx, "select id, issue, attempts, payload from outbox where kind = $1 order by id", string(record.OutboxKindNotice))
 		if err != nil {
 			t.Fatalf("read the notice rows: %v", err)
 		}
@@ -4610,7 +4149,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		for rows.Next() {
 			var row refusalNotice
 			var payload []byte
-			if err := rows.Scan(&row.id, &payload); err != nil {
+			if err := rows.Scan(&row.id, &row.issue, &row.tries, &payload); err != nil {
 				t.Fatalf("read the notice rows: %v", err)
 			}
 			if err := json.Unmarshal(payload, &row.notice); err != nil {
@@ -4643,10 +4182,10 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		{"the refused message", messageNotice},
 		{"the refused status write", statusNotice},
 	} {
-		if tc.row.notice.Kind != "message-refused" || tc.row.notice.Role != claim.RoleArchitect ||
-			!strings.Contains(tc.row.notice.Reason, refusal.Error()) {
-			t.Fatalf("the notice of %s = %+v, want a message-refused notice to the architect carrying %q",
-				tc.name, tc.row.notice, refusal.Error())
+		if tc.row.issue != "LEGION-2" || tc.row.tries != 0 || tc.row.notice.Kind != "message-refused" ||
+			tc.row.notice.Role != claim.RoleArchitect || !strings.Contains(tc.row.notice.Reason, refusal.Error()) {
+			t.Fatalf("the notice of %s = %+v, want an unattempted message-refused notice on LEGION-2 to the architect carrying %q",
+				tc.name, tc.row, refusal.Error())
 		}
 	}
 
@@ -4682,18 +4221,45 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
 		t.Fatalf("published %d notices (%+v), want none to an architect stopped with its finished tree", attempts, delivered)
 	}
-	const undelivered = "outbox notice finished undelivered: its architect stopped with its finished tree"
-	told := map[int64]bool{}
-	lines := loggedLines(t, logs.String(), undelivered)
-	for _, line := range lines {
-		told[rowOf(line)] = true
+	if len(client.messages) != 3 || fmt.Sprint(client.statuses) != "[done]" {
+		t.Fatalf("attempted %d posts and statuses %v, want the original post, two fallback posts, and the original status only",
+			len(client.messages), client.statuses)
 	}
-	if len(lines) != 2 || !told[messageNotice.id] || !told[statusNotice.id] {
-		t.Fatalf("logged %q for rows %v, want it once for the refused message's notice %d and once for the status write's %d: %s",
-			undelivered, told, messageNotice.id, statusNotice.id, logs.String())
+	attempts, sent := alerts.state()
+	if attempts != 0 || len(sent) != 0 {
+		t.Fatalf("the alert topic received %d requests and accepted %+v, want none for permanently refused issue posts", attempts, sent)
 	}
-	if remaining := outboxRows(t, pool); remaining != 0 {
-		t.Fatalf("%d rows left in the outbox, want the refusals and their notices all finished", remaining)
+	for _, row := range written {
+		marker := record.MessageMarker(row.id)
+		if !slices.ContainsFunc(client.messages[1:], func(post string) bool {
+			return strings.Contains(post, marker) && strings.Contains(post, row.notice.Reason)
+		}) {
+			t.Errorf("fallback posts %q do not carry notice row %d and its refusal", client.messages[1:], row.id)
+		}
+	}
+	if left := dispatchRows(); len(left) != 0 {
+		t.Errorf("the refused fallbacks queued Dispatch rows %+v, want none", left)
+	}
+	if left := outboxRows(t, pool); left != 0 {
+		t.Fatalf("outbox rows after the two permanent fallback refusals = %d, want none", left)
+	}
+	lines := loggedLines(t, logs.String(), "outbox notice issue post refused for good; no further post")
+	if len(lines) != 2 {
+		t.Fatalf("permanent fallback refusal lines = %v, want one per notice", lines)
+	}
+	for _, row := range written {
+		if !slices.ContainsFunc(lines, func(line map[string]any) bool {
+			return rowOf(line) == row.id && line["issue"] == row.issue && line["code"] == refusal.Code
+		}) {
+			t.Errorf("no refusal line for notice %d on %s with code %s", row.id, row.issue, refusal.Code)
+		}
+	}
+	now = now.Add(2 * time.Minute)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox after the refused posts ended: %v", err)
+	}
+	if attempts, _ := alerts.state(); len(client.messages) != 3 || len(client.statuses) != 1 || attempts != 0 {
+		t.Fatalf("on retry: %d posts, %d status writes, %d alerts; want the same 3, 1, 0", len(client.messages), len(client.statuses), attempts)
 	}
 }
 

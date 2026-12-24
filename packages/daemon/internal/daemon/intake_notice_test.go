@@ -83,7 +83,11 @@ func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	if !reflect.DeepEqual(got.payload, want) {
 		t.Errorf("the notice's payload = %+v, want %+v: the count and each give-up's id, consumer and subject", got.payload, want)
 	}
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Errorf("the outbox holds %d rows after the publish, want the notice's finished", rows)
+	if rows := outboxRows(t, pool); rows != 1 {
+		t.Fatalf("the outbox holds %d rows after storage, want the notice waiting for its take", rows)
+	}
+	sessionsTakeDelivered(t, runner, published, runner.now())
+	if rows := outboxRows(t, pool); rows != 0 || len(publisher.publishes()) != 1 {
+		t.Errorf("after the take: %d rows and %d publishes, want no row and the original publish alone", rows, len(publisher.publishes()))
 	}
 }

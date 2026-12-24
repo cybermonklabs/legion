@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The notice of a round that kept a held pod a launch waits on reaches no session where that
@@ -15,8 +18,8 @@ import (
 // (podHolds.keptForWaitingLaunch), so the row would wait for a session that cannot come. That holds
 // for the update-stalled notice of a keep whose read found work or failed, and for the
 // workspace-no-reader notice of a keep whose read found no reader (recordPodKept), which names no
-// pod of its own and is of the issue's one pod. Its words go on the issue instead, once, however
-// often the row runs (architectCannotTake, writeUnheardPodNotice), and the row ends.
+// pod of its own and is of the issue's one pod. The notice goes to the issue once, without a
+// publish attempt to the blocked architect or a copy to the controller or alert route.
 //
 // The control is the update-stalled notice of a round that kept another pod than the architect's
 // launch waits on: that architect's session can still come, so the row waits for it and the issue
@@ -58,13 +61,14 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenItsArchitectWaitsOnThatPod(t *tes
 			publisher := &holderPublisher{}
 			publisher.setAbsent(architectTopic(t, podUpdateIssue))
 			runner := noticeRunner(t, rig, publisher)
+			outputs := captureNoticeOutputs(t, runner)
 			notice := tc.notice(tc.pod, architect)
 			row := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, podUpdateIssue, notice, time.Now()))
 			for range 2 {
 				err := runner.notice(rig.ctx, row, notice)
 				if tc.waits {
-					if err == nil {
-						t.Fatal("the notice of an architect whose launch waits on another pod ran to an end, want it to wait for its architect")
+					if !errors.Is(err, wait.ErrWaiting) {
+						t.Fatalf("the architect can still start after another pod's notice: got %v, want a wait", err)
 					}
 					continue
 				}
@@ -73,17 +77,28 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenItsArchitectWaitsOnThatPod(t *tes
 				}
 			}
 
-			var written int
-			if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where kind = 'dispatch_message' and issue = $1
-				and payload->>'body' like '%' || $3 || ' notice%' and payload->>'body' like '%' || $2 || '%'`,
-				podUpdateIssue, tc.pod, string(notice.Kind)).Scan(&written); err != nil {
-				t.Fatalf("count the messages on the issue: %v", err)
+			for _, body := range outputs.requireCount(t, podUpdateIssue, tc.written) {
+				for _, want := range []string{string(notice.Kind) + ":", tc.pod, "its own launch waits for the update round"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("the message on %s %q does not include %q", podUpdateIssue, body, want)
+					}
+				}
 			}
-			if written != tc.written {
-				t.Fatalf("messages on the issue with the notice's words = %d, want %d", written, tc.written)
+			attempts, delivered := publisher.snapshot()
+			if len(delivered) != 0 || (!tc.waits && attempts != 0) {
+				t.Fatalf("made %d publish attempts and delivered %+v, want no delivery and no attempt for a self-blocked architect", attempts, delivered)
 			}
-			if _, delivered := publisher.snapshot(); len(delivered) != 0 {
-				t.Fatalf("the notice was published %+v, want nothing: its architect holds no session", delivered)
+			if tc.waits {
+				if _, queued := outboxRowOf(t, rig.pool, row.ID); !queued {
+					t.Fatal("the different pod's notice row did not wait for the architect")
+				}
+				return
+			}
+			if err := runner.finish(rig.ctx, row); err != nil {
+				t.Fatalf("finish the issue-only notice under its lease: %v", err)
+			}
+			if _, queued := outboxRowOf(t, rig.pool, row.ID); queued {
+				t.Fatal("the self-blocked architect's notice row did not end on the issue")
 			}
 		})
 	}

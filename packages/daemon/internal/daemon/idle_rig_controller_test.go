@@ -86,9 +86,7 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	controller.holdRole()
 
 	rig.holdIssue(issue)
-	idleRigEventually(t, "the daemon's publish of the hold answered 200 while the controller reads no frame", func() bool {
-		return rig.controllerNoticeRows(issue) == 0
-	})
+	rig.awaitControllerNoticeStored(issue, controller.session)
 	controller.end()
 	rig.awaitControllerRoleFree()
 
@@ -172,6 +170,28 @@ func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 func (r *idleWakeRig) controllerNoticeRows(issue idleRigIssue) int {
 	r.t.Helper()
 	return outboxRowsOfKind(r.t, r.pool, issue.key, record.OutboxKindControllerNotice)
+}
+
+func (r *idleWakeRig) awaitControllerNoticeStored(issue idleRigIssue, session string) {
+	r.t.Helper()
+	summary := "held on " + issue.key
+	topic := notify.RoleTopicPrefix + r.controllerRole()
+	idleRigEventually(r.t, "the daemon's publish of the hold answered 200 while the controller reads no frame", func() bool {
+		for _, subject := range []string{idleRigAgentSubjectPrefix + session, idleRigAgentSubjectPrefix + "*." + session} {
+			for _, data := range idleRigStoredOn(r.t, r, subject) {
+				var item idleRigEnvelope
+				if json.Unmarshal(data, &item) == nil && item.PayloadSummary == summary &&
+					slices.Contains(r.listener.publishEvents(topic, http.StatusOK, "broker"), item.EventID) {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	if rows := r.controllerNoticeRows(issue); rows != 1 {
+		r.t.Fatalf("after the listener stored the hold for %s, which reads no frame, the outbox holds %d controller notice rows of %s, want the one row still waiting for the controller's take",
+			session, rows, issue.key)
+	}
 }
 
 func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {

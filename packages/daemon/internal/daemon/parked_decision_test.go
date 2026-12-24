@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
+func TestASpecDecisionNobodyInItsTreeHearsIsWrittenOnItsIssueAndKept(t *testing.T) {
 	t.Parallel()
 	carried := "a human approved LEGION-9's spec document at version 3, which opens the gate LEGION-1 carried; any READY it refused is released and any child waiting on it starts"
 	for _, tc := range []struct {
@@ -62,23 +62,30 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				if tc.absent {
 					publisher.setAbsent(architectTopic(t, "LEGION-1"))
 				}
-				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+					project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+				outputs := captureNoticeOutputs(t, runner)
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
 				for attempt := range 2 {
 					if err := runner.notice(ctx, row, decision); err != nil {
 						t.Fatalf("attempt %d: %v", attempt, err)
 					}
 				}
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("run the message on the issue: %v", err)
+				}
 				if _, delivered := publisher.snapshot(); len(delivered) != 0 {
 					t.Fatalf("delivered %+v, want nothing to the architect", delivered)
 				}
-				kind, _ := record.SpecDecision(decision.Kind)
-				want := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: kind, Root: "LEGION-1",
-					Ref: decision.Ref, Actor: "user:alice", Version: 3, Reason: decision.Reason,
-					Review: decision.Review, Artifact: decision.Artifact}
-				if got := parkedDecisions(t, pool); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-					t.Fatalf("parked decisions %#v, want one %#v", got, want)
+				posts := outputs.requireCount(t, row.Issue, 1)
+				if !strings.Contains(posts[0], string(decision.Kind)+": "+decision.Reason) || !strings.Contains(posts[0], `"ref":"`+decision.Ref+`"`) ||
+					!strings.HasSuffix(posts[0], record.MessageMarker(row.ID)) {
+					t.Fatalf("messages on %s %q, want row %d's %s decision with its words and reference", row.Issue, posts, row.ID, decision.Kind)
 				}
+				if got := parkedDecisions(t, pool); len(got) != 0 {
+					t.Fatalf("parked-decision controller notices %#v, want none: no agent carries the notice", got)
+				}
+				kind, _ := record.SpecDecision(decision.Kind)
 				kept := keptDecisions(t, pool, records, "LEGION-1")
 				if len(kept) != 1 || kept[0].Ref != decision.Ref || kept[0].Decision != kind || kept[0].Actor != "user:alice" {
 					t.Fatalf("kept %#v, want the decision kept for LEGION-1's next admission", kept)
@@ -100,8 +107,10 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
 	publisher := &holderPublisher{}
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		dispatch: &noticeDispatch{}, project: "legion", now: time.Now, alerts: noTopicAlerts(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	notice := record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-2 is backlog"}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
 	if err := runner.notice(ctx, row, notice); err != nil {
@@ -113,9 +122,9 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 0 {
 		t.Fatalf("kept %#v, want nothing kept for the machinery's notice", kept)
 	}
-	if strings.Count(logged.String(), `msg="outbox notice finished undelivered: its architect stopped with its finished tree"`) != 1 ||
-		strings.Contains(logged.String(), "parked decision") {
-		t.Fatalf("log %q; want one finished-undelivered line and no parked decision line", logged.String())
+	if strings.Count(logged.String(), `msg="outbox notice written on its issue for the architect"`) != 1 ||
+		strings.Contains(logged.String(), "parked decision") || strings.Contains(logged.String(), "spec decision") {
+		t.Fatalf("log %q; want one written-on-its-issue line and no parked or spec decision line", logged.String())
 	}
 }
 
@@ -137,8 +146,10 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 			var logged bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logged, nil))
 			publisher := &holderPublisher{}
-			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+				dispatch: &noticeDispatch{}, project: "legion", now: time.Now, alerts: noTopicAlerts(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", tc.notice, time.Now()))
 			if err := runner.notice(ctx, row, tc.notice); err != nil {
 				t.Fatalf("notice: %v", err)
@@ -151,12 +162,12 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 			}
 			var line string
 			for candidate := range strings.SplitSeq(logged.String(), "\n") {
-				if strings.Contains(candidate, `msg="outbox parked decision not relayed: it names no person"`) {
+				if strings.Contains(candidate, `msg="outbox spec decision not kept: it names no person"`) {
 					line = candidate
 				}
 			}
 			if line == "" || !strings.Contains(line, tc.ref) || !strings.Contains(line, "root=LEGION-1") || !strings.Contains(line, "key=legion-outbox:") {
-				t.Fatalf("log %q; want the not-relayed line naming %s, the root and the key", logged.String(), tc.ref)
+				t.Fatalf("log %q; want the not-kept line naming %s, the root and the key", logged.String(), tc.ref)
 			}
 		})
 	}
@@ -166,12 +177,12 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name    string
-		review  record.EventMark
-		relayed bool
+		name   string
+		kept   bool
+		review record.EventMark
 	}{
-		{"the approval followed the review", record.EventMark{Seq: 7, At: approvedAt.Add(-5 * time.Minute)}, false},
-		{"the review followed the approval", record.EventMark{Seq: 9, At: approvedAt.Add(5 * time.Minute)}, true},
+		{"the approval followed the review", false, record.EventMark{Seq: 7, At: approvedAt.Add(-5 * time.Minute)}},
+		{"the review followed the approval", true, record.EventMark{Seq: 9, At: approvedAt.Add(5 * time.Minute)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -188,7 +199,8 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
-				supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+				supervisor: sup, dispatch: &noticeDispatch{}, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now,
+				alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			notice := record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path", Actor: "user:alice",
 				Ref: "dispatch://LEGION-1/spec", Review: tc.review}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
@@ -196,8 +208,8 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 				t.Fatalf("notice: %v", err)
 			}
 			told, kept := parkedDecisions(t, pool), keptDecisions(t, pool, records, "LEGION-1")
-			if relayed := len(told) == 1 && len(kept) == 1; relayed != tc.relayed || !relayed && (len(told) != 0 || len(kept) != 0) {
-				t.Fatalf("relayed %#v and kept %#v, want relayed and kept %v", told, kept, tc.relayed)
+			if len(told) != 0 || (len(kept) == 1) != tc.kept || len(kept) > 1 {
+				t.Fatalf("controller notices %#v and kept %#v, want none told and kept %v", told, kept, tc.kept)
 			}
 		})
 	}
@@ -212,7 +224,7 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
-		supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		supervisor: sup, dispatch: &noticeDispatch{}, project: "legion", now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	criteria := record.Notice{Kind: "design-approved", Version: 2, Actor: "user:alice", Ref: "dispatch://LEGION-1/artifact/verification-md"}
 	spec := record.Notice{Kind: "design-approved", Version: 4, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
 	for _, decision := range []record.Notice{criteria, spec} {
@@ -231,9 +243,8 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	if !reflect.DeepEqual(refs, want) {
 		t.Fatalf("kept decisions %v, want one of each document: %v", refs, want)
 	}
-	told := parkedDecisions(t, pool)
-	if len(told) != 2 || told[0].Ref != criteria.Ref || told[0].Version != 2 || told[1].Ref != spec.Ref || told[1].Version != 4 {
-		t.Fatalf("parked-decision notices %#v, want one for each document at its own version", told)
+	if told := parkedDecisions(t, pool); len(told) != 0 {
+		t.Fatalf("parked-decision controller notices %#v, want none: no agent carries the notice", told)
 	}
 }
 
@@ -253,7 +264,7 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
-		supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		supervisor: sup, dispatch: &noticeDispatch{}, project: "legion", now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	relay := func(notice record.Notice) {
 		t.Helper()
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
@@ -276,12 +287,12 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 || !kept[0].At.Equal(newer[0].At) || kept[0].ClaimedBy != newer[0].ClaimedBy {
 		t.Fatalf("kept after the late request = %+v, want the newer %+v as it stood, claimed", kept, newer[0])
 	}
-	if told := parkedDecisions(t, pool); len(told) != 1 || told[0].Version != 3 {
-		t.Fatalf("parked-decision notices = %+v, want the one of the request at version 3", told)
+	if told := parkedDecisions(t, pool); len(told) != 0 {
+		t.Fatalf("parked-decision controller notices = %+v, want none: no agent carries the notice", told)
 	}
 }
 
-func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
+func TestAParkedDecisionItsArchitectCannotTakeIsWrittenOnItsIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -292,19 +303,28 @@ func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &holderPublisher{}
 	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	decision := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	outputs := captureNoticeOutputs(t, runner)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.ParkedDecisionNotice,
+		Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}, time.Now()))
+	id := noticeRowID(t, pool)
 	for run := range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run %d: %v", run, err)
 		}
 	}
-	_, delivered := publisher.snapshot()
-	want := record.Notice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
-	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || delivered[0].message != "parked-decision on LEGION-1" ||
-		!reflect.DeepEqual(delivered[0].payload, want) {
-		t.Fatalf("delivered %+v, want one %#v on %s as parked-decision on LEGION-1", delivered, want, controllerRoleTopic)
+	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
+		t.Fatalf("%d Envoy attempts, %+v delivered, want no agent to carry the parked decision", attempts, delivered)
+	}
+	posted := outputs.requireCount(t, "LEGION-1", 1)
+	requireSays(t, posted[0], string(record.ParkedDecisionNotice)+": ", `"decision":"design-approved"`, `"root":"LEGION-1"`,
+		`"ref":"dispatch://LEGION-1/spec"`, `"actor":"user:alice"`, `"version":3`)
+	if !strings.HasSuffix(posted[0], record.MessageMarker(id)) {
+		t.Fatalf("message %q is missing the parked decision's row %d marker", posted[0], id)
+	}
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("%d rows left after Dispatch accepted the decision, want none", rows)
 	}
 }
 
@@ -598,13 +618,20 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 			if tc.absent {
 				publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			}
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+				dispatch: &noticeDispatch{}, project: "legion", now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			catchUp := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1", CatchUp: &record.CatchUp{
 				Generation: 1, Launch: 1, Decided: "a person decided on the tree",
 				Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: spec, At: at}}}}}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp, time.Now()))
-			if err := runner.notice(ctx, row, catchUp); err != nil {
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp, time.Now().Add(-time.Minute)))
+			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the catch-up: %v", err)
+			}
+			if _, delivered := publisher.snapshot(); len(delivered) == 1 {
+				if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 {
+					t.Fatalf("kept before Envoy's receipt = %#v, want the decision kept until the row ends", kept)
+				}
+				sessionsTakeDelivered(t, runner, delivered, time.Now())
 			}
 			if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != tc.stillKept {
 				t.Fatalf("kept after the catch-up %s = %#v, want %d", tc.name, left, tc.stillKept)

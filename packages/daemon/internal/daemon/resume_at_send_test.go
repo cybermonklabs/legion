@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -205,12 +206,19 @@ func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 		t.Fatalf("decode the catch-up: %v", err)
 	}
 	queued := decoded.(record.Notice)
-	if err := runner.notice(r.ctx, leased, queued); err != nil {
-		t.Fatalf("deliver the catch-up: %v", err)
+	if err := runner.notice(r.ctx, leased, queued); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("deliver the catch-up: %v, want it stored and still waiting for its take", err)
 	}
 	published := publisher.published()
 	if len(published) != 1 {
 		t.Fatalf("the catch-up's delivery published %d notices, want the one catch-up", len(published))
+	}
+	takePublishedNotice(t, runner, published[0], now)
+	if err := runner.notice(r.ctx, leased, queued); err != nil {
+		t.Fatalf("settle the catch-up after its take: %v", err)
+	}
+	if err := runner.finish(r.ctx, leased); err != nil {
+		t.Fatalf("finish the catch-up under its lease: %v", err)
 	}
 	gates := published[0].payload.(record.Notice).CatchUp.Gates
 	if len(gates) != 1 || gates[0].Version != 19 || gates[0].Approved != 19 || !gates[0].Open {

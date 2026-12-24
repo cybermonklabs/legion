@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -19,6 +21,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -36,7 +40,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	cfg := workflowConfigOn(t, workflowNATS(t), runOutDispatch)
+	var board runOutNoticeBoard
+	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+		return runOutDispatch(t, project, &board)
+	})
 	cfg.EnvoyURL = server.URL
 	cfg.LaunchFailureLimit = 1
 	cfg.ControllerWakeInterval = time.Hour
@@ -47,7 +54,17 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	o.controllerFirstWake = time.Hour
 	var passes *owedPassTimer
 	o.owedPasses = func(timer *owedPassTimer) { passes = timer }
+	alerts := &pubsubStandin{}
+	o.noticeAlerts = alertRouteTo(t, &bytes.Buffer{}, alerts)
+	var sup *supervisor
+	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	supervisionReady := make(chan struct{})
+	o.supervising = func(s *supervisor, f func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup, apply = s, f
+		close(supervisionReady)
+	}
 	d := startDaemon(t, cfg, o)
+	<-supervisionReady
 
 	token, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -109,6 +126,22 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
 	}
+	take := func(sent listenerPublish, role, session string) {
+		t.Helper()
+		id, createdAt, ok := record.ParseOutboxKey(sent.DedupeKey)
+		if !ok || createdAt.IsZero() || sent.Topic != notify.RoleTopicPrefix+role {
+			t.Fatalf("cannot take %+v as %s in %s", sent, role, session)
+		}
+		if wantAt := rowCreatedAt(t, pool, id); !createdAt.Equal(wantAt) {
+			t.Fatalf("the publish on %s has key %q, want row %d's creation time %s", sent.Topic, sent.DedupeKey, id, wantAt)
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Session: session,
+			Key: sent.DedupeKey, At: time.Now().UTC(), Report: "run-out-take/" + sent.DedupeKey}
+		result, err := apply(t.Context(), "envoy-report", report.Report, report)
+		if err != nil || result.Refusal != nil || result.Unspent {
+			t.Fatalf("take of %s by %s: %+v, %v", sent.DedupeKey, session, result, err)
+		}
+	}
 	rowsOf := func(issue string) int {
 		t.Helper()
 		var rows int
@@ -129,15 +162,42 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 
 	held := cfg.Project + "-1"
 	runningTree(held, treelifecycle.AuthorityWorkflow)
+	heldArchitect, err := claim.NewToken(token, held, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const architectSession = "ses-run-out-architect"
+	if _, created, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: heldArchitect, Project: token, Tree: held, Issue: held,
+		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Session: architectSession}, ""); err != nil || !created {
+		t.Fatalf("supply a new working architect of %s: created %t, error %v", held, created, err)
+	}
+	listener.holds(string(heldArchitect), architectSession)
+	heldAlertRequests, heldAlerts := alerts.state()
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: held, Issue: held, Role: claim.RolePlanner, Prompt: "Plan it."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the planner = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failure finished and its architect told", func() bool {
-		return noticeRowsOf(held) == 0 && len(listener.acceptedOn(architectTopic(held))) >= 1
+	testwait.Eventually(t, "Envoy to store the failure's notice for the working architect", func() bool {
+		return len(listener.acceptedOn(architectTopic(held))) >= 1 || len(board.postsOn(held)) != 0
 	})
 	onArchitect := listener.acceptedOn(architectTopic(held))
 	if len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+held {
 		t.Fatalf("the architect's role topic took %+v, want the worker-died once and no held notice: a failed claim holds nothing", onArchitect)
+	}
+	for _, sent := range onArchitect {
+		take(sent, string(heldArchitect), architectSession)
+	}
+	testwait.Eventually(t, "the failure's notice rows to finish after the take", func() bool {
+		return noticeRowsOf(held) == 0
+	})
+	if told := listener.acceptedOn(architectTopic(held)); len(told) != 1 {
+		t.Fatalf("the architect's role topic took %+v once every notice row of the failure finished, want the worker-died alone: a failed claim holds nothing", told)
+	}
+	if len(board.postsOn(held)) != 0 {
+		t.Fatal("the live architect's notice also went to the issue")
+	}
+	if requests, sent := alerts.state(); requests != heldAlertRequests || len(sent) != len(heldAlerts) {
+		t.Fatalf("the live architect's notice sent %d operator alert requests and %d accepted alerts, want neither",
+			requests-heldAlertRequests, len(sent)-len(heldAlerts))
 	}
 	heldNotices := []string{"held on " + held, "worker-died on " + held, "worker-restarts-stopped on " + held}
 	if told, tried := named(listener.acceptedOn(controllerTopic), heldNotices...), named(listener.refusedOn(controllerTopic), heldNotices...); len(told) != 0 || len(tried) != 0 {
@@ -178,17 +238,39 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	})
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
+	alertRequestsBefore, alertsBefore := alerts.state()
 	listener.refuseFirstOf(controllerTopic, died, 2)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
+	testwait.Eventually(t, "Envoy to store the explicit controller report", func() bool {
+		return len(named(listener.acceptedOn(controllerTopic), died)) == 1
 	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
-	}
 	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
+	take(taken, string(claim.ControllerToken(token)), "ses-controller")
+	testwait.Eventually(t, "the controller's report and failed architect's fallback to finish", func() bool {
+		return rowsOf(failed) == 0
+	})
+	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 0 {
+		t.Fatalf("the failed architect received %+v, want no publish to its role", onArchitect)
+	}
+	posts := board.postsOn(failed)
+	if len(posts) != 1 || !strings.Contains(posts[0].body, "worker-died") || !strings.Contains(posts[0].body, "launch failures ran out") {
+		t.Fatalf("Dispatch posts on %s = %+v, want the failed architect's original notice once", failed, posts)
+	}
+	controllerID, _ := record.NoticeRowOfKey(taken.DedupeKey)
+	var fallbackID int64
+	if _, err := fmt.Sscanf(posts[0].key, "legion-"+cfg.Project+"-outbox-%d", &fallbackID); err != nil || fallbackID <= 0 ||
+		fallbackID == controllerID || !strings.Contains(posts[0].body, record.MessageMarker(fallbackID)) {
+		t.Fatalf("the failed architect's fallback %+v does not identify its own original row", posts[0])
+	}
+	if requests, sent := alerts.state(); requests != alertRequestsBefore || len(sent) != len(alertsBefore) {
+		t.Fatalf("the failed architect's fallback sent %d operator alert requests and %d accepted alerts, want neither",
+			requests-alertRequestsBefore, len(sent)-len(alertsBefore))
+	}
+	if len(named(listener.acceptedOn(controllerTopic), died)) != 1 {
+		t.Fatal("the controller's retries generated another controller copy")
+	}
 	if len(refused) != 2 {
 		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
 	}
@@ -211,9 +293,30 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 }
 
-func runOutDispatch(t *testing.T, project string) string {
+type runOutNoticePost struct{ issue, body, key string }
+
+type runOutNoticeBoard struct {
+	mu    sync.Mutex
+	posts []runOutNoticePost
+}
+
+func (b *runOutNoticeBoard) postsOn(issue string) []runOutNoticePost {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var posts []runOutNoticePost
+	for _, p := range b.posts {
+		if p.issue == issue {
+			posts = append(posts, p)
+		}
+	}
+	return posts
+}
+
+func runOutDispatch(t *testing.T, project string, board *runOutNoticeBoard) string {
 	t.Helper()
 	failed := project + "-2"
+	held := project + "-1"
+	firstIssue, secondIssue := "/api/v1/issues/"+held, "/api/v1/issues/"+failed
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
@@ -230,6 +333,35 @@ func runOutDispatch(t *testing.T, project string) string {
 			}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", failed, err)
 			}
+		case r.Method == http.MethodGet && (r.URL.Path == firstIssue+"/events" || r.URL.Path == secondIssue+"/events"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodPost && (r.URL.Path == firstIssue+"/messages" || r.URL.Path == secondIssue+"/messages"):
+			var body struct {
+				Body string `json:"body"`
+			}
+			key := r.Header.Get(dispatch.IdempotencyKeyHeader)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Body == "" || key == "" {
+				t.Errorf("invalid fallback post: %q, key %q: %v", body.Body, key, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			board.mu.Lock()
+			issue := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/messages")
+			board.posts = append(board.posts, runOutNoticePost{issue, body.Body, key})
+			board.mu.Unlock()
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/projects/"+project+"/legion-outages":
+			key := r.Header.Get(dispatch.IdempotencyKeyHeader)
+			if key == "" {
+				t.Errorf("the outage write has no idempotency key")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"issue": project + "-3"})
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 		}

@@ -145,17 +145,19 @@ func (r *podUpdateRig) silenceNotices() []record.Notice {
 	return notices
 }
 
-func (r *podUpdateRig) drain() *outboxPublisher {
+func (r *podUpdateRig) drain() (*outboxPublisher, noticeTestOutputs) {
 	r.t.Helper()
 	publisher := &outboxPublisher{}
 	runner := &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION",
 		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+	outputs := captureNoticeOutputs(r.t, runner)
 	for range 6 {
 		if err := runner.RunOnce(r.ctx); err != nil {
 			r.t.Fatalf("run the outbox: %v", err)
 		}
 	}
-	return publisher
+	sessionsTakeDelivered(r.t, runner, publisher.delivered(), r.clock.Now())
+	return publisher, outputs
 }
 
 func aSilentPhaseWorker(t *testing.T, beside ...podUpdateRole) *podUpdateRig {
@@ -207,17 +209,21 @@ func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 	rig.tick()
 	for _, role := range []claim.Role{worker, healthy} {
 		rig.awaitRound(role, podUpdateRound)
+
 		rig.handle(role, supervise.StreamTurnStart{Claim: rig.tokens[role]})
 		rig.signal(role, "a1b2c3d")
 		rig.handle(role, supervise.StreamTurnEnd{Claim: rig.tokens[role]})
 	}
 	rig.awaitReplacement(1, "once both its workers had answered")
 	rig.awaitSwept(worker, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+
 	rig.reportsNothingRunning(worker)
+
 	rig.displacedInto(worker, podUpdateReplacementPod)
 	conn, beside := rig.workers[worker], rig.workers[healthy]
 	before, besideBefore := len(conn.Prompts()), len(beside.Prompts())
 	rig.clock.advance(podUpdateSilence + time.Minute)
+
 	rig.stepped(healthy)
 
 	rig.sweepForSilence()
@@ -285,7 +291,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 
 func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	t.Parallel()
-	rig := aSilentPhaseWorker(t)
+	rig := aSilentPhaseWorker(t, readyWorker(claim.RoleArchitect))
 	worker := claim.RoleImplementer
 	last := rig.clock.Now().UTC()
 	rig.goesQuiet(worker)
@@ -308,7 +314,7 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 		}
 	}
 
-	publisher := rig.drain()
+	publisher, _ := rig.drain()
 
 	architect := mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)
 	topics := publisher.topics()
@@ -391,7 +397,7 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 func TestSilentPhaseWorkerIsToldOncePerSilence(t *testing.T) {
 	t.Parallel()
 	t.Run("the silence the daemon repaired", func(t *testing.T) {
-		rig := aSilentPhaseWorker(t)
+		rig := aSilentPhaseWorker(t, readyWorker(claim.RoleArchitect))
 		worker := claim.RoleImplementer
 		first := rig.clock.Now().UTC()
 		rig.goesQuiet(worker)
@@ -431,6 +437,7 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		roles []podUpdateRole
+
 		quiet claim.Role
 		set   func(*podUpdateRig)
 	}{
@@ -449,6 +456,7 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 					func(c supervise.Claim) bool { return c.Pending != nil })
 			},
 		},
+
 		"the claim's session reported background work of its own": {
 			set: func(r *podUpdateRig) {
 				known, err := r.st.PutClaimActivity(r.ctx, r.tokens[claim.RoleImplementer], r.claimOf(claim.RoleImplementer).Generation, claim.SessionActivity{
@@ -482,6 +490,7 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 		"the issue is not at work": {
 			set: func(r *podUpdateRig) { r.movesTo(phase.Held) },
 		},
+
 		"the merge its phase is for is already recorded": {
 			roles: []podUpdateRole{silentWorker(claim.RoleMerger)},
 			set: func(r *podUpdateRig) {
@@ -517,6 +526,7 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 			if tc.set != nil {
 				tc.set(rig)
 			}
+
 			rig.stepped(quiet)
 			rig.clock.advance(podUpdateSilence + time.Minute)
 			before := rig.starts()
@@ -646,7 +656,7 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t)
+	rig := aBackgroundStalledWorker(t, readyWorker(claim.RoleArchitect))
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	conn := rig.workers[worker]
@@ -683,7 +693,7 @@ func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testin
 			got, rows)
 	}
 
-	publisher := rig.drain()
+	publisher, _ := rig.drain()
 
 	architect := mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)
 	topics := publisher.topics()
@@ -720,6 +730,7 @@ func TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody(t *testing.T)
 		t.Fatalf("the notices of %s = %+v, want none: the work it reported has not stood past the bound",
 			podUpdateIssue, notices)
 	}
+
 	id := workerBackgroundEventID(rig.tokens[worker], rig.claimOf(worker).Generation, reported)
 	applied, err := intake.Applied(rig.ctx, rig.pool, terminalSource, []string{id})
 	if err != nil {
@@ -734,8 +745,10 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 	t.Parallel()
 	const every = 10 * time.Minute
 	for _, tc := range []struct {
-		name  string
+		name string
+
 		stops time.Duration
+
 		steps bool
 	}{
 		{name: "work reported running every ten minutes"},
@@ -749,6 +762,7 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 			rig.goesQuiet(worker)
 			first := rig.reportsBackgroundWork(worker, "async-job")
 			since, stopped := first, false
+
 			quietPastFirst := false
 			for told := 0; told < 3; {
 				rig.clock.advance(every)
@@ -794,7 +808,7 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 
 func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t)
+	rig := aBackgroundStalledWorker(t, readyWorker(claim.RoleArchitect))
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	first := rig.reportsBackgroundWork(worker, "async-job")
@@ -805,6 +819,7 @@ func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.
 	if notices := rig.silenceNotices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, first.Format(time.RFC3339)) {
 		t.Fatalf("the first sweep wrote %+v, want the one notice of the stretch that began at %s", notices, first.Format(time.RFC3339))
 	}
+
 	rig.drain()
 	rig.reportsBackgroundWork(worker, "subagent")
 	rig.clock.advance(podUpdateBackground + time.Minute)
@@ -919,7 +934,11 @@ func TestSilentPhaseWorkerReadAsBusyBeforeItsPodWentGetsItsTaskAgain(t *testing.
 	if len(notices) != 1 || notices[0].Kind != "worker-silent" {
 		t.Fatalf("the notices of %s = %+v, want the one worker-silent notice its architect is owed", podUpdateIssue, notices)
 	}
-	rig.drain()
+	_, outputs := rig.drain()
+	messages := outputs.requireCount(t, podUpdateIssue, 1)
+	if !strings.Contains(messages[0], "worker-silent") {
+		t.Fatalf("fallback messages = %q, want the replaced worker's silence notice", messages)
+	}
 	assertPromptedWithItsPhasesTask(t, rig, conn, before)
 }
 
@@ -930,10 +949,12 @@ func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceIt
 	rig.goesQuiet(worker)
 	conn := rig.workers[worker]
 	before := len(conn.Prompts())
+
 	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the sweep: %v", err)
 	}
+
 	due := rig.clock.Now().UTC().Add(2 * time.Minute)
 	known, err := rig.st.PutClaimActivity(rig.ctx, rig.tokens[worker], rig.claimOf(worker).Generation,
 		claim.SessionActivity{At: rig.clock.Now().UTC(), Phase: claim.PhaseActivity{NextReminderAt: &due}})
@@ -976,7 +997,9 @@ func TestSilentPhaseWorkerWhoseDeadProcessReportLandedAfterItsRelaunchGetsItsTas
 	rig.awaitClaim(worker, "its turn to end", func(c supervise.Claim) bool { return c.State != supervise.StateWorking })
 	old := rig.claimOf(worker).Generation
 	rig.displacedInto(worker, podUpdateReplacementPod)
+
 	rig.takesRelaunchSentence(worker, "The daemon has no report of the background work of your last turn.")
+
 	if _, err := rig.st.PutClaimActivity(rig.ctx, token, old, claim.SessionActivity{
 		At:             rig.clock.Now().UTC(),
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"claude-background-task"}},

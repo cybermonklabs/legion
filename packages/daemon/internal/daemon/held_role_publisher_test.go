@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -15,8 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
@@ -29,17 +34,64 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	}, "ses_942", "ses_944")
 	held, unheld, retired := mustClaimToken(t, "LEGION-941", claim.RoleImplementer), mustClaimToken(t, "LEGION-942", claim.RoleImplementer), mustClaimToken(t, "LEGION-944", claim.RoleTester)
 
-	const noClaim = "a-topic-of-no-claim"
-	for _, role := range []string{string(unheld), string(held), string(retired), noClaim} {
-		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: role, Body: "CI settled at head"}, time.Now()))
-		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("execute the role message to %s: %v", role, err)
+	outputs := captureNoticeOutputs(t, runner)
+	for _, tc := range []struct {
+		issue string
+		token claim.Token
+		waits bool
+	}{
+		{issue: "LEGION-942", token: unheld, waits: true},
+		{issue: "LEGION-941", token: held, waits: true},
+		{issue: "LEGION-944", token: retired},
+	} {
+		putOutboxIssue(t, runner.pool, runner.records, rolePublisherIssue(tc.issue))
+		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue,
+			record.RoleMessage{Role: string(tc.token), Body: "CI settled at head"}, time.Now()))
+		err := runner.execute(ctx, row)
+		if tc.waits && !errors.Is(err, wait.ErrWaiting) || !tc.waits && err != nil {
+			t.Fatalf("execute role message for %s with wait=%t: %v", tc.token, tc.waits, err)
+		}
+		switch tc.token {
+		case held:
+			published := publisher.delivered()
+			if len(published) != 1 {
+				t.Fatalf("the held session got %+v; want one stored role message", published)
+			}
+			takePublishedNotice(t, runner, published[0], runner.now())
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("settle the held role's take: %v", err)
+			}
+		case unheld:
+			continue
+		}
+		if err := runner.finish(ctx, row); err != nil {
+			t.Fatalf("finish the row of %s: %v", tc.token, err)
 		}
 	}
-	want := []string{notify.RoleTopicPrefix + string(held), notify.RoleTopicPrefix + noClaim}
+	want := []string{notify.RoleTopicPrefix + string(held)}
+	if got := publisher.topics(); !slices.Equal(got, want) {
+		t.Fatalf("the notice engine published to %v, want only %v", got, want)
+	}
+	outputs.requireCount(t, "LEGION-944", 1)
+	if posts := outputs.board.postsOn("LEGION-942"); len(posts) != 0 {
+		t.Fatalf("the open retry fell back to its issue: %q", posts)
+	}
+	const noClaim = "a-topic-of-no-claim"
+	frame := record.OutboxRow{FirstPublish: &record.FirstPublish{
+		Message: "Unsupervised test topic", Payload: "null", DedupeKey: "unowned-topic",
+	}}
+	if _, err := runner.publishKeptNotice(ctx, frame, notify.RoleTopicPrefix+noClaim, "Unsupervised test topic", nil, "unowned-topic", 0); err != nil {
+		t.Fatalf("publish to an unsupervised topic: %v", err)
+	}
+	want = append(want, notify.RoleTopicPrefix+noClaim)
 	if got := publisher.topics(); !slices.Equal(got, want) {
 		t.Fatalf("published to %v, want %v: %s and the retired %s record sessions another claim holds, so nothing goes to their roles", got, want, unheld, retired)
 	}
+}
+
+func rolePublisherIssue(issue string) record.Issue {
+	return record.Issue{Key: issue, Tree: issue, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Title: "Held role publication", Rank: "U", Generation: 1, Phase: phase.Testing, Status: "testing"}
 }
 
 func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
@@ -54,17 +106,13 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 	hook := record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing,
 		Count: 1, Counts: map[string]int{"testing-implementing": 1}, Prompt: "Read the tester's thread before you write anything."}
 	for _, issue := range []string{"LEGION-942", "LEGION-941"} {
+		putOutboxIssue(t, runner.pool, runner.records, rolePublisherIssue(issue))
 		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, hook, time.Now()))
-		row.CreatedAt = time.Now()
-		err := runner.execute(ctx, row)
-		if issue == "LEGION-942" {
-			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
-				t.Fatalf("execute %s's hook prompt row = %v, want a wait on the gate's no-holder answer", issue, err)
-			}
-			continue
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("execute %s's hook prompt row = %v, want a wait until the role can take it", issue, err)
 		}
-		if err != nil {
-			t.Fatalf("execute %s's hook prompt row: %v", issue, err)
+		if _, found := outboxRowOf(t, runner.pool, row.ID); !found {
+			t.Fatalf("hook prompt row %d for %s was removed before a take", row.ID, issue)
 		}
 	}
 	publisher.mu.Lock()
@@ -84,42 +132,84 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 
 func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	contained := mustClaimToken(t, "LEGION-942", claim.RoleImplementer)
-	const shared = "ses_942"
-	listener := &fakeRoleListener{holders: map[string]string{string(contained): shared}}
+	ctx := t.Context()
+	const issue = "LEGION-942"
+	contained := mustClaimToken(t, issue, claim.RoleImplementer)
+	const shared, fresh = "ses_942", "ses_fresh"
+	listener := &holderPublisher{}
+	listener.holds(string(contained), shared)
+	listener.holdBy(func() string {
+		session, _, _ := listener.RoleHolder(ctx, string(contained))
+		return session
+	})
 	var logs syncBuffer
-	sup, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, roleHolder: listener.RoleHolder, log: slog.New(slog.NewJSONHandler(&logs, nil))},
-		[]supervise.Claim{{Token: contained, Tree: "LEGION-942", Issue: "LEGION-942", Role: claim.RoleImplementer, Session: shared, State: supervise.StateSuspended}},
+	sup, _, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, roleHolder: listener.RoleHolder, log: slog.New(slog.NewJSONHandler(&logs, nil))},
+		[]supervise.Claim{{Token: contained, Tree: issue, Issue: issue, Role: claim.RoleImplementer, Session: shared, State: supervise.StateQueued}},
 		shared)
+	runner.notices = listener
+	rt := sup.deps.Runtime.(*fake.Runtime)
+	at := runner.now()
+	runner.now = func() time.Time { return at }
+	runner.coreNow = runner.now
 	m, ok := sup.Machine(contained)
 	if !ok {
 		t.Fatalf("no machine for %s", contained)
 	}
-	rows := map[int64]record.OutboxRow{}
-	message := func(id int64) {
+	recorded := rolePublisherIssue(issue)
+	recorded.Phase, recorded.Status = phase.Implementing, "in_progress"
+	putOutboxIssue(t, runner.pool, runner.records, recorded)
+	trees := runner.trees.(*store.Store)
+	tables, err := trees.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatalf("read the pod records: %v", err)
+	}
+	runner.engine = workflow.New(runner.records, workflow.Config{Project: "LEGION", Pods: tables}, runner.log, workflowtest.Core)
+	recordClaim := func() {
 		t.Helper()
-		row, queued := rows[id]
-		if !queued {
-			row = leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now()))
-			rows[id] = row
+		if err := trees.PutClaim(ctx, m.Claim()); err != nil {
+			t.Fatalf("record the claim for the workflow's wake: %v", err)
 		}
-		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("execute role message %d: %v", id, err)
+	}
+	recordClaim()
+	rows := []record.OutboxRow{
+		leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.RoleMessage{
+			Role: string(contained), Body: "CI settled at head",
+		}, runner.now())),
+		leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.CapPrompt{
+			Role: claim.RoleImplementer, Claim: contained, Body: "Read the results before you continue.",
+		}, runner.now())),
+	}
+	executeWaiting := func(row record.OutboxRow) {
+		t.Helper()
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("execute row %d (%s) = %v, want a wait for the role's take", row.ID, row.Kind, err)
 		}
-		runner.settle(ctx, row, nil)
 	}
 
-	forgot := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator})
-	for _, id := range []int64{90, 91, 90, 91} {
-		message(id)
+	forget := supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator}
+	forgot := m.Handle(ctx, forget)
+	for range 2 {
+		for _, row := range rows {
+			executeWaiting(row)
+		}
 	}
-	if got := publisher.topics(); forgot == nil || len(got) != 0 {
-		t.Fatalf("while the listener names %s as the holder of %s's role, the forget = %v and the outbox published to %v: a forget admitted then sends the role's messages to the process under %s, which another claim holds",
-			shared, contained, forgot, got, shared)
+	if attempts, sent := listener.snapshot(); attempts != 0 || !errors.Is(forgot, supervise.ErrForgetWaitsForRole) {
+		t.Fatalf("while %s holds the role, forget = %v, listener got %d publishes (%+v); want a refusal and no publish", shared, forgot, attempts, sent)
 	}
 	if !strings.Contains(forgot.Error(), "legion claims suspend") {
 		t.Fatalf("the refused forget = %v, want it to name the suspend that stops the process under %s", forgot, shared)
+	}
+	if c := m.Claim(); c.State != supervise.StateQueued || c.Session != shared || c.Locator != nil {
+		t.Fatalf("after the refused forget and notice attempts: state %s, session %q, locator %v; want the same processless claim", c.State, c.Session, c.Locator)
+	}
+	if starts := startRequestsOf(t, runner.pool, issue); len(starts) != 0 {
+		t.Fatalf("while the claim records the shared session, queued starts = %+v, want none", starts)
+	}
+	if _, _, woke, err := trees.OpenPodResume(ctx, "legion", issue, contained); err != nil || woke {
+		t.Fatalf("while the claim records the shared session, pod resume = %t, %v; want none", woke, err)
+	}
+	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 0 || resumes != 0 {
+		t.Fatalf("while the claim records the shared session: %d spawns, %d resumes; want neither", spawns, resumes)
 	}
 	const warned = "outbox: not publishing to a claim that records a session it does not hold"
 	if n := strings.Count(logs.String(), warned); n != 1 {
@@ -127,12 +217,58 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	}
 
 	listener.free(string(contained))
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator}); err != nil {
+	if err := m.Handle(ctx, forget); err != nil {
 		t.Fatalf("the forget once the listener names no holder of the role = %v, want it admitted", err)
 	}
-	message(92)
-	if got, want := publisher.topics(), []string{notify.RoleTopicPrefix + string(contained)}; !slices.Equal(got, want) {
-		t.Fatalf("published to %v once the forget went on, want %v", got, want)
+	if got := m.Claim().Session; got != "" {
+		t.Fatalf("after the forget the claim records session %q, want none", got)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(contained, fake.NewConn())
+	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: contained}); err != nil {
+		t.Fatalf("spawn the implementer's fresh session: %v", err)
+	}
+	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 1 || resumes != 0 {
+		t.Fatalf("launch after the forget: %d spawns, %d resumes; want one fresh spawn and no resume", spawns, resumes)
+	}
+	generation := m.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: contained, Generation: generation},
+		supervise.RequestRegister{Claim: contained, Generation: generation, Session: fresh, SessionFile: "/sessions/" + fresh + ".jsonl"},
+		supervise.RequestReady{Claim: contained, Generation: generation, Session: fresh},
+	} {
+		if err := m.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T for the fresh session: %v", ev, err)
+		}
+	}
+	if c := m.Claim(); c.State != supervise.StateReady || c.Session != fresh {
+		t.Fatalf("the replacement claim is %s on %q, want ready on %s", c.State, c.Session, fresh)
+	}
+	recordClaim()
+	listener.holds(string(contained), fresh)
+	for i, row := range rows {
+		executeWaiting(row)
+		attempts, delivered := listener.snapshot()
+		if attempts != i+1 || len(delivered) != i+1 {
+			t.Fatalf("row %d after the fresh session claimed the role: %d attempts, publishes %+v, want %d", row.ID, attempts, delivered, i+1)
+		}
+		p := delivered[i]
+		key := fmt.Sprintf("legion-outbox:%d:%d", row.ID, row.CreatedAt.UnixMicro())
+		if p.topic != notify.RoleTopicPrefix+string(contained) || p.holder != fresh || p.key != key {
+			t.Fatalf("row %d was published as %+v, want the fresh holder of %s and key %s", row.ID, p, contained, key)
+		}
+		takePublishedNotice(t, runner, p, runner.now())
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("settle row %d after the fresh session's take: %v", row.ID, err)
+		}
+		if err := runner.finish(ctx, row); err != nil {
+			t.Fatalf("finish row %d after its take: %v", row.ID, err)
+		}
+	}
+	if _, delivered := listener.snapshot(); len(delivered) != len(rows) {
+		t.Fatalf("got %+v after settlement, want one publish per row", delivered)
+	}
+	if n := outboxRows(t, runner.pool); n != 0 {
+		t.Fatalf("after both takes %d outbox rows remain, want none", n)
 	}
 	if _, still := runner.unheldWarned.Load(contained); still {
 		t.Fatalf("the gate still records a Warn for %s after its hold passed", contained)
@@ -143,33 +279,53 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	controller := claim.ControllerToken("legion")
-	notice := func(t *testing.T, runner *outbox) record.OutboxRow {
+	message := func(t *testing.T, runner *outbox) record.OutboxRow {
+		t.Helper()
 		return leasedOutboxRow(t, runner.pool, runner.records,
 			mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	}
+	publishAndTake := func(t *testing.T, runner *outbox, publisher *outboxPublisher) {
+		t.Helper()
+		row := message(t, runner)
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the controller's notice = %v, want it published and waiting for its take", err)
+		}
+		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
+			t.Fatalf("published to %v, want %v", got, want)
+		}
+		takePublishedNotice(t, runner, publisher.delivered()[0], runner.now())
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("settle the notice after its take: %v", err)
+		}
+		if err := runner.finish(ctx, row); err != nil {
+			t.Fatalf("finish the notice under its lease: %v", err)
+		}
+		if rows := outboxRows(t, runner.pool); rows != 0 || len(publisher.topics()) != 1 {
+			t.Fatalf("after the take: %d rows and %d publications, want no row and the original publish alone", rows, len(publisher.topics()))
+		}
 	}
 	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
 		t.Parallel()
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{controllerSession: "ses_operator"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateRetired},
 		}, "ses_controller")
-		if err := runner.execute(ctx, notice(t, runner)); err != nil {
-			t.Fatalf("the controller notice under controller: operator = %v, want it published to the operator's controller", err)
-		}
-		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
-			t.Fatalf("published to %v, want %v: the operator's controller holds the role", got, want)
-		}
+		publishAndTake(t, runner, publisher)
 	})
 	t.Run("controller: daemon, its claim not holding its session", func(t *testing.T) {
 		t.Parallel()
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
 		}, "ses_controller")
-		err := runner.execute(ctx, notice(t, runner))
-		if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
-			t.Fatalf("the controller notice = %v, want a wait on the gate's refusal", err)
+		row := message(t, runner)
+		err := runner.execute(ctx, row)
+		if !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the controller notice = %v, want a wait while its claim does not hold its session", err)
 		}
 		if got := publisher.topics(); len(got) != 0 {
 			t.Fatalf("published to %v while the daemon's controller claim records a session it does not hold", got)
+		}
+		if rows := outboxRows(t, runner.pool); rows != 1 {
+			t.Fatalf("%d outbox rows, want the original notice still owed", rows)
 		}
 	})
 	t.Run("controller: daemon, its claim holding its session", func(t *testing.T) {
@@ -177,12 +333,7 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true, controllerSession: "ses_controller"}, []supervise.Claim{
 			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateReady},
 		})
-		if err := runner.execute(ctx, notice(t, runner)); err != nil {
-			t.Fatalf("the controller notice while the daemon's controller claim holds its session = %v, want it published", err)
-		}
-		if got, want := publisher.topics(), []string{controllerRoleTopic}; !slices.Equal(got, want) {
-			t.Fatalf("published to %v, want %v: the controller claim holds its own session", got, want)
-		}
+		publishAndTake(t, runner, publisher)
 	})
 }
 

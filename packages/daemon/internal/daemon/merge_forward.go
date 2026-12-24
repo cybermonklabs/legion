@@ -40,38 +40,53 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		left = "the issue is not recorded"
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "step", payload.Step, "head", payload.Head}
-	var end func(context.Context, bool, uint64) error
+	var end func(context.Context, heldMessageResult) error
 	ask := payload.Step == record.MergeForwardAsk
 	if ask {
-		end = func(ctx context.Context, delivered bool, told uint64) error {
-			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, attributes)
+		end = func(ctx context.Context, result heldMessageResult) error {
+			return r.endMergeForwardAsk(ctx, row, payload, token, result, attributes)
 		}
 	}
-	if left != "" {
-		if err := r.endUndelivered(ctx, row, end); err != nil {
+	raised, err := r.noticeRaised(ctx, row.ID)
+	if err != nil {
+		return err
+	}
+	if left != "" && !raised {
+		if err := r.endUndelivered(ctx, row, end, 0); err != nil {
 			return err
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
+	if issue == nil || pr == nil {
+		var issueRepo string
+		if issue != nil {
+			issueRepo = issue.GitHubRepo
+		}
+		basis := record.PullRequest{Repo: payload.RepoOf(issueRepo)}
+		if pr != nil {
+			basis = *pr
+		}
+		return r.deliverHeld(ctx, row, heldMessage{token: token, role: payload.Role,
+			what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.MessageOf(row.Issue, basis, false),
+			attributes: attributes, end: end, stale: left})
+	}
+
 	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, payload.Role)
 	if err != nil {
 		return fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
 	}
 	message := payload.MessageOf(row.Issue, *pr, reviews)
-	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
+	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
-		attributes: attributes,
-		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
-		creditUnnamedHolder: ask, reviews: reviews,
-		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already",
+		attributes: attributes, delivered: "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
+		creditUnnamedHolder: ask, reviews: reviews, stale: left,
 		mergeRules: supervise.MergerRulesApply(payload.Role, payload.Phase) &&
 			(payload.Step == record.MergeForwardAsk || payload.Step == record.MergeForwardLanded)})
 }
 
-func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
+func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, result heldMessageResult, attributes []any) error {
 	var launch uint64
 	var asked bool
 	if err := store.TransactScoped(ctx, r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -86,16 +101,16 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 		if err != nil {
 			return err
 		}
-		if !record.ClaimEnded(held.State) {
+		if !record.ClaimEnded(held.State) && held.Generation > result.afterLaunch {
 			launch = held.Generation
 		}
-		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, r.log, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
+		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, r.log, tx, row.Issue, payload, token, result.delivered, result.told, launch, r.now().UTC())
 		return err
 	}); err != nil {
 		return fmt.Errorf("end the merge-forward ask of %s to its %s: %w", row.Issue, payload.Role, err)
 	}
 	if asked {
-		r.log.Info("outbox merge-forward ask sent again, to a launch its row did not reach", append(attributes, "told", told, "launch", launch)...)
+		r.log.Info("outbox merge-forward ask sent again, to a launch its row did not reach", append(attributes, "told", result.told, "launch", launch)...)
 	}
 	return nil
 }

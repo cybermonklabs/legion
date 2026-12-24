@@ -1,0 +1,35 @@
+{
+  "answer": "403-publish-denied",
+  "listener": "c249b5a291f5bbba866c2f3c22ab14a3a6e32c19",
+  "base": "2084cdc6d6d5b920bfe5e9fa6012eb38bdf52c3a",
+  "command": "capture.sh --kept c249b5a291f5bbba866c2f3c22ab14a3a6e32c19",
+  "run": "job/kept-publish-capture",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "DPoP <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:15020"
+    },
+    "body": {
+      "source_session": "legion-daemon:EXAMPLE",
+      "message": "owner-step on EXAMPLE-9006",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept EXAMPLE-9006: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:212",
+      "handoff": false,
+      "topic": "notifications.role.EXAMPLE.legion-example-example-9006-architect",
+      "keep": true,
+      "keep_for": "60m"
+    },
+    "body_sha256": "b738626202dfb37f867f25ec127f577d6e54db44a63cbad26bcc0bbd17c66be9"
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "Content-Length": "278",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \\\"notifications.agent.ses_capture_denied\\\": nats: permissions violation: Permissions Violation for Publish to \\\"notifications.agent.ses_capture_denied\\\"\"}\n"
+  }
+}

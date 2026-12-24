@@ -259,7 +259,7 @@ func refusedPoint(p composed.Point) func(*rig, workflow.Report, *runnerFault) er
 		}
 		switch p {
 		case composed.PointAlert:
-			queued.alert++
+			queued.issue++
 		case composed.PointOutage:
 			queued.outage++
 		}
@@ -288,6 +288,9 @@ func restartBetweenActAndResult(r *rig, report workflow.Report, f *runnerFault) 
 		r.clock.Set(wall(sent))
 		if n, err := runner.Sweep(r.t.Context()); n != len(group) || err != nil {
 			return fmt.Errorf("%w: the sweep r after the %s point delivered %d, %v; want the points %v", errNotOnce, group[0].Point, n, err, names)
+		}
+		if copies := r.actRows(id, record.OutboxKindControllerNotice); len(copies) != 0 {
+			return fmt.Errorf("%w: the sweep queued controller or alert rows %+v; want none for this obligation", errNotOnce, copies)
 		}
 		now := r.holding(id)
 		if err := now.same(want); err != nil {
@@ -375,6 +378,9 @@ func downtimeAcrossEveryPoint(r *rig, report workflow.Report, f *runnerFault) er
 	if n != len(points) {
 		return fmt.Errorf("%w: the one boot after the %d points delivered %d events; want each point's", errPointMissed, len(points), n)
 	}
+	if copies := r.actRows(id, record.OutboxKindControllerNotice); len(copies) != 0 {
+		return fmt.Errorf("%w: the boot queued controller or alert rows %+v; want none for this obligation", errNotOnce, copies)
+	}
 	want := was
 	var order []int64
 	for _, p := range points {
@@ -402,7 +408,7 @@ func downtimeAcrossEveryPoint(r *rig, report workflow.Report, f *runnerFault) er
 	if n, err := runner.Sweep(r.t.Context()); n != 0 || err != nil {
 		return fmt.Errorf("%w: a second sweep after the boot delivered %d, %v; want none", errNotOnce, n, err)
 	}
-	if queued := r.acts(id); queued != (acts{owner: 1, alert: 1, outage: 1}) {
+	if queued := r.acts(id); queued != (acts{owner: 1, issue: 1, outage: 1}) {
 		return fmt.Errorf("%w: after the boot the acts queued are %+v; want each once", errNotOnce, queued)
 	}
 	return nil
@@ -663,7 +669,7 @@ func (r *rig) asked(key string, id core.EffectID) (core.Time, bool) {
 
 var actKinds = map[string]record.OutboxKind{
 	string(composed.PointWork):   record.OutboxKindNotice,
-	string(composed.PointAlert):  record.OutboxKindControllerNotice,
+	string(composed.PointAlert):  record.OutboxKindDispatchMessage,
 	string(composed.PointOutage): record.OutboxKindCoreOutage,
 }
 
@@ -677,15 +683,18 @@ func (q queuedAct) String() string { return fmt.Sprintf("%d %s", q.ID, q.Payload
 func (r *rig) actRows(id composed.ID, kind record.OutboxKind) []queuedAct {
 	r.t.Helper()
 	ref := refOf(id)
+	marker := issueObligationMarker(ref)
 	var named []queuedAct
 	for _, row := range collect[queuedAct](r, `select id, payload from outbox where issue = $1 and kind = $2 order by id`, issueKey, string(kind)) {
 		var payload struct {
 			Obligation *record.ObligationRef `json:"obligation"`
+			Body       string                `json:"body"`
 		}
 		if err := json.Unmarshal(row.Payload, &payload); err != nil {
 			r.t.Fatal(err)
 		}
-		if payload.Obligation != nil && *payload.Obligation == ref {
+		if (payload.Obligation != nil && *payload.Obligation == ref) ||
+			(kind == record.OutboxKindDispatchMessage && strings.Contains(payload.Body, marker)) {
 			named = append(named, row)
 		}
 	}

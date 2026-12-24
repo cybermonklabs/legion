@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -95,6 +97,17 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		if err := runner.runRow(ctx, row); err != nil {
 			t.Fatalf("run row %d once the topic is held: %v", row.ID, err)
 		}
+		if _, queued := due(row); !queued {
+			t.Fatalf("row %d finished on storage; want it held until Envoy reports the take", row.ID)
+		}
+		delivered := publisher.delivered()
+		if len(delivered) != i+1 || delivered[i].topic != notify.RoleTopicPrefix+string(token) || delivered[i].message != bodies[i] {
+			t.Fatalf("stored publishes after row %d = %+v, want %d ending with %q on the implementer's topic", row.ID, delivered, i+1, bodies[i])
+		}
+		applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(token), delivered[i].key)
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatalf("run row %d after Envoy took the message: %v", row.ID, err)
+		}
 		if _, queued := due(row); queued {
 			t.Fatalf("row %d is still queued after its run once the topic is held, want it delivered", row.ID)
 		}
@@ -119,8 +132,8 @@ func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T
 		runner, _, token, queue := roleMessageOrderRig(t, publisher)
 		queue(record.RoleMessage{Role: string(token), Body: "the conflict notice", Conflict: notice})
 		ci := queue(record.RoleMessage{Role: string(token), Body: "CI settled at head: the list"})
-		if err := runner.execute(ctx, ci); err != nil {
-			t.Fatalf("the CI message's run behind an older conflict notice = %v, want it delivered", err)
+		if err := runner.execute(ctx, ci); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the CI message's run behind an older conflict notice = %v, want it published and waiting for the take", err)
 		}
 		if published := publisher.publishes(); len(published) != 1 || published[0].message != "CI settled at head: the list" {
 			t.Fatalf("published %+v, want the CI message", published)

@@ -159,9 +159,9 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 				architect = architectTopic(t, tc.architect)
 				topics = append(topics, architect)
 			}
-			if len(delivered) != len(topics) || len(byTopic) != len(topics) || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v with %d rows left, want one publish on each of %v, none on any other topic, and no row left",
-					delivered, outboxRows(t, pool), topics)
+			if rows := outboxRows(t, pool); len(delivered) != len(topics) || len(byTopic) != len(topics) || rows != len(topics) {
+				t.Fatalf("published %+v with %d rows still owed, want one publish and one row for each of %v and none for any other topic",
+					delivered, rows, topics)
 			}
 			for _, topic := range topics {
 				published, ok := byTopic[topic]
@@ -171,9 +171,38 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 				if message := "provider-errors on " + tc.issue; published.message != message || !reflect.DeepEqual(published.payload, want) {
 					t.Fatalf("the publish on %s = %q %+v, want %s carrying %+v", topic, published.message, published.payload, message, want)
 				}
+				id, createdAt, ok := record.ParseOutboxKey(published.key)
+				if !ok || createdAt.IsZero() {
+					t.Fatalf("the publish on %s has key %q, want its outbox row's dated key", topic, published.key)
+				}
+				row := record.OutboxRow{ID: id}
+				if err := pool.QueryRow(ctx, `select kind, issue, payload, created_at from outbox where id = $1`, id).Scan(&row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
+					t.Fatalf("read row %d for the publish on %s: %v", id, topic, err)
+				}
+				if !createdAt.Equal(row.CreatedAt) {
+					t.Fatalf("the publish on %s has key %q, want row %d's creation time %s", topic, published.key, id, row.CreatedAt)
+				}
+				source, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var wantSource record.OutboxPayload = want
+				if topic == controller {
+					wantSource = record.ControllerNotice(want)
+				}
+				if row.Issue != tc.issue || !reflect.DeepEqual(source, wantSource) {
+					t.Fatalf("the publish on %s came from row %d on %s with %T %+v, want a row on %s with %T %+v",
+						topic, id, row.Issue, source, source, tc.issue, wantSource, wantSource)
+				}
 			}
 			if architect != "" && byTopic[architect].key == byTopic[controller].key {
 				t.Fatalf("the two publishes share the key %q, want each under its own row's key", byTopic[architect].key)
+			}
+			sessionsTakeDelivered(t, runner, delivered, runner.now())
+			_, after := publisher.snapshot()
+			if rows := outboxRows(t, pool); rows != 0 || len(after) != len(delivered) {
+				t.Fatalf("after the take receipts, %d rows and %d publishes, want no rows and only the original %d publishes",
+					rows, len(after), len(delivered))
 			}
 		})
 	}

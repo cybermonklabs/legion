@@ -148,8 +148,8 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			}
 			at = queued.Add(tc.firstRun + time.Hour + time.Minute)
 			waits("an hour past its run, inside the keep's bound")
-			if reviewDue() {
-				t.Fatalf("the reviewer's phase start %d is due while the first-message start %d waits", review.ID, first.ID)
+			if !reviewDue() {
+				t.Fatalf("the reviewer's phase start %d is not due while the first-message start %d waits", review.ID, first.ID)
 			}
 
 			at = queued.Add(firstMessageKeepBound + time.Minute)

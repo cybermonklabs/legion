@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -81,10 +83,23 @@ func TestStallProducerSameReviewerLaunchReplaysDeliveredHold(t *testing.T) {
 	}
 	initial := rows(wantAsk, wantHold)
 	hold := initial[1]
-	keyOfHold := rowKey(t, pool, hold.ID)
+	keyOfHold := record.OutboxPublishKey(hold.ID, hold.CreatedAt)
 	hold.LeaseToken = leaseOutboxRow(t, pool, hold.ID)
+	if err := runner.execute(ctx, hold); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
+		t.Fatalf("execute reviewer hold %d: %v; want it to wait for the reviewer session's take", hold.ID, err)
+	}
+	if _, published := publisher.snapshot(); len(published) == 1 {
+		taken := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(published[0].topic, notify.RoleTopicPrefix),
+			Key: published[0].key, At: time.Now(), Report: "taken-" + published[0].key}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := noticeReports{r: runner}.Apply(ctx, tx, taken)
+			return err
+		}); err != nil {
+			t.Fatalf("apply Envoy's receipt of reviewer hold %d: %v", hold.ID, err)
+		}
+	}
 	if err := runner.execute(ctx, hold); err != nil {
-		t.Fatalf("execute reviewer hold %d: %v", hold.ID, err)
+		t.Fatalf("execute taken reviewer hold %d: %v", hold.ID, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.FinishOutbox(ctx, tx, hold.ID, hold.LeaseToken)

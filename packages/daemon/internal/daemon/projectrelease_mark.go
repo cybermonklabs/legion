@@ -114,8 +114,10 @@ func (r *projectRelease) askRound() string {
 	return ""
 }
 
+const projectReleaseRoundPrefix = "release:"
+
 func projectReleaseRound(id int64) string {
-	return "release:" + strconv.FormatInt(id, 10)
+	return projectReleaseRoundPrefix + strconv.FormatInt(id, 10)
 }
 
 var errProjectReleased = wait.Routine(wait.New(api.ProjectReleaseHeldSentence))

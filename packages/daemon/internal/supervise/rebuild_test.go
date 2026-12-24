@@ -1351,7 +1351,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 	}
 	wantBusy := func(t *testing.T, h *harness, publisher *askPublisher, published int, at time.Time) {
 		t.Helper()
-		outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, publisher.publish)
+		outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, time.Time{}, publisher.publish)
 		due, until := wait.UntilAt(err)
 		if outcome != 0 || !errors.Is(err, ErrMachineBusy) || !errors.Is(err, wait.ErrWaiting) || !until || !due.Equal(at) {
 			t.Fatalf("the ask = %v, %v; want no outcome and the machine's busy answer, a wait until %s", outcome, err, at)
@@ -1372,7 +1372,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		reached := &askPublisher{delivered: true}
 		s.refuseCalls("PutClaim")
 		refusedAt := h.clock.Now()
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, time.Time{}, reached.publish); err != nil || outcome != UpdateAskDelivered {
 			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered with no error, so its row ends", outcome, err)
 		}
 		h.wantMemoryIsTheRow()
@@ -1383,7 +1383,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 
 		s.refuseWhere(nil)
 		h.advance(testProbe)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, time.Time{}, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
 			t.Fatalf("a later ask of the round = %v, %v; want it already delivered", outcome, err)
 		}
 		if reached.calls != 1 {
@@ -1418,7 +1418,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
 
 		h.advance(testProbe)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, time.Time{}, reached.publish); err != nil || outcome != UpdateAskDelivered {
 			t.Fatalf("the ask after the window = %v, %v; want it delivered", outcome, err)
 		}
 		wantStoredMark(t, h, true)

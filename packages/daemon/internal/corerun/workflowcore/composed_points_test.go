@@ -400,7 +400,7 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 		case composed.PointWork:
 			want.owner++
 		case composed.PointAlert:
-			want.alert++
+			want.issue++
 		case composed.PointOutage:
 			want.outage++
 		}
@@ -583,7 +583,7 @@ func (r *rig) pointApplied(p obligationPoint, at core.Time, act composed.TableEf
 	return nil
 }
 
-type acts struct{ owner, alert, outage int }
+type acts struct{ owner, issue, outage int }
 
 func (r *rig) acts(id composed.ID) acts {
 	r.t.Helper()
@@ -595,9 +595,10 @@ func (r *rig) acts(id composed.ID) acts {
 			a.owner++
 		}
 	}
-	for _, n := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
-		if n.Kind == record.CoreObligationAlertNotice && names(n.Obligation) {
-			a.alert++
+	marker := issueObligationMarker(ref)
+	for _, m := range payloads[record.MessagePost](r, record.OutboxKindDispatchMessage) {
+		if strings.Contains(m.Body, marker) {
+			a.issue++
 		}
 	}
 	for _, o := range payloads[record.CoreOutage](r, record.OutboxKindCoreOutage) {
@@ -606,6 +607,10 @@ func (r *rig) acts(id composed.ID) acts {
 		}
 	}
 	return a
+}
+
+func issueObligationMarker(ref record.ObligationRef) string {
+	return fmt.Sprintf("Obligation %s %s episode %d remains open.", ref.Kind, ref.Subject, ref.Episode)
 }
 
 type obligationPoint struct {

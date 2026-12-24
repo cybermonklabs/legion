@@ -2242,6 +2242,10 @@ func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, pro
 }
 
 func workflowDispatch(t *testing.T, project string) string {
+	return workflowDispatchWith(t, project, nil)
+}
+
+func workflowDispatchWith(t *testing.T, project string, serve func(http.ResponseWriter, *http.Request) bool) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
@@ -2251,6 +2255,7 @@ func workflowDispatch(t *testing.T, project string) string {
 		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
+		case serve != nil && serve(w, r):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {

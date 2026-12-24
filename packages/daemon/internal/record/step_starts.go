@@ -65,6 +65,12 @@ func (r StepRef) Notice() NoticeStep {
 	return r.Place().Notice(r.starts)
 }
 
+const OwnerStepFallbackSource = "outbox-owner-step-fallback"
+
+func (r StepRef) OwnerStepFallbackID() string {
+	return fmt.Sprintf("%s/%d/%q/%s/%d/%d", r.Issue(), r.Generation(), r.task.id, r.Kind(), r.Position(), r.Starts())
+}
+
 func (p StepPlace) Notice(starts int64) NoticeStep {
 	return NoticeStep{Task: p.Task, Kind: p.Kind, Place: p.Place, Starts: starts}
 }

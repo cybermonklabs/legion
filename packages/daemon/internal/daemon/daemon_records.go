@@ -204,20 +204,6 @@ func (s projectRecords) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.
 	return nil
 }
 
-func (s projectRecords) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (time.Time, bool, error) {
-	if !s.ownsKey(record.OutboxKindDispatchMessage, issue) {
-		return time.Time{}, false, nil
-	}
-	posts, opened, err := s.Store.NameUndeliveredHookPrompt(ctx, tx, issue, role, paragraph, now, window)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	if opened {
-		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindDispatchMessage, Issue: issue})
-	}
-	return posts, opened, nil
-}
-
 func (s projectRecords) EnqueueID(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
 	if !s.ownsKey(row.Kind, row.Issue) {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, claim.ErrKeyOfAnotherProject)

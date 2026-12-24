@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -27,16 +26,14 @@ func evictedRetiredClaim(t *testing.T, sup *supervisor, pool *store.Pool, token 
 	requireRetiredMachines(t, sup, false)
 }
 
-const capPromptUndeliveredLine = "outbox cap prompt finished undelivered: no live session holds the role"
-
 func TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	for _, evicted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "held", true: "evicted"}[evicted], func(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
-			logs := &syncBuffer{}
-			runner, sup, pool := runnerIn(t, phase.Reviewing, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+			runner, sup, pool := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
+			outputs := captureNoticeOutputs(t, runner)
 			holdSlot(t, pool, "LEGION-208")
 			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 			publisher.setAbsent(notify.RoleTopicPrefix + string(token))
@@ -50,6 +47,7 @@ func TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted(t *testing.T) {
 			row := mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleTester, Claim: token, Body: "The review round cap is reached."}, time.Now())
 			row.CreatedAt = time.Now().Add(-time.Minute)
 			enqueueOutbox(t, pool, runner.records, row)
+			id := noticeRowID(t, pool)
 
 			drainAt(t, runner, 0, "the cap prompt's first attempt")
 			if attempts, _ := publisher.snapshot(); attempts != 0 {
@@ -58,14 +56,10 @@ func TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted(t *testing.T) {
 			if left := rowsOf(t, pool, record.OutboxKindCapPrompt); left != 0 {
 				t.Fatalf("cap prompt rows left = %d, want the row ended at once", left)
 			}
-			var ended []string
-			for _, line := range strings.Split(logs.String(), "\n") {
-				if strings.Contains(line, capPromptUndeliveredLine) {
-					ended = append(ended, line)
-				}
-			}
-			if len(ended) != 1 || !strings.Contains(ended[0], "the tester's claim is retired, so no session of it will hold the role again") {
-				t.Fatalf("the row's end lines are %q, want one naming the retired claim", ended)
+			posts := outputs.requireCount(t, row.Issue, 1)
+			if !strings.Contains(posts[0], string(record.RoleMessageUndeliveredNotice)+": The review round cap is reached.") ||
+				!strings.Contains(posts[0], record.MessageMarker(id)) {
+				t.Fatalf("fallback post %q, want the undelivered cap prompt from row %d", posts[0], id)
 			}
 		})
 	}

@@ -47,9 +47,12 @@ const (
 	rigModelKeyCommandEnv = "LEGION_E2E_MODEL_KEY_COMMAND"
 	rigModelKeyFileEnv    = "LEGION_E2E_MODEL_KEY_FILE"
 	rigModelIDEnv         = "LEGION_E2E_MODEL"
-	rigModelDefault       = sessionsDefaultModel
-	rigModelProvider      = "rig-model"
-	rigSessionAge         = 2 * time.Hour
+
+	rigModelDefault = sessionsDefaultModel
+
+	rigModelProvider = "rig-model"
+
+	rigSessionAge = 2 * time.Hour
 )
 
 const (
@@ -62,42 +65,62 @@ const rigRunEnv = "LEGION_E2E_RUN"
 var rigListenerClient = &http.Client{Timeout: 10 * time.Second}
 
 type rigOptions struct {
-	script              string
-	model               rigModel
-	dispatch            bool
-	listenerBinary      string
-	listenerEnv         []string
-	dispatchTokenFile   string
+	script string
+
+	model rigModel
+
+	dispatch bool
+
+	listenerBinary string
+
+	listenerEnv   []string
+	frontListener net.Listener
+
+	dispatchTokenFile string
+
 	listenerPublishDeny []string
-	supervising         func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
-	headListener        bool
-	project             string
-	dispatchBinary      string
-	dispatchEnv         []string
+
+	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+
+	headListener bool
+
+	project string
+
+	dispatchBinary string
+	dispatchEnv    []string
 }
 
 type rig struct {
 	liveAgentProof
-	opts                       rigOptions
-	built                      *built
-	relay                      *rigRelay
-	nats                       *rigNATS
-	listener                   *testenvoy.Listener
+	opts  rigOptions
+	built *built
+	relay *rigRelay
+	nats  *rigNATS
+
+	listener *testenvoy.Listener
+
 	listenerURL, listenerToken string
 	front                      *rigFront
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
-	githubAPI                  string
-	choice                     rigModel
-	model                      string
-	home                       string
-	profile                    string
-	evidence                   string
-	apiSocket                  *os.File
-	booted                     time.Time
-	failedAt                   string
-	root                       *testing.T
-	afterPanes                 []func()
+
+	githubAPI string
+
+	choice   rigModel
+	model    string
+	home     string
+	profile  string
+	evidence string
+
+	apiSocket *os.File
+
+	booted time.Time
+
+	failedAt string
+
+	root *testing.T
+
+	afterPanes []func()
 }
 
 func (r *rig) cleanupAfterPanes(cleanup func()) {
@@ -108,6 +131,9 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
 	for _, name := range []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv} {
+		if name == testenvoy.PinnedListenerEnv && opts.headListener {
+			continue
+		}
 		if os.Getenv(name) == "" {
 			t.Skipf("%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
 		}
@@ -153,6 +179,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.cfg.DispatchURL = r.board.url
 	r.cfg.NatsDaemonNkeySeedFile = r.nats.daemonSeedFile
 	if leaveOut == rigLeaveOutListener {
+
 		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
@@ -164,6 +191,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
 		if opts.headListener || opts.listenerBinary != "" {
+
 			r.nats.provisionCopiedBuckets()
 		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
@@ -173,7 +201,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)
 	}
-	r.front = newRigFront(t, r.listenerURL)
+	r.front = newRigFront(t, r.listenerURL, opts.frontListener)
 	r.cfg.EnvoyURL = r.front.url
 	r.apiSocket = takeHeldSocket(t, net.JoinHostPort(r.cfg.Bind, strconv.Itoa(r.cfg.Port)))
 	var err error
@@ -190,6 +218,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	}
 	root := proofCheckoutRoot(t)
 	if opts.dispatch {
+
 		var env []string
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
@@ -203,6 +232,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.profile = "legion-rig-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, root, work, r.home, r.profile, omp)
 	r.writeProfile(model)
+
 	initialise := exec.Command(omp, "config", "list")
 	initialise.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile, "LANG=C.UTF-8"}
 	if out, err := initialise.CombinedOutput(); err != nil {
@@ -212,6 +242,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
+
 	t.Cleanup(func() {
 		for _, cleanup := range r.afterPanes {
 			defer cleanup()
@@ -220,10 +251,12 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {
+
 		local.dispatchURL, local.dispatchTokenFile = r.scratch.base, filepath.Join(work, "dispatch-token")
 		writeProofFile(t, local.dispatchTokenFile, r.scratch.token+"\n")
 	}
 	local.overlays = func(claim.Token) []string { return []string{overlay} }
+
 	local.secretFiles, local.stateHome = rigSecretFiles, rigRoleStateHome
 	if run := os.Getenv(rigRunEnv); run != "" {
 		local.environment = append(local.environment, rigRunEnv+"="+run)
@@ -314,6 +347,7 @@ func (r *rig) writeProfile(in rigModelInputs) {
 			key = "!" + strings.TrimPrefix(in.command, "!")
 		}
 		r.model = rigModelProvider + "/" + in.id
+
 		provider = fmt.Sprintf("  %s:\n    baseUrl: %s\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: %s\n"+
 			"    compat:\n      replayUnsignedThinking: false\n"+
 			"    models:\n      - {id: %s, name: %s, reasoning: true, input: [text], contextWindow: 1000000, maxTokens: 128000}\n",
@@ -323,6 +357,7 @@ func (r *rig) writeProfile(in rigModelInputs) {
 		"# Written by packages/daemon/internal/daemon/rig_live_test.go.\nproviders:\n"+provider)
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/rig_live_test.go.\nenabledModels:\n  - "+r.model+"\n"+
+
 			"startup:\n  setupWizard: false\n")
 }
 
@@ -383,6 +418,7 @@ func (r *rig) seed(seeds ...rigSeed) {
 			t.Fatalf("open the lifecycle of %s: %v", s.issue, err)
 		}
 		token := r.admitLaunching(s.issue, s.role)
+
 		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
 			ID: "seeded-start-" + randomSuffix(t), Task: s.task, Generation: 1, Phase: s.phase, QueuedAt: time.Now(),
 		}); err != nil {

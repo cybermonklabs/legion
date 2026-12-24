@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -60,6 +61,12 @@ func storedMergerClaim(t *testing.T, pool *store.Pool) (uint64, supervise.ClaimS
 	return launch, state
 }
 
+func mergersStoredAsk(t *testing.T, pool *store.Pool, id int64) (message, key string) {
+	t.Helper()
+	message = supervise.MergingTask(mergersOwedAsk.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208", false)
+	return message, heldKey(rowKey(t, pool, id), message)
+}
+
 func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 	t.Helper()
 	result, err := complete(t, context.Background(), pool, "retro-LEGION-208", intake.HandoffComplete{Generation: 1,
@@ -80,6 +87,7 @@ func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	topic := notify.RoleTopicPrefix + string(token)
 
 	t.Run("a merger at its launch", func(t *testing.T) {
 		t.Parallel()
@@ -101,8 +109,23 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
 
 		retroCompletes(t, pool, engine)
+		id := mergeForwardRowID(t, pool)
+		want, wantKey := mergersStoredAsk(t, pool, id)
 		drainAt(t, runner, 0, "the attempts after the move into merging")
-		drainAt(t, runner, 10*time.Minute, "a later attempt")
+		attempts, stored := publisher.snapshot()
+		live := machine.Claim()
+		if len(stored) != 1 || stored[0].topic != topic || stored[0].message != want || stored[0].key != wantKey ||
+			stored[0].holder != live.Session || live.Session == "" || !stored[0].keep {
+			t.Fatalf("stored %+v, want the merger's ask with its rules under row %d's key for %q", stored, id, live.Session)
+		}
+		if before := recordedSentLaunch(t, pool); before != 0 || mergeForwardRowID(t, pool) != id {
+			t.Fatalf("storage credited launch %d or replaced row %d before its take", before, id)
+		}
+		sessionsTakeDelivered(t, runner, stored, runner.now())
+		drainAt(t, runner, 10*time.Minute, "a later attempt after the take")
+		if later, _ := publisher.snapshot(); later != attempts {
+			t.Fatalf("after the take there were %d publish attempts, want the same %d as before the take", later, attempts)
+		}
 		askToldOnce(t, pool, publisher, mergersOwedAsk, 1)
 		asked := loggedMessages(t, logs.String(), mergerAskedAtEntryText)
 		if len(asked) != 1 || asked[0]["launch"] != float64(1) {
@@ -117,18 +140,38 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		if launch, state := storedMergerClaim(t, pool); launch != 1 || state != supervise.StateSuspended {
 			t.Fatalf("before the move the store holds the merger %s at launch %d, want it released at launch 1", state, launch)
 		}
+		publisher.setAbsent(architectTopic(t, "LEGION-208"), topic)
 
 		retroCompletes(t, pool, engine)
+		id := mergeForwardRowID(t, pool)
+		want, wantKey := mergersStoredAsk(t, pool, id)
 		drainAt(t, runner, 0, "the attempts after the move into merging")
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-		if held := machine.Claim(); held.Released() || held.Generation < 2 {
-			t.Fatalf("after the move's attempts the merger is %s at launch %d, want it woken into a new launch", held.State, held.Generation)
+		if held := machine.Claim(); !supervise.Unregistered(held.State) || held.Released() || held.Generation != 2 {
+			t.Fatalf("after the move's attempts the merger is %s at launch %d, want launch 2 waiting to register", held.State, held.Generation)
+		}
+		if attempts, stored := publisher.snapshot(); attempts != 0 || len(stored) != 0 || mergeForwardRowID(t, pool) != id {
+			t.Fatalf("before registration: %d attempts, stored %+v; want the original ask row %d waiting without a publish", attempts, stored, id)
 		}
 		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		comesUp(t, machine, true)
+		publisher.setAbsent(architectTopic(t, "LEGION-208"))
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
-		drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
-		drainAt(t, runner, 20*time.Minute, "a later attempt")
-		askToldOnce(t, pool, publisher, mergersOwedAsk, machine.Claim().Generation)
+		drainAt(t, runner, 10*time.Minute, "the woken session holds the role")
+		attempts, stored := publisher.snapshot()
+		live := machine.Claim()
+		if attempts != 1 || len(stored) != 1 || stored[0].topic != topic || stored[0].message != want || stored[0].key != wantKey ||
+			stored[0].holder != live.Session || live.Session == "" || !stored[0].keep || mergeForwardRowID(t, pool) != id {
+			t.Fatalf("stored %+v after %d attempts; want one copy of row %d with the merger's rules still owed to launch 2's session %q", stored, attempts, id, live.Session)
+		}
+		if credited := recordedSentLaunch(t, pool); credited != 0 {
+			t.Fatalf("storage credited launch %d before its take", credited)
+		}
+		sessionsTakeDelivered(t, runner, stored, runner.now())
+		drainAt(t, runner, 20*time.Minute, "a later attempt after the take")
+		if later, _ := publisher.snapshot(); later != attempts {
+			t.Fatalf("published %d times after the take; want only the original publish", later)
+		}
+		askToldOnce(t, pool, publisher, mergersOwedAsk, live.Generation)
 	})
 }

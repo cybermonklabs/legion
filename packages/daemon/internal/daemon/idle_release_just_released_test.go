@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,58 +139,52 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 	}
 
 	topic := notify.RoleTopicPrefix + string(rig.token(issue))
-	var lastAttempt, refusals [len(rows)]int
-	bringDue := func(id int64, attempts int) {
-		t.Helper()
-		if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now()
-			where id = $1 and attempts = $2 and lease_token = '' and next_at > now()`, id, attempts); err != nil {
-			t.Fatalf("bring hook row %d due after attempt %d: %v", id, attempts, err)
-		}
-	}
-	idleRigEventually(t, "both hook rows of "+issue.key+" retried twice after the listener refused to keep them", func() bool {
-		for i, id := range rows {
-			var attempts int
-			var lastError string
-			if err := rig.pool.QueryRow(ctx, `select attempts, last_error from outbox where id = $1`, id).Scan(&attempts, &lastError); err != nil {
-				t.Fatalf("read retry metadata for the %s hook row %d: %v", prompts[i].Hook, id, err)
-			}
-			if attempts > lastAttempt[i] && strings.Contains(lastError, "listener returned 404 Not Found:") &&
-				strings.Contains(lastError, "nothing was kept, because the publish names no source_session") {
-				refusals[i]++
-			}
-			lastAttempt[i] = attempts
-			if attempts > 0 && refusals[i] < 2 {
-				bringDue(id, attempts)
+	defer func() {
+		if t.Failed() {
+			for _, line := range rig.listener.publishesTo(topic) {
+				t.Logf("listener hook publish: %s", line)
 			}
 		}
-		return refusals[0] >= 2 && refusals[1] >= 2 && idleRigNoSessionRefusals(rig, topic) >= 4
+	}()
+	var kept []string
+	idleRigEventually(t, "the listener keeping both hook prompts of "+issue.key+" for the role's next session", func() bool {
+		kept = rig.listener.publishEvents(topic, http.StatusAccepted, "broker")
+		return len(kept) >= len(rows)
 	})
 	idleRigEventually(t, "the woken process of "+issue.key+" registered with the daemon", func() bool {
 		return rig.agents.role(issue.key, string(issue.role)).Registered > registered
 	})
 	if left := idleRigHookRows(t, rig, issue); left != 2 {
-		t.Fatalf("after two refusals of each prompt, %d hook-prompt rows of %s are left, want both waiting for a session to hold the role", left, issue.key)
+		t.Fatalf("after the listener kept each prompt, %d hook-prompt rows of %s are left, want both waiting for a session of the role to take them", left, issue.key)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
-	lookup := notify.New(rig.listener.url, "")
-	idleRigEventually(t, "the woken session to hold the role at the listener", func() bool {
-		holder, state, err := lookup.RoleHolder(ctx, string(rig.token(issue)))
-		return err == nil && holder == session && state == "live"
+	idleRigEventually(t, "the woken session of "+issue.key+" taking both kept prompts", func() bool {
+		for _, prompt := range prompts {
+			if idleRigCount(rig.agents.messages(issue.key, string(issue.role)), idleRigPublishedText(t, prompt.Message(issue.key))) == 0 {
+				return false
+			}
+		}
+		return true
 	})
-	for i, id := range rows {
-		bringDue(id, lastAttempt[i])
-	}
-	idleRigEventually(t, "the two hook-prompt rows of "+issue.key+" finished", func() bool {
+	idleRigAwaitTakeEnded(t, rig, string(rig.token(issue)), "the end of both hook-prompt rows of "+issue.key, func() bool {
 		return idleRigHookRows(t, rig, issue) == 0
 	})
 
 	rig.awaitResumed(issue, registered+1)
-	if resumes := rig.resumesOf(issue); len(resumes) != 1 || resumes[0].Kind != pods.WakeDelivery {
-		t.Errorf("the resumes of %s are recorded as %+v, want one, of kind %q", issue.key, resumes, pods.WakeDelivery)
+	if resumes := rig.resumesOf(issue); len(resumes) != 1 || (resumes[0].Kind != pods.WakeRoleMessage && resumes[0].Kind != pods.WakeDelivery) {
+		t.Errorf("the resumes of %s are recorded as %+v, want one, of kind %q or %q", issue.key, resumes, pods.WakeRoleMessage, pods.WakeDelivery)
 	}
 
-	idleRigDeliveredOnce(t, rig, issue, idleRigPublishedText(t, hook.Message(issue.key)))
-	idleRigDeliveredOnce(t, rig, issue, idleRigPublishedText(t, loop.Message(issue.key)))
+	for _, prompt := range prompts {
+		text := idleRigPublishedText(t, prompt.Message(issue.key))
+		idleRigDeliveredOnce(t, rig, issue, text)
+		for _, message := range rig.agents.messages(issue.key, string(issue.role)) {
+			if strings.Contains(message.Text, text) && !slices.Contains(kept, message.ID) {
+				t.Errorf("the woken session of %s was given the %s hook's prompt as event %s, which is none of the event ids the listener kept the prompts under, %v",
+					issue.key, prompt.Hook, message.ID, kept)
+			}
+		}
+	}
 }
 
 func idleRigHookRows(t *testing.T, rig *idleWakeRig, issue idleRigIssue) int {
@@ -200,25 +195,6 @@ func idleRigHookRows(t *testing.T, rig *idleWakeRig, issue idleRigIssue) int {
 		t.Fatalf("read the outbox rows of %s: %v", issue.key, err)
 	}
 	return left
-}
-
-func idleRigNoSessionRefusals(rig *idleWakeRig, topic string) int {
-	refused := 0
-	for line := range strings.SplitSeq(rig.listener.log(), "\n") {
-		var entry struct {
-			Msg     string `json:"msg"`
-			Outcome string `json:"outcome"`
-			Topic   string `json:"topic"`
-			Status  int    `json:"status"`
-		}
-		if json.Unmarshal([]byte(line), &entry) != nil {
-			continue
-		}
-		if entry.Msg == "listener publish" && entry.Outcome == "role_no_source_session" && entry.Topic == topic && entry.Status == http.StatusNotFound {
-			refused++
-		}
-	}
-	return refused
 }
 
 func idleRigPublishedText(t *testing.T, text string) string {

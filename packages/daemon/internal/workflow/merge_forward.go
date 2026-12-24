@@ -91,7 +91,9 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 		}
 		reason := fmt.Sprintf("the head %s conflicts with %s (%s): the %s is asked to merge %s forward, and the issue %s",
 			pr.HeadSHA, pr.Base, why, asker, pr.Base, stays)
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: at, Reason: reason}); err != nil {
+		notice := record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: at, Reason: reason,
+			ChecksRed: &record.ChecksRedBasis{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}}
+		if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
 			return err
 		}
 	}

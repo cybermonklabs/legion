@@ -181,6 +181,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
+			sessionsTakeDelivered(t, runner, delivered, runner.now())
 			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
 				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
 					delivered, alerts, outboxRows(t, pool), topics)
@@ -193,6 +194,9 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			reason, _ := lines[0]["text"].(string)
 			if tc.architect != "" {
 				published := delivered[0]
+				if published.topic != topics[0] {
+					t.Fatalf("publish went to %s, want the architect's role %s", published.topic, topics[0])
+				}
 				notice, ok := published.payload.(record.Notice)
 				if message := "claim-write-refused on " + tc.issue; published.message != message || !ok ||
 					notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role || notice.Reason != reason {

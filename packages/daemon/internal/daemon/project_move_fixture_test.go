@@ -459,15 +459,15 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 				continue
 			}
 			if issue, held := waiting[line.Name]; held {
-				received := slices.ContainsFunc(m.rig.agents.messages(issue.key, string(issue.role)), func(message idleRigMessage) bool {
+				messages := m.rig.agents.messages(issue.key, string(issue.role))
+				ask := slices.IndexFunc(messages, func(message idleRigMessage) bool {
 					match := idleRigReleaseAsk.FindStringSubmatch(message.Text)
 					return len(match) > 1 && match[1] == round
 				})
-				if !received || line.Outcome != api.ReleaseWaiting || m.rig.logged(askPublishedLine, map[string]string{
-					"round": round, "claim": string(m.rig.token(issue)),
-				}) != 1 {
+				if ask < 0 || line.Outcome != api.ReleaseWaiting || m.rig.releaseAskPending(t, issue, round) {
 					return false
 				}
+				idleRigRequireTakeReceipt(t, m.rig, issue, messages[ask].Session, messages[ask].ID)
 				seen++
 			} else if line.Outcome == api.ReleaseWaiting {
 				return false

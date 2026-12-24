@@ -150,6 +150,18 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			mu.Lock()
 			live = true
 			mu.Unlock()
+			drainAt(t, runner, 8*time.Minute, "Envoy stores the waiting notice for the live holder")
+			credited(0)
+			wantTopic := notify.RoleTopicPrefix + string(token)
+			mu.Lock()
+			if len(publishes) != 3 {
+				count := len(publishes)
+				mu.Unlock()
+				t.Fatalf("before the take: %d publish attempts, want three", count)
+			}
+			wireKey := publishes[2].DedupeKey
+			mu.Unlock()
+			takePublishedNotice(t, runner, outboxPublish{topic: wantTopic, key: wireKey}, runner.now())
 			drainAt(t, runner, 8*time.Minute, "the live holder takes the waiting notice")
 			credited(launch)
 			applyFact(t, pool, "supervise", "same-launch-ready", intake.ClaimReady{Issue: key, Role: role, Launch: launch}, engine)

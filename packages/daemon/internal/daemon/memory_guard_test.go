@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -82,6 +84,18 @@ func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int
 	return applied
 }
 
+func memoryGuardNoteRunner(t *testing.T, pool *store.Pool, token claim.Token) (*outbox, *outboxPublisher) {
+	t.Helper()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: memoryGuardIssue,
+		Issue: memoryGuardIssue, Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester"}, ""); err != nil {
+		t.Fatalf("create the tester's claim: %v", err)
+	}
+	publisher := &outboxPublisher{}
+	return &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), supervisor: sup, notices: publisher,
+		project: "legion", dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}, publisher
+}
+
 func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -103,11 +117,9 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 
-	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	row := rows[0]
-	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
-	if err := runner.execute(ctx, row); err != nil {
+	runner, publisher := memoryGuardNoteRunner(t, pool, token)
+	row := claimedRow(t, runner, rows[0].ID)
+	if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	const topic = "notifications.role.legion-legion-legion-209-tester"
@@ -209,11 +221,9 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 	if len(rows) != 1 {
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
-	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	row := rows[0]
-	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
-	if err := runner.execute(ctx, row); err != nil {
+	runner, publisher := memoryGuardNoteRunner(t, pool, token)
+	row := claimedRow(t, runner, rows[0].ID)
+	if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	message := publisher.publishes()[0].message

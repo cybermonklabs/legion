@@ -13,49 +13,83 @@ import (
 )
 
 type Notice struct {
-	Kind             NoticeKind      `json:"kind"`
-	Role             claim.Role      `json:"role,omitempty"`
-	Claim            claim.Token     `json:"claim,omitempty"`
-	Phase            phase.Phase     `json:"phase,omitempty"`
-	Summary          string          `json:"summary,omitempty"`
-	Verdict          string          `json:"verdict,omitempty"`
-	Version          int             `json:"version,omitempty"`
-	Reason           string          `json:"reason,omitempty"`
-	Topic            string          `json:"topic,omitempty"`
-	Obligation       *ObligationRef  `json:"obligation,omitempty"`
-	Failure          *NoticeFailure  `json:"failure,omitempty"`
-	Escalation       string          `json:"escalation,omitempty"`
-	StoppedBy        claim.Token     `json:"stoppedBy,omitempty"`
-	Resends          int             `json:"resends,omitempty"`
-	PacedAt          time.Time       `json:"paced_at,omitzero"`
-	PacedFrom        time.Time       `json:"paced_from,omitzero"`
-	PacedTurns       int             `json:"paced_turns,omitempty"`
-	PacedDue         time.Time       `json:"paced_due,omitzero"`
-	PacedPassedBy    int             `json:"paced_passed_by,omitempty"`
-	PacedLeftAhead   int             `json:"paced_left_ahead,omitempty"`
-	PacedLate        time.Duration   `json:"paced_late,omitempty"`
-	ResendOf         int64           `json:"resend_of,omitempty"`
-	CatchUp          *CatchUp        `json:"catch_up,omitempty"`
-	OpenCapabilities []string        `json:"openCapabilities,omitempty"`
-	Question         *AgentQuestion  `json:"question,omitempty"`
-	AgentDecision    *AgentDecision  `json:"agent_decision,omitempty"`
-	Blocked          []BlockedIssue  `json:"blocked,omitempty"`
-	Held             []HeldIssue     `json:"held,omitempty"`
-	Silent           []SilentIssue   `json:"silent,omitempty"`
-	StalledMerges    []StalledMerge  `json:"stalledMerges,omitempty"`
-	Slots            *SlotsReading   `json:"slots,omitempty"`
-	Actor            string          `json:"actor,omitempty"`
-	Ref              string          `json:"ref,omitempty"`
-	Review           EventMark       `json:"review,omitzero"`
-	Artifact         string          `json:"artifact,omitempty"`
-	Decision         DecisionKind    `json:"decision,omitempty"`
-	Root             string          `json:"root,omitempty"`
-	Update           *UpdateStalled  `json:"update,omitempty"`
-	Pause            *ProjectPause   `json:"pause,omitempty"`
-	Volume           *VolumeNearFull `json:"volume,omitempty"`
-	Count            int             `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp  `json:"giveUps,omitempty"`
-	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
+	Kind NoticeKind `json:"kind"`
+	Role claim.Role `json:"role,omitempty"`
+
+	Claim      claim.Token     `json:"claim,omitempty"`
+	Phase      phase.Phase     `json:"phase,omitempty"`
+	Summary    string          `json:"summary,omitempty"`
+	Verdict    string          `json:"verdict,omitempty"`
+	Version    int             `json:"version,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	Topic      string          `json:"topic,omitempty"`
+	Obligation *ObligationRef  `json:"obligation,omitempty"`
+	ChecksRed  *ChecksRedBasis `json:"checks_red,omitempty"`
+
+	Failure *NoticeFailure `json:"failure,omitempty"`
+
+	Escalation string `json:"escalation,omitempty"`
+
+	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
+	Resends   int         `json:"resends,omitempty"`
+
+	PacedAt time.Time `json:"paced_at,omitzero"`
+
+	PacedFrom time.Time `json:"paced_from,omitzero"`
+
+	PacedTurns int `json:"paced_turns,omitempty"`
+
+	PacedDue       time.Time     `json:"paced_due,omitzero"`
+	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
+	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
+	PacedLate      time.Duration `json:"paced_late,omitempty"`
+	ResendOf       int64         `json:"resend_of,omitempty"`
+
+	CatchUp *CatchUp `json:"catch_up,omitempty"`
+
+	OpenCapabilities []string `json:"openCapabilities,omitempty"`
+
+	Question *AgentQuestion `json:"question,omitempty"`
+
+	AgentDecision *AgentDecision `json:"agent_decision,omitempty"`
+
+	Blocked []BlockedIssue `json:"blocked,omitempty"`
+
+	Held []HeldIssue `json:"held,omitempty"`
+
+	Silent []SilentIssue `json:"silent,omitempty"`
+
+	StalledMerges []StalledMerge `json:"stalledMerges,omitempty"`
+
+	Slots *SlotsReading `json:"slots,omitempty"`
+
+	Actor string `json:"actor,omitempty"`
+
+	Ref string `json:"ref,omitempty"`
+
+	Review EventMark `json:"review,omitzero"`
+
+	Artifact string `json:"artifact,omitempty"`
+
+	Decision DecisionKind `json:"decision,omitempty"`
+	Root     string       `json:"root,omitempty"`
+
+	Update *UpdateStalled `json:"update,omitempty"`
+
+	Pause *ProjectPause `json:"pause,omitempty"`
+
+	Volume *VolumeNearFull `json:"volume,omitempty"`
+
+	Count   int            `json:"count,omitempty"`
+	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
+
+	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+}
+
+type ChecksRedBasis struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Head   string `json:"head"`
 }
 
 func (n Notice) validateObligation(issue string) error {
@@ -94,10 +128,13 @@ type NoticeGiveUp struct {
 }
 
 type ProjectPause struct {
-	ID     int64      `json:"id"`
-	By     PauseActor `json:"by"`
-	At     time.Time  `json:"at"`
-	Reason string     `json:"reason,omitempty"`
+	ID int64 `json:"id"`
+
+	By PauseActor `json:"by"`
+
+	At time.Time `json:"at"`
+
+	Reason string `json:"reason,omitempty"`
 }
 
 type PauseActor struct {
@@ -225,14 +262,16 @@ func cutNoticeText(text, ref, what string) string {
 }
 
 type NoticeFailure struct {
-	Cause          string        `json:"cause"`
-	Detail         string        `json:"detail,omitempty"`
+	Cause  string `json:"cause"`
+	Detail string `json:"detail,omitempty"`
+
 	LaunchFailures FailureBudget `json:"launchFailures"`
 	Deaths         FailureBudget `json:"deaths"`
 	PromptFailures FailureBudget `json:"promptFailures"`
 	PromptRetires  FailureBudget `json:"promptRetires"`
-	Death          string        `json:"death,omitempty"`
-	StartFailure   string        `json:"startFailure,omitempty"`
+
+	Death        string `json:"death,omitempty"`
+	StartFailure string `json:"startFailure,omitempty"`
 }
 
 type FailureBudget struct {
@@ -352,6 +391,7 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.WithPacingOf(Notice{})
+	n.ChecksRed = nil
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}

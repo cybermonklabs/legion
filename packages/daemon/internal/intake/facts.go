@@ -1529,6 +1529,23 @@ const (
 	ListenerWakeReady    = "listener_ready"
 )
 
+type NoticeReport struct {
+	Kind       string
+	Role       string
+	Session    string
+	Key        string
+	At         time.Time
+	Report     string
+	TakeBefore int64
+}
+
+func (NoticeReport) namedIssue() (string, bool) { return "", false }
+
+const (
+	NoticeReportExpired = "dead_letter"
+	NoticeReportTaken   = "receipt"
+)
+
 type PodBackstopDue struct {
 	ID    int64
 	Issue string

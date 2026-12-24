@@ -246,7 +246,7 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			s    Statement
 		}{
 			{"a session key", Lock(KeyMergeRead)},
-			{"a key given too few parameters", Lock(KeyHookPromptsMessage, "LEGION-1")},
+			{"a key given too few parameters", Lock(KeyOutboxLifecycle)},
 			{"a key given a parameter it takes none of", Lock(KeyMigrate, "LEGION-1")},
 		} {
 			if _, err := tx.Exec(ctx, c.s); err == nil {

@@ -22,11 +22,15 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For      time.Duration
-	Key      string
-	Since    time.Time
+	For time.Duration
+	Key string
+
+	Since time.Time
+
 	Receipts bool
-	Receipt  KeptReceipt
+
+	Receipt    KeptReceipt
+	TakeBefore int64
 }
 
 const (
@@ -35,6 +39,7 @@ const (
 	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+	RoleTakeBeforeHeader  = "Envoy-Take-Before"
 )
 
 type KeptReceipt struct {
@@ -49,7 +54,7 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 }
 
 func KeepOf(header nats.Header) Keep {
-	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", TakeBefore: RoleTakeBefore(header)}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -63,6 +68,18 @@ func KeepOf(header nats.Header) Keep {
 	return keep
 }
 
+func RoleTakeBefore(header nats.Header) int64 {
+	raw := header.Get(RoleTakeBeforeHeader)
+	if raw == "" {
+		return 0
+	}
+	at, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || at <= 0 {
+		return 0
+	}
+	return at
+}
+
 func (k Keep) header() nats.Header {
 	var header nats.Header
 	if k.For > 0 {
@@ -71,9 +88,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.TakeBefore != 0 {
 		if header == nil {
-			header = make(nats.Header, 5)
+			header = make(nats.Header, 6)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -85,6 +102,9 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+		}
+		if k.TakeBefore != 0 {
+			header.Set(RoleTakeBeforeHeader, strconv.FormatInt(k.TakeBefore, 10))
 		}
 	}
 	return header
@@ -113,9 +133,13 @@ type KeptCopyKind uint8
 
 const (
 	KeptCopySession KeptCopyKind = iota
+
 	KeptCopyUnanswered
+
 	KeptCopyOutbox
+
 	KeptCopyDispatchDelivery
+
 	KeptCopyDispatchKept
 )
 
@@ -221,7 +245,8 @@ type KeptCopyExpiry struct {
 	KeptAt             int64  `json:"kept_at"`
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
-	KeepFor            string `json:"keep_for,omitempty"`
+
+	KeepFor string `json:"keep_for,omitempty"`
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {

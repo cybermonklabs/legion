@@ -56,6 +56,12 @@ func rigHeadListener(t *testing.T) (string, string) {
 	if _, err := testgo.Output(build); err != nil {
 		t.Fatalf("build listener from %s: %v", build.Dir, err)
 	}
+	checkRigListenerBuild(t, binary, revision)
+	return binary, revision
+}
+
+func checkRigListenerBuild(t *testing.T, binary, revision string) {
+	t.Helper()
 	info, err := buildinfo.ReadFile(binary)
 	if err != nil || info.Path != "github.com/sjawhar/envoy/cmd/listener" {
 		t.Fatalf("read listener build information from %s: %v", binary, err)
@@ -67,7 +73,7 @@ func rigHeadListener(t *testing.T) (string, string) {
 	if settings["vcs.revision"] != revision || settings["vcs.modified"] != "false" {
 		t.Fatalf("listener build names revision %q and modified %q, want %s and false", settings["vcs.revision"], settings["vcs.modified"], revision)
 	}
-	return binary, revision
+	t.Logf("listener %s was built from clean revision %s", binary, revision)
 }
 
 func rigRoleStateHome(stateDir string, token claim.Token) string {
@@ -439,15 +445,17 @@ func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
 	return slices.Clone(r.conditionals)
 }
 
-func newRigFront(t *testing.T, listenerURL string) *rigFront {
+func newRigFront(t *testing.T, listenerURL string, listener net.Listener) *rigFront {
 	t.Helper()
 	target, err := url.Parse(listenerURL)
 	if err != nil {
 		t.Fatalf("parse the listener's address %s: %v", listenerURL, err)
 	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the rig's front to the listener: %v", err)
+	if listener == nil {
+		listener, err = testport.ListenLoopback()
+		if err != nil {
+			t.Fatalf("listen for the rig's front to the listener: %v", err)
+		}
 	}
 	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{}}
 	server := httptest.NewUnstartedServer(f)
@@ -458,6 +466,18 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	t.Cleanup(f.unblockAllRoles)
 	f.url = server.URL
 	return f
+}
+
+func (f *rigFront) recordPublishes() *rigPublishes {
+	saved := &rigPublishes{next: http.DefaultTransport}
+	f.proxy.Transport = saved
+	f.proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		if err == errRigPublishAnswerLost {
+			panic(http.ErrAbortHandler)
+		}
+		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+	}
+	return saved
 }
 
 func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {

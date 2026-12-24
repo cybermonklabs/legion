@@ -136,8 +136,22 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	return stored, nil
 }
 
+func KeepPendingRoleNotice(ctx context.Context, tx pgx.Tx, id int64, lease, key string, pending PendingRoleNotice) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish =
+		case when first_publish ? 'notice_recorded' then first_publish else first_publish ||
+			jsonb_build_object('pending_role_notice',
+				jsonb_build_object('role', $4::text, 'holder', $5::text)) end
+		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`,
+		id, lease, key, pending.Role, pending.Holder)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrOutboxLeaseLost
+	}
+	return err
+}
+
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
-	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
+	tag, err := tx.Exec(ctx, `update outbox
+		set first_publish = (first_publish - 'pending_role_notice') || '{"notice_recorded":true}'::jsonb
 		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
 		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken)
 	return tag.RowsAffected() != 0, err

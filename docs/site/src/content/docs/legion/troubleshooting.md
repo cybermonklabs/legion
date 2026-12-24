@@ -729,61 +729,49 @@ the root's status changed again, because it reached the daemon late or the opera
 or, when the controller parked it for a hold of its own, once the controller judges that a
 person's decision gives its work a next step or its walk finds the hold's cause gone or its event
 happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
-JSON log names the issue and the root on each of these lines but one, which the list says:
+`Parked by Legion while it waits on:`. Check the root's status and the issue where the person made
+the decision. If the architect cannot take the notice, Legion writes one message on that issue
+for its current architect. The daemon sends no operator alert or controller copy.
+Legion also keeps a person's ask decision made while the tree was parked, or their design
+decision if it still stands, for the architect's next start. To bring a labelled root back
+yourself, set it to `todo`. The controller's walk of its own holds is separate from notice
+delivery.
 
-- `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
-  tree goes to the controller`: the daemon queued the decision for the controller, which receives
-  it once a session holds the controller's claim. A changes request's publish first asks again
-  whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
-  request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. When that approval sets the root back to
-  `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
-  instead, with `workflow: a queued changes request finished unpublished at its generation's
-  clear: the person's approval followed it`, which names the approved version too.
-- `workflow: a person's approval of a parked root is older than a change of the root's status; the
-  root is not queued as their handover` (a warning with `approval_seq`, `status_change_seq` and
-  `controller_told`): the root's status changed after a person approved its spec, so the approval
-  queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
-  the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
-  `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
-- `outbox parked decision not relayed: the person's approval followed it`: the person approved
-  that version or a later one after the decision, so the controller is not told of a decision the
-  approval replaced. The line names the approved version. The same rule ends a changes request
-  queued for a tree's own architect, with `outbox changes request finished without publishing:
-  the person's approval followed it`, the one line here that names the issue and not the root.
-- `outbox parked decision not relayed: the gate no longer holds the approval it reports`: the
-  decision is an approval, and the gate holds it no more: a later changes request cleared it, or
-  another document was registered on its step. The line names the approval's version.
-- `outbox parked decision not relayed: a newer changes request of its document replaced it`: a
-  later changes request of the same document is kept under the same reference, so the controller
-  is told that one and not this one. The line names the reference and the version.
-- `outbox parked decision not relayed: it names no person`: the gate opened on a deployment that
-  gates no step, so no person made the decision.
-- `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a
-  lingering root someone moved back into the workflow is not relayed`: someone moved the
-  lingering root back to a status of the workflow (`in_progress` and the like), so it is nobody's
-  parked tree.
-- `outbox parked decision not relayed: its tree hears it` or `outbox parked decision not relayed:
-  its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
-  no record of the root.
-- `outbox parked decision handled before under this key`: the same notice came through again (a
-  re-held copy, or a run of its row again); the first line logged under that key says what became
-  of it.
-- `outbox parked decision kept for its root's start, which waits for its slot` or `workflow: a
-  person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
-  set to `todo` already, so no controller is told, and its architect's start names the decision.
+Match the daemon's JSON log by `issue` and, where present, `root` or the outbox `row`:
+
+- `admission: queued a person's handover` with `source=approval`: the daemon queued a move to
+  `todo`. Check the root's status in Dispatch before looking for an architect start.
+- `workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover`:
+  `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is the later
+  event that changed the root's status. This approval did not queue the root. Set the root to
+  `todo` to run it.
+- `outbox changes request finished without publishing: the person's approval followed it`:
+  the daemon found a later approval before it raised the notice. If the root was already set
+  back to `todo` and the new run cleared the old generation first, look for
+  `workflow: a queued changes request finished unpublished at its generation's clear: the person's approval followed it`
+  instead. Both lines name the superseding version as `approved`.
+- `outbox notice published` with `kind=parked-decision`: Envoy stored the notice for the
+  architect's session or kept it for the next one. This line does not say a session took it.
+  While the daemon waits for a take or expiry report, `outbox row waits` can include
+  `Envoy's dead letter or receipt` in its `error` field.
+- `outbox notice written on its issue for the architect`: read the message on the issue named in
+  the log. The post does not start the tree.
+- `outbox notice has no issue page` or `outbox notice issue post refused for good; no further post`:
+  there is no issue message. The log names the row and, for a refusal, the issue and error.
+- `outbox spec decision not kept: it names no person`: no person made this decision, so there is
+  nothing to carry into the next architect start.
+- `workflow: a person's decision on a tree waiting for its slot is kept for its architect's start`:
+  the root is already queued. The architect's start names the decision when the root gets a slot.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
-  the one of the tree that issue stands in now: a child handed over into a tree of its own, an
+  the one of the tree that owns the issue: a child handed over into a tree of its own, an
   orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
   tree that a release adopts (a parked tree's member with every issue of that tree beneath it)
   each take what was decided on them with them. It is kept until the one start or catch-up that
-  names it has told an architect of that tree — a catch-up at its publish, a start's task at the
-  moment the turn that takes it starts — and one that reaches no architect hands it to a fresh
-  catch-up of that tree's current architect (`outbox start finished without giving its claim the
-  task; the decisions it named are handed over`), or leaves it for the next start while the tree
-  is parked.
+  names it has told an architect of that tree — a catch-up when that architect's session takes
+  the notice, a start's task when the turn that takes it starts — and one that reaches no architect
+  hands it to a fresh catch-up of that tree's architect (`outbox start finished without giving
+  its claim the task; the decisions it named are handed over`), or leaves it for the next start
+  while the tree is parked.
 - `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: a
   root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
   next start runs; nothing to do.

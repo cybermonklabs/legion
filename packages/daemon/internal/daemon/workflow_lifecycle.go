@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,7 +38,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		w.conn.Store(nil)
 		return err
 	}
+
 	servesNone := len(w.repositories.liveNames()) == 0
+
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
@@ -49,13 +52,16 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		RankWatch: w.admission.RankWatch,
 		Names:     cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
+
 			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
 			if err == nil {
+
 				go w.reconnectWatchdogWith(context.Background(), generation, name)
 			}
 			return generation, err
 		},
 	}
+
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
@@ -66,6 +72,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		w.conn.Store(nil)
 		return natsauth.WithLastError(err, conn)
 	}
+
 	if err := w.loadLinksAtBoot(ctx); err != nil {
 		conn.Close()
 		w.conn.Store(nil)
@@ -99,11 +106,16 @@ func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string
 	return natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)
 }
 
+func (w *workflowRuntime) intakeHandlers() []intake.Handler {
+	return append(slices.Clip(w.handlers), noticeReports{r: w.outbox})
+}
+
 func (w *workflowRuntime) consumerHandlers() []intake.Handler {
+	handlers := w.intakeHandlers()
 	if w.dropConsumedEvent == nil {
-		return w.handlers
+		return handlers
 	}
-	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+	return []intake.Handler{droppingHandlers{handlers: handlers, drop: w.dropConsumedEvent}}
 }
 
 type droppingHandlers struct {
@@ -140,8 +152,10 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 
 func (w *workflowRuntime) run(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)
+
 	group.Go(func() error {
 		if err := w.consumers.Run(pg.Worker(running, pg.ClassSupervise), w.consumerHandlers()...); err != nil {
+
 			return fmt.Errorf("workflow intake stopped: %w", natsauth.WithLastError(err, w.conn.Load()))
 		}
 		return nil
@@ -205,6 +219,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+
 		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
@@ -223,22 +238,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	group.Go(func() error {
 		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
 		return nil
-	})
-	group.Go(func() error {
-		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
-				w.log.Error("role-lane exception not re-held", "error", err)
-			}
-		})
-		if err != nil {
-			return err
-		}
-		<-running.Done()
-		return sub.Unsubscribe()
 	})
 	group.Go(func() error {
 		select {
@@ -299,6 +298,7 @@ func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connSt
 		if downtime < warnEvery || (!warnedAt.IsZero() && time.Since(warnedAt) < warnEvery) {
 			continue
 		}
+
 		w.log.Warn("NATS has not reconnected", "connection", name, "downtime", downtime.Round(time.Second).String(), "error", natsconn.ConnectionClass(conn.LastError()))
 		warnedAt = time.Now()
 	}
@@ -337,6 +337,7 @@ func (w *workflowRuntime) stop() {
 		closer.Close()
 	}
 	if w.ownsTransport {
+
 		githubrest.SetTransport(nil)
 		w.receipts.Close()
 	}

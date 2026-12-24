@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -96,7 +97,7 @@ func (r *podUpdateRig) askedOf(role claim.Role) int {
 	return n
 }
 
-func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound(t *testing.T) {
+func TestPodUpdateAskThatFoundNoHolderIsKeptAndTheRoundEndsLongBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -107,41 +108,27 @@ func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBo
 	rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 	rig.awaitAskQueued(claim.RoleTester, podUpdateRound)
 	rig.runLane()
-
-	lost := loggedLines(t, rig.logs.String(), `"msg":"`+askNoHolderLine+`"`)
-	if len(lost) == 0 {
-		t.Fatalf("no line %q in\n%s\nwant the implementer's ask finished undelivered", askNoHolderLine, rig.logs.String())
+	if rig.claimOf(claim.RoleImplementer).UpdateTaskedAt != nil || rig.claimOf(claim.RoleTester).UpdateTaskedAt == nil {
+		t.Fatal("before the kept ask is taken, only the tester should be marked")
 	}
-	for _, line := range lost {
-		if line["role"] != string(claim.RoleImplementer) {
-			t.Fatalf("line %q = %v, want it for the implementer's ask alone", askNoHolderLine, line)
-		}
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateTaskedAt != nil {
-		t.Fatalf("the implementer's ask reached no session, and its claim records it asked at %v; want it unasked, so a later sweep asks it again", c.UpdateTaskedAt)
-	}
-	if c := rig.claimOf(claim.RoleTester); c.UpdateTaskedAt == nil {
-		t.Fatalf("the tester's ask was delivered, and its claim records no ask; want it marked")
+	if n := rig.deliveredTo(claim.RoleImplementer); n != 0 {
+		t.Fatalf("the implementer's topic was delivered %d asks while no session held it, want none: Envoy keeps it", n)
 	}
 
 	rig.listener.setAbsent()
-	rig.clock.advance(time.Minute)
+	rig.handKept(claim.RoleImplementer)
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	for range 3 {
 		rig.clock.advance(time.Minute)
 		rig.tick()
 		rig.runLane()
 	}
-
-	if n := rig.askedOf(claim.RoleImplementer); n != 2 {
-		t.Errorf("the implementer was asked %d times, want twice: once lost, once delivered", n)
-	}
-	if n := rig.askedOf(claim.RoleTester); n != 1 {
-		t.Errorf("the tester was asked %d times, want once: its first ask was delivered", n)
-	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		if n := rig.deliveredTo(role); n != 1 {
-			t.Errorf("the %s's topic was delivered %d asks, want one", role, n)
+		if n := rig.askedOf(role); n != 1 {
+			t.Errorf("the %s was asked %d times, want once: its ask was given", role, n)
+		}
+		if n := rig.askCopiesTo(role); n != 1 {
+			t.Errorf("the %s's topic holds %d asks, want one", role, n)
 		}
 	}
 
@@ -158,7 +145,7 @@ func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBo
 	}
 }
 
-func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain(t *testing.T) {
+func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsKeptForItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -184,32 +171,33 @@ func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain(t *testi
 	if n := rig.askedOf(claim.RoleImplementer); n != 1 {
 		t.Fatalf("the sweep after the round recorded itself asked the implementer %d times, want once", n)
 	}
-	if n := rig.deliveredTo(claim.RoleImplementer); n != 0 {
-		t.Fatalf("the implementer's topic was delivered %d asks while no session held it, want none", n)
+	if n, copies := rig.deliveredTo(claim.RoleImplementer), rig.askCopiesTo(claim.RoleImplementer); n != 0 || copies != 1 {
+		t.Fatalf("the implementer's topic was delivered %d asks and holds %d while no session held it, want none delivered and the one kept", n, copies)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateTaskedAt != nil {
-		t.Fatalf("the implementer's ask was lost before the sweep moved on, and its claim records it asked at %v; want it unasked", c.UpdateTaskedAt)
+		t.Fatalf("Envoy kept the ask before the sweep moved on; want no take mark, got %v", c.UpdateTaskedAt)
 	}
 
 	rig.listener.setAbsent()
-	rig.clock.advance(time.Minute)
+	rig.handKept(claim.RoleImplementer)
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	for range 3 {
 		rig.clock.advance(time.Minute)
 		rig.tick()
 	}
-	if n := rig.askedOf(claim.RoleImplementer); n != 2 {
-		t.Errorf("the implementer was asked %d times, want twice: once lost, once delivered", n)
+	if n := rig.askedOf(claim.RoleImplementer); n != 1 {
+		t.Errorf("the implementer was asked %d times, want once: its ask was kept and given", n)
 	}
-	if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
-		t.Errorf("the implementer's topic was delivered %d asks, want one", n)
+	if n := rig.askCopiesTo(claim.RoleImplementer); n != 1 {
+		t.Errorf("the implementer's topic holds %d asks, want one", n)
 	}
 }
 
 func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
+		name string
+
 		unheld bool
 	}{
 		{name: "the older row finds no holder, and the newer row the session", unheld: true},
@@ -233,13 +221,25 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 			if len(rows) < 2 {
 				t.Fatalf("the outbox holds %d asks, want the two queued rows", len(rows))
 			}
+			for _, row := range rows[:2] {
+				if want := rowCreatedAt(t, rig.pool, row.ID); !row.CreatedAt.Equal(want) {
+					t.Fatalf("ask %d is dated %v in the rig, want its stored time %v", row.ID, row.CreatedAt, want)
+				}
+			}
 
 			if tc.unheld {
 				rig.listener.setAbsent(rig.roleTopic(claim.RoleImplementer))
 			}
 			rig.runAsk(rows[0])
+			if tc.unheld {
+				rig.runAsk(rows[1])
+				left := rig.rows(record.OutboxKindUpdateAsk)
+				if len(left) != 1 || left[0].ID != rows[0].ID {
+					t.Fatalf("rows before Envoy's take = %+v, want only the originally kept row %d", left, rows[0].ID)
+				}
+			}
 			rig.listener.setAbsent()
-			rig.runLane()
+			rig.handKept(claim.RoleImplementer)
 			rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 			for range 3 {
 				rig.clock.advance(time.Minute)
@@ -247,14 +247,14 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 				rig.runLane()
 			}
 
-			if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
-				t.Fatalf("the implementer's topic was delivered %d asks of the round, want one", n)
+			if n := rig.askCopiesTo(claim.RoleImplementer); n != 1 {
+				t.Fatalf("the implementer's topic holds %d asks of the round, want one", n)
 			}
 			if c := rig.claimOf(claim.RoleImplementer); c.UpdateTaskedAt == nil {
-				t.Fatalf("the implementer records no ask, want the delivered ask marked")
+				t.Fatalf("the implementer records no ask, want the given ask marked")
 			}
 			if n := rig.askedOf(claim.RoleImplementer); n != 2 {
-				t.Errorf("the implementer was asked %d times, want the two queued rows alone: the sweep asks no claim an ask of the round reached or waits for", n)
+				t.Errorf("the implementer was asked %d times, want the two queued rows alone: the sweep asks no claim an ask of the round was given or waits for", n)
 			}
 		})
 	}
@@ -264,11 +264,14 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 	t.Parallel()
 	keyed := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
 	for _, tc := range []struct {
-		name   string
-		agent  claim.Role
+		name string
+
+		agent claim.Role
+
 		role   claim.Role
 		queued claim.Token
-		asked  int
+
+		asked int
 	}{
 		{name: "a row naming the keyed claim", role: claim.RoleTester, queued: keyed, asked: 1},
 		{name: "a row naming no claim", role: claim.RoleTester, asked: 0},
@@ -374,13 +377,13 @@ func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, p
 	return holder, err
 }
 
-func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	kept, holder, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+func (p stoppingPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, window notify.NoticeWindow) (notify.Delivery, error) {
+	delivery, err := p.outboxNotices.PublishKeptNotice(ctx, topic, message, payload, key, window)
 	p.cancel()
-	return kept, holder, err
+	return delivery, err
 }
 
-func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
+func TestPodUpdateAskStoredAsTheDaemonStopsWaitsForATakeAfterRestart(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -392,26 +395,33 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
 	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
-	testwait.Eventually(t, "the ask delivered as the daemon stopped to finish", func() bool {
+	testwait.Eventually(t, "the ask to reach Envoy as the daemon stops", func() bool {
 		err := rig.lane.execute(stopping, row)
-		if errors.Is(err, supervise.ErrMachineBusy) {
+		if errors.Is(err, supervise.ErrMachineBusy) || stopping.Err() == nil && errors.Is(err, wait.ErrWaiting) {
 			return false
 		}
-		if err != nil {
-			t.Fatalf("the ask delivered as the daemon stopped = %v, want the row finished", err)
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the ask answered %v; want the stop or the wait for Envoy's receipt", err)
 		}
-		return true
+		return stopping.Err() != nil
 	})
 	if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
-		t.Fatalf("the implementer's topic was delivered %d asks, want one", n)
+		t.Fatalf("the implementer's topic stored %d asks, want one", n)
 	}
 	var marked *time.Time
 	if err := rig.pool.QueryRow(rig.ctx, "select update_tasked_at from claims where token = $1",
 		string(rig.tokens[claim.RoleImplementer])).Scan(&marked); err != nil {
 		t.Fatalf("read the implementer's stored claim: %v", err)
 	}
-	if marked == nil {
-		t.Fatal("the ask reached the implementer as the daemon stopped, and the stored claim records no mark; want it marked, so the next boot does not ask again")
+	if marked != nil {
+		t.Fatalf("the stored claim gained mark %v on a publish without a take", marked)
+	}
+	next := rig.restart()
+	reportTakingSession(t, next.lane, deliveredBy(next.listener)[0], "ses-implementer")
+	next.runLane()
+	next.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	if n := next.deliveredTo(claim.RoleImplementer); n != 1 {
+		t.Fatalf("the same ask was published %d times across the restart, want one", n)
 	}
 }
 

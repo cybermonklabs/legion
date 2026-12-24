@@ -49,7 +49,13 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !written {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed})
+	architect, err := record.OwnerClaim(issue)
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.Notice{
+		Kind: record.CoreObligationOwnerNotice, Claim: architect, Reason: refusal, Obligation: &owed,
+	})
 }
 
 const obligationStepKind = "step"

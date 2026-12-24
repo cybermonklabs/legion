@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -28,6 +29,8 @@ import (
 
 type streamStandIn struct {
 	mu          sync.Mutex
+	at          time.Time
+	failFirst   bool
 	maybeStored bool
 	sent        []controllerRolePublish
 	stored      map[string]bool
@@ -38,31 +41,43 @@ func (s *streamStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
-		_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": "ses_controller", "last_seen": time.Now().UnixMilli(),
+		_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": coreController, "last_seen": s.at.UnixMilli(),
 			"holder_state": notify.StateLive, "capabilities": []string{}})
 		return
 	}
-	var published controllerRolePublish
+	var published struct {
+		controllerRolePublish
+		SourceSession string `json:"source_session"`
+		KeepFor       string `json:"keep_for"`
+		Handoff       *bool  `json:"handoff"`
+	}
 	if body, err := io.ReadAll(r.Body); err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" ||
-		json.Unmarshal(body, &published) != nil {
+		json.Unmarshal(body, &published) != nil || published.Keep == nil || !*published.Keep || published.KeepFor == "" ||
+		published.SourceSession != "legion-daemon:LEGION" || published.Handoff == nil || *published.Handoff {
 		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"want a kept role publish from the daemon"}`)
 		return
 	}
-	s.sent = append(s.sent, published)
-	if s.stored[published.DedupeKey] {
-		_, _ = io.WriteString(w, `{"duplicate":true}`)
+	s.sent = append(s.sent, published.controllerRolePublish)
+	if s.failFirst && len(s.sent) == 1 {
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_, _ = fmt.Fprintf(w, `{"reason":"delivery_failed","holder":%q,"error":"the forward was not stored"}`, coreController)
 		return
 	}
-	if s.stored == nil {
-		s.stored = map[string]bool{}
+	duplicate := s.stored[published.DedupeKey]
+	if !duplicate {
+		if s.stored == nil {
+			s.stored = map[string]bool{}
+		}
+		s.stored[published.DedupeKey] = true
+		if s.maybeStored {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"code":"maybe_stored","error":"envoy: the message bus did not acknowledge the publish; it may have been stored"}`)
+			return
+		}
 	}
-	s.stored[published.DedupeKey] = true
-	if s.maybeStored {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"code":"maybe_stored","error":"envoy: the message bus did not acknowledge the publish; it may have been stored"}`)
-		return
-	}
-	_, _ = io.WriteString(w, `{}`)
+	_ = json.NewEncoder(w).Encode(map[string]any{"topic": published.Topic, "dedupe_key": published.DedupeKey,
+		"holder": coreController, "holder_state": notify.StateLive, "duplicate": duplicate})
 }
 
 func (s *streamStandIn) publishes() ([]controllerRolePublish, int) {
@@ -74,9 +89,14 @@ func (s *streamStandIn) publishes() ([]controllerRolePublish, int) {
 func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", coreController)
 	return &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, dispatchProject: "LEGION", records: record.NewStore(),
-		notices: notify.New(url, ""), project: "legion", now: now}
+		notices: notify.New(url, "").WithSourceSession(dispatch.DaemonSession("LEGION")), project: "legion",
+		now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+}
+
+func outboxKeyTestTime() time.Time {
+	return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 }
 
 type rowReader interface {
@@ -100,8 +120,9 @@ func rowCreatedAt(t testing.TB, pool rowReader, id int64) time.Time {
 func keptNoticeKey(t testing.TB, pool *store.Pool, id int64, at time.Time) string {
 	t.Helper()
 	key := record.OutboxPublishKey(id, at)
-	if err := store.KeepPublishedNoticeKey(context.Background(), pool, key); err != nil {
-		t.Fatalf("keep the published notice key %s: %v", key, err)
+	if _, err := pool.Exec(context.Background(), `insert into processed_events (source, event_id)
+		values ('outbox-notice-published', $1)`, key); err != nil {
+		t.Fatalf("seed the legacy publication mark for %s: %v", key, err)
 	}
 	return key
 }
@@ -115,10 +136,10 @@ func datedOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, at
 
 func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.T) {
 	t.Parallel()
-	stream := &streamStandIn{}
+	clock := outboxKeyTestTime()
+	stream := &streamStandIn{at: clock}
 	server := httptest.NewServer(stream)
 	t.Cleanup(server.Close)
-	clock := time.Now().UTC()
 	var ids []int64
 	var keys []string
 	for _, name := range []string{"the replaced store", "the store made afresh"} {
@@ -151,48 +172,85 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	}
 }
 
-func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.T) {
+func TestARetryAfterAConfirmedFailureUsesTheOriginalKey(t *testing.T) {
 	t.Parallel()
-	stream := &streamStandIn{maybeStored: true}
-	server := httptest.NewServer(stream)
-	t.Cleanup(server.Close)
-	clock := time.Now().UTC()
-	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	id := noticeRowID(t, runner.pool)
-	key := rowKey(t, runner.pool, id)
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the first attempt: %v", err)
-	}
-	if left := outboxRows(t, runner.pool); left != 1 {
-		t.Fatalf("UNKNOWN: %d rows left after the 503, want the row waiting for its retry, so the retry tests nothing", left)
-	}
-	clock = clock.Add(time.Hour)
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the retry: %v", err)
-	}
-	published, stored := stream.publishes()
-	if len(published) != 2 || published[0].DedupeKey != published[1].DedupeKey || stored != 1 {
-		t.Fatalf("published %+v and the stream stored %d, want two attempts under one key and one stored copy", published, stored)
-	}
-	if published[0].DedupeKey != key {
-		t.Fatalf("both attempts went out under %q, want %q, the row's id and created_at", published[0].DedupeKey, key)
-	}
-	if left := outboxRows(t, runner.pool); left != 0 {
-		t.Fatalf("%d rows left after the retry the stream answered as a duplicate, want the row finished", left)
+	for _, c := range []struct {
+		name       string
+		uncertain  bool
+		sends      int
+		firstStore int
+	}{
+		{name: "confirmed failure", sends: 2},
+		{name: "ambiguous answer", uncertain: true, sends: 1, firstStore: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clock := outboxKeyTestTime()
+			stream := &streamStandIn{at: clock, failFirst: !c.uncertain, maybeStored: c.uncertain}
+			server := httptest.NewServer(stream)
+			t.Cleanup(server.Close)
+			runner := streamOutbox(t, server.URL, func() time.Time { return clock })
+			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
+			id := noticeRowID(t, runner.pool)
+			key := rowKey(t, runner.pool, id)
+			left := func() int {
+				return outboxRowsOfKind(t, runner.pool, "LEGION-2", record.OutboxKindControllerNotice)
+			}
+			runOnce(t, runner)
+			sent, stored := stream.publishes()
+			if len(sent) != 1 || sent[0].DedupeKey != key || stored != c.firstStore || left() != 1 {
+				t.Fatalf("first attempt sent %+v, stored %d and left %v; want one send under %s, %d stored and the row still owed",
+					sent, stored, standingRows(t, runner.pool), key, c.firstStore)
+			}
+
+			clock = clock.Add(time.Minute)
+			runOnce(t, runner)
+			sent, stored = stream.publishes()
+			if len(sent) != c.sends || stored != 1 {
+				t.Fatalf("sent %+v and stored %d; want %d sends and one stored notice", sent, stored, c.sends)
+			}
+			for _, p := range sent {
+				if p.DedupeKey != key {
+					t.Fatalf("sent under %q, want the original key %q", p.DedupeKey, key)
+				}
+			}
+			if n := left(); n != 1 {
+				t.Fatalf("%d controller notice rows left before a receipt, want the original row still owed", n)
+			}
+			takePublishedNotice(t, runner, outboxPublish{topic: sent[0].Topic, key: key}, clock)
+			runOnce(t, runner)
+			if sent, stored := stream.publishes(); len(sent) != c.sends || stored != 1 || left() != 0 {
+				t.Fatalf("after the receipt, sent %+v, stored %d and left %v; want no more sends and the row finished",
+					sent, stored, standingRows(t, runner.pool))
+			}
+		})
 	}
 }
 
 func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	t.Parallel()
-	stream := &streamStandIn{}
+	twoNoticesWithOneCreatedAt(t, false)
+}
+
+func TestTwoRowsFromSeparateTransactionsWithOneCreatedAtGoOutUnderTwoKeys(t *testing.T) {
+	t.Parallel()
+	twoNoticesWithOneCreatedAt(t, true)
+}
+
+func twoNoticesWithOneCreatedAt(t *testing.T, separate bool) {
+	t.Helper()
+	clock := outboxKeyTestTime()
+	stream := &streamStandIn{at: clock}
 	server := httptest.NewServer(stream)
 	t.Cleanup(server.Close)
-	clock := time.Now().UTC()
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-	if err := store.Transact(context.Background(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+	payload := record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}
+	if separate {
 		for _, issue := range []string{"LEGION-2", "LEGION-3"} {
-			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)); err != nil {
+			enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, issue, payload, clock))
+		}
+	} else if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, issue := range []string{"LEGION-2", "LEGION-3"} {
+			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, payload, clock)); err != nil {
 				return err
 			}
 		}
@@ -214,14 +272,17 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 		ids = append(ids, id)
 	}
 	rows.Close()
-	if len(ids) != 2 {
-		t.Fatalf("UNKNOWN: %d rows queued, want two", len(ids))
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows: %v", err)
+	}
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("queued the notices under %v, want two distinct ids", ids)
 	}
 	for _, id := range ids {
 		keys = append(keys, rowKey(t, runner.pool, id))
 	}
 	if at := rowCreatedAt(t, runner.pool, ids[0]); !at.Equal(rowCreatedAt(t, runner.pool, ids[1])) {
-		t.Fatalf("UNKNOWN: the rows of one transaction have two created_at values, want one: the case tests nothing")
+		t.Fatalf("the two rows have different created_at values, want one so only the ids distinguish their keys")
 	}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -239,10 +300,10 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 
 func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Parallel()
-	stream := &streamStandIn{}
+	clock := outboxKeyTestTime()
+	stream := &streamStandIn{at: clock}
 	server := httptest.NewServer(stream)
 	t.Cleanup(server.Close)
-	clock := time.Now().UTC()
 	old := streamOutbox(t, server.URL, func() time.Time { return clock })
 	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
 	id := noticeRowID(t, old.pool)
@@ -261,11 +322,12 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	if _, err := restored.pool.Exec(context.Background(), `select setval('outbox_id_seq', $1)`, id); err != nil {
 		t.Fatalf("restore the row's sequence: %v", err)
 	}
-	for _, runner := range []*outbox{old, restored} {
-		if err := runner.RunOnce(context.Background()); err != nil {
-			t.Fatalf("run the outbox: %v", err)
-		}
+	if restoredKey := rowKey(t, restored.pool, id); restoredKey != key {
+		t.Fatalf("restored the row under %q, want the saved identity %q", restoredKey, key)
 	}
+	runOnce(t, old)
+	clock = clock.Add(time.Minute)
+	runOnce(t, restored)
 	published, stored := stream.publishes()
 	if len(published) != 2 || stored != 1 {
 		t.Fatalf("published %+v and the stream stored %d, want the row published by each store and stored once", published, stored)
@@ -277,83 +339,90 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	}
 }
 
-func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
+func TestAnExactReceiptTakesTheNoticeAfterARestart(t *testing.T) {
 	t.Parallel()
+	clock := outboxKeyTestTime()
+	now := func() time.Time { return clock }
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	before, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, before, "LEGION-1", supervise.StateWorking, "ses_live")
 	publisher := &holderPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: before, project: "legion", now: time.Now}
+	publisher.holdBy(func() string { return "ses_live" })
+	newRunner := func() *outbox {
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+		return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), notices: publisher,
+			supervisor: sup, project: "legion", now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	}
+	runner := newRunner()
+	outputs := captureNoticeOutputs(t, runner)
 	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, clock))
 	id := noticeRowID(t, pool)
 	key := rowKey(t, pool, id)
 	other := fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, pool, id).UnixMicro()+1)
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("publish the notice: %v", err)
-	}
-	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 {
-		t.Fatalf("published %+v, want the one notice", delivered)
+	runOnce(t, runner)
+	attempts, delivered := publisher.snapshot()
+	if attempts != 1 || len(delivered) != 1 || delivered[0].key != key || outboxRows(t, pool) != 1 {
+		t.Fatalf("before restart, sent %+v in %d attempts and left %v; want one publish under %s and the row still owed",
+			delivered, attempts, standingRows(t, pool), key)
 	}
 
-	after, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, after, "LEGION-1", supervise.StateWorking, "ses_live")
-	restarted := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: after, project: "legion", now: time.Now}
-	sent := delivered[0]
-	report := func(eventID, key string) {
-		t.Helper()
-		if err := restarted.rehold(context.Background(), laneReport{eventID, "delivery_failed", sent.topic, sent.message, sent.payload, key, "ses_live"}.envelope(t)); err != nil {
-			t.Fatalf("rehold the report under %s: %v", key, err)
-		}
+	restarted := newRunner()
+	outputs.attach(t, restarted)
+	clock = clock.Add(time.Minute)
+	receipt := delivered[0]
+	receipt.key = other
+	takePublishedNotice(t, restarted, receipt, clock)
+	runOnce(t, restarted)
+	if left := outboxRows(t, pool); left != 1 || noticeRowID(t, pool) != id {
+		t.Fatalf("the receipt under %s left %v, want the original row %d alone", other, standingRows(t, pool), id)
 	}
-	report("evt-other-time", other)
-	if got := queuedNotices(t, pool); len(got) != 0 {
-		t.Fatalf("a report under %s, row %d's id with another time, queued %v; want nothing: it is another store's row", other, id, got)
+	takePublishedNotice(t, restarted, delivered[0], clock)
+	runOnce(t, restarted)
+	if attempts, _ := publisher.snapshot(); attempts != 1 || outboxRows(t, pool) != 0 {
+		t.Fatalf("after the receipt under %s, made %d publish attempts and left %v; want no more publishes and the original row finished",
+			key, attempts, standingRows(t, pool))
 	}
-	report("evt-own", key)
-	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, id)
-	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != want {
-		t.Fatalf("a report under %s, the key of the publish made before the restart, queued %v; want %s", key, got, want)
-	}
-	if err := restarted.RunOnce(context.Background()); err != nil {
-		t.Fatalf("publish the copy: %v", err)
-	}
-	if _, delivered = publisher.snapshot(); len(delivered) != 2 || delivered[1].key != key {
-		t.Fatalf("published %+v, want the copy after the notice, under %s, the key of the row it copies", delivered, key)
-	}
-	if delivered[0].key != key {
-		t.Fatalf("the notice went out under %q, want %q, its row's id and created_at", delivered[0].key, key)
-	}
+	outputs.requireCount(t, "LEGION-2", 0)
 }
 
 func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *testing.T) {
 	t.Parallel()
-	clock := time.Now().UTC()
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice, Reason: "Review the next admission batch"}, clock))
+	clock := outboxKeyTestTime()
+	now := func() time.Time { return clock }
+	stream := &streamStandIn{at: clock}
+	server := httptest.NewServer(stream)
+	t.Cleanup(server.Close)
+	runner := streamOutbox(t, server.URL, now)
+	const reason = "Review the next admission batch"
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice, Reason: reason}, clock))
 	id := noticeRowID(t, runner.pool)
+	key := rowKey(t, runner.pool, id)
 	at := rowCreatedAt(t, runner.pool, id).UnixMicro()
-	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatal(err)
+	runOnce(t, runner)
+	published, stored := stream.publishes()
+	if len(published) != 1 || stored != 1 || published[0].DedupeKey != key || published[0].Payload == nil || outboxRows(t, runner.pool) != 1 {
+		t.Fatalf("published %+v, stored %d and left %v; want the notice once under %s, still owed pending a receipt",
+			published, stored, standingRows(t, runner.pool), key)
 	}
-	if published := listener.publishes(); len(published) != 1 {
-		t.Fatalf("published %+v, want the notice once", published)
+	takePublishedNotice(t, runner, outboxPublish{topic: published[0].Topic, key: key}, clock)
+	runOnce(t, runner)
+	if left := outboxRows(t, runner.pool); left != 0 {
+		t.Fatalf("%d rows left after the receipt, want to redeem after the row is gone", left)
 	}
-	grants := credential.New(nil)
+	grants := credential.New(now)
 	grant, err := grants.MintController("ses_controller", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
-		Grants: grants, Now: func() time.Time { return clock }}).Handler
+		Grants: grants, Now: now}).Handler
 	for _, tc := range []struct {
 		name, key string
 		want      int
 	}{
-		{"the row's id and created_at", fmt.Sprintf("legion-outbox:%d:%d", id, at), http.StatusOK},
+		{"the row's id and created_at", key, http.StatusOK},
 		{"the row's id alone, a release before", fmt.Sprintf("legion-outbox:%d", id), http.StatusOK},
 		{"the row's id with another time", fmt.Sprintf("legion-outbox:%d:%d", id, at+1), http.StatusNotFound},
 	} {
@@ -372,53 +441,65 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || failure.Code != "NOTICE_NOT_FOUND" {
 					t.Fatalf("read the notice under %s: got %s (%v), want NOTICE_NOT_FOUND", tc.key, response.Body, err)
 				}
+			} else {
+				var answer api.ControllerNoticeResponse
+				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Issue != "LEGION" {
+					t.Fatalf("read the notice under %s: got %s (%v), want the published project notice", tc.key, response.Body, err)
+				}
+				var notice markedNotice
+				if err := json.Unmarshal(answer.Notice, &notice); err != nil || notice.Key != key || notice.Kind != record.TickNotice || notice.Reason != reason {
+					t.Fatalf("read the notice under %s: got %s (%v), want the published notice under %s", tc.key, answer.Notice, err, key)
+				}
 			}
 		})
 	}
 }
 
-func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
+func TestAnOriginalNoticeRetriesAndSettlesWithoutALegacyPublishMark(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
-	publisher := &holderPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
-	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
-	key := rowKey(t, pool, row.ID)
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("publish the notice: %v", err)
+	r := newCoreRig(t, false, false)
+	r.clock = outboxKeyTestTime()
+	architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	topic := architectTopic(t, "LEGION-1")
+	r.listener.refuse(topic, confirmedAnswer(notify.ReasonDeliveryFailed, "ses_live"))
+	payload := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
+	id := r.queue("LEGION-2", payload)
+	key := rowKey(t, r.pool, id)
+	noLegacyMark := func(stage string) {
+		t.Helper()
+		var marks int
+		if err := r.pool.QueryRow(t.Context(), `select count(*) from processed_events
+			where source = 'outbox-notice-published'`).Scan(&marks); err != nil {
+			t.Fatalf("read the legacy publication ledger: %v", err)
+		}
+		if marks != 0 {
+			t.Fatalf("%s: legacy publication ledger holds %d marks for fresh notice %s, want none", stage, marks, key)
+		}
 	}
-	moved, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '71 hours'
-		where source = 'outbox-notice-published' and event_id = $1`, key)
-	if err != nil || moved.RowsAffected() != 1 {
-		t.Fatalf("UNKNOWN: moved %d kept keys 71 hours back (%v), want the row's one key, so the retry tests nothing", moved.RowsAffected(), err)
+	r.run()
+	if sent := r.listener.to(topic); len(sent) != 1 || sent[0].key != key {
+		t.Fatalf("first attempt sent %+v, want one publish under %s", sent, key)
 	}
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("publish the notice again: %v", err)
+	noLegacyMark("after the failed publish")
+	r.listener.refuse(topic, nil)
+	r.after(time.Minute)
+	sent := r.listener.to(topic)
+	if len(sent) != 2 || sent[1].key != key {
+		t.Fatalf("retry sent %+v, want a second publish under %s", sent, key)
 	}
-	if _, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '2 hours'
-		where source = 'outbox-notice-published'`); err != nil {
-		t.Fatalf("move the kept keys two hours back: %v", err)
+	if _, held := r.nextAt(id); !held {
+		t.Fatalf("storage of %s finished the notice before its take", key)
 	}
-	_, delivered := publisher.snapshot()
-	if len(delivered) != 2 || delivered[0].key != key || delivered[1].key != key {
-		t.Fatalf("UNKNOWN: published %+v, want the notice twice under %s, so the report tests nothing", delivered, key)
+	noLegacyMark("after storage")
+	takePublishedNotice(t, r.runner, sent[1], r.clock)
+	r.run()
+	if _, held := r.nextAt(id); held {
+		t.Fatalf("the exact take of %s did not finish the notice", key)
 	}
-	sent := delivered[1]
-	if err := runner.rehold(context.Background(), laneReport{"evt-retry", "delivery_failed", sent.topic, sent.message, sent.payload, key, "ses_live"}.envelope(t)); err != nil {
-		t.Fatalf("rehold the report of the retry: %v", err)
+	r.untold(controllerRoleTopic)
+	r.notOnItsIssue("LEGION-2")
+	if _, alerts := r.alerts.state(); len(alerts) != 0 {
+		t.Fatalf("alerts after the take = %+v, want none", alerts)
 	}
-	var hours float64
-	if err := pool.QueryRow(context.Background(), `select coalesce(max(extract(epoch from now() - processed_at) / 3600), -1)::float8
-		from processed_events where source = 'outbox-notice-published' and event_id = $1`, key).Scan(&hours); err != nil {
-		t.Fatalf("read the kept key's age: %v", err)
-	}
-	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, row.ID)
-	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
-		t.Fatalf("the report of the retry's forward queued %v, its key kept %.1f hours before it (-1: not kept); want the row and its copy %s: the retry keeps the key afresh", got, hours, want)
-	}
+	noLegacyMark("after the take")
 }

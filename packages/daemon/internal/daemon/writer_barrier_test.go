@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -219,21 +220,36 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 	}
 }
 
-func listenerOK() outboxNotices { return &outboxPublisher{} }
-
 func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
-	runner, id, _ := queueNoReaderNotice(t, newListenerStandIn(t, 413, listenerTooLarge))
-	queued, ok := outboxRowOf(t, runner.pool, id)
+	listener := &coreListener{}
+	listener.refuse(architectTopic(t, "LEGION-1"), notify.ErrMessageRefused{Status: 413, Message: "too large"})
+	rig := newNoReaderRig(t, false, listener)
+	captureNoticeOutputs(t, rig.runner)
+	id := rig.row
+	queued, ok := outboxRowOf(t, rig.pool, id)
 	if !ok {
 		t.Fatalf("UNKNOWN: the outbox holds no row %d", id)
 	}
-	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
+	return rig.pool, func(ctx context.Context) error { return rig.runner.runRow(ctx, queued) }
 }
 
 func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
-	runner, id, _ := queueConflictNoticeOn(t, listenerOK())
+	publisher := &holderPublisher{}
+	runner, id := queueConflictNoticeOn(t, publisher)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	machine, ok := runner.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("UNKNOWN: the confirmed conflict has no tester's claim")
+	}
+	publisher.holdBy(func() string { return machine.Claim().Session })
+	drainAt(t, runner, 4*time.Minute, "publish the conflict notice before testing its finish")
+	_, stored := publisher.snapshot()
+	if len(stored) != 1 || stored[0].key != rowKey(t, runner.pool, id) {
+		t.Fatalf("UNKNOWN: the conflict notice %d published %+v, want its one dated copy", id, stored)
+	}
+	takePublishedNotice(t, runner, stored[0], runner.now())
 	queued, ok := outboxRowOf(t, runner.pool, id)
 	if !ok {
 		t.Fatalf("UNKNOWN: the outbox holds no row %d", id)
@@ -255,12 +271,6 @@ func closeWaitWithWithdrawal(t *testing.T) (*store.Pool, func(context.Context) e
 	row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
 	row.ID = 81
 	return pool, func(ctx context.Context) error { return runner.execute(ctx, row) }
-}
-
-func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noReaderReholdRig) error) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, nil)
-	return rig.pool, func(ctx context.Context) error { return write(ctx, t, rig) }
 }
 
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
@@ -344,8 +354,16 @@ var writerRows = []writerRow{
 			Obligation: record.ObligationRef{Kind: "work", Subject: barrierClaim.Issue, Episode: 1}, Point: "due"})
 	}),
 	{name: "outbox lane: conflictRoleMessage", prepare: deliveredConflictNotice},
+	{name: "outbox lane: replace a held publication", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
+		rig := newBarrierRig(t)
+		const issue = "LEGION-1"
+		token := mustClaimToken(t, issue, claim.RoleTester)
+		row := leasedOutboxRow(t, rig.pool, rig.runner.records, mustOutboxRow(t, issue,
+			record.RoleMessage{Role: string(token), Body: "A replaced held message."}, time.Now()))
+		return rig.pool, func(ctx context.Context) error { return rig.runner.replaceHeldPublication(ctx, row, token) }
+	}},
 	onBarrierRig("outbox lane: endMergeForwardAsk", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.endMergeForwardAsk(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.MergeForwardMessage{}, "barrier-token", false, 0, nil)
+		return rig.runner.endMergeForwardAsk(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.MergeForwardMessage{}, "barrier-token", heldMessageResult{}, nil)
 	}),
 	onBarrierRig("outbox lane: dropHandover", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.dropHandover(ctx, "TEST-1", record.StatusWrite{})
@@ -357,20 +375,14 @@ var writerRows = []writerRow{
 	onBarrierRig("outbox lane: settleNews", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.settleNews(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, "TEST-1")
 	}),
-	onBarrierRig("outbox lane: noReaderNoticeDelivered", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.noReaderNoticeDelivered(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.Notice{Kind: record.WorkspaceNoReaderNotice}, "barrier-mark")
-	}),
-	{name: "outbox lane: the end of a no-reader notice (noReaderRecordEnded)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		return noReaderRecord(t, func(ctx context.Context, _ *testing.T, rig *noReaderReholdRig) error {
-			return rig.runner.noReaderRecordEnded(ctx, "LEGION-1", rig.row, rig.notice, store.NoReaderArchitect, "", "not delivered")
-		})
+	{name: "outbox lane: the end of a no-reader notice (noReaderNoticeEnded)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
+		rig := newNoReaderRig(t, false, nil)
+		row := record.OutboxRow{ID: rig.row, Issue: "LEGION-1"}
+		return rig.pool, func(ctx context.Context) error {
+			return rig.runner.noReaderNoticeEnded(ctx, row, rig.notice, store.NoReaderArchitect, store.NoReaderDelivered)
+		}
 	}},
-	{name: "outbox lane: the re-hold of a no-reader notice (reholdNotice)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		rig := newNoReaderReholdRig(t, false, nil)
-		report := rig.report(t, "evt-failed", 0)
-		return rig.pool, func(ctx context.Context) error { return rig.runner.rehold(ctx, report) }
-	}},
-	{name: "outbox lane: the finish of a refused no-reader notice (endRefusedNoReader)", prepare: refusedNoReaderNotice},
+	{name: "outbox lane: the finish of a refused no-reader notice", prepare: refusedNoReaderNotice},
 	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
 	{name: "outbox lane: declineRelease", prepare: declinedRelease},
 	onOwner("outbox lane: cancelRelease", releaseCancelOwner),
@@ -436,12 +448,6 @@ var writerRows = []writerRow{
 	onBarrierRig("store: EndNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
 		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, 1, store.NoReaderDelivered, time.Now())
-			return err
-		})
-	}),
-	onBarrierRig("store: ReopenNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.ReopenNoReaderNoticeTx(ctx, tx, 1)
 			return err
 		})
 	}),

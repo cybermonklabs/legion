@@ -131,7 +131,7 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 
 			rig.publisher.setAbsent(notify.RoleTopicPrefix + string(left.Token))
 			rig.enqueue(t, record.RoleMessage{Role: string(left.Token), Body: "CI settled at the head"})
-			rig.endsUndelivered(t, "for a claim left to its stopped task's restart", 0, 0)
+			rig.nobodyHolds(t, false, "for a claim left to its stopped task's restart", 0, 0)
 		})
 	}
 }
@@ -228,10 +228,9 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	rig.ready(t, machine, architect)
 	rig.publisher.setAbsent()
 	rig.run(t)
-	if attempts, delivered := rig.publisher.snapshot(); attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
+	attempts, delivered := rig.publisher.snapshot()
+	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
 		t.Fatalf("once the architect is back: %d publish attempts delivered %+v, want the one publish to %s", attempts, delivered, topic)
 	}
-	if left := outboxRows(t, rig.pool); left != 0 {
-		t.Fatalf("once the architect is back: outbox rows left = %d, want the row finished", left)
-	}
+	rig.take(t, delivered)
 }

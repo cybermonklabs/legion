@@ -91,6 +91,8 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		}})
 		r.readAfterDispatchMerge = true
 		first, second, third := r.issues[0].key, r.issues[1].key, r.issues[2].key
+		architect := r.workerOf(first, claim.RoleArchitect)
+		r.notices.holds(string(architect.token), architect.session)
 		thirdSeeded(r, third)
 		look := firstToItsMerge(r, first)
 		secondClosesAtItsProductionPass(r, second)
@@ -421,6 +423,7 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	r.awaitCloseWaitDocument(first, "the entry into verifying", closeWaitTime(*row.CloseWaitSince), doneByChecksMergeCommit)
 	messages := r.daemonMessages(first)
 	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
+	r.awaitArchitectTakes(first)
 
 	tester := r.worker(claim.RoleTester)
 	opened, _, _ := r.lookOf(tester, 1, stepRecordsWait)
@@ -619,6 +622,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 	pass := r.record("pass", r.standIn.commitOnMain(doneByChecksSecondPassCommit))
 	r.awaitResultFact(pass)
+	r.awaitArchitectTakes(first)
 	reported := r.reportLook(tester, second, 1, secondID, "pass", nil)
 	tester.endTurn()
 
@@ -658,6 +662,14 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	if len(notices) != 1 {
 		t.Fatalf("the controller was told %d closed-check-failed notices, want one: %+v", len(notices), notices)
 	}
+	rowID := r.takeNotice(notices[0], claim.ControllerToken(r.project), r.controllerSession)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the controller's closed-check-failed notice to finish", func() bool {
+		var pending bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1)`, rowID).Scan(&pending); err != nil {
+			t.Fatalf("read controller notice row %d: %v", rowID, err)
+		}
+		return !pending
+	})
 	t.Logf("the controller was told once: %s, %s", notices[0].Message, notices[0].Payload)
 	r.awaitIssue(first, "the fail after the close", inPhase(phase.Done))
 }
@@ -1350,20 +1362,33 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	}); code != http.StatusCreated {
 		t.Fatalf("the controller's comment on %s = %d %s, want 201", issue, code, posted)
 	}
-	code, read := r.agent(http.MethodGet, "/api/v1/issues/"+issue, nil)
-	if code != http.StatusOK {
-		t.Fatalf("read %s after the controller's comment = %d %s, want 200", issue, code, read)
-	}
-	var reading createdIssue
-	if err := json.Unmarshal(read, &reading); err != nil {
-		t.Fatalf("decode %s as Dispatch reads it %s: %v", issue, read, err)
-	}
 	_, from := r.standIn.requestsSince(0)
-	status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status",
-		api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo", ExpectedSequence: reading.LastSeq}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the controller's todo on %s = %d %s, want 200", issue, status, body)
-	}
+	testwait.Eventually(t, "the controller's todo against its current Dispatch reading", func() bool {
+		code, read := r.agent(http.MethodGet, "/api/v1/issues/"+issue, nil)
+		if code != http.StatusOK {
+			t.Fatalf("read %s after the controller's comment = %d %s, want 200", issue, code, read)
+		}
+		var reading struct {
+			Status  string `json:"status"`
+			LastSeq int64  `json:"last_seq"`
+		}
+		if err := json.Unmarshal(read, &reading); err != nil || reading.Status != "done" || reading.LastSeq == 0 {
+			t.Fatalf("read %s before requesting new work: %s (%v); want the still-closed issue and its sequence", issue, read, err)
+		}
+		status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status",
+			api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo", ExpectedSequence: reading.LastSeq}, false)
+		if status == http.StatusOK {
+			return true
+		}
+		var changed struct {
+			Code string `json:"code"`
+		}
+		if status != http.StatusConflict || json.Unmarshal(body, &changed) != nil || changed.Code != "ISSUE_CHANGED" {
+			t.Fatalf("the controller's todo on %s = %d %s, want 200 or a stale sequence", issue, status, body)
+		}
+		t.Logf("the controller's todo raced another write at sequence %d; reread %s", reading.LastSeq, issue)
+		return false
+	})
 	t.Logf("the controller (session %s) commented on %s and asked todo with its grant: %d %s", session, issue, status, body)
 	return from
 }
@@ -1529,10 +1554,45 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 	if written, standing := outboxWrites(t, pool, key, record.OutboxKindIssueBranch), outboxRowsOfKind(t, pool, key, record.OutboxKindIssueBranch); written < 2 || standing != 0 {
 		t.Fatalf("%s's next change wrote %d issue_branch rows, %d of them standing, at the planner's first task; want the admission's and the gate opening's, each run", key, written, standing)
 	}
-	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the delivery of every next-change-workspace notice of "+key, func() bool {
-		return len(noticesOfKind(t, pool, key, "next-change-workspace")) == 0
+	const workspaceNotice = "next-change-workspace"
+	var notices []listenerPublish
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "Envoy to store the next-change-workspace notice of "+key, func() bool {
+		notices = r.architectNotices(key, workspaceNotice)
+		return len(notices) != 0
 	})
-	notices := r.architectNotices(key, "next-change-workspace")
+	if len(notices) != 1 {
+		t.Fatalf("Envoy stored %d next-change-workspace notices for the architect of %s, want one: %+v", len(notices), key, notices)
+	}
+	sent := notices[0]
+	rowID, ok := record.NoticeRowOfKey(sent.DedupeKey)
+	if !ok {
+		t.Fatalf("the next-change-workspace publish has no outbox row key: %+v", sent)
+	}
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the stored notice "+sent.DedupeKey+" to wait for its receipt", func() bool {
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select lease_token = '' from outbox
+			where id = $1 and issue = $2 and kind = $3 and payload->>'kind' = $4`,
+			rowID, key, string(record.OutboxKindNotice), workspaceNotice).Scan(&waiting); err != nil {
+			t.Fatalf("the stored notice %s must still have its row before a take: %v", sent.DedupeKey, err)
+		}
+		return waiting
+	})
+
+	architect := r.worker(claim.RoleArchitect)
+	launch := lastLaunch(t, r.rt, architect.token)
+	if launch.BootToken != architect.bootToken {
+		r.relaunched(architect)
+	}
+	if got := r.d.claim(architect.token); got.Session != architect.session || got.Generation != launch.Generation {
+		t.Fatalf("the architect at launch %d is registered as %s at launch %d, want session %s", launch.Generation, got.Session, got.Generation, architect.session)
+	}
+	r.notices.holds(string(architect.token), architect.session)
+	r.takeNotice(sent, architect.token, architect.session)
+	t.Logf("the architect in registered session %s reported a take of the stored notice %s", architect.session, sent.DedupeKey)
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the receipt to finish the next-change-workspace notice of "+key, func() bool {
+		return len(noticesOfKind(t, pool, key, workspaceNotice)) == 0
+	})
+	notices = r.architectNotices(key, workspaceNotice)
 	if len(notices) != 1 {
 		t.Fatalf("the owning architect of %s was told %d next-change-workspace notices of its one next change, want one: %+v", key, len(notices), notices)
 	}

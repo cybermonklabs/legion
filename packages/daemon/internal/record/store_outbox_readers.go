@@ -443,28 +443,6 @@ func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string
 	return waiting, nil
 }
 
-func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and id < $2 and issue in (select key from issues where tree = $3)
-		order by id`, string(OutboxKindNotice), id, tree)
-	if err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
-	}
-	defer rows.Close()
-	earlier := []OutboxRow{}
-	for rows.Next() {
-		row, err := scanOutbox(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
-		}
-		earlier = append(earlier, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
-	}
-	return earlier, nil
-}
-
 func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and issue in (select key from issues where tree = $2)
@@ -556,10 +534,15 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 		out.StateTx = *stateTx
 	}
 	if first != nil {
-		out.FirstPublish = new(FirstPublish)
-		if err := json.Unmarshal(first, out.FirstPublish); err != nil {
+		var publish struct {
+			FirstPublish
+			Pending *PendingRoleNotice `json:"pending_role_notice"`
+		}
+		if err := json.Unmarshal(first, &publish); err != nil {
 			return OutboxRow{}, fmt.Errorf("read the first publish of outbox row %d: %w", out.ID, err)
 		}
+		out.FirstPublish = &publish.FirstPublish
+		out.PendingRoleNotice = publish.Pending
 	}
 	return out, nil
 }

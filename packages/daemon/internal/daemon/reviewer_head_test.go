@@ -387,12 +387,13 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	t.Run("the plan's testing role", func(t *testing.T) {
 		t.Parallel()
 		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeTesting))
-		if err := h.attempt(); err != nil {
+		if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
 		}
 		if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != h.held.message {
 			t.Fatalf("delivered %+v, want the message once", delivered)
 		}
+		h.take()
 		if resumes := h.rt.CallsOf("Resume"); len(resumes) != 0 {
 			t.Fatalf("the plan's testing critic was resumed %+v, want its process left as it is", resumes)
 		}
@@ -409,6 +410,7 @@ type heldLanding struct {
 	live      supervise.Claim
 	held      heldMessage
 	attempt   func() error
+	take      func()
 }
 
 func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role claim.Role, typ stepplan.Type) {
@@ -469,18 +471,19 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 
 	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: heldLaunchedHead, Landed: heldLandedHead,
 		Base: "main", Phase: at, PullRequest: 86}
-	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
 	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since " + heldLaunchedHead + " and go on at " + heldLandedHead, attributes: []any{"row", row.ID},
-		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
+		delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
 	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
 		attempt: func() error {
 			t.Helper()
 			err := runner.deliverHeld(ctx, row, held)
 			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			return err
-		}}
+		},
+		take: func() { takeHeldNotice(t, runner, row, held) }}
 }
 
 func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
@@ -511,8 +514,8 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 		}
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.machine.Wait)
-	if err := h.attempt(); err != nil {
-		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published", heldLandedHead, err)
+	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published and waiting for its receipt", heldLandedHead, err)
 	}
 	want := h.held.message
 	if role == claim.RoleReviewer {
@@ -524,6 +527,7 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	if len(delivered) != 1 || delivered[0].message != want {
 		t.Fatalf("delivered %+v, want once %q: the message, and for the reviewer the contract naming %s", delivered, want, heldLandedHead)
 	}
+	h.take()
 	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))
 	}
@@ -562,9 +566,9 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 					Base: "main", Phase: phase.Reviewing, PullRequest: 86, Why: record.ConflictCheckNotGreen}, time.Now()))
 			held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
 				token: token, role: tc.named, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
-				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
-			if err := runner.deliverHeld(ctx, row, held); err != nil {
-				t.Fatalf("the attempt = %v, want the message published", err)
+				attributes: []any{"row", row.ID}, delivered: "delivered"}
+			if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the attempt = %v, want the message published and waiting for its receipt", err)
 			}
 			_, delivered := publisher.snapshot()
 			if len(delivered) != 1 {
@@ -585,6 +589,7 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			} else if delivered[0].key != baseKey {
 				t.Fatalf("the unchanged message was sent under %q, want %q", delivered[0].key, baseKey)
 			}
+			takeHeldNotice(t, runner, row, held)
 		})
 	}
 }
@@ -616,27 +621,15 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
 		token: token, role: claim.RoleReviewer, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
-		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
-	claimRow := func(id int64) record.OutboxRow {
-		t.Helper()
-		var next record.OutboxRow
-		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var found bool
-			var err error
-			next, found, err = runner.records.ClaimRow(ctx, tx, id, time.Now().UTC(), outboxLease)
-			if err == nil && !found {
-				return errors.New("the held row was not ready to claim")
-			}
-			return err
-		}); err != nil {
-			t.Fatalf("claim row %d: %v", id, err)
-		}
-		return next
-	}
+		attributes: []any{"row", row.ID}, delivered: "delivered", reviews: true}
 	replace := func(what string) {
 		t.Helper()
 		before, _ := publisher.snapshot()
-		runner.settle(ctx, row, runner.deliverHeld(ctx, row, held))
+		err := runner.deliverHeld(ctx, row, held)
+		if !errors.Is(err, errHeldPublicationReplaced) {
+			t.Fatalf("%s = %v, want the inherited row replaced before a publish", what, err)
+		}
+		runner.settle(ctx, row, err)
 		if after, _ := publisher.snapshot(); before != after {
 			t.Fatalf("%s sent %d publishes before it queued the fresh row, want none", what, after-before)
 		}
@@ -647,47 +640,80 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		if id == row.ID || outboxRowsOfKind(t, runner.pool, row.Issue, row.Kind) != 1 {
 			t.Fatalf("%s must replace row %d with one new row, found row %d", what, row.ID, id)
 		}
-		row = claimRow(id)
+		row = claimedRow(t, runner, id)
 	}
-	attempt := func(what string) outboxPublish {
+	legacyRow := func(message string) record.OutboxRow {
 		t.Helper()
-		_, before := publisher.snapshot()
-		err := runner.deliverHeld(ctx, row, held)
-		if !errors.Is(err, wait.ErrWaiting) {
-			t.Fatalf("%s = %v, want a wait for the reviewer's session, since the listener stored it for ses-another", what, err)
+		legacy := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
+		key := heldKey(record.OutboxPublishKey(legacy.ID, legacy.CreatedAt), message)
+		if _, _, keptKey, err := runner.firstPublish(ctx, legacy, message, message, key); err != nil || keptKey != key {
+			t.Fatalf("record the inherited frame under %q: got key %q, %v", key, keptKey, err)
 		}
-		_, delivered := publisher.snapshot()
-		if len(delivered) != len(before)+1 {
-			t.Fatalf("%s sent %d publishes, want one", what, len(delivered)-len(before))
+		if err := runner.retryAt(ctx, legacy, runner.now().UTC(), wait.ErrWaiting); err != nil {
+			t.Fatalf("return the lease of the inherited row: %v", err)
 		}
-		published := delivered[len(before)]
+		return claimedRow(t, runner, legacy.ID)
+	}
+	publish := func(what string) outboxPublish {
+		t.Helper()
+		before, _ := publisher.snapshot()
+		if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("%s = %v, want it to wait for the session's take receipt", what, err)
+		}
+		after, delivered := publisher.snapshot()
+		if after != before+1 || len(delivered) != after {
+			t.Fatalf("%s sent %d publishes and Envoy stored %+v, want one new stored publish", what, after-before, delivered)
+		}
+		published := delivered[len(delivered)-1]
 		if baseKey := record.OutboxPublishKey(row.ID, row.CreatedAt); !strings.HasPrefix(published.key, baseKey+":") {
 			t.Fatalf("%s went under key %q, want a new key derived from %s", what, published.key, baseKey)
 		}
-		if err := runner.retryAt(ctx, row, time.Now().UTC(), err); err != nil {
-			t.Fatalf("%s could not return the leased row: %v", what, err)
-		}
-		row = claimRow(row.ID)
 		return published
 	}
 
 	refuseWorkerNotices(t, runner.pool, 1)
-	first := attempt("the first attempt")
-	again := attempt("the attempt that composes the same text")
-	if again.message != first.message || again.key != first.key {
-		t.Fatalf("the attempt that composes the same text went under key %q, want the first attempt's %q", again.key, first.key)
+	first := publish("the first attempt")
+	if events := eventsOfKind(workerLane(t, runner.pool), workerevent.Notice); len(events) != 0 {
+		t.Fatalf("the rejected worker-lane write left events %+v, want none", events)
+	}
+	if err := runner.retryAt(ctx, row, time.Now().UTC(), wait.ErrWaiting); err != nil {
+		t.Fatalf("return the leased row and write its owed worker event: %v", err)
+	}
+	row = claimedRow(t, runner, row.ID)
+	if row.FirstPublish == nil || row.FirstPublish.Message != first.message || row.FirstPublish.DedupeKey != first.key {
+		t.Fatalf("the retried row kept %+v, want the first frame %+v", row.FirstPublish, first)
+	}
+	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("retry with the same text = %v, want it still waiting for the original receipt", err)
+	}
+	if n, _ := publisher.snapshot(); n != 1 {
+		t.Fatalf("the same-text retry made %d total publishes, want only the original one", n)
 	}
 	wantFirstNotice := workerevent.TextDigest(first.message)
 	if notices := eventsOfKind(workerLane(t, runner.pool), workerevent.Notice); len(notices) != 1 || notices[0].TextSHA256 != wantFirstNotice {
 		t.Fatalf("same-head retries did not leave exactly the first accepted notice: %+v", notices)
 	}
-	recorded.set(moved)
+	originalText := held.message
+	held.message = "hold the workspace until the merge forward lands"
 	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("attempt while the recorded head moves: %v, want a wait for the reviewer to relaunch", err)
+		t.Fatalf("change text while a raised notice awaits its receipt: %v, want the original row held", err)
+	}
+	if _, queued := outboxRowOf(t, runner.pool, row.ID); !queued || outboxRowsOfKind(t, runner.pool, row.Issue, row.Kind) != 1 {
+		t.Fatal("changed text replaced or duplicated a notice still awaiting its receipt")
+	}
+	if n, _ := publisher.snapshot(); n != 1 {
+		t.Fatalf("changed text before the receipt caused %d total publishes, want one", n)
+	}
+	takeHeldNotice(t, runner, row, held)
+	held.message = originalText
+	row = legacyRow(first.message)
+	recorded.set(moved)
+	if holds, err := machine.ReviewHeadHolds(ctx); err != nil || holds {
+		t.Fatalf("the reviewer holds the moved head = %t, %v; want its launch at the old head fenced", holds, err)
 	}
 	testwait.Returns(t, "reviewer relaunch", machine.Wait)
-	if n, _ := publisher.snapshot(); n != 2 {
-		t.Fatalf("attempt while the head moves published %d times total, want only the first two", n)
+	if n, _ := publisher.snapshot(); n != 1 {
+		t.Fatalf("attempt while the head moves published %d times total, want only the original one", n)
 	}
 	generation := machine.Claim().Generation
 	if generation <= live.Generation {
@@ -704,39 +730,31 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	testwait.Returns(t, "reviewer ready at moved head", machine.Wait)
 	replace("the first attempt after the reviewer relaunched")
 	publisher.holdBy(func() string { return live.Session })
-	before, _ := publisher.snapshot()
-	if err := runner.deliverHeld(ctx, row, held); err != nil {
-		t.Fatalf("deliver the fresh row to the relaunched reviewer: %v", err)
-	}
-	runner.settle(ctx, row, nil)
-	after, delivered := publisher.snapshot()
-	if after != before+1 {
-		t.Fatalf("the fresh row sent %d notices to the relaunched reviewer, want one", after-before)
-	}
-	atMovedHead := delivered[len(delivered)-1]
+	atMovedHead := publish("the fresh row for the relaunched reviewer")
 	if atMovedHead.holder != live.Session || atMovedHead.key == first.key ||
 		!strings.Contains(atMovedHead.message, moved) || strings.Contains(atMovedHead.message, launched) {
 		t.Fatalf("the reviewer at the moved head got %+v, want one notice under a new key naming only the moved head", atMovedHead)
 	}
+	takeHeldNotice(t, runner, row, held)
 	if notices := eventsOfKind(workerLane(t, runner.pool), workerevent.Notice); len(notices) != 2 ||
 		notices[0].TextSHA256 != wantFirstNotice || notices[1].TextSHA256 != workerevent.TextDigest(atMovedHead.message) {
 		t.Fatalf("worker lane must keep the old acceptance and the new one exactly once: %+v", notices)
 	}
-	publisher.holdBy(func() string { return "ses-another" })
-	row = leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, row.Issue, payload, time.Now()))
-	previous := attempt("an outstanding notice of the moved head")
+	row = legacyRow(atMovedHead.message)
 	held.message = "hold the workspace until the merge forward lands"
 	replace("the attempt whose text changed")
-	changed := attempt("the attempt whose text changed")
-	if changed.message == previous.message || changed.key == previous.key {
-		t.Fatalf("the attempt whose text changed went under key %q after the previous key %q, want a new key for its new text",
-			changed.key, previous.key)
+	changed := publish("the attempt whose text changed")
+	if changed.message == atMovedHead.message || changed.key == atMovedHead.key || !strings.HasPrefix(changed.message, held.message) {
+		t.Fatalf("the changed attempt sent %+v after %+v, want the new text under a fresh key", changed, atMovedHead)
 	}
+	takeHeldNotice(t, runner, row, held)
+	row = legacyRow(changed.message)
 	sup.deps.CommentReviews = true
 	replace("the attempt with a new reviewer contract")
-	comment := attempt("the attempt with a new reviewer contract")
+	comment := publish("the attempt with a new reviewer contract")
 	if comment.key == changed.key || !strings.Contains(comment.message, "Submit each review as a `COMMENT`") {
 		t.Fatalf("the new reviewer contract went under key %q with the previous attempt's key %q, want a new key and the comment contract",
 			comment.key, changed.key)
 	}
+	takeHeldNotice(t, runner, row, held)
 }

@@ -38,6 +38,8 @@ const (
 	dispatchGrantConsumer     = "legion-go-CAPTURE-dispatch"
 	githubGrantConsumer       = "legion-go-CAPTURE-github"
 	wakeGrantConsumer         = "legion-go-CAPTURE-wake"
+	reportGrantConsumer       = "legion-go-CAPTURE-notice-reports"
+	reportGrantSubject        = "notifications.legion.CAPTURE.reports"
 	wakeGrantSubject          = "notifications.legion.wake"
 	earlierGrantConsumer      = "legion-go-CAPTURE-dispatch-server"
 	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + earlierGrantConsumer
@@ -57,7 +59,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		stream := createDaemonNotificationStream(t, js)
 
 		first := connectDaemonGrant(t, uri, daemonSeed, &syncBuffer{})
-		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, reportGrantConsumer} {
 			if _, err := stream.Consumer(t.Context(), name); err != nil {
 				t.Fatalf("the first daemon creates %s: %v", name, err)
 			}
@@ -69,7 +71,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		conn := restarted.conn.Load()
 
 		exception := make(chan []byte, 1)
-		subscription, err := subscribeNoticeExceptions(conn, func(data []byte) { exception <- append([]byte(nil), data...) })
+		subscription, err := conn.Subscribe("notifications.envoy.exceptions.notifications.role.>", func(msg *nats.Msg) {
+			exception <- append([]byte(nil), msg.Data...)
+		})
 		if err != nil {
 			t.Fatalf("subscribe to role-lane exceptions: %v", err)
 		}
@@ -82,7 +86,8 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
 			fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
-		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+		publishDaemonGrantReceipt(t, js, "notice-receipt-grant")
+		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, reportGrantConsumer} {
 			awaitWaiting(t, stream, name, 1)
 		}
 		for _, lag := range restarted.consumers.Lag(t.Context()) {
@@ -115,9 +120,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
 		}
 		testwait.Eventually(t, "the daemon naking one delivery and applying its redelivery with every event type", func() bool {
-			return handler.calls.Load() >= 4
+			return handler.calls.Load() >= 5
 		})
-		requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
+		requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, reportGrantConsumer)
 		if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
 			t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 		}
@@ -128,7 +133,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
 			t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
 		}
-		t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
+		t.Log("the restarted daemon acknowledged events from all four durables under the same grant")
 	})
 
 	t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
@@ -207,11 +212,11 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if err := restarted.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
 			t.Fatalf("connect the restarted daemon on fresh names: %v", err)
 		}
-		currents := []string{current(dispatchGrantConsumer), current(githubGrantConsumer), current(wakeGrantConsumer)}
+		currents := []string{current(dispatchGrantConsumer), current(githubGrantConsumer), current(wakeGrantConsumer), current(reportGrantConsumer)}
 		if currents[1] == gone {
 			t.Fatalf("the restarted daemon selected %s, the consumer deleted outside it, want another fresh name", gone)
 		}
-		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, reportGrantConsumer} {
 			if _, err := stream.Consumer(t.Context(), name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 				t.Fatalf("the fixed name %s on fresh names: %v, want no such consumer", name, err)
 			}
@@ -221,6 +226,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-fresh-grant",
 			fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
+		publishDaemonGrantReceipt(t, js, "notice-receipt-fresh-grant")
 		for _, name := range currents {
 			awaitWaiting(t, stream, name, 1)
 		}
@@ -232,7 +238,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		handler := &failFirstDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
-		testwait.Eventually(t, "the daemon applying every event kind on fresh names", func() bool { return handler.calls.Load() >= 4 })
+		testwait.Eventually(t, "the daemon applying every event kind on fresh names", func() bool { return handler.calls.Load() >= 5 })
 		requireDaemonGrantAcknowledged(t, stream, currents...)
 		if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
 			t.Fatalf("the daemon logged a permission refusal on fresh names other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
@@ -309,7 +315,8 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	if own := natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision); !slices.Contains(dialled, own) {
 		t.Fatalf("the one dial heard %v, want the daemon's own connection %q among them", dialled, own)
 	}
-	for _, logical := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+	logicals := []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, reportGrantConsumer}
+	for _, logical := range logicals {
 		generation := regexp.MustCompile("^" + regexp.QuoteMeta(logical) + "/[0-9A-Za-z]{22} legion@" + cfg.Revision + "$")
 		if !slices.ContainsFunc(dialled, generation.MatchString) {
 			t.Errorf("the one dial heard %v, want a generation connection of %s ending in the build token: it was dialled apart from the daemon's dial, or named with no build", dialled, logical)
@@ -317,7 +324,8 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	}
 	admin.Close()
 	path.Cut()
-	const lost, want = "NATS connection lost", 4
+	const lost = "NATS connection lost"
+	want := 1 + len(logicals)
 	testwait.Eventually(t, fmt.Sprintf("%d connections logging their loss through the daemon's events", want), func() bool {
 		return strings.Count(logs.String(), lost) >= want
 	})
@@ -343,7 +351,7 @@ func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	}
 	admin.Close()
 	path.Cut()
-	logicals := []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer}
+	logicals := []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, reportGrantConsumer}
 	testwait.Eventually(t, "a reconnect warn from each generation's connection", func() bool {
 		logged := logs.String()
 		for _, logical := range logicals {
@@ -479,6 +487,20 @@ func publishDaemonGrantEnvelope(t *testing.T, js jetstream.JetStream, subject, s
 	}
 	if _, err := js.Publish(t.Context(), subject, data); err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
+	}
+}
+
+func publishDaemonGrantReceipt(t *testing.T, js jetstream.JetStream, eventID string) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{
+		"event_id": eventID, "source": "envoy", "topic": reportGrantSubject, "issued_at": time.Now().UnixMilli(),
+		"dedupe_key": "envoy.receipt.CAPTURE.legion-capture-CAPTURE-1-architect.66", "source_dedupe_key": "legion-outbox:1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(t.Context(), reportGrantSubject, data); err != nil {
+		t.Fatalf("publish the notice take receipt: %v", err)
 	}
 }
 

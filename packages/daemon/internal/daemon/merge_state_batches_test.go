@@ -53,17 +53,27 @@ var askedAlias = regexp.MustCompile(`(\w+): pullRequest\(number: (\d+)\)`)
 
 func readBatchRequest(t *testing.T, r *http.Request) []int {
 	t.Helper()
-	return readMergeQuery(t, r, nil)
+	return readMergeQueryAs(t, r, "outbox-token", nil)
+}
+
+func readBatchRequestWithToken(t *testing.T, r *http.Request, token string) []int {
+	t.Helper()
+	return readMergeQueryAs(t, r, token, nil)
 }
 
 func readMergeQuery(t *testing.T, r *http.Request, headPage func(batchRequest)) []int {
+	t.Helper()
+	return readMergeQueryAs(t, r, "outbox-token", headPage)
+}
+
+func readMergeQueryAs(t *testing.T, r *http.Request, token string, headPage func(batchRequest)) []int {
 	t.Helper()
 	var request batchRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		t.Errorf("decode the GraphQL request: %v", err)
 		return nil
 	}
-	if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer outbox-token" ||
+	if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+token ||
 		request.Variables.Owner != "acme" || request.Variables.Name != "widgets" || strings.Contains(request.Query, "pullRequests(") {
 		t.Errorf("GraphQL was sent %s %+v with %q, want acme/widgets's pull requests by number under the implement App's token",
 			r.Method, request.Variables, r.Header.Get("Authorization"))

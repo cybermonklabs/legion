@@ -49,38 +49,44 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 		t.Fatalf("the first attempt made %d publishes and delivered %+v, want the message delivered to %s: the relaunch waits over a live session",
 			attempts, delivered, topic)
 	}
+	sessionsTakeDelivered(t, runner, delivered, time.Now())
 	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the row finished by its first attempt", left)
+		t.Fatalf("outbox rows left after Envoy's receipt = %d, want the row finished", left)
 	}
 }
 
 func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now()))
-	row.CreatedAt = time.Now()
-	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
-		name string
-		err  error
+		name    string
+		err     error
+		refused bool
 	}{
 		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
-		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
+		{name: "no live holder", err: notify.ErrNoHolder},
+		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}, refused: true},
+		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			publisher.err = fmt.Errorf("publish notice to the tester's topic: %w", tc.err)
-			err := runner.execute(ctx, row)
-			if err == nil || !errors.Is(err, tc.err) {
-				t.Fatalf("the phase-ended message answered %v = %v, want the answer as a failure, retried", tc.err, err)
+			t.Parallel()
+			publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the tester's topic: %w", tc.err)}
+			runner, sup, pool := hookRunner(t, publisher)
+			outputs := captureNoticeOutputs(t, runner)
+			startedClaim(t, sup, claim.RoleTester)
+			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now()))
+			err := runner.execute(context.Background(), row)
+			if tc.refused {
+				if err != nil {
+					t.Fatalf("the phase-ended message answered %v = %v, want the row finished on its issue", tc.err, err)
+				}
+				outputs.requireCount(t, "LEGION-208", 1)
+				return
 			}
+			if !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the phase-ended message answered %v = %v, want the row waiting for its retry", tc.err, err)
+			}
+			outputs.requireCount(t, "LEGION-208", 0)
 		})
-	}
-	publisher.err = fmt.Errorf("publish notice to the tester's topic: %w: no holder", notify.ErrNoHolder)
-	if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) {
-		t.Fatalf("the phase-ended message no session holds, inside the hour = %v, want a wait on the no-holder answer", err)
 	}
 }

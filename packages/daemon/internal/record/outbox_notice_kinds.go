@@ -17,10 +17,6 @@ const (
 	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
 )
 
-func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
-	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
-}
-
 type ObligationRef struct {
 	Kind    string `json:"kind"`
 	Subject string `json:"subject"`
@@ -120,6 +116,8 @@ const BaseMergedNotice NoticeKind = "base-merged"
 const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
+
+const RoleMessageUndeliveredNotice NoticeKind = "role-message-undelivered"
 
 const BranchRefusedNotice NoticeKind = "branch-refused"
 

@@ -365,6 +365,11 @@ func answerAtOnce(sup *supervisor) func(*projectReleaser) {
 				if !ok {
 					return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
 				}
+				hook := r.mark.runningHook()
+				if hook == nil {
+					return false, fmt.Errorf("the release asked %s without a running hook", token)
+				}
+				hook.reached(token)
 				held := m.View()
 				if err := r.Answer(ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
 					return false, err

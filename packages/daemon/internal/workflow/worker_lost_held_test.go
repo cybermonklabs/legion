@@ -167,12 +167,19 @@ func sinksDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 
 func stepTells(t *testing.T, pool *pgxpool.Pool, key, task string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select kind::text || ' ' || coalesce(payload->>'kind', payload->>'action') || ' ' || (payload->'obligation'->>'subject')
-		from outbox where issue = $1 and payload->'obligation'->>'kind' = $2 and starts_with(payload->'obligation'->>'subject', $3)
-		and (kind = 'notice' and payload->>'kind' = $4 or kind = 'controller_notice' and payload->>'kind' = $5
-			or kind = 'core_outage' and payload->>'action' = 'join')
+	rows, err := pool.Query(t.Context(), `with tells as (
+		select id, kind, payload,
+			case when kind = 'dispatch_message'
+				then split_part(split_part(payload->>'body', 'Obligation ' || $2 || ' ', 2), ' episode ', 1)
+				else payload->'obligation'->>'subject' end as subject
+		from outbox where issue = $1)
+		select kind::text || ' ' || coalesce(payload->>'kind', payload->>'action', 'obligation') || ' ' || subject
+		from tells where starts_with(subject, $3)
+		and (kind = 'dispatch_message' or payload->'obligation'->>'kind' = $2
+			and (kind = 'notice' and payload->>'kind' = $4 or kind = 'controller_notice' and payload->>'kind' in ($5, $6)
+				or kind = 'core_outage' and payload->>'action' = 'join'))
 		order by id`, key, coreworkflow.ObligationStep, key+"/"+task+"/", string(record.CoreObligationOwnerNotice),
-		string(record.CoreObligationAlertNotice))
+		string(record.CoreObligationAlertNotice), string(record.CoreObligationControllerNotice))
 	if err != nil {
 		t.Fatalf("read the tells of the step obligations of %s's task %s: %v", key, task, err)
 	}
@@ -248,7 +255,7 @@ func TestTheWorkLimitOfAnUndeliveredEntryOfAnUnheldIssueStillFires(t *testing.T)
 	subject := fmt.Sprintf("%s/b/1/%s/1", root.Key, claim.RoleImplementer)
 	want := []string{
 		"notice " + string(record.CoreObligationOwnerNotice) + " " + subject,
-		"controller_notice " + string(record.CoreObligationAlertNotice) + " " + subject,
+		"dispatch_message obligation " + subject,
 		"core_outage join " + subject,
 	}
 	if tells := stepTells(t, pool, root.Key, "b"); !slices.Equal(tells, want) {

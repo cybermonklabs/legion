@@ -128,6 +128,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
+		if basis := value.ChecksRed; basis != nil &&
+			(value.Kind != "checks-red" || basis.Repo == "" || basis.Number <= 0 || basis.Head == "") {
+			return fmt.Errorf("a checks-red basis names the pull request and head of a checks-red notice")
+		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
 		}

@@ -113,20 +113,41 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if !held.ProjectReleased() {
 		return time.Time{}, false, nil
 	}
-	issue, err := r.issue(ctx, held.Issue)
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		waits, err = r.bootStartsIn(ctx, tx, held)
+		return err
+	})
+	return time.Time{}, waits, err
+}
+
+func (r *outbox) bootStartsIn(ctx context.Context, tx pgx.Tx, held supervise.ClaimView) (bool, error) {
+	issue, err := r.records.Issue(ctx, tx, held.Issue)
 	if err != nil {
-		return time.Time{}, false, err
+		return false, fmt.Errorf("read workflow issue %s: %w", held.Issue, err)
 	}
-	if !record.InWorkflow(issue) {
-		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
-		return time.Time{}, waits, err
+	if issue == nil {
+		return false, fmt.Errorf("workflow issue %s is not recorded", held.Issue)
 	}
-	runs, err := r.inRunningTree(ctx, issue)
+	if !record.InWorkflow(*issue) {
+		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, *issue, held.Token, held.Role, r.now())
+		if err != nil {
+			return false, fmt.Errorf("read whether the next boot starts the %s of %s: %w", held.Role, issue.Key, err)
+		}
+		return start.Starts(), nil
+	}
+	runs, err := r.treeRunsIn(ctx, tx, *issue)
 	if err != nil || !runs {
-		return time.Time{}, false, err
+		return false, err
 	}
-	left, err := r.leftToTaskRestart(ctx, issue, held.Role)
-	return time.Time{}, err == nil && !left, err
+	if !record.HeldFor(*issue, record.HoldTaskStopped) {
+		return true, nil
+	}
+	left, err := workflow.LeftToTaskRestart(ctx, r.records, tx, *issue, held.Role)
+	if err != nil {
+		return false, fmt.Errorf("read whether the next boot leaves the %s of %s to its stopped task's restart: %w", held.Role, issue.Key, err)
+	}
+	return !left, nil
 }
 
 func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, error) {
@@ -135,43 +156,25 @@ func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, e
 	}
 	var runs bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		root, err := r.records.Issue(ctx, tx, issue.Tree)
-		if err != nil || root == nil {
-			return err
-		}
-		runs, err = record.TreeRunning(ctx, r.records, tx, *root, r.gatedSteps)
+		var err error
+		runs, err = r.treeRunsIn(ctx, tx, issue)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the tree of %s runs: %w", issue.Key, err)
+		return false, err
 	}
 	return runs, nil
 }
 
-func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role claim.Role) (bool, error) {
-	if !record.HeldFor(issue, record.HoldTaskStopped) {
-		return false, nil
+func (r *outbox) treeRunsIn(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	root, err := r.records.Issue(ctx, tx, issue.Tree)
+	runs := false
+	if err == nil && root != nil {
+		runs, err = record.TreeRunning(ctx, r.records, tx, *root, r.gatedSteps)
 	}
-	var left bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		left, err = workflow.LeftToTaskRestart(ctx, r.records, tx, issue, role)
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether the next boot leaves the %s of %s to its stopped task's restart: %w", role, issue.Key, err)
+	if err != nil {
+		return false, fmt.Errorf("read whether the tree of %s runs: %w", issue.Key, err)
 	}
-	return left, nil
-}
-
-func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
-	var starts bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
-		starts = start.Starts()
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether the next boot starts the %s of %s: %w", role, issue.Key, err)
-	}
-	return starts, nil
+	return runs, nil
 }
 
 func bootStartWait(detail string, held supervise.ClaimView, until time.Time) error {

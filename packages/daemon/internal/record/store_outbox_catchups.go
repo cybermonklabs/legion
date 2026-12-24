@@ -18,10 +18,15 @@ func LockCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 }
 
 func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
+
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
+	if err := lockNoticeDrops(ctx, tx, issue, nil); err != nil {
+		return nil, err
+	}
+
+	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up' and `+notNoticeRaised+`
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live

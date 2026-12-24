@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -46,12 +47,24 @@ func (s *endEntered) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
-func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, c supervise.Claim, ahead time.Duration, what string) {
+func createDuringEnd(t *testing.T, runner *outbox, row int64, c supervise.Claim, ahead time.Duration, what string) {
 	t.Helper()
 	ctx := context.Background()
+	pool := runner.pool
 	var issue, kind string
 	if err := pool.QueryRow(ctx, "select issue, kind from outbox where id = $1", row).Scan(&issue, &kind); err != nil {
 		t.Fatalf("read the issue and kind of the row of %s: %v", what, err)
+	}
+	at := drainAt(t, runner, ahead, "store "+what+" with Envoy")
+	delivered := deliveredBy(runner.notices)
+	if len(delivered) != 1 {
+		t.Fatalf("Envoy stored %+v, want one publish of %s before its take", delivered, what)
+	}
+	if id, ok := record.NoticeRowOfKey(delivered[0].key); !ok || id != row {
+		t.Fatalf("Envoy stored %s, want the key of row %d", delivered[0].key, row)
+	}
+	if _, still := outboxRowOf(t, pool, row); !still {
+		t.Fatalf("%s finished at storage, before the take", what)
 	}
 	daemonStore, ok := runner.trees.(*store.Store)
 	if !ok {
@@ -92,7 +105,10 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 			t.Errorf("within %s of the %s's Create, its Store.AdmitClaim was not waiting on the fact lock the end of %s holds", bound, c.Role, what)
 		}
 	}
-	drainAt(t, runner, ahead, "the attempt that delivers "+what+" and ends its row")
+	takePublishedNotice(t, runner, delivered[0], at)
+	if err := runner.runRow(ctx, record.OutboxRow{ID: row, Issue: issue, Kind: record.OutboxKind(kind)}); err != nil {
+		t.Fatalf("end %s after the take: %v", what, err)
+	}
 	took := time.Since(began)
 	if ended.entered != nil {
 		t.Fatalf("the row of %s ran no end that finished it under its lease: the %s's Create came during nothing", what, c.Role)
@@ -129,9 +145,17 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 
 func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := wokenByTheAsk(t)
-	comesUp(t, machine, false)
-	publisher.setAbsent()
+	publisher := &holderPublisher{}
+	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
+		Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, asked)
+	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
+	machine, found := sup.Machine(token)
+	if !found {
+		t.Fatal("the implementer has no launched claim")
+	}
+	publisher.holdBy(func() string { return machine.View().Claim.Session })
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now()))
 	var row int64
 	if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1 and kind = $2", "LEGION-208",
 		string(record.OutboxKindMergeForward)).Scan(&row); err != nil {
@@ -139,6 +163,6 @@ func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	}
 	tester := supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester), Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleTester, State: supervise.StateQueued}
-	createDuringEnd(t, runner, pool, row, tester, 10*time.Minute, "the merge-forward ask")
+	createDuringEnd(t, runner, row, tester, 10*time.Minute, "the merge-forward ask")
 	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }
