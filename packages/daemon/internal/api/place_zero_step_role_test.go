@@ -176,8 +176,12 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 					t.Errorf("%s moved from %q to %q: no report of its step was taken", id, before[id], after[id])
 				}
 			}
-			if got := handoffRecordsWritten(t, h) - written; got != 0 {
-				t.Errorf("the report wrote %d handoff records to Dispatch, want none: a deployment role's completion carries no report", got)
+			want := 0
+			if tc.refusal == "" {
+				want = 1
+			}
+			if got := handoffRecordsWritten(t, h) - written; got != want {
+				t.Errorf("the report wrote %d handoff records to Dispatch, want %d: a step of the type testing writes its test record only when its completion is taken", got, want)
 			}
 			if tc.refusal == "" {
 				return
