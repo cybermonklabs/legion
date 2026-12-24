@@ -649,9 +649,10 @@
 //     locks of accessrule.RecordReachedProjects.
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
 //     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
-//     (lockStoredPullRequestHeads), and a pull request's facts row, which a settlement holding its
-//     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
-//     staging starts (lockStagingStarts) and a staging half's pull requests
+//     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
+//     approval check ask holds to its commit (lockWindowFacts), and a repository's merge-window
+//     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
+//     repository's staging starts (lockStagingStarts) and a staging half's pull requests
 //     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the

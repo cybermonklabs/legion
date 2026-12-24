@@ -202,6 +202,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/delivery/deploys.go":                          {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
+	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
 	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf", "lockWindowFacts", "windowFactsLock"},
 	"internal/dispatch/docs/conditional_edit_queue.go":               {"conditionalEditQueueLock", "lockConditionalEditQueue"},
 	"internal/dispatch/docs/copied_asks.go":                          {"lockProjectCopies", "projectCopiesLock"},
@@ -335,6 +336,10 @@ var Exemptions = map[string]map[string][]exemption{
 		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
 		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
 		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_repair.go": {
+		"finishWindowEvents":      {{"select caught_up_at from merge_window_event_stream where stream = $1 for update", rowLockReadsItsAnswer}},
+		"markWindowLostBaseMove":  {{"from merge_window_repositories where repo = $1 for update", rowLockReadsItsAnswer}},
+		"markWindowOwedBaseMoves": {{"select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/block_index_roll.go": {
 		"markVersionedDocuments": {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}},
 		"readEventsAfterCursor":  {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}}},
@@ -402,6 +407,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"recordBatch": {{"order by e.id for no key update of e", lockInsideALargerStatement}}},
 	"internal/dispatch/outbox/role_expiry.go": {
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/podview/shared_metrics.go": {
+		"publishMetricSnapshot": {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
