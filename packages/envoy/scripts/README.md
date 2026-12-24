@@ -1129,7 +1129,8 @@ Each target is `small`. The runner gives the Go test Bazel's `TEST_TIMEOUT`, so 
 Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming the trial targets. It fails unless exactly one target runs each trial; the census itself runs no trial.
 The targets run from declared runfiles with the network blocked except for the sandbox's loopback. Bazel can reuse their results.
 The cases make a block unreadable by its mode, which root ignores. Slice targets set `LASTSEQFAULT_REQUIRE=1` so they fail if a trial cannot run.
-Bazel writes `lastseqfault-report.jsonl` in each trial target's test outputs. Its `head` field is empty unless explicitly supplied; use the invocation's commit and cache status when recording the result. Reading the checkout's commit inside the test would prevent reuse across commits with identical test inputs.
+Bazel writes `lastseqfault-report.jsonl` in each trial target's test outputs. Ordinary cacheable runs leave its `head` field empty; the invocation records the commit and cache status.
+To capture report lines for a varying-trial declaration, run the trial with `--nocache_test_results --test_env=LASTSEQFAULT_HEAD=<commit>` at that commit.
 Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
 `LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
