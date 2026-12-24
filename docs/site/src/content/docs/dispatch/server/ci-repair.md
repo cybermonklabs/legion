@@ -20,7 +20,6 @@ the stream leader must report the receipt's exact raw sequence missing.
 A retained copy, an unanswered lookup, or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
-If copying was active but the intake has no coverage checkpoint within the 24-hour receipt window, Dispatch alerts that coverage is unknown.
 Elapsed time alone does not record a known loss or authorize a GitHub request.
 
 ## How it reads

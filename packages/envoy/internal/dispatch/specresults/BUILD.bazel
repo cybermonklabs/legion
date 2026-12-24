@@ -11,9 +11,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/bytelru",
@@ -34,6 +34,7 @@ go_test(
         "reads_test.go",
         "specresults_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specresults/specresults_test.tsv",
     embed = [":specresults"],
     services = ["postgres"],
     deps = [
