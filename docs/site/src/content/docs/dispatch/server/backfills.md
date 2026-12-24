@@ -191,7 +191,7 @@ The newest version of each document stays whole in `markdown`.
 A run of versions with equal text keeps one body, held by the run's highest version, and each other version of the run stores one copy of that text that names the highest version as its base.
 Every other older version is a delta against the version after it, but for a whole text kept so that a read of any version reaches one within 15 steps.
 A version write still stores a whole row, and each version keeps its stored search vector; the pass changes only how the text is stored, and every version reads back as it did.
-It writes no delta row while a live process has no row in `server_process_version_forms` ([Running more than one process](/legion/dispatch/server/processes/), "Stored versions").
+Each call first reads the live processes, and a call that finds one with no row in `server_process_version_forms` writes nothing ([Running more than one process](/legion/dispatch/server/processes/), "Stored versions").
 
 The pass works from owed marks, one row of `artifact_version_pass_owed` for each document it owes: each insert of a document version stamps its document's mark, and the sweep marks each stored document once.
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.

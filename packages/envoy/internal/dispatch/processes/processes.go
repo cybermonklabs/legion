@@ -391,8 +391,8 @@ func NarrowingKeywordVersions(ctx context.Context, db store.Queryer) ([]Process,
 
 // LackingVersionForms returns the live processes (Live) whose version forms are below
 // VersionForms: a process with no row in server_process_version_forms, of a build that reads a
-// delta row as a file version. The version pass (versions.Pass) writes no delta row while it
-// names any. The oldest comes first.
+// delta row as a file version. Each call of the version pass (versions.Pass) reads it first and
+// writes nothing where it names any. The oldest comes first.
 func LackingVersionForms(ctx context.Context, db store.Queryer) ([]Process, error) {
 	live, err := Live(ctx, db)
 	if err != nil {

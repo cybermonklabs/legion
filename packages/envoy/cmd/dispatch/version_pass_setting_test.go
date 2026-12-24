@@ -133,8 +133,9 @@ func heartbeatEarlierProcess(t *testing.T, database *store.Store) string {
 	return id
 }
 
-// DISPATCH_VERSION_PASS decides whether a serving process runs the version pass, and the pass
-// writes no delta row while a live process of an earlier build would read it as a file version.
+// DISPATCH_VERSION_PASS decides whether a serving process runs the version pass, and a call of
+// the pass that starts while a live process of an earlier build serves, a build that would read a
+// delta row as a file version, writes nothing.
 // Each case boots this build's binary on a database of its own, with
 // DISPATCH_TEST_VERSION_PASS_INTERVAL at 200 ms:
 //   - off: the process logs the deferral once, and for fifteen intervals after it serves writes no

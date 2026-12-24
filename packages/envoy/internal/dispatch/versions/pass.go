@@ -47,8 +47,8 @@ type DB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// Gate names each live process of a build that reads no delta row, the pass's reason to write
-// none: while it names any, Pass writes nothing.
+// Gate names each live process of a build that reads no delta row. Pass reads it once, at the
+// start of each call, and writes nothing in a call where it names any.
 type Gate func(ctx context.Context, q Querier) (lacking []string, err error)
 
 // PassLimits bound one call of Pass: the documents it claims, the changes it writes (a repoint

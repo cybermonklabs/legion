@@ -269,6 +269,7 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 		wholes []int
 		id     string
 	}
+	renamed := &document{name: "renamed and accepted versions", slug: "metadata", texts: distinctTexts("metadata", 20)}
 	documents := []*document{
 		{name: "33 distinct versions", slug: "distinct", texts: distinctTexts("distinct", 33), wholes: []int{16, 32, 33}},
 		{name: "33 versions whose 16 to 21 hold one text", slug: "equal-run", texts: equalRun, wholes: []int{15, 33}},
@@ -276,7 +277,7 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 		{name: "former file versions at 9 and 10", slug: "two-files", texts: twoFiles},
 		{name: "empty texts", slug: "empty", texts: empty},
 		{name: "multibyte texts", slug: "multibyte", texts: multibyte},
-		{name: "renamed and accepted versions", slug: "metadata", texts: distinctTexts("metadata", 20)},
+		renamed,
 	}
 	for _, d := range documents {
 		d.id = seedDocument(t, db, "PAS", "PAS-1", 1, d.slug)
@@ -287,7 +288,7 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 	writeVersions(t, db, second.id, second.texts)
 	documents = append(documents, second)
 
-	metadata := documents[5].id
+	metadata := renamed.id
 	if _, err := db.Pool.Exec(ctx, `
 		update artifact_versions set renamed_by_delete = gen_random_uuid(), summary = 'renamed by a deleted comment'
 		 where artifact_id = $1::uuid and number = 7`, metadata); err != nil {
