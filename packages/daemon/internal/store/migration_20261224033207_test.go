@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const relaunchOwedVersion = 20261224011712
+const relaunchOwedVersion = 20261224033207
 
 // The upgrade adds the mark of a boot relaunch owed with every row the table holds reading none,
 // and a claim write records the mark and the read gives it back, set and cleared. The way back

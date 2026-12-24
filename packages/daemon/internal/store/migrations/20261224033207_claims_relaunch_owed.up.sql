@@ -1,4 +1,4 @@
--- 20261224011712_claims_relaunch_owed.up.sql — a claim records that the boot's relaunch of a launch
+-- 20261224033207_claims_relaunch_owed.up.sql — a claim records that the boot's relaunch of a launch
 -- it released is owed.
 --
 -- The boot releases a launch the previous daemon left unfinished to queued once its orphan
@@ -30,6 +30,6 @@
 --
 -- begin;
 -- alter table claims drop column if exists relaunch_owed_at;
--- delete from schema_version where version = 20261224011712;
+-- delete from schema_version where version = 20261224033207;
 -- commit;
 alter table claims add column relaunch_owed_at timestamptz;

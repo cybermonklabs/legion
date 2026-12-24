@@ -69,8 +69,8 @@ body: |-
     `supervise: the claim is admitted; its launch waits out the window after a refused claim write
     and is made at the window's end`, and `supervise: an operator's retry took over a paced launch;
     it waits out the window after a refused claim write and is made at the window's end`.
-    Three store migrations add the fields: `20261224011712_claims_relaunch_owed`,
-    `20261224011713_claims_launch_from`, and `20261224011714_claims_start_fence`. The daemon builds
+    Three store migrations add the fields: `20261224033207_claims_relaunch_owed`,
+    `20261224033233_claims_launch_from`, and `20261224033246_claims_start_fence`. The daemon builds
     one index over the first of them,
     `claims_relaunch_owed`, while it serves, as it builds `claims_architect`: the boot reads
     through it the roles whose relaunch it owes, and until that first build

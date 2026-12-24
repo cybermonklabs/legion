@@ -1,4 +1,4 @@
--- 20261224011714_claims_start_fence.up.sql — the exact work of a claim's unfinished launch.
+-- 20261224033246_claims_start_fence.up.sql — the exact work of a claim's unfinished launch.
 --
 -- The claim keeps the selected entry or special work with the identity of the launch it is the
 -- work of, even after the outbox row that raised it is gone: a workflow start's fence binds to that
@@ -13,6 +13,6 @@
 --
 -- begin;
 -- alter table claims drop column if exists start_fence;
--- delete from schema_version where version = 20261224011714;
+-- delete from schema_version where version = 20261224033246;
 -- commit;
 alter table claims add column start_fence jsonb not null default '{}'::jsonb;
