@@ -5,33 +5,38 @@ body: |-
   every block from its start to the next match under the stream's read lock, and every publish to
   the stream waits behind it: on 2026-12-24 one such read held `ENVOY_NOTIFICATIONS` for 23 s and
   read about 6 GB, and the webhook listener's GitHub publishes failed meanwhile.
-  - A sweep pass walks one filter, `notifications.envoy.kept.>`, which the lanes' cursors keep
-    dense, in place of the default lanes' filter and the sparse keep-time lanes' filter.
-  - A pass walks only what the stream stored since the last completed pass read through, and
-    carries in memory the copies that pass walked from where the walk is held, so a copy that waits
-    inside its hour no longer makes each pass read that hour of the stream again.
-  - Each completed pass records where the next walk starts on `notifications.envoy.kept.sweep`
-    (`bus.KeptSweepStart`: the stream's identity, the start, the sequence the pass read through
-    with that message's store time, and the message the walk rests on). A listener's first pass,
-    or a pass after the stream's sequences went back, reads it and starts there when the stream
-    still holds both messages at their sequences with their store times. The bound is soft: a copy
-    no lane's cursor has passed holds the start back, as it does today, so every copy still ends
-    with its dead letter or expiry notice. Only the first pass on a stream that holds no record, the
-    first deploy among them, walks every kept copy once, as every first pass does today.
+  - A sweep pass reads one filter, `notifications.envoy.kept.>`, and only from the sequence after
+    the one the last completed pass read through to the last kept message. It keeps each copy that
+    no lane's cursor has passed by its exact sequence, so a copy that waits, or that no drain ends,
+    no longer makes a pass start its reads at that copy.
+  - Each completed pass writes its state on `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`:
+    the stream's identity, the sequence the pass read through with that message's store time, and
+    each lane's held copies by sequence, store time and keep window). A listener's first pass reads
+    it with `last_by_subj` and starts from it when the stream has the same identity and still holds
+    that message at that sequence with that store time.
+  - A first pass that finds no record (the first deploy, a new stream, or a stream whose sequences
+    went back) does not read the kept prefix from the stream's start. It lists the kept lanes from
+    the stream's per-subject index (a filtered `STREAM.INFO`), reads each lane's last copy and
+    cursor by subject, and reads a lane by subject from its cursor only when the lane holds a copy
+    past it. A lane whose head no read decodes is read from its first copy. Past the scan bound, a
+    lane keeps an open stretch, which drains read by subject until the lane's cursor passes it.
+  - The bound is soft. A read by subject from a lane's cursor still loads the blocks between the
+    cursor's copy and the lane's next copy, as a drain did before this change; with no record, the
+    first pass makes that read once for each lane that holds a copy past its cursor. Every copy
+    is still ended, with its dead letter or its Dispatch expiry notice, however long it waits.
+  - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's held
+    copies at their sequences, an open stretch by subject, and past the sequence the pass read
+    through by subject from there. They use the listener's last pass while the stream has that
+    pass's identity and still holds the message it read through, then the recorded state, and with
+    neither they read the lane from its cursor. A held copy the stream no longer answers makes the
+    drain read the lane by subject from that sequence, so a removed copy hides no later copy, and a
+    block the server cannot read fails the read.
   - A pass reads back the message the last pass read through, so a stream restored under the same
-    identity that grew past that sequence again is walked again rather than trusted.
-  - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's copies
-    at the sequences the last pass found them at, and past where it read through, while the stream
-    has the identity that pass read and still holds the message it read through; otherwise they
-    read from no further back than the recorded start, when it reads back, and from the cursor when
-    it does not. A copy the pass found that the stream no longer answers inside its range fails the
-    drain rather than reading as drained, and so does a walk that the stream answers with no message
-    before its last kept message.
+    identity that grew past that sequence again is read again rather than trusted.
   - `bus.Client.LastStoredSequence` fails when the stream lists subjects under the filter and the
     read of their last message answers none, which the server answers for a block it cannot read as
     well as for no message, rather than answering 0.
-  - The read-back of the sequence the walk rests on, and a kept copy's read at a known sequence,
-    name that sequence alone.
+  - A kept copy's read at a known sequence names that sequence alone.
 time: 2026-12-24T11:00:46Z
 custom:
     Issue: INFRA-3663
