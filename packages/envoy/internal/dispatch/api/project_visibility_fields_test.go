@@ -41,6 +41,7 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"a_refused_or_rolled_back_visibility_write_changes_nothing", aRefusedOrRolledBackVisibilityWriteChangesNothing},
 		{"a_failed_start_raise_holds_every_answer", aFailedStartRaiseHoldsEveryAnswer},
 		{"every_answer_path_keeps_its_rules_alone", everyAnswerPathKeepsItsRulesAlone},
+		{"a_raised_write_answer_reads_its_project_again", aRaisedWriteAnswerReadsItsProjectAgain},
 	} {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
@@ -379,6 +380,53 @@ func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
 		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
 		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, before, "the highest revision A answered for PRIV before the restore")
 	}
+}
+
+func aRaisedWriteAnswerReadsItsProjectAgain(t *testing.T) {
+	f := newVisibilityFieldsFixture(t)
+	f.project(t, "PUB")
+	f.project(t, "PRIV")
+	f.makePrivate(t, "PRIV")
+	closed := f.writeBehindAStateWrite(t, "step 1", "PUB",
+		newDispatchRequest(t, http.MethodPut, "/api/v2/projects/PUB/access/persons/"+accessFull, nil, accessOwner),
+		`update project_visibility_states set closing = true where project_key = $1`)
+	wantClosing(t, "step 1", closed, true)
+	published := f.writeBehindAStateWrite(t, "step 2", "PRIV",
+		newDispatchRequest(t, http.MethodPut, "/api/v2/projects/PRIV/access", map[string]any{"owner": accessOwner}, accessOwner),
+		`update projects set visibility = 'public' where key = $1`)
+	wantVisibility(t, "step 2", published, model.ProjectPublic)
+}
+
+func (f visibilityFieldsFixture) writeBehindAStateWrite(t *testing.T, step, key string, write *http.Request, change string) []visibilityFieldsAnswer {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s: begin the test's transaction: %v", step, err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select 1 from project_visibility_states where project_key = $1 for update`, key); err != nil {
+		t.Fatalf("%s: lock %s's state row: %v", step, key, err)
+	}
+	floor := storetest.ClockMicros(t, f.database) + 60_000_000
+	f.served.revisions.Served(key, floor)
+	what := write.Method + " " + write.URL.Path + " as the owner"
+	answered := startResultRequest(f.handler, write)
+	storetest.WaitForLockWaiters(t, holder, 1)
+	if _, err := holder.Exec(ctx, change, key); err != nil {
+		t.Fatalf("%s: the test's write while %s waits on %s's state row (%s): %v", step, what, key, change, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("%s: commit the test's write: %v", step, err)
+	}
+	answer, ok := visibilityAnswerOf(t, what+", raised past A's floor behind the test's "+change, awaitResponse(t, answered))
+	if !ok {
+		return nil
+	}
+	answers := []visibilityFieldsAnswer{answer}
+	wantAbove(t, step, answers, floor, "the floor A holds for "+key+", a minute past the database clock and so above the revision the test's write took")
+	wantStored(t, step, f.database, key, answers)
+	return answers
 }
 
 func setVisibilityRevision(t *testing.T, database *store.Store, key string, revision int64) {

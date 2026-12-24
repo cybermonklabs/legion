@@ -183,7 +183,7 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	if floor := s.revisions.Floor(key); answer.VisibilityRevision < floor {
-		if answer.VisibilityRevision, err = access.RaiseVisibilityRevision(ctx, tx, key, floor); err != nil {
+		if answer, err = access.RaiseWrittenAnswer(ctx, tx, key, floor); err != nil {
 			s.writeAccessError(w, r, err)
 			return
 		}

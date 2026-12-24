@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -36,6 +37,17 @@ func RaiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above i
 		return 0, fmt.Errorf("raise the visibility revision of project %s: %w", key, err)
 	}
 	return revision, nil
+}
+
+// RaiseWrittenAnswer raises project key's revision above above in tx, an access write's
+// transaction, and answers the project as tx reads it after the raise. The write read its answer
+// before the raise took the state row, so a state write that committed in between, a closing mark
+// or a visibility, is read again here and is in the answer that the raised revision labels.
+func RaiseWrittenAnswer(ctx context.Context, tx pgx.Tx, key string, above int64) (model.ProjectAccess, error) {
+	if _, err := RaiseVisibilityRevision(ctx, tx, key, above); err != nil {
+		return model.ProjectAccess{}, err
+	}
+	return readProjectWritten(ctx, tx, key)
 }
 
 // Bound each project's lock wait so a held owner lock cannot prevent other projects' raises.
