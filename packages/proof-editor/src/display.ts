@@ -42,6 +42,7 @@ export {
   type DisplaySchemaOptions,
 } from "./proof-schema";
 export { type QuoteAnchor, quoteAnchor } from "./quote-anchor";
+export { documentQuoteRange } from "./quote-selection";
 export type {
   EditorReferences,
   OfferedReference,

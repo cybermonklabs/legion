@@ -26,6 +26,7 @@ import type {
   RetypeRefusal,
 } from "../doc/editor";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
+import { quoteInto } from "../threads/quote-reply";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { MarkPlacement } from "./useMarginItems";
 
@@ -100,6 +101,7 @@ const QUOTE_KIND_SWITCH_REFUSAL =
 interface MarkComposeRequest {
   anchor: ComposerAnchor;
   kind: ComposerKind;
+  quoteBlocks?: readonly string[];
 }
 
 export interface DocumentCompose {
@@ -444,6 +446,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         }
         sequence.current += 1;
         publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
+        if (request.quoteBlocks !== undefined) quoteInto(sendKey, request.quoteBlocks);
         show(artifact, false, "reader");
       }),
     [publishCompose, removeMarkOf, show, store, unsent]
