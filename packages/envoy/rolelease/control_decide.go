@@ -402,7 +402,7 @@ func PrepareControlHead(head *ControlHead, activationID string) (ControlHead, er
 		next = *head
 	}
 	if next.Closed != "" {
-		return ControlHead{}, fmt.Errorf("%w: activation %s holds the head", ErrControlHead, next.Closed)
+		return ControlHead{}, fmt.Errorf("%w: %w: activation %s holds the head", ErrControlHead, ErrConflictingPreparation, next.Closed)
 	}
 	next.Closed = activationID
 	return next, nil
@@ -413,7 +413,7 @@ func PrepareControlHead(head *ControlHead, activationID string) (ControlHead, er
 // activation id closed.
 func AbortControlHead(head ControlHead, activationID string, at time.Time) (ControlHead, error) {
 	if head.Closed != activationID {
-		return ControlHead{}, fmt.Errorf("%w: activation %q, not %q, holds the head", ErrControlHead, head.Closed, activationID)
+		return ControlHead{}, fmt.Errorf("%w: %w: activation %q, not %q, holds the head", ErrControlHead, ErrActivationMismatch, head.Closed, activationID)
 	}
 	head.Closed, head.ReopenedAt = "", at
 	return head, nil

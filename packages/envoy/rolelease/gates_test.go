@@ -11,8 +11,17 @@ import (
 )
 
 type accountGate struct {
-	decode func(key string, data []byte) (rolelease.AccountsMoved, error)
-	gate   func(value []byte, found bool) error
+	decode  func(key string, data []byte) (rolelease.AccountsMoved, error)
+	gate    func(value []byte, found bool) error
+	prepare func(r rolelease.PrepareRequest) (rolelease.Prepared, error)
+}
+
+func gatePrepareRequest(mover rolelease.Mover, moved, rebuilt rolelease.KeyRead) rolelease.PrepareRequest {
+	key, _ := rolelease.LeaseKey(3, recRole)
+	return rolelease.PrepareRequest{
+		Generation: 3, RecoveryID: "lease-bucket:none:2", Role: recRole, ActivationID: recActivation, Mover: mover, At: recNow,
+		AccountsMoved: moved, Rebuilt: rebuilt, Lease: rolelease.RoleRecord{Key: key, State: rolelease.RecordAbsent},
+	}
 }
 
 func TestAccountMoveRecordGatesPrepare(t *testing.T) {
@@ -36,7 +45,7 @@ func TestAccountMoveRecordGatesPrepare(t *testing.T) {
 		{"null-member", strings.Replace(string(value), `"RoleLeases"`, `null`, 1)},
 		{"not-an-object", `["RoleLeases","RoleSuccession"]`},
 	}
-	real := accountGate{decode: rolelease.DecodeAccountsMoved, gate: rolelease.CheckAccountMoveGate}
+	real := accountGate{decode: rolelease.DecodeAccountsMoved, gate: rolelease.CheckAccountMoveGate, prepare: rolelease.DecidePrepare}
 	gateRefuses := func(err error) error {
 		var refusal *rolelease.GateRefusal
 		if !errors.Is(err, rolelease.ErrGateClosed) || !errors.As(err, &refusal) || refusal.Gate != rolelease.KindAccountsMoved {
@@ -44,6 +53,28 @@ func TestAccountMoveRecordGatesPrepare(t *testing.T) {
 		}
 		return nil
 	}
+	rebuiltKey := rolelease.RebuiltKey(3)
+	rebuiltValue, err := rolelease.EncodeRebuiltRecord(rebuiltKey, rolelease.RebuiltRecord{CheckedAt: recAt(-time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := rolelease.KeyRead{Entry: rolelease.Entry{Key: rebuiltKey, Value: rebuiltValue, Revision: 9}, Found: true}
+	prepareRefuses := func(g accountGate, moved rolelease.KeyRead) error {
+		for _, mover := range []rolelease.Mover{rolelease.MoverOperator, rolelease.MoverFirstUse} {
+			decided, err := g.prepare(gatePrepareRequest(mover, moved, rebuilt))
+			if err := gateRefuses(err); err != nil {
+				return fmt.Errorf("a prepare by the %s: %w", mover, err)
+			}
+			if decided.Batch != nil {
+				return fmt.Errorf("a prepare by the %s that the gate refuses writes %+v", mover, decided.Batch)
+			}
+		}
+		return nil
+	}
+	movedAt := func(value []byte) rolelease.KeyRead {
+		return rolelease.KeyRead{Entry: rolelease.Entry{Key: recAccountsMovedKey, Value: value, Revision: 4}, Found: true}
+	}
+	accountNamed := strings.NewReplacer(`"RoleLease"`, `"RoleLeases"`, `"roleleases"`, `"RoleLeases"`, `"succession_account":"RoleLeases"`, `"succession_account":"RoleSuccession"`)
 
 	rows := []recRow[accountGate]{
 		{"round-trip", func(g accountGate) error {
@@ -64,14 +95,23 @@ func TestAccountMoveRecordGatesPrepare(t *testing.T) {
 			return nil
 		}},
 		{"before-the-move", func(g accountGate) error {
-			return gateRefuses(g.gate(nil, false))
+			if err := gateRefuses(g.gate(nil, false)); err != nil {
+				return err
+			}
+			return prepareRefuses(g, rolelease.KeyRead{})
 		}},
 		{"empty-value", func(g accountGate) error {
-			return gateRefuses(g.gate([]byte{}, true))
+			if err := gateRefuses(g.gate([]byte{}, true)); err != nil {
+				return err
+			}
+			return prepareRefuses(g, movedAt([]byte{}))
 		}},
 		{"wrong-account", func(g accountGate) error {
 			for _, v := range malformedValues {
 				if err := gateRefuses(g.gate([]byte(v.value), true)); err != nil {
+					return fmt.Errorf("%s: %w", v.name, err)
+				}
+				if err := prepareRefuses(g, movedAt([]byte(v.value))); err != nil {
 					return fmt.Errorf("%s: %w", v.name, err)
 				}
 			}
@@ -81,20 +121,41 @@ func TestAccountMoveRecordGatesPrepare(t *testing.T) {
 			if err := g.gate(value, true); err != nil {
 				return fmt.Errorf("a valid record: the gate answers %v, want it to pass on to the generation wait and the rebuild gate", err)
 			}
+			for _, mover := range []rolelease.Mover{rolelease.MoverOperator, rolelease.MoverFirstUse} {
+				var refusal *rolelease.GateRefusal
+				if _, err := g.prepare(gatePrepareRequest(mover, movedAt(value), rolelease.KeyRead{})); !errors.As(err, &refusal) || refusal.Gate != rolelease.KindRebuilt {
+					return fmt.Errorf("a prepare by the %s after the move, with no dropped.rebuilt: %v; want the generation wait's refusal", mover, err)
+				}
+				decided, err := g.prepare(gatePrepareRequest(mover, movedAt(value), rebuilt))
+				if err != nil || decided.Batch == nil || decided.Activating.Mover != mover {
+					return fmt.Errorf("a prepare by the %s after the move and the rebuild: %+v, %v; want its Activating create", mover, decided, err)
+				}
+			}
 			return nil
 		}},
 	}
 	faults := []recFault[accountGate]{
-		{"gate-reads-existence", "empty-value", accountGate{decode: real.decode, gate: func(_ []byte, found bool) error {
-			if found {
-				return nil
-			}
-			return rolelease.CheckAccountMoveGate(nil, false)
-		}}},
-		{"codec-accepts-another-account", "wrong-account", accountGate{decode: real.decode, gate: func(value []byte, found bool) error {
-			named := strings.NewReplacer(`"RoleLease"`, `"RoleLeases"`, `"roleleases"`, `"RoleLeases"`, `"succession_account":"RoleLeases"`, `"succession_account":"RoleSuccession"`).Replace(string(value))
-			return rolelease.CheckAccountMoveGate([]byte(named), found)
-		}}},
+		{"gate-reads-existence", "empty-value", accountGate{decode: real.decode,
+			gate: func(_ []byte, found bool) error {
+				if found {
+					return nil
+				}
+				return rolelease.CheckAccountMoveGate(nil, false)
+			},
+			prepare: func(r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+				if r.AccountsMoved.Found {
+					r.AccountsMoved.Entry.Value = value
+				}
+				return rolelease.DecidePrepare(r)
+			}}},
+		{"codec-accepts-another-account", "wrong-account", accountGate{decode: real.decode,
+			gate: func(value []byte, found bool) error {
+				return rolelease.CheckAccountMoveGate([]byte(accountNamed.Replace(string(value))), found)
+			},
+			prepare: func(r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+				r.AccountsMoved.Entry.Value = []byte(accountNamed.Replace(string(r.AccountsMoved.Entry.Value)))
+				return rolelease.DecidePrepare(r)
+			}}},
 	}
 	recRunRows(t, real, rows, faults)
 

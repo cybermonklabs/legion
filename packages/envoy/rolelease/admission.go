@@ -197,7 +197,8 @@ type LegacyAction struct {
 // a legacy action that a binding refused, and on a legacy action that a move converted to a
 // canonical record, whose selected answer no later write changes; a stored or settled record with
 // no Answer answers stored. Caller is absent exactly when Anchor is set, on an imported copy's
-// record. Notice is a daemon send's.
+// record. Notice is a daemon send's. Retired is the durable canonical copy that a stored or settled
+// legacy action's old transport retired to, after which its old transport and notice stop.
 type SendRecord struct {
 	State         SendState
 	PublicationID string
@@ -218,6 +219,7 @@ type SendRecord struct {
 	WakeID        string
 	ReadUnknown   bool
 	Anchor        *ImportAnchor
+	Retired       *StoredCopy
 }
 
 // Converted reports whether the record is a legacy action that a move converted to a canonical
@@ -291,6 +293,7 @@ type sendWire struct {
 	WakeID        *string     `json:"wake_id,omitzero"`
 	ReadState     *string     `json:"read_state,omitzero"`
 	Anchor        *copyWire   `json:"import_anchor,omitzero"`
+	Retired       *copyWire   `json:"retired_to,omitzero"`
 }
 
 type senderWire struct {
@@ -418,6 +421,7 @@ func sendToWire(r SendRecord) *sendWire {
 		Path:          new(string(r.Path)),
 		Action:        actionToWire(r.Action),
 		Copy:          copyToWire(r.Copy),
+		Retired:       copyToWire(r.Retired),
 		Answer:        answerToWire(r.Answer),
 		CreatedAt:     new(formatFixedTime(r.CreatedAt)),
 	}
@@ -502,6 +506,9 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 		anchor := copyFromWire(c, "import_anchor", *w.Anchor)
 		r.Anchor = &ImportAnchor{StreamID: anchor.StreamID, Sequence: anchor.Sequence, StoredAt: anchor.StoredAt}
 	}
+	if w.Retired != nil {
+		r.Retired = copyFromWire(c, "retired_to", *w.Retired)
+	}
 	return r
 }
 
@@ -557,6 +564,9 @@ func checkSend(c *recordCheck, r SendRecord) {
 	}
 	if r.WakePending && r.State != SendStored && r.State != SendSettled && r.State != SendEnded {
 		c.fail("a wake is pending on a record in state %q", r.State)
+	}
+	if r.Retired != nil && (r.Path != PathAction || (r.State != SendStored && r.State != SendSettled)) {
+		c.fail("member \"retired_to\" is set on a %s record of the %s path, not on a stored or settled legacy action", r.State, r.Path)
 	}
 }
 
