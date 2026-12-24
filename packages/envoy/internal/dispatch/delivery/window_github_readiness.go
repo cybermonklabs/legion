@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -269,11 +268,11 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 	if checks == nil || rules == nil || len(settlement) == 0 {
 		return true
 	}
-	var s cistore.Summary
-	if json.Unmarshal(settlement, &s) != nil {
+	runs, err := windowSettlementAppRuns(settlement)
+	if err != nil {
 		return false
 	}
-	for _, run := range windowAppRuns(s) {
+	for _, run := range runs {
 		if !slices.Contains(rules.Required, run.Name) {
 			continue
 		}
