@@ -757,6 +757,84 @@ func TestCodeSurvivalNamesAPullRequestOneReadOfTheListSkipped(t *testing.T) {
 	}
 }
 
+func TestCodeSurvivalMeasuresAPullRequestBothListReadsMissedOnceItsMessageIsStored(t *testing.T) {
+	t.Parallel()
+	r := newSurvivalRemote(t, survivalRepo)
+	r.commit(at(-1), "base", map[string]string{"base.txt": "base\n"})
+	merged := r.commit(at(1), "merge pull request", map[string]string{"f.txt": lines("f", 1, 6)})
+	r.push(merged)
+	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}}
+	github := newFakeGitHub(t, "", [][]map[string]any{{}}, 1, nil)
+	runJob(t, survivalJobAt(t, store, r, github, at(40)))
+	answers, _ := store.commitPulls(t.Context(), survivalRepo)
+	if len(answers) != 1 || answers[0].Commit != merged || answers[0].PullRequest != 0 || len(store.view().lines) != 0 {
+		t.Fatalf("control: after both list reads missed the merge, answers %+v and lines %+v; want %s stored as merging none and no line row",
+			answers, store.view().lines, merged)
+	}
+
+	store.messages = append(store.messages, fakeBusMessage{repo: survivalRepo, published: at(41),
+		pull: pullMessage{Number: 1, MergeCommit: merged, HeadRef: "feature/one", Author: "octocat", Title: "EXAMPLE-1: one"}})
+	asked := github.requests
+	runJob(t, survivalJobAt(t, store, r, github, at(42)))
+	got, present := store.view().lines[1]
+	if !present || got.MergeCommit != merged || got.LinesAdded != 6 || got.LinesSurvived != 6 || got.HeadBranch != "feature/one" ||
+		got.Login != "octocat" || !slices.Equal(got.IssueKeys, []string{"EXAMPLE-1"}) {
+		t.Fatalf("#1 after its merged message was stored = %+v, %v; want its merge %s by octocat from feature/one for EXAMPLE-1, 6 lines added and standing",
+			got, present, merged)
+	}
+	if github.requests != asked {
+		t.Fatalf("the run after the message sent GitHub %d requests, want none: the stored message names the pull request", github.requests-asked)
+	}
+
+	written := len(store.inserts)
+	runJob(t, survivalJobAt(t, store, r, github, at(43)))
+	if extra := store.inserts[written:]; len(extra) != 0 || github.requests != asked {
+		t.Fatalf("the run after #1 was measured wrote %+v and sent GitHub %d requests, want neither", extra, github.requests-asked)
+	}
+}
+
+func TestCodeSurvivalAttributesAnEarlierPullRequestsRemovalsOnceTheRemoversMessageIsStored(t *testing.T) {
+	t.Parallel()
+	r := newSurvivalRemote(t, survivalRepo)
+	r.commit(at(-1), "base", map[string]string{"base.txt": "base\n"})
+	first := r.commit(at(1), "first", map[string]string{"f.txt": lines("f", 1, 6)})
+	second := r.commit(at(2), "second", map[string]string{"f.txt": lines("f", 2, 6), "g.txt": "second\n"})
+	r.push(second)
+	mergedAt := at(1)
+	github := newFakeGitHub(t, "", [][]map[string]any{{
+		listedPullJSON(1, "EXAMPLE-1", "", "octocat", "feature/one", first, &mergedAt, at(3)),
+	}}, 1, nil)
+	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}}
+	runJob(t, survivalJobAt(t, store, r, github, at(40)))
+	before := store.view()
+	if got := before.lines[1]; got.LinesAdded != 6 || got.LinesSurvived != 5 || len(before.removals[1]) != 0 {
+		t.Fatalf("control: #1 before #2's message = %+v with removals %+v, want 6 lines added, 5 standing and no remover", got, before.removals[1])
+	}
+
+	store.messages = append(store.messages, fakeBusMessage{repo: survivalRepo, published: at(41),
+		pull: pullMessage{Number: 2, MergeCommit: second, HeadRef: "feature/two", Author: "octocat", Title: "EXAMPLE-2"}})
+	var written, asked int
+	for _, day := range []float64{42, 43} {
+		runJob(t, survivalJobAt(t, store, r, github, at(day)))
+		view := store.view()
+		if got := view.lines[2]; got.MergeCommit != second || got.LinesAdded != 1 || got.LinesSurvived != 1 {
+			t.Fatalf("day %v: #2 = %+v, want its merge %s with 1 line added and standing", day, got, second)
+		}
+		if got := view.lines[1]; got.LinesAdded != 6 || got.LinesSurvived != 5 {
+			t.Fatalf("day %v: #1 = %+v, want 6 lines added and 5 standing", day, got)
+		}
+		if got := view.removals[1]; len(got) != 1 || got[0].Remover != 2 || got[0].RemoverMergeCommit != second || got[0].LinesRemoved != 1 {
+			t.Fatalf("day %v: the removals of #1's lines = %+v, want one line removed by #2", day, got)
+		}
+		if day == 43 {
+			if extra := store.inserts[written:]; len(extra) != 0 || github.requests != asked {
+				t.Fatalf("the run after the repair wrote %+v and sent GitHub %d requests, want neither", extra, github.requests-asked)
+			}
+		}
+		written, asked = len(store.inserts), github.requests
+	}
+}
+
 func TestCodeSurvivalMeasuresAPullRequestPushedOnTopOfTheKeptTip(t *testing.T) {
 	t.Parallel()
 	h := buildSmallHistory(t)

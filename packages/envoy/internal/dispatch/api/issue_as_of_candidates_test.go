@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func issueRowAtCutSelect(progress string) string {
@@ -78,7 +79,12 @@ func boundAtCut(t testing.TB, statement string, cut asof.Cut) string {
 
 func cutRows(t testing.TB, database *store.Store, statement, key string) [][]any {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, key)
+	return cutRowsOn(t, database.Pool, statement, key)
+}
+
+func cutRowsOn(t testing.TB, q queryer, statement, key string) [][]any {
+	t.Helper()
+	rows, err := q.Query(context.Background(), statement, key)
 	if err != nil {
 		t.Fatalf("read %s: %v", key, err)
 	}
@@ -475,6 +481,9 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 		t.Fatalf("begin %s: %v", what, err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
+	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, statement.text)
@@ -675,7 +684,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(r.t.Context(), `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
+	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
 }
@@ -717,25 +726,41 @@ func sharedBlocks(t testing.TB, database *store.Store, statement string, argumen
 func (r *boundedRig) measure(step boundedStep) {
 	t := r.t
 	t.Helper()
-	used := []string{}
-	for _, form := range r.forms() {
-		for _, read := range form.reads {
-			blocks, plan := sharedBlocks(t, r.database, read.text, r.subject)
-			read.blocks[step], read.plans[step] = blocks, plan
-			t.Logf("%s: %s %s read %.0f shared blocks", boundedStepNames[step], form.name, read.name, blocks)
-			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Index != "" && !slices.Contains(used, node.Index) {
-					used = append(used, node.Index)
-				}
-			}
-		}
+	ctx := t.Context()
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read measurements: %v", err)
 	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
+		t.Fatalf("use plans made for the supplied values: %v", err)
+	}
+	used := []string{}
 	answered := map[*boundedForm]map[string][][]any{}
 	for _, form := range r.forms() {
 		answered[form] = map[string][][]any{}
 		for _, read := range form.reads {
-			answered[form][read.name] = cutRows(t, r.database, read.text, r.subject)
+			answered[form][read.name] = cutRowsOn(t, tx, read.text, r.subject)
+			var raw []byte
+			if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+read.text, r.subject).Scan(&raw); err != nil {
+				t.Fatalf("explain %s %s: %v", form.name, read.name, err)
+			}
+			plan := explaintest.OnePlan(t, raw)
+			nodes := explaintest.Nodes(t, plan)
+			blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
+			read.blocks[step], read.plans[step] = blocks, plan
+			t.Logf("%s: %s %s read %.0f shared blocks", boundedStepNames[step], form.name, read.name, blocks)
+			if step == beforeTheNoise {
+				for _, node := range nodes {
+					if node.Index != "" && !slices.Contains(used, node.Index) {
+						used = append(used, node.Index)
+					}
+				}
+			}
 		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the read measurements: %v", err)
 	}
 	for _, form := range []*boundedForm{r.candidates, r.wrong} {
 		for _, read := range form.reads {

@@ -35,6 +35,7 @@ type ciRigOptions struct {
 	maxAge        time.Duration
 	duplicates    time.Duration
 	noDurable     bool
+	limitsTTL     bool
 }
 
 type ciRig struct {
@@ -54,7 +55,12 @@ type ciRig struct {
 
 func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *ciRig {
 	t.Helper()
-	r := &ciRig{t: t, url: testnats.URL(t), pool: storetest.Open(t).Pool, options: options, registry: registry,
+	return newCIRigOn(t, testnats.URL(t), registry, options)
+}
+
+func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options ciRigOptions) *ciRig {
+	t.Helper()
+	r := &ciRig{t: t, url: url, pool: storetest.Open(t).Pool, options: options, registry: registry,
 		metrics: metrics.New(), logs: &lockedBuffer{}}
 	r.admin = testnats.Connect(r.t, r.url)
 	js, err := r.admin.JetStream()
@@ -88,6 +94,9 @@ func (r *ciRig) makeStream() {
 	}
 	config := bus.StreamConfig()
 	config.Retention, config.Replicas, config.Duplicates, config.MaxAge = natsgo.InterestPolicy, 1, duplicates, r.options.maxAge
+	if r.options.limitsTTL {
+		config.Retention, config.AllowMsgTTL = natsgo.LimitsPolicy, true
+	}
 	if _, err := r.js.AddStream(&config); err != nil {
 		r.t.Fatalf("make %s: %v", bus.Stream, err)
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -26,6 +27,7 @@ func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
 		{"a repository whose warning the cache holds fresh", readsRowRepository},
 		{"a topic the held subjects do not capture", readsRowUncaptured},
 		{"the notice lanes of two controller roles", readsRowControllerLanes},
+		{"a resume point the held first sequence passed", readsRowHeldGap},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,5 +229,31 @@ func readsRowControllerLanes(t *testing.T) {
 				t.Errorf("%s made %d leader reads of %s, a role whose notice lane the session does not follow", what, n, strings.TrimPrefix(read, "leader read "))
 			}
 		}
+	}
+}
+
+func readsRowHeldGap(t *testing.T) {
+	const other = "notifications.team.reads-held-other"
+	c := newQuietCauseCase(t, causeRigConfig{})
+	s := newCauseSession(t, "reads_held_gap", "notifications.team.reads")
+	first := c.register(t, s, "the first registration", wantFullPath)
+	if first.Delivery == nil || first.Delivery.StreamID == "" {
+		t.Fatalf("the first registration of %s answered no stream id: %s", s.id, first.raw)
+	}
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
+	resume := c.a.store(t, other)
+	c.a.store(t, other)
+	kept := c.a.store(t, other)
+	if err := c.a.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: kept}); err != nil {
+		t.Fatalf("purge the stream below %d: %v", kept, err)
+	}
+	if held := readPresenceOnce(t, c.a); held.streamID != first.Delivery.StreamID || held.firstSeq != kept {
+		t.Fatalf("the plant did not take: a presence cycle left the listener holding %+v, want stream %s at first sequence %d", held, first.Delivery.StreamID, kept)
+	}
+	s.body = s.body.with("delivery", map[string]any{"consumer": true, "epoch": "epoch-1", "resume": map[string]any{"stream_id": first.Delivery.StreamID, "seq": resume}})
+	answer, _ := requireHeartbeatRequests(t, c, s, "the unchanged heartbeat whose resume point the held first sequence passed", unchangedHeartbeatRequests(s.id, nil, nil))
+	if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+		t.Errorf("the unchanged heartbeat whose resume point %d the held first sequence %d passed was answered %s, want gap true", resume, kept, answer.raw)
 	}
 }

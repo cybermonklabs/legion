@@ -40,6 +40,7 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 		w.issueReconcileOwed.issues = map[string]bool{}
 	}
 	w.issueReconcileOwed.issues[issue] = true
+	w.flowReasonVersion.Add(1)
 	w.issueReconcileMu.Unlock()
 	wake(w.issueReconcileWake)
 }
@@ -47,6 +48,7 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 func (w *workflowRuntime) wakeIssueRelist() {
 	w.issueReconcileMu.Lock()
 	w.issueReconcileOwed.all = true
+	w.flowReasonVersion.Add(1)
 	w.issueReconcileMu.Unlock()
 	wake(w.issueReconcileWake)
 }
@@ -55,6 +57,7 @@ func (w *workflowRuntime) relistCovered() {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
 	w.issueReconcileOwed.all = false
+	w.flowReasonVersion.Add(1)
 }
 
 func (w *workflowRuntime) owesIssueReconcile() bool {
@@ -67,7 +70,14 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	w.issueReconcileMu.Lock()
 	owed := w.issueReconcileOwed
 	w.issueReconcileOwed = issueReconcileOwed{}
+	w.issueReconcileReading = owed
 	w.issueReconcileMu.Unlock()
+	defer func() {
+		w.issueReconcileMu.Lock()
+		w.issueReconcileReading = issueReconcileOwed{}
+		w.flowReasonVersion.Add(1)
+		w.issueReconcileMu.Unlock()
+	}()
 	var left issueReconcileOwed
 	switch {
 	case owed.all:
@@ -91,6 +101,7 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
 	w.issueReconcileOwed.all = w.issueReconcileOwed.all || left.all
+	w.flowReasonVersion.Add(1)
 	if left.after != "" {
 		w.issueReconcileOwed.after = left.after
 	}

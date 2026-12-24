@@ -12,9 +12,8 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
+import { printToExit } from "./claude-print"
 import { buildPlugin } from "./plugin-build"
-import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
@@ -125,12 +124,12 @@ interface Standin {
 describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => {
   const makeScratch = temporaryDirectories("claude-envoy-stop-claude-")
   const plugin = temporaryDirectory("claude-envoy-stop-plugin")
-  beforeAll(() => buildPlugin(plugin))
+  beforeAll(() => buildPlugin(plugin), 150_000)
 
   const cleanup: (() => Promise<void>)[] = []
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step()
-  })
+  }, 150_000)
 
   function serveStandin(session: string, initial: OpenAsksResponse): Standin {
     let served = 0
@@ -217,49 +216,15 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     }
   }
 
-  async function runPrint(
+  function runPrint(
     setup: { readonly work: string; readonly env: Record<string, string> },
     args: readonly string[],
   ): Promise<void> {
-    const run = Bun.spawn(
-      [
-        binary(),
-        "--plugin-dir",
-        plugin,
-        "--permission-mode",
-        "bypassPermissions",
-        "-p",
-        "--output-format",
-        "json",
-        ...args,
-      ],
-      {
-        cwd: setup.work,
-        env: setup.env,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
+    return printToExit(
+      [binary(), "--plugin-dir", plugin, "--permission-mode", "bypassPermissions"],
+      setup,
+      args,
     )
-    const stdout = collected(run.stdout)
-    const stderr = collected(run.stderr)
-    let exitCode: number
-    try {
-      exitCode = await settled(`claude ${args.join(" ")}`, run.exited)
-    } catch (error) {
-      run.kill("SIGKILL")
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}\nstdout: ${stdout.text()}\nstderr: ${stderr.text()}`,
-        { cause: error },
-      )
-    }
-    const [out, err] = await settled(
-      "claude stdout and stderr",
-      Promise.all([stdout.ended, stderr.ended]),
-    )
-    if (exitCode !== 0) {
-      throw new Error(`claude ${args.join(" ")} exited ${exitCode}\nstdout: ${out}\nstderr: ${err}`)
-    }
   }
 
   // If this test fails because it is brittle, delete it.

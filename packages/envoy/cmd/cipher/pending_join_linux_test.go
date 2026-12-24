@@ -468,6 +468,7 @@ func newHeldGitHub(t *testing.T) *heldGitHub {
 
 func newAppPendingRig(t *testing.T, g *heldGitHub) *pendingRig {
 	t.Helper()
+	app := secrets.GitHubApp{Base: g.server.URL, HTTP: g.server.Client()}
 	return newPendingRigOf(t, "APP_KEY", func(rig *renewalRig) {
 		_, appKey := githubtest.Key(t)
 		value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": appKey})
@@ -480,7 +481,7 @@ func newAppPendingRig(t *testing.T, g *heldGitHub) *pendingRig {
 		}
 	},
 		ciphertest.WithProfiles(policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
-		ciphertest.WithMinters(map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: g.server.URL, HTTP: g.server.Client()}.Mint}),
+		ciphertest.WithMinters(map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}),
 	)
 }
 

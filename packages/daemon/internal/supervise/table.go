@@ -352,6 +352,8 @@ type RequestDeliver struct {
 	Claim                claim.Token
 	Task                 string
 	Reason               string
+	MinPluginContract    int
+	OwnerStep            *OwnerStepRun
 	ID                   string
 	Branch               string
 	Phase                phase.Phase
@@ -393,6 +395,7 @@ type RequestTurnOutcome struct {
 	HTTPStatus int
 	Unprompted bool
 	Code       string
+	Carried    string
 }
 
 type RequestCompact struct{ Claim claim.Token }
@@ -719,7 +722,7 @@ func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
@@ -731,7 +734,7 @@ func fillTable(t *builder) {
 	t.ignore(onHello, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onHello, noProcess, gone...)
 
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	t.row(onAcked, "the prompt was acknowledged: wait for its turn, or, for a task a turn has already confirmed, only record the prompt (takeAck)", acked, nil, prompted...)
@@ -778,12 +781,12 @@ func fillTable(t *builder) {
 	t.ignore(onPromptResult, noSend, gone...)
 
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
-		[]ClaimState{StateLaunching, StateFailed}, booting...)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired}, booting...)
 	t.ignore(onBootTimer, "the agent registered, so its process is no longer probed each interval", StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onBootTimer, "no boot is being watched", processless...)
 
 	t.row(onDeadline, "the registration deadline: the agent never registered, or never said it was ready", registrationDeadline,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching, StateShimConnected, StateRegistered)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, StateLaunching, StateShimConnected, StateRegistered)
 	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
 
@@ -797,7 +800,7 @@ func fillTable(t *builder) {
 	t.ignore(onPromptRetryTimer, noSend, unready...)
 	t.ignore(onPromptRetryTimer, noSend, gone...)
 
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,
@@ -810,12 +813,12 @@ func fillTable(t *builder) {
 		StateReady, StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired)
 
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now, or a suspension held meanwhile ends it instead", wakeNow,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, live...)
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and a suspension, a failure, a retirement and an undecided pane each leave the claim without one",
 		processless...)
 
 	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: stop the claim for the pause, or let the launch out if the pause is over", pauseStopDue,
-		[]ClaimState{StateSuspended, StateLaunching, StateFailed}, live...)
+		[]ClaimState{StateSuspended, StateLaunching, StateFailed, StateRetired}, live...)
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and a suspension, a failure, a retirement and an undecided pane each leave the claim without one",
 		processless...)
 
@@ -845,7 +848,7 @@ func fillTable(t *builder) {
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
 
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
-		[]ClaimState{StateLaunching, StateFailed}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
 	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
@@ -941,7 +944,7 @@ func fillTable(t *builder) {
 	stoppable := []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateSuspended, StateFailed}
 	t.row(onStop, "release the claim and retire it; the tree's root only at the tree's close", stop, []ClaimState{StateRetired}, stoppable...)
-	t.row(onStop, "already retired", nothingToDo, nil, StateRetired)
+	t.row(onStop, "already retired: mark the retirement a stop where none marked it", stopRetired, []ClaimState{StateRetired}, StateRetired)
 
 	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
 	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
@@ -1010,7 +1013,7 @@ func fillTable(t *builder) {
 	t.ignore(onCompactEnded, "no process of this claim is running, so the compaction's own is gone", gone...)
 
 	t.row(onResumePause, "the project's pause is over: drop that pause's held suspension, let out the launch its gate held, and send the task that waits", resumePause,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, slices.Concat(live, processless)...)
 
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
 		nil, slices.Concat(live, processless)...)
@@ -1456,19 +1459,26 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
+	m.askRetired = nil
 	news, basis := m.turnAnswers(ctx)
+	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
+		basis = turnNone
+	} else {
+		m.asked = askedTask{}
+	}
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	persist, task := m.persist, ""
 	if own {
 		confirm := m.confirmCarrying
-		if start.DeliveryID == "" {
-			switch basis {
-			case turnByQuestion:
-				confirm = m.confirmByQuestion
-			case turnByUnansweredPrompt:
-				confirm = func(ctx context.Context, news []byte) error {
-					return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
-				}
+		switch {
+		case basis == turnByAsk:
+			m.forgetOutstanding()
+			m.askConfirmed = p.ID
+		case start.DeliveryID == "" && basis == turnByQuestion:
+			confirm = m.confirmByQuestion
+		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
+			confirm = func(ctx context.Context, news []byte) error {
+				return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
 			}
 		}
 		if basis != turnBySend {
@@ -1561,6 +1571,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
+	m.asked = askedTask{}
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
@@ -2148,6 +2159,29 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
 	}
 	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
+}
+
+func stopRetired(m *Machine, ctx context.Context, ev Event) error {
+	request := ev.(RequestStop)
+	by := request.By
+	if err := askedBy(m, "stop", by); err != nil {
+		return err
+	}
+	if err := m.current().HeldAgainst(by); err != nil {
+		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
+	}
+	var stamped bool
+	if err := m.write(ctx, func(ctx context.Context) error {
+		s, err := m.deps.Store.StampStop(ctx, m.claim.Token, request.retirementMark)
+		stamped = stamped || s
+		return err
+	}); err != nil {
+		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
+	}
+	if stamped {
+		m.log.Info("supervise: the stop of a claim whose retirement was no stop marks that retirement a stop")
+	}
+	return nil
 }
 
 func (m *Machine) reserveStopMark(ctx context.Context, token claim.Token) int64 {

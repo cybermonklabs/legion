@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -201,6 +202,61 @@ func requireDeletedAnswer(t *testing.T, what string, response *httptest.Response
 		!strings.HasSuffix(body.Error, "; this Dispatch does not restore documents yet") {
 		t.Errorf("%s: status=%d body=%s, want 410 ARTIFACT_DELETED naming user alice, when, and that this Dispatch does not restore documents yet",
 			what, response.Code, response.Body.String())
+	}
+}
+
+func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, nil)
+	issue := "/api/v1/issues/" + rig.issue
+	notes := uploadDocument(t, rig.handler, issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	anchored := rig.askAt(issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	type row struct {
+		name, document string
+		input          map[string]any
+	}
+	subjects := []row{
+		{"document", notes.ID, map[string]any{"document": notes.ID, "words": []string{"store"}}},
+		{"ask anchored to the document's words", notes.ID, map[string]any{"ask_id": anchored, "words": []string{"store"}}},
+	}
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		subjects = append(subjects, row{subject.name, subject.document, map[string]any{"ask_id": subject.ask, "words": []string{"store"}}})
+	}
+	for _, tt := range subjects {
+		t.Run(tt.name, func(t *testing.T) {
+			const definitions = "/api/v1/definitions"
+			id := rig.define("alice", tt.input).ID
+			path := definitions + "/" + id + "/stream"
+			writeDraft := func(meaning string) {
+				t.Helper()
+				_, err := rig.database.Pool.Exec(t.Context(), `update definitions set finished_at = null, heartbeat_at = now(),
+					draft = jsonb_build_object('definitions', jsonb_build_array(jsonb_build_object('words', 'store', 'meaning', $2::text)))
+					where id = $1`, id, meaning)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeDraft("first visible draft")
+			stream := &definitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), onFirstFrame: func() {
+				markDeleted(t, rig.database, tt.document, 1)
+				writeDraft("draft after soft deletion")
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			rig.handler.ServeHTTP(stream, request)
+			if body := stream.Body.String(); !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after soft deletion") {
+				t.Errorf("the open stream must stop showing drafts after soft deletion, got %q", body)
+			}
+			requireDeletedAnswer(t, "the text route refuses the document",
+				dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+tt.document+"/text", nil, "alice"))
+			fresh := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+			wantStatus(t, "a new stream refuses the deleted document", fresh, http.StatusNotFound)
+		})
+		unmarkDeleted(t, rig.database, tt.document)
 	}
 }
 
@@ -439,6 +495,14 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
 	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
+	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
+	},
+		fixed(map[string]any{"instructions": "Make it shorter."})),
+	"POST /api/v2/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
+	},
+		fixed(map[string]any{"instructions": "Make it shorter."})),
 	"POST /api/v1/definitions": sentAt(bothDocuments, fixedTarget("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"document": s.artifact.ID, "words": []string{"design"}}
 	}),
@@ -909,8 +973,8 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 							block.DeletedBy.Kind != document.DeletedBy.Kind || block.DeletedBy.ID != document.DeletedBy.ID {
 							t.Errorf("%s answers %s without the document's delete mark", what, block.Ref)
 						}
-						if block.Name != "" || len(block.TextTree) != 0 {
-							t.Errorf("%s gives deleted block text for %s: name=%q tree=%s", what, block.Ref, block.Name, block.TextTree)
+						if block.Name != "" || len(block.TextTree) != 0 || block.Pin != nil {
+							t.Errorf("%s gives deleted block text for %s: name=%q tree=%s pin=%+v", what, block.Ref, block.Name, block.TextTree, block.Pin)
 						}
 					} else if block.DeletedAt != nil || block.DeletedBy != nil || block.Name == "" ||
 						trees != strings.Contains(string(block.TextTree), "Which store keeps the records") {

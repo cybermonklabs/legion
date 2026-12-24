@@ -11,6 +11,63 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "acme/gadgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        },
+        {
+          "repo": "acme/widgets",
+          "inFlight": 1,
+          "delivered": 1,
+          "reasons": [
+            "merges-before-record",
+            "repository-change-pending"
+          ]
+        },
+        {
+          "repo": "sjawhar/legion",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        },
+        {
+          "repo": "zeta/archive",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        },
+        {
+          "repo": "zeta/tools",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": [
+        {
+          "id": 1,
+          "issue": "LEGION-212",
+          "repo": "acme/widgets",
+          "admittedAt": "2126-09-22T08:01:30Z",
+          "endedAt": null,
+          "deliveredAt": null,
+          "deliveryRepo": null
+        },
+        {
+          "id": 2,
+          "issue": "LEGION-207",
+          "repo": "acme/widgets",
+          "admittedAt": "2126-09-22T08:01:30Z",
+          "endedAt": "2126-09-22T08:40:12Z",
+          "deliveredAt": "2126-09-22T08:40:12Z",
+          "deliveryRepo": "acme/widgets"
+        }
+      ]
+    },
     "p0Holders": 1,
     "p0Bound": {
       "bound": 3,
@@ -1413,7 +1470,7 @@
         "number": 642,
         "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
         "state": "open",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "reviewDecision": "approved"
       },
       "pullRequests": [
@@ -1422,7 +1479,7 @@
           "number": 642,
           "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "state": "open",
-          "mergeState": "behind",
+          "mergeState": "draft",
           "reviewDecision": "approved",
           "task": "default",
           "linked": false
@@ -1454,12 +1511,12 @@
       },
       "mergeWait": {
         "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "mergeState": "behind",
+        "mergeState": "draft",
         "stateReadAt": "2126-09-22T09:16:12Z",
         "headUpdatedAt": "2126-09-20T14:05:33Z",
         "checkRuns": 2,
         "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "toldState": "behind"
+        "toldState": "draft"
       },
       "phaseEntry": 2,
       "givenEntry": 2,
@@ -1494,17 +1551,17 @@
             "number": 642,
             "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
             "state": "open",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "reviewDecision": "approved"
           },
           "mergeWait": {
             "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "stateReadAt": "2126-09-22T09:16:12Z",
             "headUpdatedAt": "2126-09-20T14:05:33Z",
             "checkRuns": 2,
             "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-            "toldState": "behind"
+            "toldState": "draft"
           },
           "counts": {
             "pass": 2

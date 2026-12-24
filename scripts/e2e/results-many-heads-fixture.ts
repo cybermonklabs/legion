@@ -362,15 +362,13 @@ export function githubSeedOf(
       }
     }
     const checkRuns: Record<string, unknown[]> = {};
-    for (const [index, each] of mine
-      .filter((one) => one.issue === "main" && one.state === "open")
-      .entries()) {
-      checkRuns[each.head] = [
+    for (const run of ciRunsOf(pulls).filter((each) => each.repo === repo)) {
+      checkRuns[run.head] = [
         {
-          check_suite_id: 9000 + each.number,
-          completed_at: at(40_000 + index),
+          check_suite_id: run.suite,
+          completed_at: run.completed_at,
           conclusion: "success",
-          id: 7000 + each.number,
+          id: run.id,
           name: ciRun,
           status: "completed",
         },
@@ -413,6 +411,125 @@ export function githubSeedOf(
     };
   }
   return seed;
+}
+
+export interface CIRun {
+  readonly repo: string;
+  readonly number: number;
+  readonly head: string;
+  readonly id: number;
+  readonly suite: number;
+  readonly workflow_run: number;
+  readonly completed_at: string;
+}
+
+export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
+  return repos.flatMap((repo) =>
+    pulls
+      .filter((each) => each.repo === repo && each.issue === "main" && each.state === "open")
+      .map((each, index) => ({
+        completed_at: at(40_000 + index),
+        head: each.head,
+        id: 7000 + each.number,
+        number: each.number,
+        repo,
+        suite: 9000 + each.number,
+        workflow_run: 8000 + each.number,
+      }))
+  );
+}
+
+export function ciDeliveriesOf(
+  run: CIRun
+): readonly { readonly event: string; readonly body: Record<string, unknown> }[] {
+  const [owner = "", name = ""] = run.repo.split("/");
+  const ended = Date.parse(run.completed_at);
+  const minutes = (count: number) => new Date(ended + count * 60_000).toISOString();
+  const suiteCreated = minutes(-2);
+  const app = { id: 15368, slug: "github-actions" };
+  const repository = {
+    default_branch: "main",
+    full_name: run.repo,
+    id: (installations[run.repo] ?? 0) * 1000,
+    name,
+    owner: { login: owner },
+  };
+  const sender = { login: "github-actions[bot]", type: "Bot" };
+  const branch = `pr-${run.number}`;
+  return [
+    {
+      body: {
+        action: "completed",
+        check_run: {
+          app,
+          check_suite: {
+            created_at: suiteCreated,
+            head_branch: branch,
+            head_sha: run.head,
+            id: run.suite,
+          },
+          completed_at: run.completed_at,
+          conclusion: "success",
+          head_sha: run.head,
+          html_url: `https://github.com/${run.repo}/runs/${run.id}`,
+          id: run.id,
+          name: ciRun,
+          output: { summary: null, title: null },
+          pull_requests: [],
+          started_at: minutes(-1),
+          status: "completed",
+        },
+        repository,
+        sender,
+      },
+      event: "check_run",
+    },
+    {
+      body: {
+        action: "completed",
+        repository,
+        sender,
+        workflow_run: {
+          check_suite_id: run.suite,
+          conclusion: "success",
+          event: "pull_request",
+          head_branch: branch,
+          head_repository: repository,
+          head_sha: run.head,
+          html_url: `https://github.com/${run.repo}/actions/runs/${run.workflow_run}`,
+          id: run.workflow_run,
+          name: "ci.yaml",
+          path: ".github/workflows/ci.yaml",
+          pull_requests: [],
+          repository,
+          run_attempt: 1,
+          run_started_at: suiteCreated,
+          status: "completed",
+        },
+      },
+      event: "workflow_run",
+    },
+    {
+      body: {
+        action: "completed",
+        check_suite: {
+          app,
+          conclusion: "success",
+          created_at: suiteCreated,
+          head_branch: branch,
+          head_sha: run.head,
+          id: run.suite,
+          latest_check_runs_count: 1,
+          pull_requests: [],
+          status: "completed",
+          updated_at: minutes(1),
+        },
+        repository,
+        sender,
+      },
+      event: "check_suite",
+    },
+  ];
 }
 
 export function envelopeOf(pull: Pull): Record<string, string> {
@@ -474,6 +591,7 @@ export interface Manifest {
   readonly linked: readonly string[];
   readonly installations: Readonly<Record<string, number>>;
   readonly github_seed: Record<string, unknown>;
+  readonly ci_runs: readonly CIRun[];
   readonly open_heads: readonly OpenHead[];
   readonly merged: number;
   readonly checks: readonly CheckPlan[];
@@ -507,6 +625,7 @@ export function manifestOf(key: string, mergedOnlyKey: string, ids: readonly str
     at_open: pullOf(pulls, own, 401).head,
     cardinality: cardinalityOf(planned),
     checks: checksOf(),
+    ci_runs: ciRunsOf(pulls),
     github_seed: githubSeedOf(pulls, "read"),
     installations,
     issue: key,

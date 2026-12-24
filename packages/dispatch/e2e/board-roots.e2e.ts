@@ -188,8 +188,9 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
       } else if (
         moveAnswered &&
         method === "GET" &&
-        url.pathname === "/api/v1/issues" &&
-        url.searchParams.get("project") === PROJECT
+        url.pathname === `/api/v2/projects/${PROJECT}/issues` &&
+        url.searchParams.get("roots") === "true" &&
+        url.searchParams.get("status") === "todo"
       ) {
         readAfterMove.resolve();
       }

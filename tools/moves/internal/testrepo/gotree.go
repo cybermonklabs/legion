@@ -14,9 +14,8 @@ func CheckoutTree(t testing.TB, dir, tree string) string {
 	out := t.TempDir()
 	index := filepath.Join(t.TempDir(), "index")
 	for _, args := range [][]string{{"read-tree", tree}, {"checkout-index", "-a", "--prefix=" + out + "/"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index)
+		cmd := Command(dir, "git", args...)
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
 		}

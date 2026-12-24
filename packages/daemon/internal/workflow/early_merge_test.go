@@ -337,20 +337,6 @@ func architectNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	return notices
 }
 
-// A task's own pull request merged into the join branch record.StoredPlan.BaseOf gives it, as a
-// task with two needs that is not the task that merges, is that task's own merge and re-asks its
-// review round as any merge of its own pull request does (reaskRound): an approval at the merged
-// head settles the round, and the task moves on from its review. LEGION-208's task b needs a and c,
-// which are done, and z, the task that merges, needs b. b stands at its review with an approval of
-// head-b, its reviewer's completion in, and its pull request #45 on legion/LEGION-208.b, based on
-// legion/LEGION-208.b.join, holds a merge state that alone settles nothing (blocked). #45 merges
-// into legion/LEGION-208.b.join: b leaves its reviewer's step, #45 is recorded as b's own merge
-// (record.PullRequest.MergedAsOwn), nothing closes, since b is not the task that merges, and no
-// pr-merged-into-base notice is sent.
-//
-// The fault it catches is a merge of a task's own pull request that re-asks the round only for a
-// pull request the issue links, under which b's approval holds it in reviewing, as no read of a
-// merged pull request's merge state ever comes.
 func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.T) {
 	t.Parallel()
 	const repo, branch, join = "sjawhar/legion", "legion/LEGION-208.b", "legion/LEGION-208.b.join"

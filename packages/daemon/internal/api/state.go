@@ -357,8 +357,13 @@ type ContractView struct {
 	Caller int `json:"caller"`
 }
 
+type FlowAdmission struct {
+	Repositories []record.FlowReading `json:"repositories"`
+	Runs         []record.FlowRun     `json:"runs"`
+}
 type Admission struct {
 	Cap         int                `json:"cap"`
+	Flow        *FlowAdmission     `json:"flow,omitempty"`
 	P0Holders   *int               `json:"p0Holders,omitempty"`
 	P0Bound     *P0BoundView       `json:"p0Bound,omitempty"`
 	Active      []string           `json:"active"`
@@ -472,6 +477,8 @@ type Issue struct {
 	startWaitsHidden      bool
 	Tasks                 []TaskView             `json:"tasks,omitempty"`
 	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+
+	branchRefusedForCaller bool
 }
 
 type TaskView struct {
@@ -520,11 +527,11 @@ func (c TaskCountsView) MarshalJSON() ([]byte, error) {
 }
 
 type BranchRefusedView struct {
-	Row    int64              `json:"row"`
-	Write  record.BranchWrite `json:"write"`
-	Kind   string             `json:"kind"`
-	Reason string             `json:"reason"`
-	At     time.Time          `json:"at"`
+	Row    int64     `json:"row"`
+	Write  string    `json:"write"`
+	Kind   string    `json:"kind"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 type PodHoldView struct {
@@ -668,6 +675,9 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	}
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
+	}
+	if !i.branchRefusedForCaller {
+		out.BranchRefused = nil
 	}
 	return json.Marshal(out)
 }

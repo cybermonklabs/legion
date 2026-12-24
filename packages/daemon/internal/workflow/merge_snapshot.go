@@ -31,7 +31,7 @@ func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *
 	issue.Merge = merge
 	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from its merged pull request's row", "issue", issue.Key,
 		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
-	return nil
+	return e.deliveryOfRun(ctx, tx, *issue, merge, nil)
 }
 
 func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.MergeSnapshotRead) (intake.Result, error) {
@@ -67,5 +67,5 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	}
 	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request", "issue", issue.Key,
 		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
-	return intake.Result{}, nil
+	return intake.Result{}, e.deliveryOfRun(ctx, tx, *issue, merge, nil)
 }

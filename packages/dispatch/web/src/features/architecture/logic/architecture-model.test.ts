@@ -19,6 +19,7 @@ function component(
   overrides: Partial<ArchitectureTreeComponent> & { id: string }
 ): ArchitectureTreeComponent {
   return {
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,

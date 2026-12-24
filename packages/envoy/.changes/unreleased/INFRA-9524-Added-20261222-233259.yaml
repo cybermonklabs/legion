@@ -1,0 +1,5 @@
+kind: Added
+body: '`listenerwire/native` holds the Go twin of the role service''s chain endpoint: `DecodeRoleChainRequest`, `EncodeRoleChainRequest`, `DecodeRoleChainAnswer`, `EncodeRoleChainAnswer`, `RoleChainRowBytes`, `RoleChainPageTake`, `RoleChainSubject`, `RoleChainReplyPrefix` and `ParseRoleChainSubject`, with its words and bounds generated from `@legion/contracts` into `role_chain_generated.go` and `subjects_generated.go`.'
+time: 2026-12-22T23:32:59.941357081Z
+custom:
+    Issue: INFRA-9524

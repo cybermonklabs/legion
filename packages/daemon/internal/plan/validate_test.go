@@ -49,10 +49,7 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 		}
 	}
 	if r := Validate(oneTask("a", "implementer"), d); len(r) != 0 {
-		t.Fatalf("Validate(implementer) = %+v, want none: Validate leaves a task no step attests to UnattestedSince", r)
-	}
-	if r, want := Unattested(oneTask("a", "implementer"), d), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}; !reflect.DeepEqual(r, want) {
-		t.Fatalf("Unattested(implementer) = %+v, want %+v", r, want)
+		t.Fatalf("Validate(implementer) = %+v, want none", r)
 	}
 	for _, role := range []string{"architect", "merger", "controller"} {
 		r := Validate(oneTask("a", "implementer "+role+" reviewer"), d)
@@ -105,9 +102,6 @@ func TestValidateRefusesAStepWhoseRoleIsTheArchitect(t *testing.T) {
 	}
 	if got := Validate(oneTask("a", "implementer acceptance:owner"), builtin); len(got) != 0 {
 		t.Errorf("Validate(implementer acceptance:owner) = %+v, want none", got)
-	}
-	if got, want := Unattested(oneTask("a", "implementer acceptance:owner"), builtin), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("Unattested(implementer acceptance:owner) = %+v, want %+v: the owner's acceptance attests nothing", got, want)
 	}
 }
 
@@ -577,9 +571,6 @@ func TestSupportedTakesStepsInAnyOrder(t *testing.T) {
 	if r := Refusals(oneTask("a", "implementer planner"), builtin); len(r) != 0 {
 		t.Fatalf("Refusals(implementer planner) = %+v, want none", r)
 	}
-	if r, want := Unattested(oneTask("a", "implementer planner"), builtin), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}; !reflect.DeepEqual(r, want) {
-		t.Fatalf("Unattested(implementer planner) = %+v, want %+v", r, want)
-	}
 	want := Refusal{Task: "a", Reason: "task a names the role tester at steps 2 and 4. This release of Legion does not carry it out yet."}
 	if r := Supported(oneTask("a", "implementer tester reviewer tester"), builtin); len(r) != 1 || r[0] != want {
 		t.Fatalf("got %+v", r)
@@ -654,18 +645,18 @@ func stepsNeeding(id, steps string, needs ...string) Block {
 	return block
 }
 
-func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
+func TestAPullRequestPreparationPlanKeepsTheOtherStepRules(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		plan Plan
 		want []Refusal
 	}{
-		{name: "the spec's example plan", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "implementer reviewer"),
+		{name: "prepared test and merge", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "implementer reviewer"),
 			stepsNeeding("c", "implementer:cd reviewer:r", "b"), stepsNeeding("d", "implementer:cd reviewer:r", "a", "c"),
-			stepsNeeding("e", "tester", "d"))},
-		{name: "a review and the owner's acceptance of the task it needs", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
-			stepsNeeding("b", "reviewer acceptance:owner", "a"))},
+			stepsNeeding("e", "implementer tester", "d"))},
+		{name: "prepared review and owner's acceptance", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"),
+			stepsNeeding("b", "implementer reviewer acceptance:owner", "a"))},
 		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer acceptance:owner"), want: []Refusal{
 			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
 		}},
@@ -681,6 +672,59 @@ func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Refusals(definingRole(tc.plan, "coder", TypeImplementation), builtin); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Refusals(%s) =\n%+v\nwant\n%+v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAPullRequestReaderNeedsAnImplementerInItsDependentTask(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"tester", "reviewer", "acceptance:owner"} {
+		t.Run(role, func(t *testing.T) {
+			input := stepsNeeding("a", "implementer reviewer")
+			before := planOf(t, 1, input, stepsNeeding("b", role, "a"))
+			got := Refusals(before, builtin)
+			if len(got) != 1 || got[0].Task != "b" || !strings.Contains(got[0].Reason, "implementer") {
+				t.Errorf("%s without preparation: refusals = %+v, want one explaining the missing implementer of b", role, got)
+			}
+			prepared := planOf(t, 1, input, stepsNeeding("b", "implementer "+role, "a"))
+			if got := Refusals(prepared, builtin); len(got) != 0 {
+				t.Errorf("%s after implementation preparation: refusals = %+v, want none", role, got)
+			}
+		})
+	}
+	p := planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "checker", "a"),
+		stepsNeeding("c", "implementer reviewer", "b"))
+	if got := Refusals(definingRole(p, "checker", TypeTesting), builtin); len(got) != 0 {
+		t.Errorf("custom pass/fail checker without a pull request: refusals = %+v, want none", got)
+	}
+}
+
+func TestACustomCheckNeedsPreparationWhenItMergesOrAttestsSeveralInputs(t *testing.T) {
+	t.Parallel()
+	inputA := stepsNeeding("a", "implementer reviewer")
+	inputB := stepsNeeding("b", "implementer reviewer")
+	for _, tc := range []struct {
+		name  string
+		tasks []Block
+	}{
+		{"merges one input", []Block{inputA, stepsNeeding("check", "checker", "a")}},
+		{"attests two inputs without merging", []Block{inputA, inputB, stepsNeeding("check", "checker", "a", "b"),
+			stepsNeeding("merge", "implementer reviewer", "check")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := definingRole(planOf(t, 1, tc.tasks...), "checker", TypeTesting)
+			refused := Refusals(p, builtin)
+			if len(refused) != 1 || refused[0].Task != "check" || !strings.Contains(refused[0].Reason, "implementer") {
+				t.Fatalf("custom check without preparation: %v, want a refusal naming check's missing implementer", refused)
+			}
+			for i := range p.Tasks {
+				if p.Tasks[i].ID == "check" {
+					p.Tasks[i].Steps = append([]Step{{Role: "implementer"}}, p.Tasks[i].Steps...)
+				}
+			}
+			if refused := Refusals(p, builtin); len(refused) != 0 {
+				t.Fatalf("custom check with preparation: %v, want no refusal", refused)
 			}
 		})
 	}
@@ -730,9 +774,6 @@ func TestAStepThatReadsAPullRequestNamesARoleOfThePlanThatNeedsNone(t *testing.T
 	}
 	if r := Refusals(definingRole(oneTask("a", "critic implementer"), "critic", TypeReview), builtin); len(r) != 0 {
 		t.Fatalf("Refusals(critic implementer) = %+v, want none", r)
-	}
-	if r, want := Unattested(definingRole(oneTask("a", "critic implementer"), "critic", TypeReview), builtin), []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 2)}}; !reflect.DeepEqual(r, want) {
-		t.Fatalf("Unattested(critic implementer) = %+v, want %+v: the critic before the implementer attests nothing", r, want)
 	}
 }
 
@@ -823,27 +864,10 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		}
 		return p
 	}
-	unattested := func(task, word string, at int) []shown {
-		return naming(task, fmt.Sprintf("its last step of the type implementation, %s at step %d,", word, at))
-	}
-	var chain Plan
-	var chainReasons []shown
-	ids := numbered("t", past)
-	for i, id := range ids {
-		task := Task{ID: id, Steps: []Step{{Role: "implementer"}}}
-		if i+1 < past {
-			task.Needs = []string{ids[i+1]}
-		}
-		chain.Tasks = append(chain.Tasks, task)
-		if i < MostReasons {
-			chainReasons = append(chainReasons, unattested(id, "implementer", 1)...)
-		}
-	}
 	for _, tc := range []struct {
-		name  string
-		plan  Plan
-		want  []shown
-		check func(Plan, Deployment) []Refusal
+		name string
+		plan Plan
+		want []shown
 	}{
 		{name: "needs words that name no task, past the bound", plan: planOf(t, 1, taskNeeding("a", numbered("x", past)...)),
 			want: slices.Concat(naming("a", numbered("x", MostReasons)...), counting(7))},
@@ -868,7 +892,6 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		{name: "Supported's kinds and Validate's each have their own bound", plan: steps(implementer, keyed("acceptance", numbered("k", 25)), numbered("r", 25)),
 			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5), naming("a", "acceptance at steps 2 and 3"),
 				naming("a", numbered("r", MostReasons)...), counting(5))},
-		{name: "tasks no step attests, past the bound", plan: chain, want: slices.Concat(chainReasons, counting(7)), check: Unattested},
 		{name: "a cycle is named after more than MostReasons reasons of another kind", plan: planOf(t, 1, ring...),
 			want: slices.Concat(ringWords, counting(2), naming("t01", "t19 needs t20, 2 more needs, t22 needs t01."))},
 		{name: "a cycle of 21 tasks counts the one need it leaves out", plan: planOf(t, 1, ring21...),
@@ -880,11 +903,7 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 				counting(8), naming("a", "r00001", "r00002"), naming("b", "r00003"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			check := tc.check
-			if check == nil {
-				check = func(p Plan, d Deployment) []Refusal { return Refusals(p, d) }
-			}
-			got := check(tc.plan, d)
+			got := Refusals(tc.plan, d)
 			if len(got) != len(tc.want) {
 				t.Fatalf("the refusal holds %d reasons, want %d: %.3000v", len(got), len(tc.want), got)
 			}
@@ -930,7 +949,6 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 		{"a role of 301 bytes at two steps", Supported(oneTask("a", "implementer "+role+" "+role), d), 0, "a", cut(role) + " at steps 2 and 3.", 1},
 		{"a step of 308 bytes read before the implementer", Supported(oneTask("a", "tester:"+role+" implementer"), d), 0, "a", cut("tester:"+role) + ",", 2},
 		{"a role of 301 bytes of the type implementation after the implementer", Supported(definingRole(oneTask("a", "implementer "+role), role, TypeImplementation), d), 0, "a", cut(role) + " at step 2,", 1},
-		{"a role of 301 bytes of the type implementation that no step attests", Unattested(definingRole(oneTask("a", role), role, TypeImplementation), d), 0, "a", cut(role) + " at step 1,", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.got) <= tc.at {

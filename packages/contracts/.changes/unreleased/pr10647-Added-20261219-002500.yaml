@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents (`schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`)
+  carry `GET /api/v1/request-keys/{key}/received` and `GET /api/v2/request-keys/{key}/received`,
+  their `RequestKeyReceived` answer, `{received, length}`, and the `/api/v2` refusal code
+  `KEY_NOT_RECEIVING`: how much of the newest keyed request body under the caller's key the
+  Dispatch process answering has read so far. Restores #5288.
+time: 2026-12-19T00:25:00Z
+custom:
+  Issue: pr10647

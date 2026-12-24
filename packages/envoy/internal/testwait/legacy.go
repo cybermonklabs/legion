@@ -9,8 +9,6 @@ import (
 
 const Poll = pace
 
-const Margin = margin
-
 const PastTheRun = 24 * time.Hour
 
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {
@@ -23,7 +21,7 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 		if value, holds = read(); holds {
 			return value
 		}
-		if bounded && !currentClock().Now().Before(end) {
+		if bounded && !time.Now().Before(end) {
 			gaveUp(t, what, began, end, func() string { return shared.Describe(value) })
 			return value
 		}

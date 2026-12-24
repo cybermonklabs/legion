@@ -1,11 +1,4 @@
-/** The shared search, sort and filter controls where proving them needs a server: seeded counts,
- *  writes, reloads, the keyboard, and the two pages a recording cannot answer - the Agents page,
- *  whose groups are a session's last-seen time against the clock, and the Delivery page, whose
- *  window is a range of dates. The rows that read only what a page draws over one fixed answer
- *  are in `table-controls.stub.e2e.ts`. The interaction rows added alongside these are in
- *  `table-controls-interactions.e2e.ts`.
- *
- *  @stack real the Agents page folds a session by its last_seen against the clock and the
+/** @stack real the Agents page folds a session by its last_seen against the clock and the
  *  Delivery page reads a window of dates, both of which a recording freezes; the rest count
  *  seeded rows against each other - a filter's count beside each of its values, the number
  *  waiting on the reader, the pager's total - and write before they read: a column resize, a
@@ -30,6 +23,7 @@ import {
   seedAgents,
   setInterests,
   setLiveSessions,
+  setSessionRecord,
   shownAgentRows,
   toggleAgentGroup,
 } from "./agents";
@@ -245,7 +239,6 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
       .poll(async () => (await focusOutcome(page)).lost, { timeout: 2_000 })
       .toBe(false)
       .catch(() => undefined);
-    // The poll above waited up to two seconds for the focus to land, so this is where it settled.
     const outcome = await focusOutcome(page);
     if (outcome.lost) lost.push(`${where}: after ${press} the focus is on ${outcome.label}`);
     else if (!outcome.inView) {
@@ -385,8 +378,6 @@ async function readColumnFilters(
   expected: Record<string, "picks" | "text">
 ): Promise<void> {
   const headers = page.getByRole("columnheader");
-  // Each caller waited for the table's first row, so its header row is drawn, and the assertion
-  // below fails a read that missed a filter.
   const named = await headers.evaluateAll((cells) =>
     cells.map((cell) => ({
       control: cell.querySelector('[data-control="column-filter"]') !== null,
@@ -547,17 +538,9 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   await page.goto("/?assignee=everyone&group=type");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   expect(await bandHeadings(page), "?group=type bands by type").toEqual(
-    valuesOf(rows, "type").map((value) => {
-      const plural = {
-        agent: "Agent messages",
-        approval: "Approvals",
-        comment: "Comments",
-        decision: "Decisions",
-        message: "Messages",
-        question: "Questions",
-      }[value];
-      return `${plural} (${rows.filter((row) => row.type === value).length})`;
-    })
+    valuesOf(rows, "type").map(
+      (value) => `${bandLabel("type", value)} (${countsOf(rows, "type").get(value)})`
+    )
   );
   await page.goto("/?section=needs-you");
   await expect(
@@ -838,7 +821,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "comment", "message", "agent"],
+  type: ["question", "decision", "approval", "reply"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -1183,8 +1166,6 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   const header = page
     .getByRole("columnheader")
     .filter({ has: page.getByRole("button", { exact: true, name: /^Epic/ }) });
-  // The Updated header was waited for above, and the Epic header stands in that same header
-  // row, so its box is drawn.
   const before = await header.boundingBox();
   if (before === null) throw new Error("the Epic column has no box");
   await page.mouse.move(before.x + before.width - 2, before.y + before.height / 2);
@@ -1210,8 +1191,6 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
       element.scrollIntoView({ block: "nearest", inline: "center" })
     );
     await grip.hover();
-    // The hover above waited until the Epic sort button stood visible and still in its
-    // header, so the box read here is the one the drag starts from.
     const start = await grip.boundingBox();
     if (start === null) throw new Error("the Epic sort button has no drag origin");
     await page.mouse.down();
@@ -2270,8 +2249,6 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
 
 async function shutDisplay(root: Locator): Promise<void> {
   const trigger = control(controlRow(root), CONTROL.displayMenu);
-  // Every caller opened the display menu with `openDisplayMenu` just before this, which waited for
-  // it, so the bar has drawn its trigger in its line or among More's items, as its width gives.
   if ((await trigger.count()) === 0) {
     await shutDisplayMenu(root.page(), root);
     return;
@@ -2707,8 +2684,6 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
     name: /^Inbox/,
   });
   await expect(sidebar, "the sidebar's Inbox entry draws no number").toHaveText(/\d/);
-  // The number was waited for above, and the entry draws it only once both counts it adds up
-  // have answered, so the number read is the whole sum.
   const sidebarCount = Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0");
   expect(sidebarCount, "the sidebar's number does not add the unread thread").toBeGreaterThan(4);
 
@@ -2818,7 +2793,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
 
   const wheelOver = async (box: Locator, rowAttribute: string, picked: string) => {
     await box.scrollIntoViewIfNeeded();
-    // `scrollIntoViewIfNeeded` waited above for the box to be visible and stable, so it has a box.
     const area = await box.boundingBox();
     if (area === null) throw new Error("the table's box is not on screen");
     await page.mouse.move(area.x + 4, area.y + area.height / 2);
@@ -2843,7 +2817,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
     }, rowAttribute);
     for (let step = 1; step <= 25; step++) await page.mouse.wheel(0, 100);
     const end = await settledScrollTop(box, WHEEL_STILL_FRAMES);
-    // The box held still above, so the page's record already holds every step and focus entry.
     const { entered, places } = await page.evaluate(() => {
       const kept = window.__wheelRecord;
       if (kept === undefined) throw new Error("the page kept no record of the wheel steps");
@@ -2864,7 +2837,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
         wrong.push(`after wheel step ${steps} the focus went into ${row}`);
       }
     }
-    // The box held still for three frames above, so the focus no longer moves on its own.
     const focused = await focusedRowOf(page, rowAttribute);
     if (focused !== null && focused !== picked) wrong.push(`the focus ends in ${focused}`);
     const moved = end - start;
@@ -2889,8 +2861,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   await expect(page).toHaveURL(/[?&]size=250/);
   const listBox = control(main, CONTROL.dataTable);
   const listRows = listBox.locator("[data-issue-row]");
-  // `getAttribute` waits for the third row to attach, and a row carries its key from its first
-  // render, so the key read is that row's own.
   const picked = (await listRows.nth(2).getAttribute("data-issue-row")) ?? "";
   const pickedBox = listBox.getByRole("checkbox", { exact: true, name: `Select ${picked}` });
   await pickedBox.click();
@@ -3123,10 +3093,6 @@ test("clear brush window pressed with the Window control scrolled out of sight s
             return was.document === now.document && was.height === now.height;
           })
           .toBe(true);
-        // The reader's own scroll, of that box: the select's foot 2 px above the box's visible
-        // top, the button on the line under it wholly in sight; or the select's top 24 px under
-        // that top. Read with the window's own scroll, so that a hand-off that scrolls either one
-        // is caught at every width, as the row read the page before main's #4631.
         const before = await windowSelect.evaluate((node, out) => {
           const scroller =
             document.querySelector("[data-case-scroller]") ??
@@ -3142,7 +3108,6 @@ test("clear brush window pressed with the Window control scrolled out of sight s
             window: Math.round(window.scrollY),
           };
         }, placed === "out of sight");
-        /** The top of what the reader sees of the page: the marked scroll box's, or the window's. */
         const sightTop = await page.evaluate(() => {
           const scroller = document.querySelector("[data-case-scroller]");
           return scroller === null || scroller === document.scrollingElement
@@ -3153,7 +3118,6 @@ test("clear brush window pressed with the Window control scrolled out of sight s
           const box = node.getBoundingClientRect();
           return { bottom: Math.round(box.bottom), top: Math.round(box.top) };
         });
-        // One read places the case: the reader's scroll above is synchronous, and nothing else draws.
         const button = await clear.evaluate((node) => {
           const box = node.getBoundingClientRect();
           return { bottom: Math.round(box.bottom), top: Math.round(box.top) };
@@ -3181,7 +3145,6 @@ test("clear brush window pressed with the Window control scrolled out of sight s
         await nextFrames(page);
         await nextFrames(page);
         const holder = await focusHolder(page);
-        // Read after the same hand-offs as the read above, so where the focus is is settled.
         const landed = await page.evaluate((sightTop) => {
           const active = document.activeElement;
           const box = active?.getBoundingClientRect();
@@ -3204,7 +3167,6 @@ test("clear brush window pressed with the Window control scrolled out of sight s
             top: Math.round(box?.top ?? 0),
           };
         }, sightTop);
-        // Read after the same hand-offs as the reads above, so where the focus is is settled.
         const onSelect = await windowSelect.evaluate((node) => node === document.activeElement);
         const where = `${holder.name} at ${landed.top}..${landed.bottom} px, scroll box ${before.box} -> ${landed.scrolled.box}, scrollY ${before.window} -> ${landed.scrolled.window}`;
         if (!before.document && landed.scrolled.box !== before.box) {
@@ -3337,14 +3299,12 @@ test("a bulk action that takes the marked rows out of the project List's view ha
     await expect(bar).toContainText("2 selected");
     await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
     await nextFrames(page);
-    // One instant is the point: where the table and the window stand just before the press.
     const before = await landing();
     await page.keyboard.press("Enter");
     await expect(bar).toHaveCount(0);
     for (const key of taken) await expect(markOf(key)).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: every hand-off of the press has run, and nothing else moves.
     const now = await landing();
     const numbers = `window.scrollY ${before.scrollY} -> ${now.scrollY}, table scrollTop ${before.scrollTop} -> ${now.scrollTop}`;
     if (now.row === null || taken.includes(now.row)) {
@@ -3429,7 +3389,6 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
     ).toBeVisible();
     await unpin.focus();
     await nextFrames(page);
-    // One instant is the point: where the window stands just before the press.
     const before = await landing();
     await page.keyboard.press("Enter");
     await expect(
@@ -3440,7 +3399,6 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
       .toBe(true)
       .catch(() => undefined);
     await settledScrollTop(page);
-    // One read is the answer: every hand-off of the press has run, and the window holds still.
     const now = await landing();
     const rowTitle = agents.find((agent) => agent.session_id === now.row)?.title ?? now.row;
     const what = now.row === null ? now.name : `${now.name} in ${rowTitle}'s row`;
@@ -3512,7 +3470,6 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     await expect.poll(() => reads.held.length, `${where}: Retry sent no read`).toBe(1);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: Retry's read is held, and its press's renders have all run.
     const holding = await focusPlace(page);
     if (holding.body) {
       wrong.push(`${where}: with the read Retry sent held the focus is on the body`);
@@ -3774,10 +3731,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         });
         watcher.observe(document.body, { childList: true, subtree: true });
       });
-      // One instant is the point: where the table, the window and the marked row stand just
-      // before the press.
       const before = await landing(last);
-      // The press's time on the page's clock, against which the bar's going is timed.
       const pressed = await page.evaluate(() => Date.now());
       await page.keyboard.press("Enter");
       await expect
@@ -3787,7 +3741,6 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         page.getByRole("status").filter({ hasText: "Took 2 issues out of their epics." }),
         `${where}: the List never said what Take out of epic did`
       ).toBeVisible();
-      // One instant on purpose: a bar already gone went when the List's read settled, owing no deadline.
       const barStands = (await bar.count()) > 0;
       if (barStands) await page.clock.fastForward(REQUEST_DEADLINE_MS);
       await expect(bar)
@@ -3799,10 +3752,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         const going = window.__offlineTakeOut?.going;
         return going == null || going.nextFrameSeen;
       });
-      // One read once every hand-off has run and the frame after the bar's going was drawn:
-      // nothing else moves the focus or scrolls the page while the browser stays offline.
       const log = await barRecord();
-      // One read of where the focus rests, taken after the record and in the same still page.
       const now = await landing(last);
       const expected = `checkbox "Select ${last}"`;
       const numbers = `window.scrollY ${before.scrollY} -> ${now.scrollY}, table scrollTop ${before.scrollTop} -> ${now.scrollTop}, the checkbox of ${last} at ${before.markTop} -> ${now.markTop} px`;
@@ -3924,7 +3874,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(6);
+    await expect(options).toHaveCount(4);
     const names = await options.evaluateAll((elements) =>
       elements.map(
         (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
@@ -3961,7 +3911,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await page.goto("/");
     await expect(rows).toHaveCount(4);
     expect(await typeOptions()).toEqual(
-      expect.arrayContaining(["Question, 2 rows", "Comment, 2 rows"])
+      expect.arrayContaining(["Question, 2 rows", "Threads, 2 rows"])
     );
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -4056,8 +4006,6 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     await expect(move).toBeFocused();
     await nextFrames(page);
     await emptyTheBar(refused, "done");
-    // One read is the answer: the bar went two frames back, its hand-off ran with that commit,
-    // and nothing else moves the focus now.
     const afterRefused = await landing();
 
     await test.step(`${where}: load the closed Move fixture`, async () => {
@@ -4075,8 +4023,6 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     await expect(move).toBeFocused();
     await nextFrames(page);
     await emptyTheBar(closed, "todo");
-    // One read is the answer: the bar went two frames back, its hand-off ran with that commit,
-    // and nothing else moves the focus now.
     const afterClosed = await landing();
 
     if (afterClosed.name !== afterRefused.name || afterClosed.inRow !== afterRefused.inRow) {
@@ -4224,7 +4170,6 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
         await expect(foot).toHaveCount(enter.foot);
         await expect(option).toHaveAttribute("aria-label", list.counted);
         await nextFrames(page);
-        // One read is the answer: the list has redrawn, and nothing else scrolls the box.
         const sight = await activeOptionSight();
         if (!sight.inside) {
           wrong.push(
@@ -4313,7 +4258,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Nobody holds this" });
-  const gone = await createIssue({ project: "CORE", title: "Held by a session that is gone" });
+  const gone = await createIssue({ project: "CORE", title: "The claim holder has stopped" });
   const token = await mintAgentToken("claim-lapsed", "alice");
   const holder = { session_id: "e2e-claim-lapsed", title: "Lapsed holder" };
   await setLiveSessions([holder]);
@@ -4322,7 +4267,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     as: "agent",
     token,
   });
-  await setLiveSessions([]);
+  await setSessionRecord(holder.session_id, "absent");
   let holding = true;
   const held: Route[] = [];
   await page.route(
@@ -4723,8 +4668,6 @@ test("a double click or two clicks on a marked row's held Start next while Take 
       await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0);
       await nextFrames(page);
       await nextFrames(page);
-      // One read is the answer: the writes have landed, the bar has gone and every hand-off of
-      // the press has run, so nothing moves the focus after this.
       const landing = await landingOf(slots);
       await test.info().attach(`${where}: focus after the held writes land`, {
         body: JSON.stringify({ size, press, above, upper, lower, after, landing }),
@@ -5707,8 +5650,6 @@ test.describe("with touch on, as on a phone", () => {
     await settledScrollTop(box);
     await settledScrollTop(page);
     await nextFrames(page);
-    // One read is the answer: the bar has gone and the box and the window have held still, so
-    // nothing moves the focus or the rows after this.
     const now = await takeOutView();
     const scrolled =
       Math.abs(now.boxScroll - before.boxScroll) + Math.abs(now.windowScroll - before.windowScroll);
@@ -5776,8 +5717,6 @@ test("with the agent list refilling from the start, the project List still says 
     await page.keyboard.press("Escape");
     await expect(assignee).toHaveAttribute("aria-expanded", "false");
     await page.clock.runFor(1);
-    // Read once the reader's open and close have rendered, with the poll still held, so the
-    // notice is what the page says while that poll is out.
     const said = (await notice.count()) === 0 ? "no notice" : ((await notice.textContent()) ?? "");
     holding = false;
     for (const route of held.splice(0)) await route.fulfill(refilling).catch(() => undefined);
@@ -5908,8 +5847,6 @@ test("after Take out of epic with the rows marked last far above the view lands,
       }
     )
     .toBe(true);
-  // One read is the answer: nothing the press started is out and the box has stood still since
-  // the landing, so the record's first and last frames after the landing are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -6006,8 +5943,6 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
     await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0, { timeout: 15_000 });
     await settledScrollTop(box);
     await nextFrames(page);
-    // One read is the answer: both rows have left the list and the box holds still, so nothing moves
-    // the focus after this.
     const focus = await box.evaluate((node) => {
       const active = document.activeElement;
       return {

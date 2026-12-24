@@ -26,12 +26,13 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -390,12 +391,12 @@ func (s *heapServer) reply(t *testing.T, what string) string {
 func runHeapBroker(t *testing.T) {
 	t.Helper()
 	debug.SetGCPercent(25)
-	if err := serveHeapBucket(os.Stdin, os.Stdout, t.TempDir()); err != nil {
+	if err := serveHeapBucket(t, os.Stdin, os.Stdout, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
+func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host:               testport.LoopbackIP().String(),
 		Port:               -1,
@@ -424,7 +425,7 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	defer conn.Close()
 	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(heapFillWindow), natsgo.PublishAsyncErrHandler(func(natsgo.JetStream, *natsgo.Msg, error) {
 		failed.Add(1)
-	}))
+	}), testnats.MaxWait(t))
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
