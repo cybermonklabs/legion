@@ -739,6 +739,4 @@ type Store interface {
 	RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*RoleClaim, error)
 
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
-
-	EndSessionQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (bool, error)
 }

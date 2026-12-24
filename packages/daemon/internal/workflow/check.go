@@ -1024,28 +1024,27 @@ func (e *Engine) resumeOpenLook(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 func (e *Engine) lookHasChecker(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (bool, error) {
-	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
+	_, root, err := e.checkIssue(ctx, tx, check)
 	if err != nil {
 		return false, err
-	}
-	for _, start := range starts {
-		if record.LookHolds(&issue, &check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
-			return true, nil
-		}
 	}
 	worker, err := checkWorker(ctx, e.store, tx, issue, check)
 	if err != nil || worker == "" {
 		return false, err
 	}
-	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{worker})
+	run, err := e.store.RoleRun(ctx, tx, worker, issue, check.Role)
 	if err != nil {
 		return false, err
 	}
-	held := claims[worker]
-	if held == nil || held.RunsNothing() || held.Pending == nil ||
-		!record.LookHolds(&issue, &check, held.Role, held.Pending.CheckLook, held.Pending.LookID) {
-		return false, nil
+	stop := ActingStop(run, root)
+	for _, queued := range run.Queued {
+		start := queued.Request
+		if queued.ID > stop && start.Op == "start" &&
+			record.LookHolds(&issue, &check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
+			return true, nil
+		}
 	}
-	ending, err := e.store.EndSessionQueued(ctx, tx, issue.Key, check.Role)
-	return !ending, err
+	held := run.Claim
+	return stop == 0 && held != nil && !held.RunsNothing() && held.Pending != nil &&
+		record.LookHolds(&issue, &check, held.Role, held.Pending.CheckLook, held.Pending.LookID), nil
 }

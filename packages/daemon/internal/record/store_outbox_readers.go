@@ -481,16 +481,6 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 	return starts, nil
 }
 
-func (s *Postgres) EndSessionQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where kind = $1 and issue = $2 and payload->>'op' = 'end_session' and payload->>'role' = $3)`,
-		string(OutboxKindSupervise), issue, string(role)).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether an end of %s's %s session is queued: %w", issue, role, err)
-	}
-	return queued, nil
-}
-
 func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
