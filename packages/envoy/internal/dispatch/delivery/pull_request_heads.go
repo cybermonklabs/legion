@@ -487,7 +487,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
-	if overtaken && applied {
+	if overtaken && applied && head.attributionCheck != nil {
 		if unread, owed := head.attributionCheck.attributor.oweWindowReads(ctx, tx, head.Repo, head.Number, true); unread != nil || owed != nil {
 			if unread != nil {
 				return headWritten{}, markHeadNotStored(unread)
@@ -751,7 +751,15 @@ func recheckHeadWrite(ctx context.Context, tx pgx.Tx, head *PullRequestHead, loc
 	}
 	head.HeadRepo, head.HeadRepoID = second.writeName, second.writeID
 	if check == nil {
-		return false, nil
+		// A complete write that carries no attribution check (the refresh, whose credit
+		// leaveUnreadIfOvertaken judges again after the write) is still overtaken where its
+		// identity changed under the lock and the second call answers otherwise.
+		if !head.AttributionComplete || identityRecheck(identity.first, second, identity.in.stored, locked, identity.guarded,
+			func(string, string) bool { return true }) != recheckOvertaken {
+			return false, nil
+		}
+		head.HeadRepo, head.HeadRepoID, head.CheckedAt = locked.name, locked.id, nil
+		return true, nil
 	}
 	var judgeErr error
 	judged := func(heldName, keptIssue string) bool {
@@ -1942,7 +1950,7 @@ type NewestHead struct {
 func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) (NewestHead, bool, error) {
 	query, args := newestPullRequestHeadRead.query(answers, issueKey)
 	var head NewestHead
-	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.HeadRepo, &head.Number, &head.HeadSHA, &head.Proven)
+	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.HeadRepo, &head.Number, &head.HeadSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NewestHead{}, false, nil
 	}
@@ -1953,8 +1961,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 }
 
 var newestPullRequestHeadQuery = `
-	select repo, pull_request_head_repository(repo, head_repo, read_via), number, head_sha,
-		attribution_whole_read or attribution_source in ` + safeSources + ` from pull_request_heads
+	select repo, pull_request_head_repository(repo, head_repo, read_via), number, head_sha from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`
@@ -2730,6 +2737,15 @@ func headIdentity(in identityIn) identityOut {
 		out.writeID = 0
 	}
 	switch {
+	case in.headName == "" && strings.EqualFold(stored.name, in.rowKey):
+		// The tables leave out a base head whose payload names no head repository; an envelope can
+		// still name none (an older listener, a cut payload), so the event's write is incomplete as
+		// before, and a read of GitHub, whose answer names none only for a deleted fork, credits nobody.
+		out.answer, out.writeName, out.writeID = identityOther, stored.name, stored.id
+		if in.source == identityEvent {
+			out.answer = identityUnknown
+		}
+		return out
 	case in.headName == "" && stored.name == "":
 		out.answer = identityOther
 		if in.source == identityEvent {
@@ -3543,9 +3559,6 @@ func (a *Attributor) readPullRequestHead(
 	// (leaveUnreadIfOvertaken) judges with those keys, which facts carry.
 	facts.CommitMessages = attributed.messages
 	head := read.identified(headRow(repoFull, "", payload, attributed, &now, ReadIDOf(ctx), now), attributed.guarded)
-	if attributed.complete {
-		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
-	}
 	// An unanswered history leaves the row unread, so a pass reads it again: the head refresh a row
 	// with no read_via, the parent pull requests step a merged parent row. An open parent row stays
 	// stamped, since that step reads it again a period on whatever its read left.

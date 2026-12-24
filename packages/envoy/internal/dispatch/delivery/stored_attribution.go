@@ -515,6 +515,10 @@ func (j storedJudgement) moveEvents() []model.Event {
 	reason := attributionReasonOf(reasonRepo, reasonHead, j.picked, j.passed, func(candidate attributionCandidate) string {
 		return candidate.decidingInput(j.url, ref, j.cited, nil)
 	})
+	if reason == noAttributionReason && j.identified && j.out.fork {
+		// A parent row's move names the fork its credit is held to (red-team finding 5).
+		reason = "no source names an issue of " + j.out.heldName + ", the repository of the pull request's head"
+	}
 	return attributionMoveEvents(repo, j.number, j.url, from, to, string(source), reason)
 }
 

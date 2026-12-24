@@ -243,7 +243,9 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 			t.Errorf("%s carries %+v, want the one move of #10 the drop appended", issue, found)
 		}
 	}
-	for repo, want := range map[string]int{parentRepo: 1, "acme/renamed": 1, "elsewhere/widgets": 1} {
+	// acme/renamed is installed: its guard read mints acme/renamed's token, a second lookup
+	// beside the installation check (INFRA-3663 PR B: the url repository's token where installed).
+	for repo, want := range map[string]int{parentRepo: 1, "acme/renamed": 2, "elsewhere/widgets": 1} {
 		if got := lookups.of(repo); got != want {
 			t.Errorf("the first move looked up the installation of %s %d times, want %d", repo, got, want)
 		}
@@ -265,7 +267,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 11); !held || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 11) = %+v (held %v), want read via %s", parentRepo, row, held, forkRepo)
 	}
-	for repo, want := range map[string]int{parentRepo: 2, "acme/renamed": 1, "elsewhere/widgets": 1} {
+	for repo, want := range map[string]int{parentRepo: 2, "acme/renamed": 2, "elsewhere/widgets": 1} {
 		if got := lookups.of(repo); got != want {
 			t.Errorf("after the second move the installation of %s was looked up %d times, want %d", repo, got, want)
 		}

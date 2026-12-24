@@ -6,7 +6,9 @@
 -- row the release before wrote), so the fork's record at that head was never listed. askable and
 -- quiet_heads each gain, beside every arm that selects (lower(h.repo), h.head_sha), the arm
 -- (lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), h.head_sha) where that is
--- not lower(h.repo); quiet_heads' former-heads test names a former head through its row's head
+-- not lower(h.repo), written as one arm on head_repo and one on read_via where head_repo is null so
+-- each reads by its partial index on head_sha (pull_request_heads_cross_head,
+-- pull_request_heads_read_via_head) for one head's read; quiet_heads' former-heads test names a former head through its row's head
 -- repository too (INFRA-3663 PR B, the SQL readers' ci_repair_needs row).
 --
 -- Its own migration, after 20261224180745: a reader of ci_repair_needs locks the view and then
@@ -24,11 +26,17 @@ with askable as not materialized (
     where h.state = 'open'
         or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
     union
-    select lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), h.head_sha
+    select lower(h.head_repo), h.head_sha
     from pull_request_heads h
     where (h.state = 'open'
             or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-        and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
+        and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
+    union
+    select lower(h.read_via), h.head_sha
+    from pull_request_heads h
+    where (h.state = 'open'
+            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+        and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
     union
     select lower(f.repo), f.head_sha
     from pull_request_former_heads f
@@ -46,11 +54,17 @@ quiet_heads as not materialized (
         where h.state = 'open'
             or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
         union
-        select lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), h.head_sha
+        select lower(h.head_repo), h.head_sha
         from pull_request_heads h
         where (h.state = 'open'
                 or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-            and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
+            and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
+        union
+        select lower(h.read_via), h.head_sha
+        from pull_request_heads h
+        where (h.state = 'open'
+                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
+            and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
         union
         select lower(w.repo), w.head_sha
         from ci_workflow_runs w
