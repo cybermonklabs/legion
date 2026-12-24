@@ -42,7 +42,7 @@ func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
 	}
 	for _, inputs := range []PipelineInputs{searchPipelineBase, {}} {
 		if version := PipelineVersion(inputs); !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(version) {
-			t.Fatalf("the version of %+v is %q, want 16 lower-case hex characters", inputs, version)
+			t.Errorf("the version of %+v is %q, want 16 lower-case hex characters", inputs, version)
 		}
 	}
 }
