@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,8 +20,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -194,21 +193,6 @@ func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	return sessions
 }
 
-func v1ClaimSessions(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select distinct claimed_by->>'id' from issues where claimed_by->>'kind' = 'session' order by 1
-	`)
-	if err != nil {
-		t.Fatalf("read the sessions that claim an issue: %v", err)
-	}
-	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the sessions that claim an issue: %v", err)
-	}
-	return sessions
-}
-
 func v1NearestProject(projects []issuelistseed.ProjectSize, size int) issuelistseed.ProjectSize {
 	distance := func(p issuelistseed.ProjectSize) int { return max(p.Issues-size, size-p.Issues) }
 	var nearest issuelistseed.ProjectSize
@@ -355,11 +339,7 @@ type v1Roster struct {
 	down     atomic.Bool
 }
 
-// startV1Roster serves the listener's session list: an implementer, the first third of
-// sessionRoutes live and the second unresponsive, and each of claimants not among them live. A
-// holder the list leaves out is gone, and a gone holder's claim is takeable from the moment of the
-// read (claim_liveness), so two servers' reads of one claim would answer two moments.
-func startV1Roster(t *testing.T, sessionRoutes, claimants []string) *v1Roster {
+func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 	t.Helper()
 	type session struct {
 		SessionID    string   `json:"session_id"`
@@ -376,11 +356,6 @@ func startV1Roster(t *testing.T, sessionRoutes, claimants []string) *v1Roster {
 			state = "unresponsive"
 		}
 		sessions = append(sessions, session{SessionID: id, Title: "Session " + id, Roles: []string{}, Capabilities: []string{}, State: state})
-	}
-	for _, id := range claimants {
-		if !slices.ContainsFunc(sessions, func(s session) bool { return s.SessionID == id }) {
-			sessions = append(sessions, session{SessionID: id, Title: "Session " + id, Roles: []string{}, Capabilities: []string{}, State: "live"})
-		}
 	}
 	encoded, err := json.Marshal(sessions)
 	if err != nil {
@@ -409,12 +384,33 @@ func (r *v1Roster) serve(w http.ResponseWriter, request *http.Request) {
 }
 
 type v1Answer struct {
-	status  int
-	header  http.Header
-	body    []byte
-	gzipped bool
-	agent   string
-	cut     error
+	status         int
+	header         http.Header
+	body           []byte
+	gzipped        bool
+	agent          string
+	cut            error
+	sent, received time.Time
+}
+
+// v1TakeableFromRead is the liveness of a claim whose holder the listener does not list: such a
+// claim is takeable from the moment of the read itself.
+var v1TakeableFromRead = regexp.MustCompile(`"holder_state":"gone","last_seen":null,"takeable_at":"([^"]+)"`)
+
+// momentless is the answer's body with each such takeable_at, which must fall within the read,
+// written as one placeholder, so two reads of one claim compare alike while the rest of its
+// liveness, and each other claim's, compares byte for byte.
+func (a v1Answer) momentless() ([]byte, error) {
+	var err error
+	body := v1TakeableFromRead.ReplaceAllFunc(a.body, func(match []byte) []byte {
+		at, parsed := time.Parse(time.RFC3339Nano, string(v1TakeableFromRead.FindSubmatch(match)[1]))
+		if parsed != nil || at.Before(a.sent.Add(-time.Second)) || at.After(a.received.Add(time.Second)) {
+			err = errors.Join(err, fmt.Errorf("%s falls outside the read, %s to %s", match, a.sent.Format(time.RFC3339Nano), a.received.Format(time.RFC3339Nano)))
+			return match
+		}
+		return []byte(`"holder_state":"gone","last_seen":null,"takeable_at":"<the read's moment>"`)
+	})
+	return body, err
 }
 
 type v1Reader struct {
@@ -452,6 +448,7 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	if read.ifNoneMatch != "" {
 		request.Header.Set("If-None-Match", read.ifNoneMatch)
 	}
+	answer.sent = time.Now()
 	response, err := r.client.Do(request)
 	if err != nil {
 		t.Fatalf("%s: GET %s as %s: %v", read.name, read.path, login, err)
@@ -459,6 +456,7 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	defer func() { _ = response.Body.Close() }()
 	answer.status, answer.header = response.StatusCode, response.Header
 	answer.body, answer.cut = io.ReadAll(response.Body)
+	answer.received = time.Now()
 	answer.gzipped = response.Header.Get("Content-Encoding") == "gzip"
 	if !answer.gzipped {
 		return answer
@@ -505,20 +503,26 @@ func (c v1Comparison) difference() string {
 			return fmt.Sprintf("%s: %s: the head sent %q and the base %q", c.read.name, name, inHead, inBase)
 		}
 	}
-	if bytes.Equal(c.head.body, c.base.body) {
+	head, headErr := c.head.momentless()
+	base, baseErr := c.base.momentless()
+	if err := errors.Join(headErr, baseErr); err != nil {
+		return fmt.Sprintf("%s: %v", c.read.name, err)
+	}
+	if bytes.Equal(head, base) {
 		return ""
 	}
 	at := 0
-	for at < min(len(c.head.body), len(c.base.body)) && c.head.body[at] == c.base.body[at] {
+	for at < min(len(head), len(base)) && head[at] == base[at] {
 		at++
 	}
 	return fmt.Sprintf("%s: the %d bodies first differ at byte %d of the head's %d and the base's %d: head %s, base %s",
-		c.read.name, c.head.status, at, len(c.head.body), len(c.base.body), clip(c.head.body, at), clip(c.base.body, at))
+		c.read.name, c.head.status, at, len(head), len(base), clip(head, at), clip(base, at))
 }
 
 type v1Tally struct {
 	expected, read, identical int
 	gzippedHead, gzippedBase  int
+	takeableFromRead          int
 	differences               []string
 }
 
@@ -532,6 +536,7 @@ func (tally *v1Tally) add(c v1Comparison) {
 	if c.base.gzipped {
 		tally.gzippedBase++
 	}
+	tally.takeableFromRead += len(v1TakeableFromRead.FindAllIndex(c.head.body, -1))
 	if difference := c.difference(); difference == "" {
 		tally.identical++
 	} else {
@@ -541,8 +546,8 @@ func (tally *v1Tally) add(c v1Comparison) {
 
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
-	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d identical (%d of the head's answers and %d of the base's came in gzip)",
-		what, tally.expected, tally.read, tally.identical, tally.gzippedHead, tally.gzippedBase)
+	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d identical (%d of the head's answers and %d of the base's came in gzip; the head's answers held %d claims takeable from the read's own moment)",
+		what, tally.expected, tally.read, tally.identical, tally.gzippedHead, tally.gzippedBase, tally.takeableFromRead)
 	if len(tally.differences) == 0 {
 		return
 	}
@@ -680,7 +685,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 		t.Fatalf("analyze: %v", err)
 	}
 	f := readV1Fixture(t, database, corpus)
-	roster := startV1Roster(t, f.sessionRoutes, v1ClaimSessions(t, database))
+	roster := startV1Roster(t, f.sessionRoutes)
 	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
 	f.priorityAfter = v1PriorityCursor(t, pair.reader, pair.head, corpus.Priorities[0].ID)
 	if baseAfter := v1PriorityCursor(t, pair.reader, pair.base, corpus.Priorities[0].ID); baseAfter != f.priorityAfter {
@@ -968,7 +973,7 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database), v1ClaimSessions(t, database)), corpus.PinnedBy)
+	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
 	var tally v1Tally
 	pair.compareAll(t, []v1CompareCase{
 		{name: profile.String() + ": every issue", query: ""},
