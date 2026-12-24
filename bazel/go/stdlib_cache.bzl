@@ -51,17 +51,23 @@ cp -L "$source" .
 # copies of Zig and zig-cc.sh; flock keeps two builds on one machine from sharing it. That path is
 # in /tmp: under linux-sandbox, CI's strategy, each action has its own /tmp; under processwrapper or
 # local, /tmp is the host's, and builds from two output bases take turns on the lock. Another user
-# or program that took the same path would make the action fail (permission denied), not give it
-# other bytes. Remote execution needs a writable /tmp. A test still
+# that took the same path would make the action fail (permission denied). flock is advisory: a
+# program of the same user that does not take the lock could write into the directory while the
+# action runs. Remote execution needs a writable /tmp. The script also runs python3 and flock from
+# PATH (/usr/bin:/bin), which are not declared inputs: changing them does not change the action's
+# key, and a machine without them fails the action. A test still
 # compiles runtime/cgo: that package's key holds CC's path, which is in the test's runfiles, and
 # CGO_CFLAGS, to which the runner adds a define per model build (tools/models/internal/runner/
 # tree.go), and go's package index entries key on GOROOT's path and its files' mtimes. So a second
 # build, from GOROOT moved to another path, with another CC path and such a define, keeps of the Go
 # cache only the entries it used (go sets the mtime of an entry it uses once that mtime is an hour
 # old).
-# Zig's global cache is kept without its per-source ZIR (z/) and scratch (tmp/) directories (with
-# Go 1.27.3 and Zig 0.17.1, a test seeded without them added no new Zig output directory, where an
-# empty cache added 32), and with the inode and mtime of each manifest entry that is not
+# Zig's global cache is kept without its per-source ZIR (z/) and scratch (tmp/) directories. With
+# Go 1.27.3 and Zig 0.17.1 on linux/amd64, a test seeded without them added no new Zig output
+# directory, where an empty cache added 32; that check does not see a rebuild into a directory the
+# seed already has, and an earlier check, from a seed built at another cache path, recorded a new
+# libc_nonshared.a entry that is not explained. The cache is kept with the inode and mtime of each
+# manifest entry that is not
 # metadata_only zeroed (the size stays): Zig 0.17.1
 # (lib/std/Build/Cache.zig, Manifest.File) hashes a file again when its stat differs from the
 # entry's, keeps the entry when the digest still matches, and zeroes those fields itself for a
