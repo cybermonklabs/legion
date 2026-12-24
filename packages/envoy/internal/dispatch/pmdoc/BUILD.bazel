@@ -169,6 +169,7 @@ go_test(
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
+        "change_request_release_test.go",
         "code_held_lines_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",

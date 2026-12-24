@@ -21,9 +21,11 @@ var _ = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{documentWriteAdvice{}}, Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		WritesContent:      true,
 		RefusesClosedOwner: true,
 		Refusals: documentContentRefusals(
-			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal)...,
+			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,
+				earlierPageRefusedRefusal, deletedSinceReadRefusal)...,
 		),
 	}
 })

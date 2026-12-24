@@ -213,6 +213,7 @@ type routeRow struct {
 	CreatesCredential       bool
 	CreatesCredentialStates []string
 	Scope                   writeScope
+	WritesContent           bool
 	ProjectOf               projectPath
 	AdminsReach             bool
 	AccessAccountsReach     bool
@@ -310,7 +311,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
 		Description: declaration.Description,
-		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
+		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks,
 	}

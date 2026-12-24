@@ -627,7 +627,7 @@ func TestAnAbandonedWriteAttemptIsLoggedAs499(t *testing.T) {
 				request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			}
 			response := httptest.NewRecorder()
-			accesslog.Handler(keyedRigPattern, rig.handler).ServeHTTP(response, request)
+			accesslog.Handler(keyedRigPattern, rig.handler, nil).ServeHTTP(response, request)
 			lines := routeLines(t, logged, http.MethodPost, keyedRigPattern)
 			if len(lines) != 1 || !strings.Contains(lines[0], " status=499 ") {
 				t.Errorf("access log lines = %q, want one with status=499", lines)

@@ -26,13 +26,14 @@ type SentStatements struct {
 }
 
 type SentStatement struct {
-	SQL         string
-	Failed      bool
-	Code        string
-	ResultBytes int
-	Conn        uint64
-	formats     []int16
-	values      [][]byte
+	SQL             string
+	Failed          bool
+	Code            string
+	ResultBytes     int
+	Conn            uint64
+	ConnectionFirst bool
+	formats         []int16
+	values          [][]byte
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -167,6 +168,7 @@ type sendingConn struct {
 	started    bool
 	greeted    bool
 	lost       bool
+	ran        bool
 	waiting    []sent
 	discarding bool
 	copying    bool
@@ -183,6 +185,8 @@ func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 
 func (c *sendingConn) record(statement SentStatement) {
 	statement.Conn = c.id
+	statement.ConnectionFirst = !c.ran
+	c.ran = true
 	c.recorder.record(statement)
 }
 
