@@ -152,9 +152,7 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var ciCopiesRead = []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}
-
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, ciCopiesRead, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
@@ -167,8 +165,7 @@ var listenerSubscribeDeny = []string{"notifications.ci.>"}
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish),
-			"envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
 			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",

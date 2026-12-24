@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 )
 
-// The eight steps of a chain.
 const (
 	TransformFilter = "filter"
 	TransformGroup  = "group"
@@ -27,11 +26,8 @@ const (
 	TransformSort   = "sort"
 )
 
-// Transforms is every step of a chain, in the order the model is told them.
 var Transforms = []string{TransformFilter, TransformGroup, TransformCount, TransformSum, TransformMean, TransformMin, TransformMax, TransformSort}
 
-// The periods a group buckets a time by: its day, its week (from the Monday it falls in, in UTC),
-// its month and its year, each written as the date or the part of one it names.
 const (
 	PerDay   = "day"
 	PerWeek  = "week"
@@ -39,40 +35,10 @@ const (
 	PerYear  = "year"
 )
 
-// Periods is every period a group buckets a time by, in the order the model is told them.
 var Periods = []string{PerDay, PerWeek, PerMonth, PerYear}
 
-// GroupNone is the group of a row whose field is null, missing, or an empty list.
 const GroupNone = "none"
 
-// Transform is one step of a chain as a block spec writes it: Op names the step, and only the
-// fields that step takes are set. A filter's value may be a number (Operand): it picks the rows
-// the chain reads and is never drawn. Every other value a step is given is text, and an As that
-// writes a number on its own is refused (ParseRunBlock), so a spec carries no number a block
-// shows (RunBlock).
-//
-//   - filter keeps the rows whose Field meets exactly one condition: Is (its value, as text, is
-//     this), IsNot (it is not), In (it is one of these), Has (it is a list holding this), Since
-//     (it is a time at or after this one), Before (it is a time before this one), or Present (it
-//     holds a value, null, missing and an empty list holding none, or it does not). Once the
-//     chain has grouped, a filter reads the columns of the groups.
-//   - group makes one row of each value of Field, Per bucketing a time by its period, a list
-//     putting its row in the group of each value it holds; the row's column is the value, named
-//     As, else Per, else Field. A group after a group splits each group by its own Field, and each
-//     row keeps the earlier group's columns beside its own: one row of each combination of their
-//     values. Every group comes before the chain's count, sum, mean, min and max.
-//   - count, sum, mean, min and max write, in each group, how many rows it holds, and the sum,
-//     the mean, the least and the greatest of their Field's numbers, a row whose Field is null
-//     or missing counted in count alone; the column is named As, else the step. Before any group
-//     they read every row as one group, and after a group each group's members, but one that
-//     Chain.readsRows marks reads the rows the chain holds, one a group with the columns the
-//     groups and the aggregates wrote, as the members of one group, as an outer sum reads the
-//     rows of a group by. It answers one row, whose members are those rows: the aggregates after
-//     it read them as that row's members and write their columns beside its own, until another
-//     that Chain.readsRows marks reads the rows again.
-//   - sort orders the rows by Field, asc by default or desc (Order), a row with no value last.
-//
-// Every step reads an issue's priority as the one the issue works at (chainValue).
 type Transform struct {
 	Op      string    `json:"op"`
 	Field   string    `json:"field,omitempty"`
@@ -88,12 +54,8 @@ type Transform struct {
 	Order   string    `json:"order,omitempty"`
 }
 
-// Operand is a filter's value, compared with a row's value as text (valueText). A spec writes it
-// as text, a number or true or false, each kept as JSON writes it, so a filter of priority in
-// [0, 1] keeps the rows whose priority is 0 or 1.
 type Operand string
 
-// UnmarshalJSON reads an operand written as text, a number, or true or false.
 func (o *Operand) UnmarshalJSON(data []byte) error {
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -109,7 +71,6 @@ func (o *Operand) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Chain is the steps a block runs over its rows, in order.
 type Chain []Transform
 
 func (c Chain) columns() (groups, aggregates []string, made bool) {
@@ -211,12 +172,6 @@ func oneGroup(table []chainRow) []chainRow {
 	return []chainRow{{columns: map[string]any{}, members: members}}
 }
 
-// Run runs the chain over rows, each value as JSON reads it back with numbers as json.Number,
-// and answers the rows its last step leaves, each its columns. Every number in them is a value
-// of rows or one a step made. A count, sum, mean, min or max before any group reads every row as
-// one group, and one after a group reads each group's members, but one that Chain.readsRows
-// marks reads the rows of the groups, each with the columns the groups and the aggregates wrote,
-// as one group, and answers one row.
 func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	if err := c.check(); err != nil {
 		return nil, err
@@ -615,13 +570,6 @@ func valueShown(value any) string {
 	return string(encoded)
 }
 
-// Result is one tool result of a run as its saved step holds it, which a block's chain reads: the
-// step and the call that made it, the tool it called and the arguments it called it with, and the
-// status and body it answered: the whole body the server answered where the step keeps it, even
-// where the model was given only its first bytes. NotWhole is why the body is not the call's whole
-// answer - the server cut it at 1 MiB, or the step keeps only the first bytes the model was given
-// - and Unread why the step holds no answer a chain reads at all, a refusal or a tool's own words;
-// each is "" where it does not apply.
 type Result struct {
 	Step, Call int
 	Tool       string
