@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
@@ -80,6 +81,7 @@ function renderShellAt(width: number): void {
   api.listProjects = async () => [];
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listAgents = async () => [];
   api.listAgentStates = statesOf(() => []);
   api.getIssueSubscribers = async () => [];
