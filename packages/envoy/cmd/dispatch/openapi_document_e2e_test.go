@@ -480,7 +480,7 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
 		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
 	}

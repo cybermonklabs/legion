@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,42 +140,45 @@ func createdTwice(names []string, removed map[string]bool) string {
 	return ""
 }
 
-//nolint:paralleltest // The fixed-mode control must finish before testing for no duplicate names.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	t.Run("control: the fixed mode's rebuild", func(t *testing.T) {
-		r := newDurableRig(t, consumernames.ModeFixed)
-		creates := spyOnCreates(t, r.uri, r.client.Connection())
-		r.bind(t)
-		r.removeFromOutside(t, r.durable)
+	t.Parallel()
+	if twice := createdTwice([]string{"removed", "other", "removed"}, map[string]bool{"removed": true}); twice != "removed" {
+		t.Fatalf("control: duplicate-create detection returned %q, want removed", twice)
+	}
+	if twice := createdTwice([]string{"retained", "retained", "fresh"}, map[string]bool{"fresh": true}); twice != "" {
+		t.Fatalf("control: duplicate-create detection returned %q for a name not removed", twice)
+	}
+	r := newDurableRig(t, consumernames.ModeFresh)
+	observed := spyOnCreates(t, r.uri, r.client.Connection())
+	r.bind(t)
+	removed := map[string]bool{}
+	for range 2 {
+		name := r.current(t)
+		if removed[name] {
+			t.Fatalf("the selection record reused removed name %s", name)
+		}
+		removed[name] = true
+		r.removeFromOutside(t, name)
 		r.rebuild(t)
-		if twice := createdTwice(creates(), map[string]bool{r.durable: true}); twice != r.durable {
-			t.Fatalf("the spy saw %q created again after its removal; it cannot see the fixed mode's re-creation of %s", twice, r.durable)
+	}
+	creates := observed()
+	if twice := createdTwice(creates, removed); twice != "" {
+		t.Fatalf("the fresh mode created %s again after its removal: %v", twice, creates)
+	}
+	for _, name := range creates {
+		if !strings.HasPrefix(name, r.durable+"~") {
+			t.Fatalf("the fresh mode created %s, want only %s~<random> names: %v", name, r.durable, creates)
 		}
-	})
-	t.Run("the fresh mode", func(t *testing.T) {
-		r := newDurableRig(t, consumernames.ModeFresh)
-		observed := spyOnCreates(t, r.uri, r.client.Connection())
-		r.bind(t)
-		removed := map[string]bool{}
-		for range 2 {
-			name := r.current(t)
-			removed[name] = true
-			r.removeFromOutside(t, name)
-			r.rebuild(t)
+	}
+	// Check the names against the selection record so the spy cannot pass by missing a create.
+	for name := range removed {
+		if !slices.Contains(creates, name) {
+			t.Fatalf("the spy heard %v, but missed the create for removed durable %s", creates, name)
 		}
-		creates := observed()
-		if twice := createdTwice(creates, removed); twice != "" {
-			t.Fatalf("the fresh mode created %s again after its removal: %v", twice, creates)
-		}
-		for _, name := range creates {
-			if name == r.durable || !strings.HasPrefix(name, r.durable+"~") {
-				t.Fatalf("the fresh mode created %s, want only %s~<random> names: %v", name, r.durable, creates)
-			}
-		}
-		if len(removed) != 2 || len(creates) < 3 {
-			t.Fatalf("the spy heard %v over %d removals: it heard too little to judge", creates, len(removed))
-		}
-	})
+	}
+	if name := r.current(t); removed[name] || !slices.Contains(creates, name) {
+		t.Fatalf("final durable %q must be newly created; removed %v, spy heard %v", name, removed, creates)
+	}
 }
 
 func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {

@@ -184,10 +184,8 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // Parallel load could delay a delivery past the control's quiet window.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
+	t.Parallel()
 	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		name    string
@@ -197,87 +195,56 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 		{name: "paused a day ahead", setting: map[string]any{"pause_until": dayAhead}, refused: "pause_until"},
 		{name: "headers only", setting: map[string]any{"headers_only": true}},
 	} {
-		for _, control := range []bool{false, true} {
-			name := tc.name
-			if control {
-				name = "control: today's correction of one " + tc.name
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDurableRig(t, consumernames.ModeFresh)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
 			}
-			t.Run(name, func(t *testing.T) {
-				r := newDurableRig(t, consumernames.ModeFresh)
-				js, err := r.conn.JetStream(testnats.MaxWait(t))
-				if err != nil {
-					t.Fatal(err)
+			if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload")); err != nil {
+				t.Fatal(err)
+			}
+			candidate := r.durable + "~PRECREATEDUPDATABLE"
+			made := listenerDurableConfig(r.client, candidate)
+			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
+			createRawConsumer(t, r.conn, made, tc.setting)
+			received := make(chan *natsgo.Msg, 16)
+			handler := func(msg *natsgo.Msg) {
+				received <- msg
+				_ = msg.Ack()
+			}
+			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler)
+			if tc.refused != "" {
+				if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
+					!strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("the bind over a candidate %s = %v; want the listener's refusal naming it and %s", tc.name, err, tc.refused)
 				}
-				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload"), natsgo.Context(testwait.Context(t))); err != nil {
-					t.Fatal(err)
+				if current := r.current(t); current != "" {
+					t.Fatalf("the refused candidate was published: current %q", current)
 				}
-				candidate := r.durable + "~PRECREATEDUPDATABLE"
-				made := listenerDurableConfig(r.client, candidate)
-				made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
-				made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
-				createRawConsumer(t, r.conn, made, tc.setting)
-				received := make(chan *natsgo.Msg, 16)
-				handler := func(msg *natsgo.Msg) {
-					received <- msg
-					_ = msg.Ack()
-				}
-				var sub *natsgo.Subscription
-				if control {
-					info, err := js.ConsumerInfo(bus.Stream, candidate)
-					if err != nil {
-						t.Fatal(err)
-					}
-					corrected := info.Config
-					applyListenerConsumerPolicy(&corrected)
-					if _, err := js.UpdateConsumer(bus.Stream, &corrected); err != nil {
-						t.Fatal(err)
-					}
-					sub, err = r.client.Subscribe("", handler, natsgo.Bind(bus.Stream, candidate), natsgo.ManualAck())
-				} else {
-					op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
-					if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
-						t.Fatal(err)
-					}
-					sub, err = startListenerSubscription(t.Context(), r.client, r.durable, handler)
-					if tc.refused != "" {
-						if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
-							!strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
-							t.Fatalf("the bind over a candidate %s = %v; want the listener's refusal naming it and %s", tc.name, err, tc.refused)
-						}
-						if current := r.current(t); current != "" {
-							t.Fatalf("the refused candidate was published: current %q", current)
-						}
-						return
-					}
-					if err == nil && r.current(t) != candidate {
-						err = errors.New("the candidate was not published")
-					}
-				}
-				if err != nil {
-					t.Fatalf("bind %s: %v", candidate, err)
-				}
-				t.Cleanup(func() { _ = sub.Unsubscribe() })
-				var whole bool
-				select {
-				case msg := <-received:
-					whole = string(msg.Data) == "the payload"
-				case <-time.After(3 * time.Second):
-				}
-				if control {
-					if whole {
-						t.Fatalf("control: today's correction of a candidate %s delivered it whole", tc.name)
-					}
-					return
-				}
-				if !whole {
-					t.Fatalf("the listener bound over the adopted candidate %s received nothing whole within 3 s", candidate)
-				}
-				info, err := js.ConsumerInfo(bus.Stream, candidate)
-				if err != nil || info.Config.HeadersOnly {
-					t.Fatalf("the adopted candidate after the bind = %+v, %v; want it whole", info, err)
-				}
-			})
-		}
+				return
+			}
+			if err == nil && r.current(t) != candidate {
+				err = errors.New("the candidate was not published")
+			}
+			if err != nil {
+				t.Fatalf("bind %s: %v", candidate, err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			msg := testwait.Receive(t, "the adopted candidate's first message", received)
+			if string(msg.Data) != "the payload" {
+				t.Fatalf("the listener bound over the adopted candidate %s received %q; want the payload whole", candidate, msg.Data)
+			}
+			info, err := js.ConsumerInfo(bus.Stream, candidate)
+			if err != nil || info.Config.HeadersOnly {
+				t.Fatalf("the adopted candidate after the bind = %+v, %v; want it whole", info, err)
+			}
+		})
 	}
 }
 

@@ -22,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:       issueListV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.IssueSummary]{}},
 		List:        v2IssueList,
-		Authorities: []authorityRule{issuePinnedAuthority},
+		Authorities: []authorityRule{issuePinnedAuthority, issueUnreadAuthority},
 		Refusals:    issueListRefusals(issueRefInvalidRefusal),
 	}
 })

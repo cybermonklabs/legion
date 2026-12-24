@@ -24,10 +24,19 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_listener_replicated_conflict_test"
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	opened, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	legacy, err := bucketJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	kv := bus.NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	revision := testnats.PutFixture(t, "the record", kv.WatchHandle(), "role", []byte("claim"))
 	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)

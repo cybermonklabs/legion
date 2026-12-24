@@ -825,6 +825,7 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	brokerTokenAuth.registerGauges(met)
 	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 
@@ -903,18 +904,14 @@ func main() {
 	var renames ghrename.Renames
 	if webhookCfg.GitHub != nil {
 		renames = webhookCfg.GitHub.RepositoryRenames
-		verify, err := ciVerifySetting(os.Getenv(ciVerifyEnv))
-		if err != nil {
-			log.Fatal(err)
+		verify, verifyErr := ciVerifySetting(os.Getenv(ciVerifyEnv))
+		if verifyErr != nil {
+			log.Fatal(verifyErr)
 		}
-		if verify {
-			logger.Info(ciVerifyEnv + "=on: a CI settlement is published only after Dispatch's CI reconcile has read the head from GitHub after the listener asked")
-		} else {
-			logger.Info(ciVerifyEnv + "=off: a CI settlement is published from the webhooks alone, with no GitHub read before it")
-		}
+		logger.Info("listener CI settlement guard on", slog.Bool("verify_via_dispatch", verify))
 		mergeWindowApp := webhookCfg.GitHub.MergeWindowAppID
 		if mergeWindowApp != "" {
-			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head that waits on its verify answer", slog.String("app_id", mergeWindowApp))
+			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head", slog.String("app_id", mergeWindowApp))
 		} else {
 			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a merge-window check run re-arms a head's CI record as any other run does")
 		}
@@ -926,7 +923,9 @@ func main() {
 		}
 		ciStore = openStartStore(client, logger, grantName(edge), "CI store", []string{bus.CIStateBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*cistore.Store, error) {
 			return openExisting(awaitBuckets, func() (*cistore.Store, error) {
-				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
+				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
+					cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
+					cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
 			})
 		})
 		if webhookCfg.GitHub.CILane {
@@ -1312,6 +1311,10 @@ func main() {
 		ciLegacyHeld:                 ciLegacyHeld,
 	}
 	var kvLoopsDone []<-chan struct{}
+	if ciStore != nil {
+		// Each replica pulls repairs from the shared durable; the delivery lease does not govern it.
+		kvLoopsDone = append(kvLoopsDone, startCIRepairs(wakesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
+	}
 	if mergeStateReady != nil {
 		go mergeStateReady.open(wakesCtx, mergeState, func(ctx context.Context) error {
 			return mergestate.Open(ctx, client, cfg.NATSReplicas)

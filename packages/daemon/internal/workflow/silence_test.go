@@ -30,21 +30,22 @@ const (
 )
 
 type silenceRecord struct {
-	unrecorded  bool
-	phase       phase.Phase
-	generation  uint64
-	lingers     bool
-	entry       int64
-	entryTask   string
-	given       int64
-	completedAt time.Time
-	state       supervise.ClaimState
-	stepped     time.Time
-	holdsTask   bool
-	queuedStart bool
-	reported    time.Time
-	background  bool
-	since       time.Time
+	unrecorded     bool
+	phase          phase.Phase
+	generation     uint64
+	lingers        bool
+	entry          int64
+	entryTask      string
+	given          int64
+	completedAt    time.Time
+	state          supervise.ClaimState
+	stepped        time.Time
+	holdsTask      bool
+	queuedStart    bool
+	reported       time.Time
+	background     bool
+	since          time.Time
+	nextChangeHead string
 }
 
 func aSilentTester() silenceRecord {
@@ -72,6 +73,10 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
 	if rec.phase == phase.Held {
 		issue.Hold = &record.Hold{From: phase.Testing}
+	}
+	if rec.nextChangeHead != "" {
+		issue.NextChange = rec.generation
+		issue.NextChangeStart = record.Merge{Number: 7, Head: rec.nextChangeHead, Base: "main", Repo: "sjawhar/legion"}
 	}
 	if rec.lingers {
 		until := silenceClock().Add(time.Hour)
