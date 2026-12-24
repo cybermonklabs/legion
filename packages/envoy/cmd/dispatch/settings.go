@@ -95,6 +95,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
