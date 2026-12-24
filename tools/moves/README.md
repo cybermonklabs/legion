@@ -706,14 +706,15 @@ bazel test --config=ci //tools/moves/cmd/legion-carry:native_clock_other_test
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI runs it as two Bazel targets, and one function, `registryTargetOf` in `tools/moves/registry/declared_test.go`, sends each map to one of them.
-`//tools/moves/registry:registry_native_test` checks each map that sets `bazel_format` or is a `module_merge`, whose check runs a nested Bazel or a module fold, and runs the fixtures of those paths; it declares their native tools and module trees.
-`//tools/moves/registry:registry_test` checks every other map, and that no map `main` has merged was edited, and runs every other test of the package; it declares none of those tools.
-`TestRegistryTargetsTestEveryMap` requires each kind of map, with and without `bazel_format`, to go to one of the two, and a map that needs the native tools to go to `registry_native_test`.
+CI runs it as three Bazel targets, and one function, `registryTargetOf` in `tools/moves/registry/declared_test.go`, sends each map to one of them.
+`//tools/moves/registry:registry_format_test` checks each map that sets `bazel_format`, whose check runs a nested Bazel, and runs the `bazel_format` fixture; it declares that Bazel's inputs and the module tree of a `module_merge`.
+`//tools/moves/registry:registry_fold_test` checks each other `module_merge` map, and runs the fold's fixtures; it declares their module trees.
+`//tools/moves/registry:registry_test` checks every other map, and that no map `main` has merged was edited, and runs every other test of the package; it declares none of those tools or trees.
+`TestRegistryTargetsTestEveryMap` requires each kind of map, with and without `bazel_format`, to go to the one target that declares what its check runs.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
-Both targets run in the sandbox with no network; for a map that sets `bazel_format`, `registry_native_test` declares the inputs of the map's nested Bazel, as the end of this section says.
+All three run in the sandbox with no network; for a map that sets `bazel_format`, `registry_format_test` declares the inputs of the map's nested Bazel, as the end of this section says.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
@@ -734,9 +735,12 @@ A map that sets `bazel_format` runs the head's `//:gazelle` with a nested Bazel 
 The test gives that Bazel a `~/.bazelrc` of its own that names them, with downloads off, and puts it, with this repository's buildozer and buildifier, on `PATH` (`tools/moves/internal/sealedbazel`); it leaves out each other directory of `PATH` that holds one of the three, so a program the target does not declare is a `no-bazel-tool` refusal.
 That rc also stands rules_go's default analyzer in for the head's `go_sdk.nogo`, which builds from the head's own packages that the tree lacks, since Gazelle runs no analyzer.
 A merged-range entry whose tree pins a module version the head's lock does not fails offline, naming that repository.
-`TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph`, the `bazel_format` fixture, runs in `registry_native_test`, beside the `module_merge` fold's fixtures.
+`TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph`, the `bazel_format` fixture, runs in `registry_format_test`.
 Its tree holds the head's own `MODULE.bazel`, `MODULE.bazel.lock`, `.bazelversion`, `.bazelrc`, `REPO.bazel`, `go.work` and root `BUILD.bazel`, the `go.mod` and `go.sum` of each module `go.work` uses, each file that `MODULE.bazel` or a file it includes names by a label, such as an include, a patch or the `.bzl` file of a `use_repo_rule`, and each file that a `load` of those files names, which `@registry_head_bazel` finds from them, copies and watches; any other file they come to need fails the fixture, naming it.
 On that tree a `bazel_format` map moves a package the test adds to the `tools` module, and the declared comparison regenerates the move's head with the tree's `//:gazelle`, with downloads off; the same comparison with git alone on `PATH` refuses the map with `no-bazel-tool`.
+`//tools/moves/registry:gazelle_cache`, a build action, builds the tree's `//:gazelle` once with that sealed Bazel and keeps its disk cache, and `registry_format_test` gives its nested Bazel that cache, so the nested build compiles no Gazelle.
+The action's inputs are that Bazel, the tree, its repository cache and its module tree alone (`tools/moves/internal/gazellefill`), so a change to the head's module graph or pins runs it again, and no other change does.
+Bazel keys each cached action on its inputs, so a tree whose module graph differs builds what the cache lacks, or fails offline.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 

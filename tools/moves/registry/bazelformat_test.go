@@ -38,7 +38,7 @@ go_library(
 // alone on PATH refuses the map with no-bazel-tool.
 func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *testing.T) {
 	if os.Getenv("TEST_SRCDIR") == "" {
-		t.Skip("run //tools/moves/registry:registry_native_test, which gives this test the head's tree and the sealed Bazel, buildozer and buildifier of its module graph")
+		t.Skip("run //tools/moves/registry:registry_format_test, which gives this test the head's tree and the sealed Bazel, buildozer and buildifier of its module graph")
 	}
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -100,7 +100,9 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 func headTree(t *testing.T, archive string) map[string]string {
 	t.Helper()
 	dir := t.TempDir()
-	sealedbazel.Unpack(t, archive, dir)
+	if err := sealedbazel.Unpack(archive, dir); err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{}
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
