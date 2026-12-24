@@ -60,8 +60,6 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	}
 }
 
-// nextShortCardFrame reads one server-sent event of a card's stream: its lines through the blank
-// line that ends it, or what is left at the end of the stream.
 func nextShortCardFrame(t *testing.T, stream *bufio.Reader) string {
 	t.Helper()
 	var frame strings.Builder
@@ -102,7 +100,6 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
-		// The seed gives the model the item before the model's first call, as goingBodies does.
 		if _, err := f.served.goingBodies(c.run)(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}

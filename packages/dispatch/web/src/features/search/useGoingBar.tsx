@@ -62,8 +62,6 @@ export function useGoingBar(trial: CardTrial) {
           );
           active.answer = { ...active.answer, runId: request.id };
           if (active.cancel !== undefined) {
-            // Stop was pressed before creation returned the id. Only this cancellation
-            // request, not the aborted stream read, can report a failed stop.
             await cancelRun(active, login).catch(() => {
               if (active.cancel === "stopped") show({ ...active.answer, stopFailed: true });
             });
@@ -90,7 +88,6 @@ export function useGoingBar(trial: CardTrial) {
             active.answer.runId === undefined &&
             !isRefusal(error)
           ) {
-            // The server may have accepted the question before the connection dropped.
             show({ ...active.answer, stopFailed: true });
           }
         }
@@ -100,7 +97,6 @@ export function useGoingBar(trial: CardTrial) {
       window.clearTimeout(timer);
       const asked = run.current;
       if (asked === undefined) return;
-      // Clear ownership before closing the read, including when the response to the POST is late.
       run.current = undefined;
       const superseded = input.current.words !== "" && input.current.words !== words;
       const outcome = superseded ? "replaced" : "abandoned";

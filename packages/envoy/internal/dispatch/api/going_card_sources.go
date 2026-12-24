@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// shortCardSources is every item the run gave its model (recordGoingSources), which holds each item
-// a citation names. A run an older build answered recorded none; its citations and posts name what
-// can be named of it.
 const shortCardSources = `select kind, item_id from going_request_sources where request_id = $1::uuid
   union select data->>'kind', data->>'id'
   from going_events where request_id = $1::uuid and name = $2
@@ -21,9 +18,6 @@ const shortCardSources = `select kind, item_id from going_request_sources where 
   union select 'message', message_id::text from going_request_posts
     where request_id = $1::uuid and message_id is not null`
 
-// Use the same statement as the read route for each source. Check the whole stored answer, not
-// just the frames after Last-Event-ID, on every read: prose and titles can both reveal a source's
-// private text, and the prose can name an item before, or without, a citation of it.
 func (s *server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, shortCardSources, id, contracts.GoingEventItem)
 	if err != nil {

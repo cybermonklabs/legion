@@ -19,37 +19,26 @@ type serverGoingState struct {
 	shortCardSlots     chan struct{}
 }
 
-// goingCancellation is what the cancel route answers: the run and when it was cancelled, the
-// first cancel's moment for a run cancelled before.
 type goingCancellation struct {
 	ID          string    `json:"id"`
 	CancelledAt time.Time `json:"cancelled_at"`
 }
 
-// goingCancelInput is the cancel route's optional body: why its author stops the run, which
-// names the ending the run stores (goingCancelEndings). No body, {} and an empty reason are the
-// person's stop.
 type goingCancelInput struct {
 	Reason string `json:"reason,omitempty" enum:",stopped,superseded"`
 }
 
-// The reasons a cancel names, and the ending each stores: the person stopped the answer
-// (ANSWER_STOPPED), the default, or asked a newer question, which the bar cancels the older run
-// for on the keystroke before that question's POST (ANSWER_SUPERSEDED).
 const (
 	goingCancelStopped    = "stopped"
 	goingCancelSuperseded = "superseded"
 )
 
-// goingCancelEndings is the ending each reason a cancel may name stores, the empty reason being
-// the person's stop.
 var goingCancelEndings = map[string]string{
 	"":                    going.AnswerStopped,
 	goingCancelStopped:    going.AnswerStopped,
 	goingCancelSuperseded: going.AnswerSuperseded,
 }
 
-// cancelGoingRequest ends an answer without allowing another frame to be stored.
 func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[goingCancelInput](r)
 	ending, known := goingCancelEndings[input.Reason]
@@ -64,8 +53,6 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, ending)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// The sweep deleted the run between the read and the cancel: there is nothing left to
-		// stop, and nothing of it to read.
 		writeGoingRequestNotFound(w, r)
 		return
 	}

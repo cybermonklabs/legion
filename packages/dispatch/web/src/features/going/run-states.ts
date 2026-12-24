@@ -88,9 +88,6 @@ const FAILURE_WORDS: Readonly<
   MODEL_REPLY_TOO_LARGE: { text: "The model's reply was too long to read." },
 };
 
-/** How an answer was withdrawn: a comment or an issue message it read
- *  was deleted by another writer (`read_deleted`), or only by deletes the run's own approved plan
- *  made (`run_deleted`). */
 export type Withdrawal = "read_deleted" | "run_deleted";
 
 export const WITHDRAWN_WORDS: Readonly<Record<Withdrawal, string>> = {
@@ -110,9 +107,6 @@ export function withdrawalOf(reason: string): Withdrawal | undefined {
   }
 }
 
-/** What a run, its chip and a short answer say while they wait on a 429 the model service
- *  answered, until `until` (`waitUntil`), a time the reader's own clock writes in hours and
- *  minutes (`clockWords`): "Waiting for the model service until 10:05". */
 export function waitWords(until: string): string {
   return `Waiting for the model service until ${clockWords(Date.parse(until))}`;
 }
@@ -128,7 +122,6 @@ function withdrawalEndWords(reason: string): EndWords | undefined {
   };
 }
 
-/** The failed state is shared by a card and a run; the card never needs the run's stop states. */
 export function failureWords(reason: string): EndWords {
   const withdrawal = withdrawalEndWords(reason);
   if (withdrawal !== undefined) return withdrawal;
@@ -148,24 +141,6 @@ export function failureWords(reason: string): EndWords {
   };
 }
 
-/**
- * How the end of a run in `state`, stopped or failed with `reason` (its end frame's, or its
- * record's), reads for its person (design v2, state 9, rule 7): developer failures get the
- * sentences below, while agent unavailability keeps the capability's setting and repair reason.
- * A bound is a pause: "Stopped at Standard's time limit", with how long the model was busy where
- * the reason says it was busy for more than half the time ("· the model was busy for 52s of it"),
- * what the run did so far (`didSoFar`, "read 14 items") and Continue, with Continue in Deep below
- * Deep. A stop the model's provider refused says what it refused to read, as its reason says
- * (`providerRefusedWords`), and what the person can do: Continue, or ask in other words, where its
- * end offered Continue, else ask in other words. A stop for a model that sent no answer says so,
- * and that Continue or a new question asks it again (`EMPTY_REPLY_WORDS`), with Continue and no
- * Continue in Deep, whether it reads as a bound from its end frame or, from its record alone, as
- * a stop. A Stop is the person's own pause, so it says what the run did before it, "Stopped · read
- * 1 item", and offers Continue; one its grant ended says why, and offers nothing a lapsed grant
- * would refuse again. A failure is one sentence and Try again, or the sentence of state 13 for a
- * Dispatch with no answering model. A withdrawn run, stopped or failed, says its withdrawal's
- * sentence (`WITHDRAWN_WORDS`) and offers nothing. Undefined for a run that has not stopped or failed.
- */
 export function endWords(
   state: RunState,
   reason: string,

@@ -1160,7 +1160,6 @@ _MULTIPROCESS_PHASES = [
     for shard in range(1, 4)
 ]
 
-# If this test fails because it is brittle, delete it.
 [
     bun_script_test(
         name = "e2e_multiprocess_" + phase,
@@ -1225,7 +1224,6 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# If this test fails because it is brittle, delete it.
 bun_script_test(
     name = "e2e_cross_build_previous",
     size = "small",

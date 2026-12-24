@@ -307,13 +307,6 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-// recordGoingSources names each item the run gives its model, before the model reads it, so before
-// any frame the item can shape. Every hit goes to going_request_sources, since the model reads
-// each hit's kind, id and title whether or not it has a body (going's writeItem), and the answer
-// can name an item before, or without, citing it: each read of the stream checks that its reader
-// can still read every one (canReplayShortCard). Each comment and issue message whose text the run
-// gives also goes to going_request_posts, which ends the run at its delete
-// (graphstore.RunWithdrawnSQL).
 func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
 	if len(hits) == 0 {
 		return nil
