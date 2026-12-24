@@ -2501,7 +2501,10 @@ func leftOfGiveUp(t *testing.T) time.Duration {
 }
 
 func giveUp(t testing.TB) clock.Deadline {
-	return clock.DeadlineAt(testwait.GiveUpAt(t))
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return clock.DeadlineAt(end, true)
+	}
+	return clock.Deadline{}
 }
 
 type stopped struct {

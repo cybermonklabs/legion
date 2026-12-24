@@ -65,8 +65,17 @@ func openEmptyTestStore(t *testing.T) *Store {
 }
 
 func withTestDeadline(t testing.TB, s *Store) *Store {
-	s.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	s.SetLockingDeadlineForTest(testDeadline(t))
 	return s
+}
+
+// testDeadline is t's give-up as a migration Deadline, or the zero Deadline, which keeps
+// production's bounds, where t has none.
+func testDeadline(t testing.TB) clock.Deadline {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return clock.DeadlineAt(end, true)
+	}
+	return clock.Deadline{}
 }
 
 func randomDatabaseSuffix(t *testing.T) string {

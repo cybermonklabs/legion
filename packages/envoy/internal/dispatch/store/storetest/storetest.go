@@ -515,7 +515,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
 // drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
 // store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
-// (WithTestDeadline).
+// (withTestDeadline).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -539,7 +539,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
-	return WithTestDeadline(t, database)
+	return withTestDeadline(t, database)
 }
 
 // createFrom runs create, a create database that copies from, and answers what it copied and its
