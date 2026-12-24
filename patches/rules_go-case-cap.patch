@@ -86,10 +86,10 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..efd171d
+index 0000000..d4b8d43
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,353 @@
 +package bzltestutil
 +
 +import (
@@ -107,13 +107,25 @@ index 0000000..efd171d
 +	"time"
 +)
 +
++const (
++	reportResolution      = .01
++	frameLatencyAllowance = .05
++)
++
 +type caseSpan struct {
 +	start, end time.Time
 +}
 +
 +type caseTest struct {
-+	since  time.Time
-+	paused bool
++	since              time.Time
++	beforePause        time.Duration
++	paused             bool
++	parallelDescendant bool
++}
++
++type caseBudget struct {
++	span  caseSpan
++	limit time.Duration
 +}
 +
 +type caseClock struct {
@@ -121,6 +133,7 @@ index 0000000..efd171d
 +	beforePause        caseSpan
 +	subtests           map[string]caseTest
 +	spans              []caseSpan
++	budgets            []caseBudget
 +	lastSubEnd         time.Time
 +	parallelDescendant bool
 +}
@@ -140,8 +153,6 @@ index 0000000..efd171d
 +	clock.addSpan(clock.beforePause)
 +	end := now
 +	if clock.parallelDescendant && clock.lastSubEnd.After(start) && seconds >= 0 {
-+		const reportResolution = .01
-+		const frameLatencyAllowance = .05
 +		tail := now.Sub(clock.lastSubEnd)
 +		bound := max(0, seconds+reportResolution-beforePause.Seconds()-tail.Seconds()) + frameLatencyAllowance
 +		if bound < now.Sub(start).Seconds() {
@@ -153,21 +164,80 @@ index 0000000..efd171d
 +	return clock.elapsed()
 +}
 +
-+func (clock *caseClock) elapsed() time.Duration {
-+	slices.SortFunc(clock.spans, func(a, b caseSpan) int { return a.start.Compare(b.start) })
-+	var end time.Time
-+	var total time.Duration
-+	for _, span := range clock.spans {
-+		if span.end.After(end) {
-+			start := span.start
-+			if start.Before(end) {
-+				start = end
-+			}
-+			total += span.end.Sub(start)
-+			end = span.end
++func (clock *caseClock) resumeDescendant(top, name string) {
++	clock.parallelDescendant = true
++	for at := strings.LastIndexByte(name, '/'); at > len(top); at = strings.LastIndexByte(name[:at], '/') {
++		prefix := name[:at]
++		if test, ok := clock.subtests[prefix]; ok {
++			test.parallelDescendant = true
++			clock.subtests[prefix] = test
 +		}
 +	}
-+	return total
++}
++
++func (clock *caseClock) addDescendant(test caseTest, now time.Time, seconds float64) {
++	span := caseSpan{test.since, now}
++	if test.parallelDescendant && seconds >= 0 {
++		bound := max(0, seconds+reportResolution-test.beforePause.Seconds()) + frameLatencyAllowance
++		if bound < now.Sub(test.since).Seconds() {
++			limit := time.Duration(math.Round(bound * float64(time.Second)))
++			clock.budgets = append(clock.budgets, caseBudget{span, limit})
++			return
++		}
++	}
++	clock.addSpan(span)
++}
++
++func mergeCaseSpans(spans []caseSpan) ([]caseSpan, time.Duration) {
++	slices.SortFunc(spans, func(a, b caseSpan) int { return a.start.Compare(b.start) })
++	merged := spans[:0]
++	var total time.Duration
++	for _, span := range spans {
++		if len(merged) == 0 || span.start.After(merged[len(merged)-1].end) {
++			merged = append(merged, span)
++			total += span.end.Sub(span.start)
++		} else if last := &merged[len(merged)-1]; span.end.After(last.end) {
++			total += span.end.Sub(last.end)
++			last.end = span.end
++		}
++	}
++	return merged, total
++}
++
++func uncoveredCaseTime(spans []caseSpan, window caseSpan) time.Duration {
++	remaining := window.end.Sub(window.start)
++	i := sort.Search(len(spans), func(i int) bool { return spans[i].end.After(window.start) })
++	for ; i < len(spans) && spans[i].start.Before(window.end); i++ {
++		start, end := spans[i].start, spans[i].end
++		if start.Before(window.start) {
++			start = window.start
++		}
++		if end.After(window.end) {
++			end = window.end
++		}
++		remaining -= end.Sub(start)
++	}
++	return remaining
++}
++
++func (clock *caseClock) elapsed() time.Duration {
++	known, total := mergeCaseSpans(clock.spans)
++	if len(clock.budgets) == 0 {
++		return total
++	}
++	estimate := total
++	for _, budget := range clock.budgets {
++		estimate += min(budget.limit, uncoveredCaseTime(known, budget.span))
++	}
++	if estimate == total {
++		return total
++	}
++	envelope := known
++	for _, budget := range clock.budgets {
++		envelope = append(envelope, budget.span)
++	}
++	_, full := mergeCaseSpans(envelope)
++	return min(estimate, full)
 +}
 +
 +type caseCap struct {
@@ -233,12 +303,15 @@ index 0000000..efd171d
 +		}
 +	case "cont":
 +		test.since = now
-+		clock.parallelDescendant = clock.parallelDescendant || subtest
++		if subtest {
++			clock.resumeDescendant(top, name)
++		}
 +		test.paused = false
 +	case "pause":
 +		span := caseSpan{test.since, now}
 +		test.paused = true
 +		if subtest {
++			test.beforePause = now.Sub(test.since)
 +			clock.addSpan(span)
 +		} else {
 +			clock.beforePause = span
@@ -246,7 +319,7 @@ index 0000000..efd171d
 +	default:
 +		if subtest {
 +			clock.lastSubEnd = now
-+			clock.addSpan(caseSpan{test.since, now})
++			clock.addDescendant(test, now, seconds)
 +			delete(clock.subtests, name)
 +			return
 +		}
@@ -372,10 +445,10 @@ index 0000000..efd171d
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
-index 0000000..3f276bc
+index 0000000..ee76ae8
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,302 @@
 +package bzltestutil
 +
 +import (
@@ -448,7 +521,42 @@ index 0000000..3f276bc
 +			{30000, "=== CONT  TestOne/a/b/c"}, {31000, "--- PASS: TestOne/a/b/c (1.00s)"},
 +			{31000, "--- PASS: TestOne/a/b (0.00s)"}, {31000, "--- PASS: TestOne/a (0.00s)"},
 +			{31000, "--- PASS: TestOne (0.00s)"},
-+		}, 21.06, false},
++		}, 1.18, false},
++		{"nested parallel descendants wait for outside slots", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{0, "=== CONT  TestOne/a"}, {200, "=== RUN   TestOne/a/b"}, {200, "=== PAUSE TestOne/a/b"},
++			{84200, "=== CONT  TestOne/a/b"}, {84400, "--- PASS: TestOne/a/b (0.20s)"},
++			{84400, "--- PASS: TestOne/a (0.20s)"}, {84400, "--- PASS: TestOne (0.00s)"},
++		}, .52, false},
++		{"serial reacquire is also inside the top-level body", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"},
++			{0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
++			{0, "=== CONT  TestOne/a/b"}, {200, "--- PASS: TestOne/a/b (0.20s)"},
++			{84200, "--- PASS: TestOne/a (0.00s)"}, {84200, "--- PASS: TestOne (84.20s)"},
++		}, 84.2, true},
++		{"nested leaf does seventy seconds of work", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
++			{1000, "=== CONT  TestOne/a/b"}, {71000, "--- PASS: TestOne/a/b (70.00s)"},
++			{71000, "--- PASS: TestOne/a (0.00s)"}, {71000, "--- PASS: TestOne (0.00s)"},
++		}, 70.12, true},
++		{"nested late cleanup counts once", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
++			{70000, "=== CONT  TestOne/a/b"}, {71000, "--- PASS: TestOne/a/b (1.00s)"},
++			{105000, "--- PASS: TestOne/a (34.00s)"}, {105000, "--- PASS: TestOne (0.00s)"},
++		}, 35.12, false},
++		{"overlapping nested cleanup uses upper bound", []frame{
++			{0, "=== RUN   TestOne"},
++			{0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{0, "=== RUN   TestOne/b"}, {0, "=== PAUSE TestOne/b"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== RUN   TestOne/a/leaf"}, {0, "=== PAUSE TestOne/a/leaf"},
++			{0, "=== CONT  TestOne/b"}, {0, "=== RUN   TestOne/b/leaf"}, {0, "=== PAUSE TestOne/b/leaf"},
++			{70000, "=== CONT  TestOne/a/leaf"}, {70000, "=== CONT  TestOne/b/leaf"},
++			{71000, "--- PASS: TestOne/a/leaf (1.00s)"}, {71000, "--- PASS: TestOne/b/leaf (1.00s)"},
++			{105000, "--- PASS: TestOne/a (34.00s)"}, {105000, "--- PASS: TestOne/b (34.00s)"},
++			{105000, "--- PASS: TestOne (0.00s)"},
++		}, 69.18, true},
 +		{"serial parent with work after launching children", []frame{
 +			{0, "=== RUN   TestOne"}, {1000, "=== RUN   TestOne/a"}, {1000, "=== PAUSE TestOne/a"},
 +			{70000, "=== CONT  TestOne/a"}, {71000, "--- PASS: TestOne/a (1.00s)"},
@@ -553,6 +661,19 @@ index 0000000..3f276bc
 +			}
 +			t.Fatal("missing TestOne record")
 +		})
++	}
++}
++
++func TestCaseClockUnlocatedCleanup(t *testing.T) {
++	span := func(start, end int64) caseSpan {
++		return caseSpan{time.Unix(start, 0), time.Unix(end, 0)}
++	}
++	clock := caseClock{
++		spans:   []caseSpan{span(0, 34), span(40, 41), span(86, 120)},
++		budgets: []caseBudget{{span(0, 120), 34 * time.Second}},
++	}
++	if got := clock.elapsed(); got != 103*time.Second {
++		t.Fatalf("cleanup may run between the occupied endpoints: got %v, want 103s", got)
 +	}
 +}
 +
