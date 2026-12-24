@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
@@ -1227,4 +1228,13 @@ exports_files(
         "startup_github_loops.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+sh_test(
+    name = "scratch_readme_names_migrations_test",
+    srcs = ["scratch_readme_names_migrations_test.sh"],
+    data = [
+        "README.md",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
 )
