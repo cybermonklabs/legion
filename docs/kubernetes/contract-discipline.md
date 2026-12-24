@@ -177,7 +177,7 @@ A pane that has run no turn since its launch has sent no report, so it waits on 
 A stale caller's registration, but for a re-registration a hold accepts (above), is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon is relaunching
 this process onto the current plugin` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
 Its other calls but the three below get the same sentence — a claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}` — logged `api: refused a call from a process on another plugin contract`;
-the operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
+the operator's own controller instead gets `…: run legion controller start with legion and legiond from this daemon's release`, since there is no pod for the daemon to relaunch it in.
 Three calls of a stale worker are served, so that its old plugin can report while its relaunch is held: its `claims/ready`, its `claims/activity`, and, while the hold stands, a re-registration of its recorded session, which is answered with a new secret.
 Its activity report reaches the store through the claim's own machine, which checks the generation the request's secret authenticated and then the session, as it checks a ready: a report of a generation the claim has left or of another session is refused 403.
 The claim is still handed no task while it is stale (`staleRefusesClaim` in `internal/supervise/plugin.go`), so its next task goes to the process its relaunch starts on this daemon's contract.

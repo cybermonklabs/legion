@@ -62,7 +62,7 @@
 # `legion` with that commit's stamp (scripts/daemon-contract-order.sh --stamp), the build the
 # release makes. A stamp is the merge order that numbers a commit's contract entries, so a build
 # speaks the contract its stamp gives the entries its tree holds. The build first narrows the
-# tree's target list (.github/go-release-targets.json) to this host's linux target, the one binary
+# tree's target list (.github/go-release-targets.json) to this host's linux target, the binaries
 # the run executes, rewriting that file in the tree. Each side's two plugins are packed with that
 # tree's lib/pack-plugin.sh, the fixed side's from the checkout itself, whose plugins no control
 # patch changes, and installed into the Oh My Pi profile `old` or `new` as

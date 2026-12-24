@@ -30,7 +30,7 @@ Missing history, an unsuitable baseline or a failed contract or stamp read refus
 Each side's tree is a `git archive` of its commit in the run's own directory.
 `.github/scripts/release-build-legion.sh` builds each side's `legion` there, with that commit's stamp (`scripts/daemon-contract-order.sh --stamp`), which is the build the release makes.
 A stamp is the merge order that numbers a commit's contract entries, so a build speaks the contract its stamp gives the entries its tree holds.
-The build first narrows the tree's target list, `.github/go-release-targets.json`, to this host's linux target, the one binary the run executes, rewriting that file in the tree.
+The build first narrows the tree's target list, `.github/go-release-targets.json`, to this host's linux target, whose `legion` (and `legiond` beside it, in a tree that has one) the run executes, rewriting that file in the tree.
 Each side's two plugins are packed with [`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) of that side's tree; the fixed side's are packed from the checkout itself, whose plugins no control patch changes.
 Each pair is installed into an Oh My Pi profile, `old` or `new`, with [`lib/install-plugin-profile.sh`](./lib/install-plugin-profile.md#libinstall-plugin-profilesh)'s three steps: unpacked, `omp plugin install`, and `omp plugin list` showing it enabled at the unpacked directory.
 The script takes those steps itself, since that helper packs this checkout's package and these tarballs come from the old side's tree or from npm.
@@ -241,6 +241,7 @@ The build writes into such a tree: `out/`, `assets/`, the narrowed `.github/go-r
 
 The broker is a native `nats-server`, Dispatch is the daemon package's board for the daemon's own calls, and a pane's own Dispatch call is answered 404 and logged.
 A side whose build refuses a daemon on the shared Dispatch bearer boots on `dispatch_token_broker`, from a `legion-broker.yaml` that is the run's `legion.yaml` with that one line added, and trades its Dispatch token at the daemon package's scratch broker, whose answers to the daemon's `whoami` and controller publication the board gives.
+The driver reads that refusal in the side's `legion`, and in the `legiond` beside it where there is one, since a tree that has `legiond` holds its boot checks there.
 A side whose build predates that refusal boots on the panes' bearer, `dispatch_token_file`, since such a build may not take the broker under tmux.
 Envoy's listener is one server, routed by path (`envoyFront`): a publish and a role read reach the package's `noticeListener`, a role set is recorded there as that role's holder, and every other call reaches the stand-in that answers a registration with the session's own consumer subject.
 GitHub is the loopback HTTPS stand-in `delivery_rank_base_live_test.go` gives an external `legion start`, over a bare `acme/widgets` holding `main` and each issue's branch, and the two Apps' tokens are placeholders.

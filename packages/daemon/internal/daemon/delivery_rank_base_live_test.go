@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -229,6 +231,11 @@ func (s *rankArchives) build(a *rankArchive) error {
 	g.Go(func() error {
 		return rankGoIn(s.ctx, filepath.Join(a.root, "packages/daemon"), nil, "build", "-trimpath", "-o", a.legion, "./cmd/legion")
 	})
+	if _, err := os.Stat(filepath.Join(a.root, "packages/daemon/cmd/legiond")); err == nil {
+		g.Go(func() error {
+			return rankGoIn(s.ctx, filepath.Join(a.root, "packages/daemon"), nil, "build", "-trimpath", "-o", filepath.Join(filepath.Dir(a.legion), "legiond"), "./cmd/legiond")
+		})
+	}
 	g.Go(func() error {
 		return rankGoIn(s.ctx, filepath.Join(a.root, "packages/envoy"), nil, "build", "-trimpath", "-tags", "testhooks", "-o", a.dispatch, "./cmd/dispatch")
 	})
@@ -385,11 +392,23 @@ var sharedBearerSetting, _, _ = strings.Cut(sharedBearerRefusal, ":")
 
 func archivedRefusesTheSharedBearer(t *testing.T, path string) bool {
 	t.Helper()
-	binary, err := os.ReadFile(path)
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		t.Fatalf("read the archived legion %s: %v", path, err)
+		t.Fatalf("resolve the archived legion %s: %v", path, err)
 	}
-	return bytes.Contains(binary, []byte(sharedBearerSetting))
+	for _, name := range []string{resolved, filepath.Join(filepath.Dir(resolved), "legiond")} {
+		binary, err := os.ReadFile(name)
+		if errors.Is(err, fs.ErrNotExist) && name != resolved {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read the archived %s: %v", name, err)
+		}
+		if bytes.Contains(binary, []byte(sharedBearerSetting)) {
+			return true
+		}
+	}
+	return false
 }
 
 func stopLegion(t *testing.T, cmd *exec.Cmd, exited <-chan struct{}) {

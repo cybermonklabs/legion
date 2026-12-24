@@ -106,9 +106,7 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 	if !migrate {
 		return p
 	}
-	if _, err := p.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, p.cfg.PostgresDSN, p.st)
 	return p
 }
 

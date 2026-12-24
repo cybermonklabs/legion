@@ -36,6 +36,7 @@ The step fails where the two contracts are one, since the worker would then be n
 `images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract, its image by digest and whether `--old-commit` gave it.
 The script reads the older commit's contract-order stamp with HEAD's `scripts/daemon-contract-order.sh --stamp`.
 It archives that commit's whole tree for the daemon module's `../envoy` replacement, the partial clone fetching the blobs it lacks from origin, and builds its `legion` with Go alone and that stamp.
+Where that tree has `cmd/legiond`, it builds `legiond` beside `legion` the same way, since that tree's `legion start` runs `legiond` as its sibling.
 The build fails early unless the binary's `legion version --contracts` reports the same older contract.
 
 The driver (`TestStalePluginNoInstallKindLive`, `internal/daemon/stale_plugin_no_install_kind_live_test.go`, `-tags e2e`) runs in a container on the kind network, as `shared-clone-kind.sh`'s does.
@@ -55,7 +56,8 @@ The two daemons use one store, one worker stream address and one set of stand-in
 The older daemon is configured with its own image and resumes the issue's suspended implementer.
 Its Sandbox runtime launches the issue pod, whose claude-envoy registers with the older daemon under that daemon's own contract.
 The driver runs the same older binary's `legion stop --config <same path>` under the same environment and waits for its exit.
-`legion stop` exits 0 without signalling when it judges the registered pid gone, which it does for every daemon whose `argv[0]` is not named `legion`, so the driver takes only its `stopped` answer as a stop.
+An older tree's `legion stop` exits 0 without signalling when it judges the registered pid gone, which it does for every daemon whose `argv[0]` is not named `legion`; a tree that has `legiond` stops the daemon through its control socket and signals nothing.
+Either way the driver takes only the `stopped` answer as a stop.
 HEAD then boots over that store, configured with its own image, while the pod stays on the older image.
 
 The recorder holds the worker's genuine initial `claims/ready` request until HEAD serves, then forwards its original authenticated body unchanged.
@@ -76,7 +78,7 @@ The pod reaches the daemon's API through a recorder of the driver's, the `daemon
 |:---|:---|
 |`prerequisites`|the host is amd64 and has the tools; kind installed or named|
 |`images`|both images by digest, chosen as above, and their contracts, which differ|
-|`older-binary`|the whole older tree builds a static `legion`, with its own contract-order stamp and a matching `version --contracts` answer|
+|`older-binary`|the whole older tree builds a static `legion`, and a static `legiond` beside it where the tree has one, with its own contract-order stamp and a matching `version --contracts` answer|
 |`binaries`|a static test binary of the driver|
 |`cluster`, `agent-sandbox`, `gvisor`|as `burstable-kind.sh`'s, through the lib|
 |`worker-image`|the older image, pulled into the node's containerd; the head's image runs no pod, so it is not pulled|

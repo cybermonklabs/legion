@@ -242,9 +242,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, r.dsn, r.st)
 	r.operatorTokenFile = r.secretFile("operator-token", testOperatorToken)
 	r.envoyToken = "role-profile-" + randomSuffix(t)
 	r.envoyTokenFile = r.secretFile("envoy-token", r.envoyToken)
@@ -886,9 +884,8 @@ func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (stri
 		if err != nil {
 			return nil, err
 		}
-		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, tmuxReads{environ: environ, tmuxPath: tmuxPath}, log)
+		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, tmuxReads{environ: environ, tmuxPath: tmuxPath}, log, r.legion)
 		opts.StreamAddress, opts.Conns = address, listener
-		opts.Executable = func() (string, error) { return r.legion, nil }
 		rt, err := tmux.New(opts)
 		if err != nil {
 			return nil, err

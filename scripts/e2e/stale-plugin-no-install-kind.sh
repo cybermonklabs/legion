@@ -229,12 +229,19 @@ stale_plugin_migrations "$root" "$old" "$work/old-migrations" ||
   fail "could not take the store migrations of $old; see the baseline diagnostic above"
 no_install_old_migrations=("$work/old-migrations"/*.up.sql)
 note "the store is migrated with $old's own ${#no_install_old_migrations[@]} migrations, the newest ${no_install_old_migrations[-1]##*/}"
-# The binary is named legion: `legion stop` signals the registered pid only while that process's
-# argv[0] is named legion (registry.Alive), and otherwise drops the entry and signals nothing.
+# The binary is named legion: a tree's `legion stop` before the daemon's control socket signals the
+# registered pid only while that process's argv[0] is named legion (registry.Alive), and otherwise
+# drops the entry and signals nothing.
 CGO_ENABLED=0 go -C "$work/old-tree/packages/daemon" build -buildvcs=false \
   -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$no_install_old_stamp" \
   -o "$work/old-bin/legion" ./cmd/legion >"$evidence/build-older.log" 2>&1 ||
   fail "could not build the older legion from $old; see $evidence/build-older.log"
+if [ -d "$work/old-tree/packages/daemon/cmd/legiond" ]; then
+  CGO_ENABLED=0 go -C "$work/old-tree/packages/daemon" build -buildvcs=false \
+    -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$no_install_old_stamp" \
+    -o "$work/old-bin/legiond" ./cmd/legiond >>"$evidence/build-older.log" 2>&1 ||
+    fail "could not build the older legiond from $old; see $evidence/build-older.log"
+fi
 no_install_old_contracts=$("$work/old-bin/legion" version --contracts) ||
   fail "the older binary could not report its contract"
 read -r no_install_contract_label no_install_binary_contract <<<"${no_install_old_contracts%%$'\n'*}"
