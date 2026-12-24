@@ -1431,9 +1431,12 @@ def refresh_plan(argv, tool_tree, *, on_namespace=lambda _: None):
     name = f"dispatch-eval-copy-{args.night}-{os.environ.get('POD_UID', '')}"
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", pod) or copy_snapshot.export_night(name) != args.night:
         raise JobError("refresh requires a dated export and the Pod's name and UID")
-    tool = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tool_tree, text=True).strip()
-    main, ref = subprocess.check_output(["git", "ls-remote", "--exit-code", PUBLIC_REPOSITORY, "refs/heads/main"],
-                                        cwd=tool_tree, text=True).split()
+    tool = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tool_tree, text=True, timeout=5).strip()
+    try:
+        main, ref = subprocess.check_output(["git", "ls-remote", "--exit-code", PUBLIC_REPOSITORY, "refs/heads/main"],
+                                            cwd=tool_tree, text=True, timeout=30).split()
+    except subprocess.TimeoutExpired:
+        raise JobError("Timed out looking up main for the refresh") from None
     if ref != "refs/heads/main" or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (tool, main)):
         raise JobError("refresh could not resolve the tool commit and main")
     plan = {"tool_commit": tool, "main_commit": main, "run_id": name, "profile": profile,

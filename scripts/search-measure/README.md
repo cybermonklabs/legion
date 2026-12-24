@@ -448,6 +448,8 @@ The Job logs each build's `/healthz` status, commits, and schema version in a `h
 ### Nightly refresh
 
 Run `python3 scripts/search-measure/copy_run_job.py refresh --profile /path/to/profile.json --night YYYY-MM-DD` in the worker's `builds/dispatch-eval-copy-refresh` CronJob after the export is whole.
+Before fetching the pinned tool checkout, the CronJob deletes expired `dispatch-eval-copy-<date>-<pod UID>` snapshots in `builds` using the worker API and the current UTC time.
+This sweep uses the container's tools, not the checkout, so a failed fetch cannot skip it.
 Use an empty 500 GiB ephemeral claim named `scratch` mounted at `/scratch` for PostgreSQL alone, and a separate disk-backed work volume of the same size mounted at `/work` for the tool checkout, builds, downloads, and logs.
 Provide the Pod's name and UID in `POD_NAME` and `POD_UID`.
 The CronJob needs the snapshot admission policy, a `VolumeSnapshotClass` for the disk driver with `deletionPolicy: Delete`, and the refresh service account's read-only Workload Identity binding for the export.
@@ -458,7 +460,7 @@ The copy submitter needs `list` on worker `builds` snapshots; it uses the worker
 The refresh uses the scheduled night's export and boots `main` with embedding off so that building keyword indexes cannot replace production's vectors.
 It writes `copy-refresh.json` to the disk with the export night, restore time and report, search item counts, and the skewed item keys, their count, and the start of the export window.
 It stops PostgreSQL before it takes the snapshot.
-It waits for the new snapshot to be ready before deleting the preceding ready snapshot and sweeps expired snapshots even when the refresh fails.
+It waits for the new snapshot to be ready before deleting the preceding ready snapshot and repeats the expiry sweep even if the lookup of `main` or the refresh itself fails.
 It does not rotate a newer snapshot out of service on an older retry.
 When a copy run uses the disk, its submitter saves the refresh record as `copy-refresh-<snapshot-name>.json` on the reference set issue.
 No refresh or copy Job writes to Dispatch.
