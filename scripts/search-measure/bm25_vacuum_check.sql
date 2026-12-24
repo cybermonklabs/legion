@@ -118,19 +118,24 @@ DO $$
 DECLARE
     expected bigint := (SELECT count(*) FROM bm25_fresh_items WHERE kind = 'comment');
     before bm25_readings%ROWTYPE;
+    plain bm25_readings%ROWTYPE;
     repaired bm25_readings%ROWTYPE;
     fresh bm25_readings%ROWTYPE;
 BEGIN
     SELECT * INTO STRICT before FROM bm25_readings WHERE phase = 'after-update';
+    SELECT * INTO STRICT plain FROM bm25_readings WHERE phase = 'after-plain';
     SELECT * INTO STRICT repaired FROM bm25_readings WHERE phase = 'after-full';
     SELECT * INTO STRICT fresh FROM bm25_readings WHERE phase = 'fresh-index';
     IF expected <> 3000 OR fresh.documents <> expected OR repaired.documents <> fresh.documents
        OR repaired.ranked <> fresh.ranked THEN
         RAISE EXCEPTION 'FAIL: rebuilt counts, scores, or order differ from the fresh index';
     END IF;
+    IF plain.documents <> fresh.documents OR plain.ranked <> fresh.ranked THEN
+        RAISE EXCEPTION 'FAIL: the runner''s plain vacuum did not match the fresh index';
+    END IF;
     IF before.documents = fresh.documents AND before.ranked = fresh.ranked THEN
         RAISE EXCEPTION 'INCONCLUSIVE: the reading immediately after UPDATE did not differ from the fresh index';
     END IF;
 END
 $$;
-\echo PASS: full vacuum matches the fresh index and changed the pre-vacuum reading
+\echo PASS: plain vacuum (the runner step) and full vacuum both match the fresh index; the post-update reading differs.

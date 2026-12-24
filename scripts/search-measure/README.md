@@ -518,7 +518,7 @@ The command leaves these placeholders for the Job:
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
 | `search_items_refresh_timeout_seconds` | How long a rewrite build may wait for `search_items_refresh.done`, in whole seconds from 1 to 43,200. Defaults to 21,600 (six hours). |
-| `search_items_vacuum_timeout_seconds` | Time budget in seconds for rebuilding `search_items` after a rewrite, from 1 to 43,200. Defaults to 3,600 (one hour). |
+| `search_items_vacuum_timeout_seconds` | Time budget in seconds for `VACUUM (ANALYZE)` on `search_items` after a rewrite, from 1 to 43,200. Defaults to 3,600 (one hour). |
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
@@ -548,8 +548,7 @@ A marked build embeds the whole database again.
 Set `rewrites_search_items: true` for a build that rewrites `search_items` after boot.
 The command runs that build last and refuses a second rewrite build because it would see the first one's changes.
 If any earlier build uses a different embedder or embedded text version, set `mark: true` on the rewrite build so it cannot reuse the earlier build's vectors.
-After the rewrite build is healthy, the Job waits for `search_items_refresh` to report completion, then runs `VACUUM (FULL, ANALYZE) search_items` to rebuild the indexes before any search or named script.
-The vacuum disables parallel index maintenance in its PostgreSQL session because pg_textsearch 1.5.1 can build partial indexes incorrectly in parallel.
+After the rewrite build is healthy, the Job waits for `search_items_refresh` to report completion, then runs `VACUUM (ANALYZE) search_items` with parallel index maintenance disabled before any search or named script.
 The estimate reserves the configured wait and vacuum budgets; these are limits, not measured durations.
 Both steps leave the final 60 seconds of the Job for cleanup and final log frames.
 If the table is missing, the wait expires, or the vacuum fails or times out, the command saves the earlier builds' answers but refuses the run without scoring a comparison.
@@ -648,9 +647,9 @@ psql -X --no-password --file=scripts/search-measure/bm25_vacuum_check.sql "$DISP
 
 The control rewrites every row of a synthetic search table with Dispatch's partial comment index.
 It reads the index's document count and the ranked scores for a two-term query immediately after the update, after ordinary vacuum, after serial full vacuum, and on a fresh index over the final rows.
-`PASS` requires the full-vacuum reading to match the fresh index and the reading before any vacuum to differ.
-The script reports separately whether ordinary vacuum matches the fresh index.
-`INCONCLUSIVE` means the update did not reproduce a difference before vacuum; a full-vacuum reading that differs from the fresh one fails.
+`PASS` requires the reading before any vacuum to differ and both vacuum readings to match the fresh index.
+In build-service run `20261224T220806Z-3889789df3d9-59ca`, the rewrite doubled the indexed document count from 3,000 to 6,000; plain vacuum restored the count to 3,000 and matched the fresh index's top-ten scores and order.
+`INCONCLUSIVE` means the update did not reproduce a difference before vacuum; either vacuum reading that differs from the fresh one fails.
 
 ### Scoring and records
 
