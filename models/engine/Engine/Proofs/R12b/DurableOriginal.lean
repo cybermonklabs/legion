@@ -35,11 +35,40 @@ theorem recoveredTerminalReceiptOfLiveDelivery (live : CertifiedOriginal Tempora
     r12_19_intentReceipt (RecoveredDecision.terminalRules true) :=
   RecoveredDecision.terminalReceiptOfDurableLife (durableLifeOfLiveDelivery live)
 
+/-- DurableLife for every fair run of the Original engine, with the
+published LiveDelivery certificate. -/
+theorem certifiedDurableLife : CertifiedOriginal Temporal DurableLife :=
+  durableLifeOfLiveDelivery Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
+theorem certifiedReportObligation : r12_19_sourceObligation :=
+  reportObligationOfLiveDelivery Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
+theorem certifiedReportAfterEnd : r12_19_reportAfterArchitectEnd :=
+  reportAfterEndOfLiveDelivery Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
+theorem certifiedRecoveredDecision :
+    r12_19_obligationDecision RecoveredDecision.WorkArm.dropsDecision.rules :=
+  recoveredDecisionOfLiveDelivery Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
+theorem certifiedRecoveredIntent :
+    r12_19_decisionIntent RecoveredDecision.WorkArm.splitsIntent.rules :=
+  recoveredIntentOfLiveDelivery Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
+theorem certifiedRecoveredTerminalReceipt :
+    r12_19_intentReceipt (RecoveredDecision.terminalRules true) :=
+  recoveredTerminalReceiptOfLiveDelivery Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
 #print axioms durableLifeOfLiveDelivery
 #print axioms reportObligationOfLiveDelivery
 #print axioms reportAfterEndOfLiveDelivery
 #print axioms recoveredDecisionOfLiveDelivery
 #print axioms recoveredIntentOfLiveDelivery
 #print axioms recoveredTerminalReceiptOfLiveDelivery
+#print axioms certifiedDurableLife
+#print axioms certifiedReportObligation
+#print axioms certifiedReportAfterEnd
+#print axioms certifiedRecoveredDecision
+#print axioms certifiedRecoveredIntent
+#print axioms certifiedRecoveredTerminalReceipt
 
 end Engine.V7.Proofs.R12b
