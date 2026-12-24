@@ -143,9 +143,8 @@ type mintRig struct {
 	caPEM         string
 	trust         *x509.CertPool
 
-	mu      sync.Mutex
-	trouble listingTrouble
-	// machines is every Machine the rig made, whose give-backs count waits for.
+	mu       sync.Mutex
+	trouble  listingTrouble
 	machines []*requests.Machine
 }
 
@@ -446,9 +445,6 @@ type mintCount struct {
 	tokens, revokes, listings, elsewhere int
 }
 
-// count reads the upstreams once every give-back of the rig's machines has ended: a give-back
-// revokes in the background (giveBack), and a revoke that had not landed would read as none, or
-// land in a later count's window.
 func (r *mintRig) count() mintCount {
 	r.mu.Lock()
 	machines := slices.Clone(r.machines)

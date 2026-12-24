@@ -35,7 +35,6 @@ func newFieldFixture(t *testing.T, taskRequester string) *taskFixture {
 	return f
 }
 
-// fieldNarrowing is the github_app field naming acme's repository as a released client sends it.
 func (f *taskFixture) fieldNarrowing(t *testing.T, repository string) GitHubAppNarrowing {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"owner": "acme", "repositories": []string{repository}})
@@ -111,14 +110,8 @@ func TestGitHubAppFieldChoosesAnAuthorizedProfileForItsTarget(t *testing.T) {
 	}
 }
 
-// narrowedFieldProfile is GITHUB_NARROWED, the one profile of TASK_APP once TASK_APP is tagged
-// proxy-narrowed=true: behind the github kind, its allow narrowing TASK_APP to reads of acme's
-// repositories, granted to fixtureService at once.
 const narrowedFieldProfile = `{"name": "GITHUB_NARROWED", "source": "TASK_APP", "requesters": ["` + fixtureService + `"], "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/acme/"}]}`
 
-// newNarrowedFieldFixture is newFieldFixture with TASK_APP tagged proxy-narrowed=true and served
-// through GITHUB_NARROWED alone, while BROKER_GITHUB_APP_FIELD_SECRETS still names TASK_APP and
-// the field still serves fixtureService.
 func newNarrowedFieldFixture(t *testing.T) *taskFixture {
 	t.Helper()
 	f := newFieldFixture(t, fixtureService)
@@ -137,11 +130,6 @@ func newNarrowedFieldFixture(t *testing.T) *taskFixture {
 	return f
 }
 
-// fieldGrant writes the rows of an automatic grant of name to the fixture's pod made from
-// narrowing, as a broker that served name through the github_app field wrote them: the request,
-// decided under the live policy's version, its one name with the fingerprint and the kind that
-// policy serves it with and narrowing's target and read_only, and its grant of an hour. It answers
-// the grant's id.
 func (f *taskFixture) fieldGrant(t *testing.T, name string, narrowing GitHubAppNarrowing) string {
 	t.Helper()
 	set := f.m.Policy.Get()
