@@ -247,7 +247,7 @@ theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Bo
   · exact Or.inl outcome
   have staysOpen (h : Nat) (after : n ≤ h) : DutyOpen (r.state h) key duty :=
     Classical.byContradiction fun closed => outcome (Or.inr ⟨h, after, Or.inr (Or.inr closed)⟩)
-  refine Or.inr ⟨m, later, ⟨reader, gone⟩, ?_, staysOpen (m + 1) (by omega), clock, replacement⟩
+  refine Or.inr ⟨m, later, ⟨reader, gone⟩, ?_, staysOpen (m + 1) (by omega), clock, Or.inl replacement⟩
   intro h after before read
   exact outcome (Or.inr ⟨h, after, Or.inl ⟨attempt, staysOpen h after, read, accountable h after before read⟩⟩)
 
