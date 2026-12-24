@@ -1288,7 +1288,11 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	}
 	signal()
 	settled("both marks of ACME-4 to be counted")
-	lines := countsOfACME4()[earlier:]
+	// The loop writes a count's line after its transaction commits, so the marks read as gone first.
+	lines := testwait.Until(t, "the loop to log its count of ACME-4", func() ([]map[string]any, bool) {
+		lines := countsOfACME4()[earlier:]
+		return lines, len(lines) > 0
+	})
 	if len(lines) != 1 {
 		t.Fatalf("the loop counted ACME-4 %d times for two marks %s apart, want once: %v", len(lines), second.Sub(first), lines)
 	}
