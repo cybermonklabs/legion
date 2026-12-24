@@ -277,6 +277,55 @@ go_binary(
     race = "off",
 )
 
+_MULTIPROCESS_CUTOFF_DEF = ("main.durableTakeoverAlarmAfterBuild", "12s")
+
+# keep
+go_binary(
+    name = "listener_test_short_durable_cutoff",
+    testonly = True,
+    embed = [":listener_lib"],
+    race = "off",
+    x_defs = dict([_MULTIPROCESS_CUTOFF_DEF]),
+)
+
+# keep
+go_binary(
+    name = "listener_test_twobuild",
+    testonly = True,
+    embed = [":listener_lib"],
+    gotags = ["envoy_twobuild"],
+    race = "off",
+)
+
+_MULTIPROCESS_BINARIES = json.encode([
+    {
+        "command": "envoy-listener",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :listener_test_default)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    "-X %s=%s" % _MULTIPROCESS_CUTOFF_DEF,
+                ],
+                "path": "$(rlocationpath :listener_test_short_durable_cutoff)",
+            },
+        ],
+    },
+    {
+        "command": "envoy-listener-twobuild",
+        "binaries": [{
+            "flags": [
+                "-tags",
+                "envoy_twobuild",
+            ],
+            "path": "$(rlocationpath :listener_test_twobuild)",
+        }],
+    },
+])
+
 # keep
 go_binary(
     name = "listener_test_quick_reread",
@@ -1170,21 +1219,169 @@ go_tagged_test(
 )
 
 # keep
-go_tagged_test(
-    name = "listener_multiprocess_test",
+go_test_part(
+    name = "listener_multiprocess_state_test",
+    size = "small",
+    timeout = "short",
     of = "listener_test",
-    deadline = 1200,
-    env = {},
+    args = [
+        "-test.run",
+        anchored([
+            "TestTwoPodsAnswerARoleWhoseHolderLapsedAlike",
+            "TestTwoPodsReportOneSessionStateAndLastSeen",
+            "TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails",
+            "TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite",
+        ]),
+    ],
+    data = [
+        ":listener_test_default",
+        ":listener_test_short_durable_cutoff",
+        ":listener_test_twobuild",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": _MULTIPROCESS_BINARIES},
+    gotags = ["multiprocess"],
+    package_test_files = False,
+    race = "off",
     services = [],
-    tag = "multiprocess",
+    shared_inner = True,
     tags = [
-        "cpu:16",
         "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = "listener_multiprocess_" + group + "_test",
+        size = "small",
+        timeout = "short",
+        of = "listener_multiprocess_state_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for group, cases in [
+        (
+            "connections",
+            [
+                "TestTwoPodsLogTheirOwnInstance",
+                "TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease",
+                "TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure",
+            ],
+        ),
+        (
+            "election_1_to_5",
+            ["TestTwoPodsStartedTogetherElectOneActivePodStarts1To5"],
+        ),
+        (
+            "election_6_to_10",
+            ["TestTwoPodsStartedTogetherElectOneActivePodStarts6To10"],
+        ),
+        (
+            "election_11_to_15",
+            ["TestTwoPodsStartedTogetherElectOneActivePodStarts11To15"],
+        ),
+        (
+            "election_16_to_20",
+            ["TestTwoPodsStartedTogetherElectOneActivePodStarts16To20"],
+        ),
+        (
+            "kill_delivery",
+            [
+                "TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s",
+                "TestTwoPodsSIGKILLHandsOverInOrderWithin15s",
+            ],
+        ),
+        (
+            "kill_retry",
+            [
+                "TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s",
+                "TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s",
+            ],
+        ),
+        (
+            "kill_stalled_successor",
+            ["TestTwoPodsSIGKILLWithTheSuccessorStoppedResendsOnlyUnderTheSameID"],
+        ),
+        (
+            "nats_startup",
+            ["TestTwoPodsReadinessWaitsForNATS"],
+        ),
+        (
+            "readiness",
+            [
+                "TestTwoPodsAMachineSignInIsAnsweredByTheActivePodAndTheStandby",
+                "TestTwoPodsStandbyStaysHealthyPastTheDurableCutoff",
+            ],
+        ),
+        (
+            "refused_frame",
+            ["TestTwoPodsARefusedFrameReachesItsSessionAcrossAStopAndAKill"],
+        ),
+        (
+            "released_roll",
+            [
+                "TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage",
+            ],
+        ),
+        (
+            "repeated_delivery",
+            ["TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered"],
+        ),
+        (
+            "roll",
+            [
+                "TestTwoBuildsSkipOrDoubleNoMessage",
+            ],
+        ),
+        (
+            "roll_topic_delivery",
+            [
+                "TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures",
+                "TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefreshWindow",
+            ],
+        ),
+        (
+            "roll_topic_writes",
+            [
+                "TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRefreshWindow",
+                "TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindow",
+            ],
+        ),
+        (
+            "short_drop",
+            ["TestTwoPodsShortDropKeepsTheActivePod"],
+        ),
+        (
+            "standby_send",
+            [
+                "TestTwoPodsSendThroughTheStandbyDuringATakeover",
+            ],
+        ),
+        (
+            "stop_delivery",
+            [
+                "TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s",
+                "TestTwoPodsGracefulStopDeliversWithin10s",
+            ],
+        ),
+        (
+            "stop_order",
+            [
+                "TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder",
+            ],
+        ),
+        (
+            "stop_with_frames",
+            ["TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder"],
+        ),
+    ]
+]
 
 # keep
 listener_test_parts(

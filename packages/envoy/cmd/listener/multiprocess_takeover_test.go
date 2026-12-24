@@ -87,22 +87,38 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 	}
 }
 
-// Two pods of the machine started at the same moment, 20 times, each time on a NATS account of its
-// own: once both are ready and one of them active, it stays the only active pod across four reads,
-// and each message reaches its session exactly once. It catches pods that elect by nats.go's
-// push-bound check, which is check-then-act: two pods started together both bind the durable, so
-// both report themselves active and both deliver. The row stops at the first start that fails.
+// The election cases start two pods of the same machine together twenty times, each time on a NATS
+// account of its own: once both are ready and one is active, it stays the only active pod across
+// four reads, and each message reaches its session exactly once. The cases catch pods that elect
+// by nats.go's push-bound check: two pods started together can both bind the durable, report
+// themselves active and deliver. Each case stops at the first start that fails.
 //
 // The wait asks for an active pod as well as two ready ones because a pod answers 200 role standby,
 // status degraded, with no receive, both while it holds no lease and has read no holder yet and
 // while it has just taken the lease and its receive loop has not begun preparing; mpPod.standby
 // counts that as a ready standby. Before the election ends both pods can read so, and the first
 // read would find no active pod. A pair that never elects still fails the wait.
-func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
-	// Not parallel: each of its 20 starts must have both pods ready and one of them active within
+func TestTwoPodsStartedTogetherElectOneActivePodStarts1To5(t *testing.T) {
+	mpRequireSingleElectedPod(t, 1, 5)
+}
+
+func TestTwoPodsStartedTogetherElectOneActivePodStarts6To10(t *testing.T) {
+	mpRequireSingleElectedPod(t, 6, 10)
+}
+
+func TestTwoPodsStartedTogetherElectOneActivePodStarts11To15(t *testing.T) {
+	mpRequireSingleElectedPod(t, 11, 15)
+}
+
+func TestTwoPodsStartedTogetherElectOneActivePodStarts16To20(t *testing.T) {
+	mpRequireSingleElectedPod(t, 16, 20)
+}
+
+func mpRequireSingleElectedPod(t *testing.T, first, last int) {
+	t.Helper()
 	binary := cmdtest.Build(t, "envoy-listener")
-	for start := range 20 {
-		passed := t.Run(fmt.Sprintf("start %d", start+1), func(t *testing.T) {
+	for start := first; start <= last; start++ {
+		passed := t.Run(fmt.Sprintf("start %d", start), func(t *testing.T) {
 			uri := mpNATS(t)
 			pods := []*mpPod{mpStartPod(t, binary, uri, "pod-a"), mpStartPod(t, binary, uri, "pod-b")}
 			mpEventually(t, 30*time.Second, "both pods to be ready and one of them active", func() bool {
@@ -457,13 +473,13 @@ func TestTwoPodsGracefulStopDeliversWithin10s(t *testing.T) {
 	watch.requireServed(t, signalled)
 }
 
-// A standby waits as long as the active pod runs: 140 s on, it is still up, /healthz 200 role
-// standby, and it lists the registered sessions in every poll; then a SIGTERM of the active pod
-// hands delivery to it. It catches a standby that gives up and exits at 135 s.
-func TestTwoPodsStandbyWaitsPast140s(t *testing.T) {
-	// Not parallel: pod-b must read as a standby in every poll for 140 s, which a renewal of
+func TestTwoPodsStandbyStaysHealthyPastTheDurableCutoff(t *testing.T) {
+	const cutoff = 12 * time.Second
 	uri := mpNATS(t)
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.durableTakeoverAlarmAfterBuild=" + cutoff.String()},
+	})
 	a, b := mpStartPair(t, binary, uri)
 	serving := mpStartNATSSessions(t, uri)
 	const sessionID = "ses_mp_standby_waits"
@@ -471,7 +487,7 @@ func TestTwoPodsStandbyWaitsPast140s(t *testing.T) {
 	watch := mpWatchSessions(t, b, sessionID)
 	started := time.Now()
 
-	for time.Since(started) < 140*time.Second {
+	for time.Since(started) < cutoff+time.Second {
 		select {
 		case <-b.Exited:
 			t.Fatalf("%s exited %s into its standby", b.instance, time.Since(started).Round(time.Second))
@@ -485,6 +501,7 @@ func TestTwoPodsStandbyWaitsPast140s(t *testing.T) {
 	if status, body := b.health(); status != http.StatusOK || body.Role != listenerwire.RoleStandby {
 		t.Fatalf("%s's /healthz after %s as a standby: %d %+v, want 200 role standby", b.instance, time.Since(started).Round(time.Second), status, body)
 	}
+	t.Logf("%s stayed healthy in standby past the %s durable cutoff", b.instance, cutoff)
 
 	signalled := a.Terminate(t)
 	mpWaitActive(t, b, mpGracefulBound)

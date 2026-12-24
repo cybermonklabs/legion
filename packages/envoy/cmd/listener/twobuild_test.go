@@ -65,11 +65,23 @@ func tbQuiesce(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, fau
 	publisher.quiesce(t, serving, func() { fault(mpSessionsOf(publisher.sent)) })
 }
 
-func tbObserveTraffic(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, targets []mpTarget, within time.Duration, what string, ready func() bool) {
+func tbObserveTraffic(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, targets []mpTarget, within time.Duration, what string, ready func() bool, pause func()) {
 	t.Helper()
 	started := time.Now()
-	if testwait.Holds(within, 100*time.Millisecond, func() bool { return !ready() }) {
+	if testwait.Holds(within, 100*time.Millisecond, func() bool {
+		if !ready() {
+			return true
+		}
+		if pause != nil && len(mpSessionsOf(publisher.since(started))) == len(targets) {
+			pause()
+			pause = nil
+		}
+		return false
+	}) {
 		t.Fatalf("%s did not hold throughout the %s publishing window", what, within)
+	}
+	if pause != nil {
+		pause()
 	}
 	messages := publisher.since(started)
 	sessions := mpSessionsOf(messages)
@@ -90,7 +102,14 @@ func tbKill(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *m
 			t.Fatalf("before killing %s, want %s push-bound: %v, %v", pod.instance, publisher.consumer, before, err)
 		}
 		killed = pod.kill(t)
-		pod.WaitExit(t, "SIGKILL")
+		mpEventually(t, 3*time.Second, pod.instance+" to exit after SIGKILL", func() bool {
+			select {
+			case <-pod.Exited:
+				return true
+			default:
+				return false
+			}
+		})
 		// Publishing while JetStream still sees the dead pod's binding would cross the fault.
 		const within = 3 * time.Second
 		ctx, cancel := context.WithTimeout(t.Context(), within)
@@ -205,9 +224,10 @@ func tbRequireQuietDelivery(t *testing.T, serving *mpNATSSession, messages []mpM
 // stream subject more, through a graceful and a hard take-over in each direction. The plain build is
 // active and the other build standby; a SIGTERM of the plain pod makes the other build active; a
 // plain pod starts as its standby; a SIGKILL of the other build makes the plain build active again.
-// A message is published every 40 ms on each subject the plain build's stream stores (tbTargets),
-// each to a session of its own, but not across a signal: publishing pauses for each SIGTERM and
-// SIGKILL (tbTerminate, tbKill). Each session takes each of its messages exactly once.
+// A message is published every 40 ms, cycling through the subjects the plain build's stream stores
+// (tbTargets). Before either signal, publishing pauses once each subject has a message in the
+// standby window, so durable copy acknowledgements can settle while the role checks continue.
+// Publishing resumes after the signal; each session takes each of its messages exactly once.
 // The subject only the other build adds has no session here: a session following it is
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures's.
 func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
@@ -224,30 +244,32 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 		tbRegister(t, plainA, serving, targets)
 		publisher := mpConnectPublisher(t, uri)
 		stop := publisher.everyOn(tbEvery, targets...)
-		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-a active", plainA.active)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-a active", plainA.active, nil)
 
 		extraB := mpStartPod(t, extra, uri, "pod-b")
 		mpWaitStandby(t, extraB, 30*time.Second)
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-a active and pod-b standby", func() bool {
 			return plainA.active() && extraB.standby()
-		})
+		}, stop)
 
 		stopped := tbTerminate(t, publisher, serving, plainA)
+		stop = publisher.everyOn(tbEvery, targets...)
 		mpWaitActive(t, extraB, 60*time.Second)
 		t.Logf("%s (envoy_twobuild) took over %s after %s's SIGTERM", extraB.instance, time.Since(stopped.signalled).Round(time.Millisecond), plainA.instance)
 		stopped.waitExit(t)
-		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-b active", extraB.active)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-b active", extraB.active, nil)
 
 		plainC := mpStartPod(t, plain, uri, "pod-c")
 		mpWaitStandby(t, plainC, 30*time.Second)
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-b active and pod-c standby", func() bool {
 			return extraB.active() && plainC.standby()
-		})
+		}, stop)
 
 		killed := tbKill(t, publisher, serving, extraB)
+		stop = publisher.everyOn(tbEvery, targets...)
 		mpWaitActive(t, plainC, 30*time.Second)
 		t.Logf("%s (plain) took over %s after %s's SIGKILL", plainC.instance, time.Since(killed).Round(time.Millisecond), extraB.instance)
-		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-c active", plainC.active)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-c active", plainC.active, nil)
 		stop()
 
 		tbRequireEachOnce(t, publisher, serving)
@@ -264,8 +286,7 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // each session takes each of its messages exactly once (tbRequireEachOnce).
 //
 // ENVOY_LISTENER_OLD_BINARY names a listener built from the commit production's
-// dispatch-listener image was built from. Without it the row skips, naming the variable, so CI's
-// run of listener_multiprocess_test, which sets none, skips it, and a run that skips proves nothing.
+// dispatch-listener image was built from. Without it the row skips; CI does not set it.
 //
 // The row waits for this build's pod to wait on the binding or to be active, and fails there,
 // before the SIGTERM, when the pod is active instead: it did not wait out the old build's binding.
@@ -290,7 +311,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 	tbRegister(t, oldA, serving, targets)
 	publisher := mpConnectPublisher(t, uri)
 	stop := publisher.everyOn(tbEvery, targets...)
-	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-old active", oldA.active)
+	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-old active", oldA.active, nil)
 
 	newB := mpStartPod(t, plain, uri, "pod-new")
 	var code int
@@ -312,7 +333,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 	}
 	tbObserveTraffic(t, publisher, serving, targets, 5*time.Second, "pod-old active and pod-new waiting on its durable binding", func() bool {
 		return oldA.active() && awaitingBinding()
-	})
+	}, nil)
 
 	stopped := tbTerminate(t, publisher, serving, oldA)
 	left := 60*time.Second - time.Since(stopped.signalled)
@@ -322,7 +343,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 	mpWaitActive(t, newB, left)
 	t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(stopped.signalled).Round(time.Millisecond), oldA.instance)
 	stopped.waitExit(t)
-	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-new active", newB.active)
+	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-new active", newB.active, nil)
 	stop()
 
 	tbRequireEachOnce(t, publisher, serving)

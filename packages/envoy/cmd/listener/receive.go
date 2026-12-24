@@ -38,6 +38,10 @@ const (
 	receiveQueueCapacity      = 2 * consumerMaxAckPending
 )
 
+var durableTakeoverAlarmAfterBuild string
+
+var listenerDurableTakeoverAlarmAfter = listenerBuildDuration("durableTakeoverAlarmAfterBuild", durableTakeoverAlarmAfterBuild, durableTakeoverAlarmAfter)
+
 type receiveConfig struct {
 	settlePoll      time.Duration
 	settleCap       time.Duration
@@ -54,7 +58,7 @@ func productionReceiveConfig() receiveConfig {
 		settlePoll:      settlePoll,
 		settleCap:       consumerAckWait + settleMargin,
 		durablePoll:     durablePoll,
-		alarmAfter:      durableTakeoverAlarmAfter,
+		alarmAfter:      listenerDurableTakeoverAlarmAfter,
 		alarmEvery:      durableTakeoverAlarmEvery,
 		inProgressEvery: inProgressEvery,
 		inflightGrace:   inflightGrace,
