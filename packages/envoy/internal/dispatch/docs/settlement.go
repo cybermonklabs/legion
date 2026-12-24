@@ -281,7 +281,7 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 
 func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
-	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
+	st.reconciled, st.reconciledAt = st.read, st.first
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
 		// The stamp's read, as each read of the settlement, loads the credit sequence before it
 		// reads, and takes the room's commit position in the same transaction as the tree: the

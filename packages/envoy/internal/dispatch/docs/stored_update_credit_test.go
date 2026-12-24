@@ -649,6 +649,34 @@ func TestAnEditCommittedAfterASnapshotsReadIsInNoneOfItsVersion(t *testing.T) {
 	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice.\n\nSecond.\n")
 }
 
+// An edit a browser commits once the write's read has run but before its first operation takes
+// its read point (afterForkRead) is inside that read point: writeDocument answers the document
+// again after the seam, so the operation meets the edit and the write's own transaction stores
+// it. A version that stores an update as a change names its editor, so the write's named version
+// holds bob's edit and names him among its authors and on its edit notice.
+func TestAnEditCommittedBeforeAWritesReadPointIsInItsVersionAndNamesItsEditor(t *testing.T) {
+	t.Parallel()
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
+	var landed atomic.Bool
+	service.afterForkRead = func(room string) {
+		if room == artifactID && landed.CompareAndSwap(false, true) {
+			editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+		}
+	}
+	testcleanup.Add(t, func() { service.afterForkRead = nil })
+	agentWriteVersion(t, service, artifactID)
+	if !landed.Load() {
+		t.Fatal("the write's read never reached afterForkRead")
+	}
+	requireLatestVersionMarkdown(t, service, artifactID, "First, alice and the agent.\n\nSecond, bob.\n")
+	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, bob) {
+		t.Errorf("the version lists %+v, want bob: it stores his edit as a change", authors)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || !slices.Contains(notice.editors, bob.ID) {
+		t.Errorf("the edit notice names %v (named %t), want bob among them: the version stores his edit as a change", notice.editors, named)
+	}
+}
+
 // retypeRunAsPeer is the update a browser synced from room sends when it deletes the text run
 // reading text and types the same text in its place: room renders no change, while a state that
 // changed the run before the update holds the retyped text beside that change.
