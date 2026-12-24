@@ -310,8 +310,7 @@ private def oneSlot : World := {
 private def childWait : WaitDeclaration := ⟨0, 0, ⟨0, 0⟩, 1, 4⟩
 private def declaring : World := { oneSlot with agents := { waitRequests := put (fun _ => none) 0 (some childWait) } }
 private def blocked : World := { declaring with daemon := { declaring.daemon with
-  acceptedWaits := put (fun _ => none) 0 (some childWait)
-  clocks := put (fun _ => none) 0 (some 1) } }
+  acceptedWaits := put (fun _ => none) 0 (some childWait) } }
 private def noticed : World := { blocked with daemon := { blocked.daemon with deadlock := ⟨1, true, [0]⟩ } }
 private def blockedFleet : Fleet := { world := blocked, capacity := 1 }
 private def noticedFleet : Fleet := { blockedFleet with world := noticed }
@@ -334,7 +333,7 @@ theorem oneSlotCapacityControl :
     noticed.daemon.deadlock.notices = [0] ∧ noticedFleet.owesCapacity 0 ∧
     ∃ response, FleetMove noticedFleet .controller (.capacityAct 0) response := by
   refine ⟨.declareWait oneSlot childWait ⟨_, rfl, rfl, rfl⟩,
-    .acceptWait declaring childWait oneParent 1 rfl rfl rfl (by decide : none ≠ some childWait),
+    .acceptWait declaring childWait oneParent rfl rfl rfl (by decide : none ≠ some childWait),
     rfl, rfl, ?_, .sampleDeadlock blocked 1, .sampleDeadlock noticed 1, rfl,
     ⟨by simp [noticedFleet, noticed], rfl⟩, _,
     .capacityAct noticedFleet 0 0 oneParent ⟨by simp [noticedFleet, noticed], rfl⟩ (by decide) rfl (Or.inl rfl)⟩
@@ -464,7 +463,7 @@ private theorem prefixNext (f : Nat → V) (n : Nat) :
     simp [put, entriesBefore, same, bounds]
 
 private def workReport (n : Nat) : AuthoredReport := ⟨⟨2, 0⟩, 2, n, .workReady, 0, ⟨0, n⟩, n⟩
-private def workOwed (n : Nat) : OwedRecord := ⟨⟨2, 0⟩, n, n + 1⟩
+private def workOwed (n : Nat) : OwedRecord := ⟨⟨2, 0⟩, n, none⟩
 private def productive (n : Nat) : World := { mixedWorld with
   agents := { mixedWorld.agents with reports := entriesBefore workReport n }
   dispatch := { mixedWorld.dispatch with
@@ -498,7 +497,7 @@ theorem mixedTraceWithChildObligationRemoved (n : Nat) :
         recordedReports := put (entriesBefore workReport n) n (some (workReport n))
         obligations := put (entriesBefore workOwed n) n (some (workOwed n)) } }
     have step : Move (produced n) .dispatch (.reportRecorded n) t :=
-      .recordReport (produced n) n n (n + 1) (workReport n) oneParent
+      .recordReport (produced n) n n (workReport n) oneParent
         (by simp [produced, entriesBefore]) rfl rfl (prefixAt n) (prefixAt n)
         ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
     have same : t = productive (n + 1) := by

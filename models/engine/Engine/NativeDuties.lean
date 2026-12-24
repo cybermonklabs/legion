@@ -66,13 +66,6 @@ theorem recordWorkerFailureReplay (s : State) (attempt : SessionId) (key : Escal
   | none => exact (prior h).elim
   | some _ => simp [State.recordWorkerFailure, h]
 
-/-- A retention decision can name the exact failure that opened this owed row.
-    Answers, checks and finalizations are not session provenance. -/
-def State.sourceFor (s : State) (owed : Nat) : Option (SessionId × Nat) :=
-  match s.sources owed with
-  | some (.session attempt sequence, _) => some (attempt, sequence)
-  | _ => none
-
 abbrev world (s : TimedFleet.State) : World := s.fleet.engine.world
 
 def Open (f : TimedFleet.State) (key : EscalationKey) : Duty → Prop
@@ -103,7 +96,7 @@ private def withDispatch (f : TimedFleet.State) (d : Dispatch) : TimedFleet.Stat
 
 private def withOwed (d : Dispatch) (f : TimedFleet.State) (key : EscalationKey)
     (owed : Nat) : Dispatch :=
-  { d with obligations := put d.obligations owed (some ⟨key, f.now, f.now + f.startLimit⟩) }
+  { d with obligations := put d.obligations owed (some ⟨key, f.now, none⟩) }
 
 def openOwed (f : TimedFleet.State) (key : EscalationKey) (owed : Nat) : TimedFleet.State :=
   withDispatch f (withOwed (world f).dispatch f key owed)
@@ -232,7 +225,7 @@ theorem Step.answerExactly {s f z p ask owed next t z'}
   cases step
   rename_i a found unanswered fresh
   exact ⟨rfl, rfl, by simp [recordAnswer, withDispatch, put], a, found,
-    .answerAsk _ _ _ _ _ a found unanswered fresh.2⟩
+    .answerAsk _ _ _ _ a found unanswered fresh.2⟩
 
 theorem Step.checkExactly {s f z p key subject value owed next t z'}
     (step : Step s f z p (.check key subject value owed) next t z') :
@@ -262,25 +255,24 @@ theorem Step.finalizationExactly {s f z p key result owed next t z'}
 theorem Step.sessionExactly {s f z p attempt seq owed next t z'}
     (step : Step s f z p (.session attempt seq owed) next t z') :
     p = .dispatch ∧ z' = z ∧ s.consumedFailures attempt = none ∧
-    next.consumedFailures attempt = some owed ∧ next.sourceFor owed = some (attempt, seq) ∧
+    next.consumedFailures attempt = some owed ∧
     ∃ key, s.failures attempt = some ⟨key, seq⟩ ∧ f.current key ∧ t = openOwed f key owed := by
   cases step
-  exact ⟨rfl, rfl, by assumption, by simp [put],
-    by simp [State.sourceFor, State.markSource, put], _, by assumption, by assumption, rfl⟩
+  exact ⟨rfl, rfl, by assumption, by simp [put], _, by assumption, by assumption, rfl⟩
 
 private theorem openedOwed (f : TimedFleet.State) (key : EscalationKey) (owed : Nat) :
     ∃ d, (world (openOwed f key owed)).dispatch.obligations owed = some d ∧ d.key = key :=
-  ⟨⟨key, f.now, f.now + f.startLimit⟩, by simp [openOwed, withDispatch, withOwed, put], rfl⟩
+  ⟨⟨key, f.now, none⟩, by simp [openOwed, withDispatch, withOwed, put], rfl⟩
 
 private theorem answeredOwed (f : TimedFleet.State) (ask owed : Nat) (a : PersonAsk) :
     ∃ d, (world (recordAnswer f ask owed a)).dispatch.obligations owed = some d ∧ d.key = a.key :=
-  ⟨⟨a.key, f.now, f.now + f.startLimit⟩, by simp [recordAnswer, withDispatch, withOwed, put], rfl⟩
+  ⟨⟨a.key, f.now, none⟩, by simp [recordAnswer, withDispatch, withOwed, put], rfl⟩
 
 private theorem checkedOwed (f : TimedFleet.State) (key : EscalationKey) (x : Issue)
     (subject : CheckSubject) (value : Option CheckState) (owed : Nat) :
     ∃ d, (world (recordCheck f key x subject value owed)).dispatch.obligations owed =
       some d ∧ d.key = key :=
-  ⟨⟨key, f.now, f.now + f.startLimit⟩, by simp [recordCheck, withDispatch, withOwed, put], rfl⟩
+  ⟨⟨key, f.now, none⟩, by simp [recordCheck, withDispatch, withOwed, put], rfl⟩
 
 theorem Step.sourceAtomic {s f z p e next t z' src key owed}
     (step : Step s f z p e next t z') (source : sourceCommit e next = some (src, key, owed)) :
@@ -522,7 +514,7 @@ theorem exactWorkerFailureAndDuty :
     failureSequenceAt {} recordedFailure 5 = some 0 ∧
     Step recordedFailure failedFleet {} .dispatch (.session 5 0 4) obligationState obligationFleet {} ∧
     sourceCommit (.session 5 0 4) obligationState = some (.session 5 0, key, 4) ∧
-    (world obligationFleet).dispatch.obligations 4 = some ⟨key, 3, 4⟩ ∧
+    (world obligationFleet).dispatch.obligations 4 = some ⟨key, 3, none⟩ ∧
     DutyIntake false obligationState obligationFleet {} .daemon (.work 4) 1 received obligationFleet {} ∧
     DutyIntake true obligationState obligationFleet {} .daemon (.work 4) 1 obligationState obligationFleet {} ∧
     deliveryReceipt obligationState received (.work 4) 1 ∧

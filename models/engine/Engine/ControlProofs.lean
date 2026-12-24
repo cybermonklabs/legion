@@ -28,7 +28,7 @@ def staleParent (r : Rules) : Prop :=
     Path {} start good ∧ Path r start bad ∧
     good.fleet.fleet.engine.cancelledChoices oldDuty = some .childMoved ∧
     (∃ notice, good.fleet.fleet.engine.owed newDuty = some notice) ∧
-    bad.fleet.fleet.engine.decisions oldDuty = some .replanChild ∧ bad.fleet.fleet.engine.owed newDuty = none
+    bad.fleet.fleet.engine.decisions oldDuty = some .stopChild ∧ bad.fleet.fleet.engine.owed newDuty = none
 
 theorem staleParentCounterexample : staleParent { fleet := .staleParentChoice } := by
   obtain ⟨good, cancelled, owed, _, bad, applied, missed, _⟩ :=
@@ -235,7 +235,7 @@ def missingReportDuty (r : Rules) : Prop :=
     Path {} start good ∧ Path r start bad ∧
     good.fleet.fleet.engine.world.dispatch.recordedReports 4 = some report ∧
     bad.fleet.fleet.engine.world.dispatch.recordedReports 4 = some report ∧
-    good.fleet.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, 1⟩ ∧
+    good.fleet.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, none⟩ ∧
     bad.fleet.fleet.engine.world.dispatch.obligations 3 = none
 
 theorem missingReportDutyCounterexample : missingReportDuty { fleet := .dropsReportObligation } := by
@@ -255,48 +255,5 @@ theorem unapprovedLateReportCounterexample : unapprovedLateReport { fleet := .ac
   exact ⟨_, _, _, _, _, fleetTraceEmbeds (rules := {}) good merge mode,
     fleetTraceEmbeds (rules := { fleet := .acceptsUnapprovedLateReport }) bad merge mode,
     denied, credited, unapproved⟩
-
-def deadlineReset (r : Rules) : Prop :=
-  ∃ first original mutant : State,
-    Path {} first original ∧ Path r first mutant ∧ original.fleet.now = mutant.fleet.now ∧
-    (original.fleet.fleet.engine.world.dispatch.obligations 3).map (·.deadline) = some original.fleet.now ∧
-    (mutant.fleet.fleet.engine.world.dispatch.obligations 3).map (·.deadline) = some (mutant.fleet.now + 1)
-
-theorem deadlineResetCounterexample : deadlineReset { fleet := .restartsDeadlineOnActivity } := by
-  obtain ⟨_, _, _, good, bad, same, due, changed⟩ := RequestTransport.unrelatedActivityDeadlineControl
-  exact ⟨_, _, _, fleetTraceEmbeds (rules := {}) good merge mode,
-    fleetTraceEmbeds (rules := { fleet := .restartsDeadlineOnActivity }) bad merge mode, same, due, changed⟩
-
-def overdueParent (r : Rules) : Prop :=
-  ¬ TimedFleet.ParentCapacityControls.OwesUnderFairness r.parent ∧
-  ∃ start due owing : State, ∃ duty : ParentDutyKey, ∃ limit,
-    Path {} start due ∧ Path {} due owing ∧
-    (∃ notice, owing.fleet.fleet.engine.owed duty = some notice) ∧
-    Path r start due ∧ ∃ bad : Run r, bad.state 0 = due ∧ ∀ n,
-      TimedFleet.ParentCapacityControls.overdueAt (bad.state n).fleet duty limit ∧
-      (bad.state n).fleet.fleet.occupied = due.fleet.fleet.occupied ∧
-      (bad.state n).fleet.fleet.engine.owed duty = none
-
-theorem liftOverdueParent {init due : TimedFleet.State} {duty : ParentDutyKey} {limit : Nat}
-    (control : TimedFleet.ParentCapacityControls.Control init due duty limit) :
-    overdueParent { parent := .dropsOverdueChildDuty } := by
-  obtain ⟨owing, delivered, recorded, _⟩ := control.durable
-  obtain ⟨bad, same, _, _, stuck⟩ := control.stuck
-  exact ⟨control.breaksFairOwing, _, _, _, duty, limit,
-    parentCapacityTraceEmbeds (rules := {}) control.original merge mode,
-    parentCapacityTraceEmbeds (rules := {}) delivered merge mode, recorded,
-    parentCapacityTraceEmbeds (rules := { parent := .dropsOverdueChildDuty }) control.mutant merge mode,
-    embedParentCapacityRun bad merge mode,
-    congrArg (fun s : TimedFleet.State => (⟨s, merge, mode, none, none, none, {}⟩ : State)) same,
-    fun n => ⟨(stuck n).1, (stuck n).2.1, (stuck n).2.2.2⟩⟩
-
-theorem overdueParentCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=
-  liftOverdueParent TimedFleet.ParentCapacityControls.OneSlot.control
-
-theorem wakingParentCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=
-  liftOverdueParent TimedFleet.ParentCapacityControls.WakingParents.control
-
-theorem productiveHolderCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=
-  liftOverdueParent TimedFleet.ParentCapacityControls.ProductiveHolder.control
 
 end Engine.V7.RuleRunner.ControlProofs

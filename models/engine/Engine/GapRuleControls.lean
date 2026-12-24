@@ -220,19 +220,13 @@ private theorem pathKeepsCoherence {a b : State} (path : Path .original a b) (in
   | initial => exact initial
   | next _ step ih => exact stepKeepsCoherence step ih
 
-private theorem reachableOnPath {a b : State} (path : Path .original a b)
-    (initial : TimedFleet.Reachable a.fleet) : TimedFleet.Reachable b.fleet := by
-  induction path with
-  | initial => exact initial
-  | next _ step ih =>
-    cases step <;> first | exact ih | contradiction | exact .next ih (by assumption)
-
-theorem r9B_nextActAfterReplay {a s : State} (path : Path .original a s) (initial : TimedFleet.Reachable a.fleet)
-    (record : a.coherent) (key : EscalationKey) (scope : s.fleet.inScope key) :
+/-- After a gap the replay reconnects, receives the next publication, retires
+an older attempt of the issue, or has settled on the current snapshot. -/
+theorem r9B_replaySettles {a s : State} (path : Path .original a s) (record : a.coherent) (key : EscalationKey) :
     (∃ t, Step .original s .daemon (.reconnect s.published) t) ∨
     (∃ t, Step .original s .daemon (.receive s.published) t) ∨
     (∃ id t, s.olderAttempt key.issue id ∧ Step .original s .daemon (.endObsolete id) t) ∨
-    (s.observed = Snapshot.read s.fleet ∧ (¬ ∃ id, s.olderAttempt key.issue id) ∧ TimedFleet.NextAct s.fleet key) := by
+    (s.observed = Snapshot.read s.fleet ∧ ¬ ∃ id, s.olderAttempt key.issue id) := by
   obtain ⟨ordered, settled⟩ := pathKeepsCoherence path record
   cases online : s.connected
   · exact Or.inl ⟨_, .reconnect s (Or.inl online)⟩
@@ -244,8 +238,7 @@ theorem r9B_nextActAfterReplay {a s : State} (path : Path .original a s) (initia
         · obtain ⟨id, stale⟩ := older
           obtain ⟨t, action, _⟩ := runningOldEpochCanRetire s key.issue id online stale
           exact Or.inr (Or.inr (Or.inl ⟨id, t, stale, action⟩))
-        · exact Or.inr (Or.inr (Or.inr ⟨settled (by omega), older,
-            r9B_noStranding s.fleet key (reachableOnPath path initial) scope⟩))
+        · exact Or.inr (Or.inr (Or.inr ⟨settled (by omega), older⟩))
 
 private def issue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def root : EscalationKey := ⟨0, 0⟩

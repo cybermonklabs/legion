@@ -37,7 +37,7 @@ theorem engineDutyReadyEnablesAction (duty : EngineDuty) (s : World) (ready : du
   cases duty with
   | deliverReport id =>
     obtain ⟨r, x, authored, found, epoch, fresh, newOwed, allowed⟩ := ready
-    exact ⟨.dispatch, _, .recordReport s id 0 1 r x authored found epoch fresh newOwed allowed⟩
+    exact ⟨.dispatch, _, .recordReport s id 0 r x authored found epoch fresh newOwed allowed⟩
   | commitWork id d =>
     obtain ⟨owed, x, updated, obligation, answers, found, decision, authority, unused, written⟩ := ready
     exact ⟨.dispatch, _, .commitWork s id d owed x updated obligation answers
@@ -206,36 +206,6 @@ theorem r9A_answeredAskWakes (run : FleetRun) (n : Nat) (i id : Nat)
   have step := run.valid m
   rw [event] at step
   exact never ⟨m + 1, by omega, wakeClearsWait step⟩
-
-theorem otherActivityDoesNotResetDeadline {s t : World} {actor : Part} {e : Event}
-    (step : Move s actor e t) (id : Nat) (owed : OwedRecord)
-    (before : s.dispatch.obligations id = some owed) : t.dispatch.obligations id = some owed := by
-  cases step <;> first | exact before | exact putFreshKeepsOwed before (by assumption)
-
-theorem silentArchitectReplacementEnabled (s : World) (i id old fresh now grace : Nat)
-    (x : Issue) (owed : OwedRecord) (nudgedAt : Nat)
-    (found : s.dispatch.issues i = some x) (active : x.active)
-    (recorded : s.dispatch.obligations id = some owed) (key : owed.key = x.key i)
-    (_open : s.dispatch.decided id = none) (_nudge : s.daemon.nudged id = some nudgedAt)
-    (_expired : nudgedAt + grace ≤ now) (held : i ∈ s.daemon.slots)
-    (live : s.daemon.attempts old = some ⟨owed.key, .architect, .running⟩)
-    (unused : s.daemon.attempts fresh = none) :
-    ∃ ended wanted,
-      Move s .daemon (.attemptEnded old) ended ∧ Move ended .daemon (.intent i fresh) wanted ∧
-      wanted.daemon.attempts fresh = some ⟨owed.key, .architect, .pending⟩ ∧
-      wanted.dispatch.obligations id = some owed := by
-  let previous : Attempt := ⟨owed.key, .architect, .running⟩
-  let ended := { s with daemon := { s.daemon with
-    attempts := put s.daemon.attempts old (some { previous with phase := .ended }) } }
-  have different : fresh ≠ old := by
-    intro same
-    subst fresh
-    rw [unused] at live
-    cases live
-  have available : ended.daemon.attempts fresh = none := by simpa [ended, put, different] using unused
-  exact ⟨ended, _, .endAttempt s old previous live (by decide : AttemptPhase.running ≠ .ended),
-    .intent ended i x fresh .architect found active held available,
-    by simp [put, key], recorded⟩
 
 inductive TerminalRequest where
   | close (key : EscalationKey) (actor : Nat) (modeEpoch : Nat) (authorityEpoch : SessionId)

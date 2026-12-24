@@ -67,7 +67,7 @@ private def submitted : TimedFleet.State := { source with fleet := { source.flee
 private def committed : World := { source.fleet.engine.world with dispatch := {
   source.fleet.engine.world.dispatch with
   recordedReports := put source.fleet.engine.world.dispatch.recordedReports 4 (some report)
-  obligations := put source.fleet.engine.world.dispatch.obligations 3 (some ⟨⟨0, 0⟩, 0, 1⟩) } }
+  obligations := put source.fleet.engine.world.dispatch.obligations 3 (some ⟨⟨0, 0⟩, 0, none⟩) } }
 def accepted : TimedFleet.State := { submitted with fleet := { submitted.fleet with
   workReplies := put submitted.fleet.workReplies 5 (some .committed)
   engine := { submitted.fleet.engine with world := committed } } }
@@ -76,13 +76,13 @@ theorem reportCommitWithNoArchitect :
     TimedFleet.Step source .daemon (.base (.work (.enqueue 5 (.deliver 4)))) submitted ∧
     TimedFleet.Step submitted .dispatch (.base (.work (.answer 5))) accepted ∧
     ¬ LiveOrReplacing submitted.fleet.engine.world ⟨0, 0⟩ ∧
-    accepted.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, 1⟩ := by
+    accepted.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, none⟩ := by
   have allowed : source.fleet.engine.world.reportMayCommit 4 report issue :=
     ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
   refine ⟨.base source .daemon _ _ (.work source.fleet .daemon _ _ (.enqueue source.fleet.work 5 (.deliver 4)
     ⟨report, issue, rfl, rfl, rfl, rfl, rfl, allowed⟩ rfl) trivial) trivial trivial,
     .base submitted .dispatch _ _ (.work submitted.fleet .dispatch _ _ (.execute submitted.fleet.work 5 (.deliver 4)
-      committed rfl rfl (.recordReport _ 4 0 1 report issue rfl rfl rfl rfl rfl allowed)) trivial) trivial trivial,
+      committed rfl rfl (.recordReport _ 4 0 report issue rfl rfl rfl rfl rfl allowed)) trivial) trivial trivial,
     ?_, rfl⟩
   rintro ⟨id, attempt, present, _, architect, _⟩
   by_cases same : id = 2
@@ -91,32 +91,13 @@ theorem reportCommitWithNoArchitect :
     cases architect
   · simp [submitted, source, put, same] at present
 
-theorem unrelatedActivityDeadlineControl :
-    ∃ first original mutant : TimedFleet.State,
-      Fleet.Path (TimedFleet.Audit.MoveWith .original) first original ∧
-      Fleet.Path (TimedFleet.Audit.MoveWith .restartsDeadlineOnActivity) first mutant ∧
-      original.now = mutant.now ∧
-      (original.fleet.engine.world.dispatch.obligations 3).map (·.deadline) = some original.now ∧
-      (mutant.fleet.engine.world.dispatch.obligations 3).map (·.deadline) = some (mutant.now + 1) := by
-  obtain ⟨enqueue, commit, _, _⟩ := reportCommitWithNoArchitect
-  let due : TimedFleet.State := { accepted with now := 1 }
-  have advance : TimedFleet.Step accepted .daemon .tick due := .tick accepted
-  have activity := TimedFleet.Step.base due .dispatch (.admission (.eligibility 0)) _
-    (.admission due.fleet .dispatch _ _ (.eligibility due.fleet.admission 0 issue true rfl) trivial trivial)
-    trivial trivial
-  have moved := TimedFleet.Audit.MoveWith.restartsDeadlineOnActivity due _ 3 ⟨⟨0, 0⟩, 0, 1⟩
-    rfl rfl (Nat.le_refl _) activity
-  have prelude (v : TimedFleet.Audit.Variant) : Fleet.Path (TimedFleet.Audit.MoveWith v) source due :=
-    .next (.next (.next .initial (.native enqueue)) (.native commit)) (.native advance)
-  exact ⟨_, _, _, .next (prelude _) (.native activity), .next (prelude _) moved, rfl, rfl, rfl⟩
-
 theorem reportObligationControl :
     ∃ first good bad : TimedFleet.State,
       Fleet.Path (TimedFleet.Audit.MoveWith .original) first good ∧
       Fleet.Path (TimedFleet.Audit.MoveWith .dropsReportObligation) first bad ∧
       good.fleet.engine.world.dispatch.recordedReports 4 = some report ∧
       bad.fleet.engine.world.dispatch.recordedReports 4 = some report ∧
-      good.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, 1⟩ ∧
+      good.fleet.engine.world.dispatch.obligations 3 = some ⟨⟨0, 0⟩, 0, none⟩ ∧
       bad.fleet.engine.world.dispatch.obligations 3 = none := by
   obtain ⟨enqueue, commit, _, owed⟩ := reportCommitWithNoArchitect
   let recovered := { submitted with recoverySnapshot := some submitted.fleet }
@@ -170,7 +151,7 @@ theorem lateReportControl :
   have refused := WorkStep.refuse workerEnded.fleet.work 5 (.deliver 4) rfl rfl notReady notDone
   have allowed : expresslyApproved.fleet.engine.world.reportMayCommit 4 report issue :=
     ⟨rfl, rfl, rfl, rfl, Or.inr rfl⟩
-  have record := Move.recordReport expresslyApproved.fleet.engine.world 4 0 1 report issue rfl rfl
+  have record := Move.recordReport expresslyApproved.fleet.engine.world 4 0 report issue rfl rfl
     rfl rfl rfl allowed
   have yes := WorkStep.execute expresslyApproved.fleet.work 5 (.deliver 4) _ rfl rfl record
   have accept := TimedFleet.Step.base expresslyApproved .dispatch (.work (.answer 5)) _

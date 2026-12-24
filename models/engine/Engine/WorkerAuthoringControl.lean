@@ -21,8 +21,8 @@ private def newAddr : Addr := (.workDecision, 7)
 private def oldStamp : OpaqueModeDrain.Effect := ⟨4, .workDecision, .a2, 0⟩
 private def newStamp : OpaqueModeDrain.Effect := ⟨7, .workDecision, .a2, 2⟩
 private def reservation : Admission.Reservation := ⟨3, key, issue.row.basis, .alreadyWorking⟩
-private def originalClock : OwedRecord := ⟨key, 2, 42⟩
-private def incumbent : NativeDrain.CommittedWorker := ⟨4, oldDecision, originalClock, some 3⟩
+private def originalClock : OwedRecord := ⟨key, 2, none⟩
+private def incumbent : NativeDrain.CommittedWorker := ⟨4, oldDecision, originalClock⟩
 
 private def before (merge : OpaqueMerge.State) : State := {
   merge
@@ -37,7 +37,7 @@ private def before (merge : OpaqueMerge.State) : State := {
       work := fun i => if i = 0 then put (fun _ => none) oldRequest (some oldWork) else fun _ => none
       obligations := put (fun _ => none) 4 (some originalClock)
       decided := put (fun _ => none) 4 (some oldWork) }
-    daemon := { slots := [0], nudged := put (fun _ => none) 4 (some 3) }
+    daemon := { slots := [0] }
     agents := { decisions := put (fun _ => none) 4 (some oldDecision) } } } } } }
 
 private def fenced (s : State) (row : Issue) (old target : Mode) : State :=
@@ -72,8 +72,7 @@ private def cancelledReservation (merge : OpaqueMerge.State) : State :=
   let record : NativeDrain.WorkerCancellation := ⟨incumbent, 1, some 10⟩
   { s with fleet := next, native := { s.native with
       drain := { s.native.drain with workerCancellations := put s.native.drain.workerCancellations 8 (some record) }
-      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 next event
-      choice := s.native.captureChoice s.fleet next } }
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 next event } }
 private def onA1 (merge : OpaqueMerge.State) : State :=
   switched (cancelledReservation merge) { issue with modeEpoch := 1 } .a1
 private def returning (merge : OpaqueMerge.State) : State :=
@@ -150,28 +149,7 @@ private theorem noOldOpenDuty (merge : OpaqueMerge.State) (duty : NativeDuties.D
       cases known
 
 private theorem returnLegacyCovered (merge : OpaqueMerge.State) :
-    (returning merge).native.dutyDrain.covered (returning merge).fleet 0 .a1 1 := by
-  intro duty entry found
-  cases duty with
-  | refusal => cases found
-  | parent => cases found
-  | work owed =>
-    by_cases same : owed = 10
-    · subst owed
-      rfl
-    · let beforeCAS := cancelledReservation merge
-      have absent : beforeCAS.native.dutyDrain.workerNudges (0, owed) = none := by
-        let seed : NativeDutyDrain.InheritedWorkerNudge := ⟨8, incumbent, 1, none⟩
-        change put (fun _ => none) (0, 10) (some seed) (0, owed) = none
-        simp [put, same]
-      let concluded := beforeCAS.native.dutyDrain.conclude beforeCAS.fleet 0 .a2 0 .a1 1
-      let installed := beforeCAS.native.dutyDrain.installWorkerNudges concluded beforeCAS.fleet 0 1 1
-      have absentAfter : installed.workerNudges (0, owed) = none := by
-        simp [installed, NativeDutyDrain.State.installWorkerNudges, absent]
-      change ((onA1 merge).native.dutyDrain.workerNudges (0, owed)).filter _ = some entry at found
-      change (onA1 merge).native.dutyDrain.workerNudges (0, owed) = none at absentAfter
-      rw [absentAfter] at found
-      cases found
+    (returning merge).native.dutyDrain.covered (returning merge).fleet 0 .a1 1 := trivial
 
 private theorem roundTrip (merge : OpaqueMerge.State) :
     Step {} (before merge) .dispatch (.drain (.fence 0 .a1)) (down merge) ∧
@@ -216,8 +194,8 @@ private theorem roundTrip (merge : OpaqueMerge.State) :
   · let s := acknowledged merge
     have allowed : s.native.drain.workerCancellationEnabled s.fleet 0 8 incumbent (some 10) := by
       exact ⟨⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩, List.mem_cons_self ..,
-        rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-        ⟨⟨_, rfl, rfl, Or.inl rfl⟩, by decide, rfl, rfl, rfl⟩⟩
+        rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+        ⟨⟨_, rfl, rfl, Or.inl rfl⟩, by decide, rfl, rfl⟩⟩
     exact .drain s rfl (.cancelWorkerReservation _ _ 0 8 incumbent (some 10) allowed)
       (by intro _ impossible; cases impossible) (Or.inr (Or.inl rfl))
 
@@ -329,11 +307,6 @@ theorem workerAuthorizationAfterRoundTrip (merge : OpaqueMerge.State) :
     (NativeDrain.world (returned merge).fleet).dispatch.work 0 oldRequest = some oldWork ∧
     (∀ out, ¬ Step {} (returned merge) .daemon (.fleet (.worker key 8)) out) ∧
     (NativeDrain.world (onA1 merge).fleet).dispatch.obligations 10 = some originalClock ∧
-    (NativeDrain.world (onA1 merge).fleet).daemon.nudged 10 = none ∧
-    ¬ (cancelledReservation merge).carriedWorkerNudgeEnabled 8 10 3 ∧
-    Step {} (onA1 merge) .daemon (.applyCarriedWorkerNudge 8 10)
-      ((onA1 merge).applyCarriedWorkerNudge 10 3) ∧
-    (NativeDrain.world ((onA1 merge).applyCarriedWorkerNudge 10 3).fleet).daemon.nudged 10 = some 3 ∧
     (onA1 merge).native.drain.workerCancellations 8 = some ⟨incumbent, 1, some 10⟩ ∧
     currentWorkerAuthorization (withFreshReceipt merge).native.drain (withFreshReceipt merge).fleet key 9 ∧
     Step {} (withFreshReceipt merge) .daemon (.fleet (.worker key 9)) (freshAuthored merge) ∧
@@ -341,15 +314,8 @@ theorem workerAuthorizationAfterRoundTrip (merge : OpaqueMerge.State) :
     ((freshAuthored merge).native.drain.rows 0).dispositions oldAddr =
       ((returned merge).native.drain.rows 0).dispositions oldAddr := by
   obtain ⟨fence, complete, cancel, switch, reverse, finish⟩ := roundTrip merge
-  refine ⟨fence, complete, cancel, switch, reverse, finish, rfl, blocksOldWorker merge, rfl, rfl, ?_, ?_, rfl, rfl,
+  exact ⟨fence, complete, cancel, switch, reverse, finish, rfl, blocksOldWorker merge, rfl, rfl,
     freshAuthorization merge, authorFresh merge, ⟨rfl, rfl, rfl⟩, rfl⟩
-  · rintro ⟨actual, found, _, _, _, _, _, _, _, _, _, active, _⟩
-    have same : (⟨incumbent, 1, some 10⟩ : NativeDrain.WorkerCancellation) = actual := Option.some.inj found
-    subst actual
-    cases active
-  · refine .applyCarriedWorkerNudge _ 8 10 3 ⟨⟨incumbent, 1, some 10⟩, rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, ?_⟩
-    · exact ⟨{ issue with modeEpoch := 1, stepless := false }, rfl, rfl, Or.inl rfl⟩
-    · exact ⟨{ issue with modeEpoch := 1, stepless := false }, rfl, rfl, rfl, rfl, Nat.le_refl 1⟩
 
 /-- The freshly returned obligation does not authorize a new decision
 writer while the very same issue is still at the old mode's fence. -/
@@ -381,84 +347,6 @@ theorem preTicketSuccessorCannotWriteBeforeInstall (merge : OpaqueMerge.State)
   cases impossible
 
 #print axioms preTicketSuccessorCannotWriteBeforeInstall
-
-/-- The round trip skips the first application. The actual return CAS
-authoritatively hands the exact still-open debt back before it can be used.
-The stale lineage and replay after daemon application both fail. -/
-theorem carriedNudgeReturnsThroughActualLegacyHandoff (merge : OpaqueMerge.State) :
-    let home := returned merge
-    let lineage := home.native.dutyDrain
-    let stale := { home with native := { home.native with dutyDrain := { lineage with
-      workerNudges := put lineage.workerNudges (0, 10) (some ⟨8, incumbent, 1, some 1⟩) } } }
-    Step {} (onA1 merge) .dispatch (.drain (.fence 0 .a2)) (returning merge) ∧
-    Step {} (returning merge) .dispatch (.drain (.finishSwitch 0 2 .a2)) home ∧
-    (NativeDrain.world home.fleet).daemon.nudged 10 = none ∧
-    lineage.successors (0, 1, .work 10) = some ⟨⟨key, 2, 42, none⟩, .a2, 2⟩ ∧
-    lineage.workerNudges (0, 10) = some ⟨8, incumbent, 1, some 2⟩ ∧
-    Step {} home .daemon (.applyCarriedWorkerNudge 8 10) (home.applyCarriedWorkerNudge 10 3) ∧
-    (NativeDrain.world (home.applyCarriedWorkerNudge 10 3).fleet).daemon.nudged 10 = some 3 ∧
-    ¬ stale.carriedWorkerNudgeEnabled 8 10 3 ∧
-    ¬ (home.applyCarriedWorkerNudge 10 3).carriedWorkerNudgeEnabled 8 10 3 := by
-  obtain ⟨_, _, _, _, fenceAgain, install⟩ := roundTrip merge
-  let home := returned merge
-  let row := { issue with modeEpoch := 2, stepless := true }
-  have applied : Step {} home .daemon (.applyCarriedWorkerNudge 8 10) (home.applyCarriedWorkerNudge 10 3) :=
-    .applyCarriedWorkerNudge _ 8 10 3
-      ⟨⟨incumbent, 1, some 10⟩, rfl, rfl, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, rfl,
-        row, rfl, rfl, rfl, rfl, Nat.le_succ 1⟩
-  refine ⟨fenceAgain, install, rfl, rfl, rfl, applied, rfl, ?_, ?_⟩
-  · rintro ⟨record, found, _, _, _, _, _, _, _, _, _, _, _, lineage, _⟩
-    have same : (⟨incumbent, 1, some 10⟩ : NativeDrain.WorkerCancellation) = record :=
-      Option.some.inj found
-    subst record
-    change (some ⟨8, incumbent, 1, some 1⟩ : Option NativeDutyDrain.InheritedWorkerNudge) =
-      some ⟨8, incumbent, 1, some 2⟩ at lineage
-    cases lineage
-  · rintro ⟨_, _, _, _, _, _, _, _, applied, _⟩
-    cases applied
-
-#print axioms carriedNudgeReturnsThroughActualLegacyHandoff
-
-/-- Aborting the return still installs a real new legacy generation for
-this exact pending lineage, without restarting the nudge's clock. -/
-theorem carriedNudgeLegacyAbortPreservesClock (merge : OpaqueMerge.State) :
-    ∃ aborted, Step {} (returning merge) .dispatch (.drain (.abortSwitch 0 2)) aborted ∧
-      aborted.native.dutyDrain.successors (0, 1, .work 10) = some ⟨⟨key, 2, 42, none⟩, .a1, 3⟩ ∧
-      aborted.carriedWorkerNudgeEnabled 8 10 3 := by
-  let s := returning merge
-  let old := { issue with modeEpoch := 2, stepless := false }
-  let target := { old with modeEpoch := 3 }
-  have noGrant := noPendingGrant s.fleet rfl
-  have cover := s.native.drain.coveredAtSwitchOfNoneHeld s.fleet 0 3 (oldEffectCovered s rfl rfl)
-    noGrant (by intro _ impossible; cases impossible)
-  have step := NativeDrain.Step.abortSwitch s.native.drain s.fleet 0 old .a1 .a2 2 rfl
-    (show OpaqueModeDrain.Process.running ≠ .crashed by decide) rfl rfl rfl cover
-  rw [s.native.drain.handoverGrantsNoneHeld s.fleet 0 .a1 3 noGrant] at step
-  have route : s.routesNativeDrain 0 (.abortSwitch 0 2) :=
-    Or.inr (Or.inr (show (none : Option IssueId) ≠ some 0 from by decide))
-  have duties : ({} : Rules).permitsNativeDutyDrain s 0 (.abortSwitch 0 2) :=
-    Or.inr (Or.inr (returnLegacyCovered merge))
-  have edge := Step.drain (rules := ({} : Rules)) s (issue := 0) rfl step
-    (by intro _ impossible; cases impossible) route duties
-  refine ⟨_, edge, rfl, ?_⟩
-  exact ⟨⟨incumbent, 1, some 10⟩, rfl, rfl, rfl, rfl, rfl, rfl, ⟨target, rfl, rfl, Or.inl rfl⟩, rfl,
-    target, rfl, rfl, rfl, rfl, (show (1 : Nat) ≤ 3 by decide)⟩
-
-#print axioms carriedNudgeLegacyAbortPreservesClock
-
-/-- A recorded decision ends the exact successor before any late nudge. -/
-theorem handledSuccessorDoesNotApplyCarriedNudge (merge : OpaqueMerge.State) :
-    let s := returned merge
-    let f := s.fleet
-    let w := NativeDrain.world f
-    let after := { w with dispatch := { w.dispatch with decided := put w.dispatch.decided 10 (some newWork) } }
-    let t := { s with fleet := { f with fleet := { f.fleet with engine := { f.fleet.engine with world := after } } } }
-    ¬ t.carriedWorkerNudgeEnabled 8 10 3 := by
-  dsimp only
-  rintro ⟨_, _, _, _, _, handled, _⟩
-  cases handled
-
-#print axioms handledSuccessorDoesNotApplyCarriedNudge
 
 /-- A matching pending ticket uses the existing two-owner start cancellation.
 The numeric decision ID also cannot address the reserved attempt. -/

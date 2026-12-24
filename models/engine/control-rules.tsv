@@ -17,8 +17,7 @@ A	fleet	.startsUnrequestedWorker	unsolicitedWorker
 3	fleet	.writesForeignRank	foreignRank
 4	gap	.losesGapSnapshot	staleGap
 4a	fleet	.dropsReportObligation	missingReportDuty
-5	parent	.dropsOverdueChildDuty	overdueParent
-7	fleet	.restartsDeadlineOnActivity	deadlineReset
+5	fleet	.staleParentChoice	staleParent
 8	fleet	.acceptsUnapprovedLateReport	unapprovedLateReport
 section-7	fleet	.sendsIssueNoticeToController	misroutedNotice
 section-8	readsGitBeforeSend	true	gitRead

@@ -202,7 +202,7 @@ private def sentReport : WorkState := { source with
 private def recordedReport : World := { source.engine.world with
   dispatch := { source.engine.world.dispatch with
     recordedReports := put source.engine.world.dispatch.recordedReports 4 (some report)
-    obligations := put source.engine.world.dispatch.obligations 3 (some ⟨⟨0, 0⟩, 0, 1⟩) } }
+    obligations := put source.engine.world.dispatch.obligations 3 (some ⟨⟨0, 0⟩, 0, none⟩) } }
 private def recorded : WorkState := { sentReport with
   engine := { sentReport.engine with world := recordedReport }
   replies := put sentReport.replies 5 (some .committed) }
@@ -218,7 +218,7 @@ private def reportRun : WorkRun where
         ⟨report, reportIssue, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩⟩ rfl
     | 1 =>
       exact .execute sentReport 5 (.deliver 4) recordedReport rfl rfl
-        (.recordReport source.engine.world 4 0 1 report reportIssue rfl rfl rfl rfl rfl
+        (.recordReport source.engine.world 4 0 report reportIssue rfl rfl rfl rfl rfl
           ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩)
     | _ + 2 =>
       exact .engine recorded .daemon (.engine .reboot) recorded.engine
@@ -236,7 +236,7 @@ theorem fairRecordedReportWitness : ∃ run : WorkRun,
     (run.state 2).replies 5 = some .committed ∧
     (EngineDuty.deliverReport 4).completed (run.state 2).engine.world ∧
     ¬ (EngineDuty.deliverReport 4).ready (run.state 2).engine.world := by
-  refine ⟨reportRun, rfl, rfl, ?_, rfl, rfl, ⟨report, ⟨⟨0, 0⟩, 0, 1⟩, rfl, rfl, rfl⟩, ?_⟩
+  refine ⟨reportRun, rfl, rfl, ?_, rfl, rfl, ⟨report, ⟨⟨0, 0⟩, 0, none⟩, rfl, rfl, rfl⟩, ?_⟩
   · intro id n always
     obtain ⟨t, step⟩ := always (n + 2) (by omega)
     obtain ⟨⟨duty, sent⟩, pending⟩ := answerNeedsRequest step

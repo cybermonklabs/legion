@@ -6,22 +6,20 @@ namespace Engine.V7.NativeDutyDrain
 open Engine.V6 OpaqueModeDrain
 open NativeDuties (Duty world)
 
-/-- The obligation itself is not reissued on handover. Its entire source
-clock is saved, together with the prior durable nudge if there was one. -/
+/-- The obligation itself is not reissued on handover. Its owed time is
+saved, with the deadline of a transferred declared wait if it has one. -/
 structure Debt where
   key : EscalationKey
   since : Nat
-  deadline : Nat
-  nudged : Option Nat
+  deadline : Option Nat
   deriving DecidableEq, Repr
 
 abbrev Address := IssueId × Nat × Duty
 
 def source (f : TimedFleet.State) : Duty → Option Debt
-  | .work id => ((world f).dispatch.obligations id).map fun d =>
-      ⟨d.key, d.since, d.deadline, (world f).daemon.nudged id⟩
-  | .refusal id => (f.refusalDuties id).map fun d => ⟨d.key, 0, d.nextBy, none⟩
-  | .parent id => (f.fleet.engine.owed id).map fun d => ⟨id.parent, d.owedSince, d.deadline, none⟩
+  | .work id => ((world f).dispatch.obligations id).map fun d => ⟨d.key, d.since, d.deadline⟩
+  | .refusal id => (f.refusalDuties id).map fun d => ⟨d.key, 0, none⟩
+  | .parent id => (f.fleet.engine.owed id).map fun d => ⟨id.parent, d.owedSince, none⟩
 
 noncomputable def eligible (f : TimedFleet.State) (issue : IssueId) (duty : Duty) : Option Debt := by
   classical
@@ -61,24 +59,6 @@ structure Successor where
   epoch : Nat
   deriving DecidableEq, Repr
 
-structure InheritedWorkerNudge where
-  attempt : SessionId
-  source : NativeDrain.CommittedWorker
-  fence : Nat
-  installed : Option Nat
-  deriving DecidableEq, Repr
-
-private def InheritedWorkerNudge.debt (worker : InheritedWorkerNudge) : Debt :=
-  ⟨worker.source.clock.key, worker.source.clock.since, worker.source.clock.deadline, none⟩
-
-private def workerStillOpen (f : TimedFleet.State) (issue owed : Nat) (worker : InheritedWorkerNudge) : Bool :=
-  let w := world f
-  decide (worker.debt.key.issue = issue ∧ source f (.work owed) = some worker.debt ∧
-    w.dispatch.decided owed = none) &&
-    (w.dispatch.issues issue).any (fun (row : Issue) =>
-      letI : Decidable row.active := by unfold Issue.active; infer_instance
-      decide (row.key issue = worker.debt.key ∧ row.active))
-
 structure State where
   snapshots : Table Address Debt := fun _ => none
   readers : Table Address SessionId := fun _ => none
@@ -87,20 +67,11 @@ structure State where
   inherited : Table Address (NativeDrain.Addr × Debt) := fun _ => none
   successors : Table Address Successor := fun _ => none
   growingCuts : Table (IssueId × Nat) Unit := fun _ => none
-  workerNudges : Table (IssueId × Nat) InheritedWorkerNudge := fun _ => none
-  legacyWorkerCuts : Table Address InheritedWorkerNudge := fun _ => none
 
 noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat)
     (grow : Bool := false) : State :=
   match old with
-  | .a1 => { s with legacyWorkerCuts := fun (id, stamp, duty) =>
-      if id = issue ∧ stamp = epoch then
-        (s.legacyWorkerCuts (id, stamp, duty)).orElse fun _ =>
-          match duty with
-          | .work owed => (s.workerNudges (id, owed)).filter fun entry =>
-            decide (entry.installed = some epoch) && workerStillOpen f id owed entry
-          | _ => none
-      else s.legacyWorkerCuts (id, stamp, duty) }
+  | .a1 => s
   | .a2 => { s with
       snapshots := fun (id, stamp, duty) =>
         if id = issue ∧ stamp = epoch then
@@ -154,8 +125,7 @@ theorem State.frozenCut {s : State} {f : TimedFleet.State} {i epoch : Nat} {duty
   simp [State.cut, frozen]
 
 private def sameClock (old now : Debt) : Prop :=
-  old.key = now.key ∧ old.since = now.since ∧ old.deadline = now.deadline ∧
-    (∀ stamp, old.nudged = some stamp → now.nudged = some stamp)
+  old.key = now.key ∧ old.since = now.since ∧ old.deadline = now.deadline
 
 private def invalidated (f : TimedFleet.State) (key : EscalationKey) : Prop :=
   ∃ row, (world f).dispatch.issues key.issue = some row ∧
@@ -210,7 +180,7 @@ theorem State.resolveCarry {s : State} {f : TimedFleet.State} {i epoch : Nat} {d
     (unhandled : ¬ handled f duty) (uncancelled : ¬ cancelled f duty debt)
     (current : eligible f i duty = some debt) :
     s.resolve f i epoch duty = some ⟨debt, .carry⟩ := by
-  have same : sameClock debt debt := ⟨rfl, rfl, rfl, fun _ eq => eq⟩
+  have same : sameClock debt debt := ⟨rfl, rfl, rfl⟩
   simp [State.resolve, fresh, proposal, unhandled, uncancelled, current, same]
 
 theorem State.resolveCancelled {s : State} {f : TimedFleet.State} {i epoch : Nat} {duty : Duty} {debt : Debt}
@@ -224,27 +194,9 @@ theorem State.resolveWithoutProposal {s : State} {f : TimedFleet.State} {i epoch
     (fresh : s.dispositions (i, epoch, duty) = none) (noProposal : s.proposals (i, epoch, duty) = none) :
     s.resolve f i epoch duty = none := by simp [State.resolve, fresh, noProposal]
 
-
-/-- No new legacy duty is in scope. This only returns the exact native debt
-that an earlier compare-and-set installed under the legacy decider. -/
-private def State.legacyWorkerResolution (s : State) (f : TimedFleet.State) (issue epoch : Nat)
-    (duty : Duty) : Option Disposition :=
-  match duty with
-  | .work owed => (s.legacyWorkerCuts (issue, epoch, duty)).bind fun entry =>
-    if s.workerNudges (issue, owed) = some entry then
-      if ((world f).dispatch.decided owed).isSome then some ⟨entry.debt, .handled⟩
-      else if ((world f).dispatch.issues issue).any (fun row =>
-        decide (row.key issue ≠ entry.debt.key ∨ row.closed = some entry.debt.key) ||
-        row.stopped.any (fun stop => decide (stop.stopped = entry.debt.key))) then
-        some ⟨entry.debt, .cancelled⟩
-      else if workerStillOpen f issue owed entry then some ⟨entry.debt, .carry⟩ else none
-    else none
-  | _ => none
-
 def State.covered (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat) : Prop :=
   match old with
-  | .a1 => ∀ duty entry, s.legacyWorkerCuts (issue, epoch, duty) = some entry →
-      (s.legacyWorkerResolution f issue epoch duty).isSome
+  | .a1 => True
   | .a2 =>
     (∀ duty debt, s.cut f issue old epoch duty = some debt → (s.resolve f issue epoch duty).isSome) ∧
     (∀ duty record, s.proposals (issue, epoch, duty) = some record → (s.resolve f issue epoch duty).isSome)
@@ -252,7 +204,7 @@ def State.covered (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mo
 noncomputable def State.conclude (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat)
     (target : Mode) (installed : Nat) : State :=
   let resolution := fun id stamp duty => match old with
-    | .a1 => s.legacyWorkerResolution f id stamp duty
+    | .a1 => none
     | .a2 => s.resolve f id stamp duty
   { s with
     dispositions := fun (id, stamp, duty) =>
@@ -266,35 +218,6 @@ noncomputable def State.conclude (s : State) (f : TimedFleet.State) (issue : Iss
             | .carry => some ⟨d.debt, target, installed⟩
             | _ => none
       else s.successors (id, stamp, duty) }
-
-def State.seedWorkerNudge (s : State) (issue attempt owed fence : Nat)
-    (worker : NativeDrain.CommittedWorker) : State :=
-  match worker.nudge with
-  | none => s
-  | some _ => { s with workerNudges := put s.workerNudges (issue, owed) (some ⟨attempt, worker, fence, none⟩) }
-
-/-- Called only by an installing compare-and-set. The first installation
-uses the originating fence. A later installation requires the actual typed
-carry in the just-written successor ledger. -/
-def State.installWorkerNudges (before after : State) (f : TimedFleet.State)
-    (issue fence installed : Nat) : State :=
-  { after with workerNudges := fun (i, owed) =>
-    if i ≠ issue then before.workerNudges (i, owed) else
-    (before.workerNudges (i, owed)).bind fun entry =>
-      let duty := Duty.work owed
-      let key := entry.source.clock.key
-      let address := (i, fence - 1, duty)
-      let exactDebt : Debt := ⟨key, entry.source.clock.since, entry.source.clock.deadline, none⟩
-      let ended := (after.dispositions address).any fun d => decide (d.conclusion = .cancelled)
-      let carried := (after.successors address).any fun d => decide (d.debt = exactDebt ∧ d.epoch = installed)
-      let spent := ((world f).daemon.nudged owed).isSome || ((world f).dispatch.decided owed).isSome || ended
-      let original := decide (entry.installed = none ∧ entry.fence = fence)
-      let onward := decide (entry.installed = some (fence - 1)) && carried && (before.successors address).isNone
-      let sameClock := decide (source f duty = some exactDebt ∧ key.issue = issue)
-      if spent then none
-      else if sameClock && (original || onward) then
-        Option.some { entry with installed := some installed }
-      else some entry }
 
 theorem State.concludesTypedDuty {s : State} {f : TimedFleet.State} {issue epoch installed : Nat}
     {owner : Mode} {duty : Duty} {record : Disposition}

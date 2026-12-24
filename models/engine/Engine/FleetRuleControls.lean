@@ -10,20 +10,14 @@ inductive Variant where
   | replacesPersonWait | dropsWake
   | ignoresBlockerVerdict | oversubscribes | losesStopRelease
   | staleReleaseCompletion
-  | staleParentChoice | staleParentStop
-  | splitsParentStop
+  | staleParentChoice
   | skipsMovedParentReconciliation (old new : ParentDutyKey)
   | acceptsUndelivered | creditsOldCheck
   | startsUnrequestedWorker
   | stopsParentOnly
-  | dropsParentRearm | sendsIssueNoticeToController
+  | sendsIssueNoticeToController
   | skipsArchitectRecovery
   | dropsReportObligation | acceptsUnapprovedLateReport
-  | restartsDeadlineOnActivity
-  | restartsWorkerProgressOnHeartbeat
-  | dropsSilentReplacement
-  | ignoresSpentWorkerBudget
-  | renudgesAfterRetention
   | redeliversWorkerFirstTurn
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
@@ -51,11 +45,6 @@ inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop whe
 def withLateApproval (s : State) (approvals : Table Nat AuthoredReport) : State :=
   { s with fleet := { s.fleet with engine := { s.fleet.engine with world := {
     s.fleet.engine.world with dispatch := { s.fleet.engine.world.dispatch with acceptedLate := approvals } } } } }
-
-def withNudgeCleared (s : State) (id : Nat) : State :=
-  let w := s.fleet.engine.world
-  let d := { w.daemon with nudged := put w.daemon.nudged id none }
-  { s with fleet := { s.fleet with engine := { s.fleet.engine with world := { w with daemon := d } } } }
 
 def restoreObligations (before after : State) : State :=
   { after with fleet := { after.fleet with engine := { after.fleet.engine with world := {
@@ -232,38 +221,9 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (found : s.fleet.engine.world.dispatch.issues key.parent.issue = some parent)
       (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
       (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
-      (fresh : s.fleet.engine.decisions key = none) (notCancelled : s.fleet.engine.cancelledChoices key = none)
-      (notStop : choice.choice ≠ .stopParent) :
+      (fresh : s.fleet.engine.decisions key = none) (notCancelled : s.fleet.engine.cancelledChoices key = none) :
       MoveWith variant s .dispatch (.base (.engine (.commitParentChoice key))) { s with fleet := {
         s.fleet with engine := { s.fleet.engine with decisions := put s.fleet.engine.decisions key (some choice.choice) } } }
-  | staleParentStop (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
-      (mutant : variant = .staleParentStop)
-      (sent : s.fleet.engine.parentChoices key = some choice) (intended : choice.choice = .stopParent)
-      (found : s.fleet.engine.world.dispatch.issues key.parent.issue = some parent)
-      (epoch : key.parent = parent.key key.parent.issue) (custody : choice.actor = parent.custody.architect)
-      (mode : choice.mode = parent.modeEpoch) (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
-      (active : parent.active) (fresh : s.fleet.engine.decisions key = none)
-      (unapplied : s.fleet.engine.parentEffects key = none) (notCancelled : s.fleet.engine.cancelledChoices key = none) :
-      MoveWith variant s .dispatch (.base (.engine (.stopForChild key))) { s with fleet := {
-        s.fleet with engine := s.fleet.engine.recordParentStop key choice parent } }
-  | commitSplitParentStop (s t : State) (key : ParentDutyKey)
-      (mutant : variant = .splitsParentStop)
-      (actual : Step s .dispatch (.base (.engine (.stopForChild key))) t)
-      (written : t.fleet.engine.decisions key = some .stopParent) :
-      MoveWith variant s .dispatch (.base (.engine (.stopForChild key))) { s with fleet := {
-        s.fleet with engine := { s.fleet.engine with decisions := put s.fleet.engine.decisions key (some .stopParent) } } }
-  | finishSplitParentStop (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
-      (mutant : variant = .splitsParentStop)
-      (decided : s.fleet.engine.decisions key = some .stopParent)
-      (sent : s.fleet.engine.parentChoices key = some choice) (intended : choice.choice = .stopParent)
-      (current : key.current s.fleet.engine.world)
-      (found : s.fleet.engine.world.dispatch.issues key.parent.issue = some parent)
-      (epoch : key.parent = parent.key key.parent.issue) (custody : choice.actor = parent.custody.architect)
-      (mode : choice.mode = parent.modeEpoch) (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
-      (active : parent.active) (unapplied : s.fleet.engine.parentEffects key = none)
-      (notCancelled : s.fleet.engine.cancelledChoices key = none) :
-      MoveWith variant s .dispatch (.base (.engine (.stopForChild key))) { s with fleet := {
-        s.fleet with engine := s.fleet.engine.recordParentStop key choice parent } }
   | skipMovedParentReconciliation (s t : State) (old new : ParentDutyKey) (p : Part) (e : Event)
       (mutant : variant = .skipsMovedParentReconciliation old new)
       (stale : MovedParentReconciliation s old new) (picked : MovedParentEvent old new p e)
@@ -279,11 +239,11 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (foundChild : s.fleet.engine.world.dispatch.issues key.child.issue = some child)
       (parentEpoch : parent.key key.parent.issue = key.parent)
       (childEpoch : child.key key.child.issue = key.child)
-      (active : parent.active) (unadmitted : key.child.issue ∉ s.fleet.engine.world.daemon.slots)
+      (active : parent.active)
       (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
       (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
       (unapplied : s.fleet.engine.parentEffects key = none)
-      (notCancelled : s.fleet.engine.cancelledChoices key = none) (notStop : choice.choice ≠ .stopParent) :
+      (notCancelled : s.fleet.engine.cancelledChoices key = none) :
       MoveWith variant s .dispatch (.base (.engine (.commitParentEffect key))) { s with fleet := {
         s.fleet with engine := { s.fleet.engine with
           parentEffects := put s.fleet.engine.parentEffects key (some choice.choice) } } }
@@ -324,9 +284,6 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
         t.fleet with engine := { t.fleet.engine with world := { t.fleet.engine.world with
           dispatch := { t.fleet.engine.world.dispatch with
             issues := put s.fleet.engine.world.dispatch.issues key.issue (t.fleet.engine.world.dispatch.issues key.issue) } } } } }
-  | dropsParentRearm (s t : State) (key : ParentDutyKey) (mutant : variant = .dropsParentRearm)
-      (rearmed : 0 < key.episode) (actual : Step s .daemon (.base (.engine (.enqueue key))) t) :
-      MoveWith variant s .daemon (.base (.engine (.enqueue key))) s
   | sendsIssueNoticeToController (s t : State) (key : ParentDutyKey)
       (mutant : variant = .sendsIssueNoticeToController)
       (actual : Step s .daemon (.base (.engine (.enqueue key))) t) :
@@ -356,24 +313,6 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
         .dispatch (.base (.work (.answer id))) t) :
       MoveWith variant s .dispatch (.base (.work (.answer id)))
         (withLateApproval t s.fleet.engine.world.dispatch.acceptedLate)
-
-  | renudgesAfterRetention (s t : State) (id prior : Nat)
-      (mutant : variant = .renudgesAfterRetention)
-      (previous : s.fleet.engine.world.daemon.nudged id = some prior)
-      (later : prior < s.now)
-      (actual : Step (withNudgeCleared s id) .daemon (.base (.engine (.engine (.nudgeArchitect id)))) t)
-      (writesNow : t.fleet.engine.world.daemon.nudged id = some s.now) :
-      MoveWith variant s .daemon (.base (.engine (.engine (.nudgeArchitect id)))) t
-  | restartsDeadlineOnActivity (s t : State) (id : Nat) (owed : OwedRecord)
-      (mutant : variant = .restartsDeadlineOnActivity)
-      (recorded : s.fleet.engine.world.dispatch.obligations id = some owed)
-      (overdue : owed.deadline ≤ s.now)
-      (actual : Step s .dispatch (.base (.admission (.eligibility owed.key.issue))) t) :
-      MoveWith variant s .dispatch (.base (.admission (.eligibility owed.key.issue))) {
-        t with fleet := { t.fleet with engine := { t.fleet.engine with world := {
-          t.fleet.engine.world with dispatch := { t.fleet.engine.world.dispatch with
-            obligations := put t.fleet.engine.world.dispatch.obligations id
-              (some { owed with deadline := s.now + 1 }) } } } } }
 
   | dropsRecoveredDecision (s t : State) (request obligation : Nat) (d : AuthoredDecision)
       (selected : variant = .dropsRecoveredDecision request)
@@ -895,7 +834,7 @@ private def alone : State := withWorld waits { waits.fleet.engine.world with
 private def answered : State := withWorld alone { alone.fleet.engine.world with
   dispatch := { alone.fleet.engine.world.dispatch with
     personAnswers := put (fun _ => none) 3 (some ())
-    obligations := put (fun _ => none) 7 (some ⟨root, 0, 1⟩) } }
+    obligations := put (fun _ => none) 7 (some ⟨root, 0, none⟩) } }
 
 private theorem reachedDeclared : Reachable declared := by
   have author : Step running .agent (.base (.engine (.engine (.authorAsk 3 8)))) askedIntent :=
@@ -915,7 +854,7 @@ private theorem aloneStep : Step waits .daemon (.base (.engine (.engine (.attemp
   liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial ⟨_, rfl, rfl⟩
 
 private theorem answerStep : Step alone .dispatch (.base (.engine (.engine (.answerAsk 3)))) answered :=
-  liftWorld (.answerAsk _ 3 7 0 1 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
+  liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
 
 theorem waitSlotRetentionControl :
     Reachable declared ∧
@@ -989,7 +928,7 @@ theorem earlyPersonAnswerIsReconciled :
     ∃ mutant : Run .dropsWake, Fleet.Path (MoveWith .dropsWake) declared (mutant.state 0) ∧
       mutant.wakeFair ∧ ∀ n, (mutant.state n).fleet.engine.world.daemon.personWaits 0 = some 3 := by
   have answer : Step declared .dispatch (.base (.engine (.engine (.answerAsk 3)))) earlyAnswer :=
-    liftWorld (.answerAsk _ 3 7 0 1 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
+    liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
   have register : Step earlyAnswer .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) registeredAfterAnswer :=
     liftWorld (.acceptPersonWait _ 0 3 rfl rfl) rfl trivial trivial trivial trivial
   have endTurn : Step registeredAfterAnswer .daemon (.base (.engine (.engine (.attemptEnded 8)))) answered :=

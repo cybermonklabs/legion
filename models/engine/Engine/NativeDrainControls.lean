@@ -5,8 +5,8 @@ namespace Engine.V7.RuleRunner
 open Engine.V6
 
 private def drainRunner (merge : OpaqueMerge.State) (drain : NativeDrain.State)
-    (fleet : TimedFleet.State) (choice : NativeChoice.State := {}) : State :=
-  { fleet, merge, mode := OpaqueModeDrain.initial .a2, native := { limits := some {}, drain, choice } }
+    (fleet : TimedFleet.State) : State :=
+  { fleet, merge, mode := OpaqueModeDrain.initial .a2, native := { limits := some {}, drain } }
 
 private def beforeDrain (merge : OpaqueMerge.State) {s t : NativeDrain.State} {f next : TimedFleet.State}
     {p : Part} {e : NativeDrain.Event} (_ : NativeDrain.Step s f p e t next) : State :=
@@ -18,10 +18,7 @@ private noncomputable def afterDrain (s : State) {next : NativeDrain.State} {t :
     fleet := t
     native := { s.native with
       drain := next
-      dutyDrain := ({} : Rules).afterNativeDutyDrain s issue t event
-      choice := match event with
-        | .transfer .. | .cancelWorkerReservation .. => s.native.captureChoice s.fleet t
-        | _ => s.native.choice }
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s issue t event }
     gap := s.gap.map fun cursor => { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
 
 private theorem liftDrain (s : State) {next : NativeDrain.State}
@@ -45,7 +42,7 @@ theorem twoIssueRunnerDrain (merge : OpaqueMerge.State) :
       (last.native.drain.rows 0).dispositions (.wait 42, 7) = none ∧
       (last.native.drain.rows 1).dispositions (.wait 42, 7) = some (.transferred (some 42)) ∧
       ∃ owed, last.fleet.fleet.engine.world.dispatch.obligations 8 = some owed ∧
-        owed.key.issue = 1 ∧ owed.deadline = 42 := by
+        owed.key.issue = 1 ∧ owed.deadline = some 42 := by
   obtain ⟨left, right, transfer, finish, phase, _, untouched, moved, obligation⟩ :=
     NativeDrain.twoIssueInterleave
   let first := beforeDrain merge left
@@ -392,8 +389,6 @@ private theorem sameFleetBeforeFence {s t : State} {p e}
     exact .fleet _ move keep gap permitted parent native drain
   | admission move keep gap permitted parent native drain =>
     exact .admission _ move keep gap permitted parent native drain
-  | parent move keep gap permitted native drain =>
-    exact .parent _ move keep gap permitted native drain
   | dropChildFailureDuty => cases (‹ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem throughGrant (rules : Rules) (shape : rules = {} ∨ rules = growingRule)
@@ -476,14 +471,12 @@ private theorem lateBasisStep (rules : Rules) (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ consumed
       cases kind <;> cases consumed
   exact .fleet s (.native raw) (by intro i h; cases h) rfl trivial
-    (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule,
-      ParentCapacityControls.childFailureEnqueue])) native drain
+    (by cases rules.parent <;> simp [ParentCapacityControls.Variant.keeps]) native drain
 
 private def withLateDuty (s : State) : State :=
   let f := NativeDuties.recordCheck s.fleet grantKey basisRow lateSubject (some .holds) 0
   { s with fleet := f, native := { s.native with
-      duties := s.native.duties.markSource (.check lateSubject) grantKey 0
-      choice := s.native.captureChoice s.fleet f } }
+      duties := s.native.duties.markSource (.check lateSubject) grantKey 0 } }
 
 private noncomputable def lateCut (rules : Rules) (merge : OpaqueMerge.State) : State :=
   withLateDuty (withBasis (grantCompleted (fencedGrant rules merge)))
@@ -501,8 +494,8 @@ private theorem bootToLateCut (rules : Rules) (shape : rules = {} ∨ rules = gr
 
 private def lateRow : Issue := { basisRow with closeBasis := { lateBasis with
   results := put lateBasis.results lateSubject (some .holds) } }
-private def lateOwed : OwedRecord := ⟨grantKey, 0, 1⟩
-private def lateDebt : NativeDutyDrain.Debt := ⟨grantKey, 0, 1, none⟩
+private def lateOwed : OwedRecord := ⟨grantKey, 0, none⟩
+private def lateDebt : NativeDutyDrain.Debt := ⟨grantKey, 0, none⟩
 
 private theorem lateOpen (rules : Rules) (merge : OpaqueMerge.State) :
     NativeDutyDrain.eligible (lateCut rules merge).fleet 0 (.work 0) = some lateDebt :=
@@ -779,7 +772,7 @@ theorem lateDutyReadAfterAbort (merge : OpaqueMerge.State) :
     (by intro i h; cases h) (live.intakeOfReader (.work 0) 3 grantKey (Or.inl active))
   have ingress : Step {} (sentReader merge) .daemon (.ingress (.ready 3)) (bufferedReader merge) :=
     .ingress _ _ rfl
-  exact ⟨live, { live with native := live.native.captureDutyInput receipt live.native.finalization (.work 0) 3 live.fleet.now },
+  exact ⟨live, { live with native := live.native.captureDutyInput receipt live.native.finalization },
     .next (.next (.next (.next .initial (pendingReaderStep merge)) (sentReaderStep merge)) ingress)
       (acceptsReaderStep merge), rfl, active, read, rfl, rfl⟩
 

@@ -112,8 +112,7 @@ private def withDebt (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := correctedBasis merge
   let f := NativeDuties.recordCheck s.fleet rootKey { root with closeBasis := revised } subject (some .holds) 4
   { s with fleet := f, native := { s.native with
-      duties := s.native.duties.markSource (.check subject) rootKey 4
-      choice := s.native.captureChoice s.fleet f } }
+      duties := s.native.duties.markSource (.check subject) rootKey 4 } }
 
 private theorem debtStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (correctedBasis merge) .dispatch (.duties (.check rootKey subject (some .holds) 4))

@@ -263,73 +263,6 @@ def State.grantInFlight (s : State) (key : EscalationKey) : Prop :=
     s.fleet.grants r.id = some r ∧ s.fleet.grantReplies r.id = none ∧
     ∃ x, s.fleet.engine.world.dispatch.issues key.issue = some x ∧ x.key key.issue = key
 
-def State.inScope (s : State) (key : EscalationKey) : Prop :=
-  s.grantInFlight key ∨ (s.current key ∧ s.fleet.hasAdmittedSlot key)
-
-
-inductive NextAct (s : State) (key : EscalationKey) : Prop where
-  | grant (r : Admission.Reservation) (matched : r.key = key) (todoRoute : r.route = .needsGrant)
-      (stored : s.fleet.grants r.id = some r) (unanswered : s.fleet.grantReplies r.id = none)
-  | refusal (id : RefusalAddress) (duty : RefusalDuty) (recorded : s.refusalDuties id = some duty)
-      (matched : duty.key = key) (undecided : s.refusalDecisions id = none)
-  | wake (recorded : s.wakeReady key.issue)
-  | start (wanted : s.fleet.admission.wanted key)
-      (eligibleDeadline : Nat) (deadline : eligibleDeadline = ((s.fleet.engine.retries key).getD {}).nextAt)
-      (noLive : ¬ LiveOrReplacing s.fleet.engine.world key)
-  | attempt (id : SessionId) (ticket : StartClock) (pending : s.pending id ticket)
-      (issue : ticket.key = key) (role : ticket.role = .architect)
-  | choice (id : SessionId) (ticket : StartClock) (found : s.starts id = some ticket)
-      (issue : ticket.key = key) (role : ticket.role = .architect)
-      (live : s.fleet.engine.world.daemon.attempts id = some ⟨key, .architect, .running⟩)
-  | person (held : s.fleet.hasAdmittedSlot key) (waiting : s.fleet.engine.world.openPersonWait key)
-  | release (recorded : s.delegatedReleaseWait)
-
-private theorem trackedArchitect (s : State) (key : EscalationKey) (tracked : s.tracksAttempts)
-    (unanswered : ∀ id a, s.fleet.engine.world.daemon.attempts id = some a → a.phase = .pending →
-      s.results id = none) (live : LiveOrReplacing s.fleet.engine.world key) : NextAct s key := by
-  obtain ⟨id, a, current, same, architect, running | pending⟩ := live
-  · have state : a = ⟨key, .architect, .running⟩ := by cases a; simp_all
-    subst a
-    obtain ⟨ticket, found, issue, role⟩ := tracked id _ current
-    exact .choice id ticket found issue role current
-  · have state : a = ⟨key, .architect, .pending⟩ := by cases a; simp_all
-    subst a
-    obtain ⟨ticket, found, issue, role⟩ := tracked id _ current
-    exact .attempt id ticket ⟨found, unanswered id _ current rfl,
-      by simpa only [issue, role] using current⟩ issue role
-
-/-- Current working-set scope is read from the same world that owns the
-    reservation, status and epoch. Each branch names the durable source of the
-    next act; a running row alone is not a witness. -/
-theorem r9B_noStranding (s : State) (key : EscalationKey) (reached : Reachable s)
-    (scope : s.inScope key) : NextAct s key := by
-  rcases scope with pending | ⟨current, held⟩
-  · obtain ⟨r, _, same, route, sent, waiting, _⟩ := pending
-    exact .grant r same route sent waiting
-  · by_cases answered : s.wakeReady key.issue
-    · exact .wake answered
-    by_cases person : s.fleet.engine.world.openPersonWait key
-    · exact .person held person
-    by_cases refused : ∃ id duty, s.refusalDuties id = some duty ∧ duty.key = key ∧
-        s.refusalDecisions id = none
-    · obtain ⟨id, duty, recorded, same, undecided⟩ := refused
-      exact .refusal id duty recorded same undecided
-    by_cases release : s.delegatedReleaseWait
-    · exact .release release
-    by_cases live : LiveOrReplacing s.fleet.engine.world key
-    · exact trackedArchitect s key (reachableTracksAttempts reached) (reachablePendingUnanswered reached) live
-    obtain ⟨x, found, same, active⟩ := current
-    obtain ⟨r, member, source, grant⟩ := held
-    refine .start ⟨x, r, member, source, found, same.symm, active, person, grant⟩ _ rfl live
-
-theorem r9B_noStrandingOnRun (run : Run) (initial : Reachable (run.state 0)) (n : Nat)
-    (key : EscalationKey) (scope : (run.state n).inScope key) : NextAct (run.state n) key := by
-  have reachable (j : Nat) : Reachable (run.state j) := by
-    induction j with
-    | zero => exact initial
-    | succ j ih => exact .next ih (run.valid j)
-  exact r9B_noStranding (run.state n) key (reachable n) scope
-
 theorem personWaitSuppressesArchitectStart {s t : State} {key : EscalationKey} {id : SessionId}
     (waiting : s.fleet.engine.world.openPersonWait key) : ¬ Step s .daemon (.start key id) t := by
   intro step
@@ -384,7 +317,7 @@ theorem refusalRecordsCurrentArchitectDuty {s t : State} {p : Part} {id : Nat}
     (step : Step s p (.base (.terminal (.answer id))) t)
     (sent : s.fleet.finalRequests id = some req) (refused : t.fleet.finalReplies id = some .refused)
     (current : t.fleet.engine.world.dispatch.issues req.key.issue = some row) :
-    t.refusalDuties (.terminal id) = some ⟨row.key req.key.issue, s.now + s.startLimit⟩ := by
+    t.refusalDuties (.terminal id) = some ⟨row.key req.key.issue⟩ := by
   have terminal := Fleet.stepProjectsTerminal (projectsFleet step)
   have routed := r9B_refusedTerminalRequestLeavesArchitect terminal sent refused
   cases step

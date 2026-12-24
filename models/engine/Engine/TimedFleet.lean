@@ -29,7 +29,6 @@ inductive RefusalAddress where
 
 structure RefusalDuty where
   key : EscalationKey
-  nextBy : Nat
   deriving DecidableEq, Repr
 
 inductive RefusalDecision where
@@ -174,7 +173,7 @@ def State.afterBase (s : State) (e : Fleet.Action) (next : Fleet.State) : State 
   match newRefusal e next with
   | some (address, key) =>
     { s with fleet := next
-             refusalDuties := put s.refusalDuties address (some ⟨key, s.now + s.startLimit⟩)
+             refusalDuties := put s.refusalDuties address (some ⟨key⟩)
              recoverySnapshot := s.recoveryAfter e }
   | none => { s with fleet := next, recoverySnapshot := s.recoveryAfter e }
 

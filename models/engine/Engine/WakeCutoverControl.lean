@@ -50,8 +50,7 @@ private def answeredWait (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := departedWait merge
   let f := NativeDuties.recordAnswer s.fleet 5 7 asked
   { s with fleet := f, native := { s.native with
-    duties := s.native.duties.markSource (.answer 5) key 7
-    choice := s.native.captureChoice s.fleet f } }
+    duties := s.native.duties.markSource (.answer 5) key 7 } }
 
 private def fencedWait (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := answeredWait merge
@@ -254,7 +253,7 @@ private abbrev aGrant : NativeDrain.Addr := (.admissionGrant 0, 3)
 private abbrev aStart : NativeDrain.Addr := (.start, 3)
 private abbrev aExecution : NativeDrain.Addr := (.executionGrant, 3)
 private abbrev aAsk : NativeDrain.Addr := (.personAsk, 5)
-private def answerDebt : NativeDutyDrain.Debt := ⟨key, 0, 1, none⟩
+private def answerDebt : NativeDutyDrain.Debt := ⟨key, 0, none⟩
 
 private def markComplete (s : RuleRunner.State) (addr : NativeDrain.Addr) : RuleRunner.State :=
   let drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose addr .completed)
@@ -315,7 +314,7 @@ private theorem carryAnswer (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (settled merge) .dispatch (.dutyDrain 0 0 (.work 7) intent) (withCarry merge) :=
   .dutyDrain _ _ _ _ _ ⟨rfl, (by intro h; cases h), rfl, rfl, .a1, rfl, Or.inl ⟨rfl,
     .carry answerDebt answerDebt ((NativeDutyDrain.State.frozenCut rfl).trans (answerSnapshot merge))
-      (answerOpenAtFence merge) ⟨rfl, rfl, rfl, fun _ h => h⟩⟩⟩
+      (answerOpenAtFence merge) ⟨rfl, rfl, rfl⟩⟩⟩
 
 private theorem carryProposalRecorded (merge : OpaqueMerge.State) :
     (withCarry merge).native.dutyDrain.proposals (0, 0, .work 7) = some intent := rfl
@@ -388,7 +387,7 @@ private theorem exactCutSupport (merge : OpaqueMerge.State) (duty : NativeDuties
     by_cases exactId : id = 7
     · subst id
       rfl
-    · change ((put (fun _ => none) 7 (some (⟨key, 0, 1⟩ : OwedRecord)) id).map _) = some debt at source
+    · change ((put (fun _ => none) 7 (some (⟨key, 0, none⟩ : OwedRecord)) id).map _) = some debt at source
       simp [put, exactId] at source
   | refusal id => cases source
   | parent id => cases source
@@ -1174,8 +1173,7 @@ private def answeredInLegacy (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := acceptedInLegacy merge
   let f := NativeDuties.recordAnswer s.fleet 5 7 asked
   { s with fleet := f, native := { s.native with
-    duties := s.native.duties.markSource (.answer 5) key 7
-    choice := s.native.captureChoice s.fleet f } }
+    duties := s.native.duties.markSource (.answer 5) key 7 } }
 
 private theorem legacyReceivesExactAnswer (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (acceptedInLegacy merge) .dispatch (.duties (.answer 5 7))
@@ -1213,85 +1211,6 @@ theorem deferredLegacyWaitControl (merge : OpaqueMerge.State) :
   exact wrong (Option.some.inj known).symm
 
 #print axioms deferredLegacyWaitControl
-
-private def silenceBasis : CloseBasis := { oldA1Row.closeBasis with issueRevision := 2 }
-private def silenceRow : Issue := { oldA1Row with closeBasis := silenceBasis }
-private def silenceSubject : CheckSubject := ⟨0, 2⟩
-
-private def legacyBasisCut (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := liveLegacy merge
-  let w := world s
-  update s (.basisRecorded 0) { w with dispatch := { w.dispatch with
-    issues := put w.dispatch.issues 0 (some silenceRow) } }
-
-private theorem legacyBasisStep (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (liveLegacy merge) .dispatch (.fleet (label (.basisRecorded 0)))
-      (legacyBasisCut merge) := by
-  let s := liveLegacy merge
-  let t := legacyBasisCut merge
-  refine lift (.recordBasis _ 0 oldA1Row silenceBasis rfl rfl) rfl trivial trivial trivial trivial rfl rfl ?_ ?_
-  · refine ⟨trivial, fun before after old new => ?_⟩
-    have beforeEq : oldA1Row = before := Option.some.inj old
-    have afterEq : silenceRow = after := Option.some.inj new
-    subst before
-    subst after
-    exact ⟨rfl, rfl⟩
-  refine ⟨?_, ?_, ?_⟩
-  · intro i row found
-    by_cases same : i = 0
-    · subst i
-      have sameRow : oldA1Row = row := Option.some.inj found
-      subst row
-      exact ⟨silenceRow, rfl, rfl, rfl⟩
-    · refine ⟨row, ?_, rfl, rfl⟩
-      change put (world s).dispatch.issues 0 (some silenceRow) i = some row
-      rw [put, ite_eq_right same]
-      exact found
-  · rintro _ ⟨kind, _⟩ _ queued
-    cases kind <;> cases queued
-  · rintro _ ⟨kind, _⟩ committed
-    cases kind <;> cases committed
-
-private def legacyChecked (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := legacyBasisCut merge
-  let f := NativeDuties.recordCheck s.fleet key silenceRow silenceSubject (some .holds) 7
-  { s with fleet := f, native := { s.native with
-    duties := s.native.duties.markSource (.check silenceSubject) key 7
-    choice := s.native.captureChoice s.fleet f } }
-
-private theorem legacyCheckStep (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (legacyBasisCut merge) .dispatch
-      (.duties (.check key silenceSubject (some .holds) 7)) (legacyChecked merge) :=
-  .duties _ trivial (.check _ _ _ key silenceSubject (some .holds) 7 silenceRow rfl rfl rfl
-    (by intro impossible; cases impossible) ⟨rfl, rfl⟩) (by intro i h; cases h)
-
-private def legacyDueCut (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := legacyChecked merge
-  wakeCaptured s .tick { s.fleet with now := s.fleet.now + 1 }
-
-private theorem legacyDueStep (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (legacyChecked merge) .daemon (.fleet .tick) (legacyDueCut merge) := by
-  have drain : Original.permitsDrainFleet (legacyChecked merge) .tick (legacyDueCut merge).fleet :=
-    blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
-      (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
-  exact .fleet _ (.native (.tick _)) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
-
-/-- A real native attempt remains current by run key after the covered
-switch to A1. A Dispatch check creates an open, due obligation there, but
-the old native attempt does not satisfy the native silence trigger. -/
-theorem staleLegacySilenceControl (merge : OpaqueMerge.State) :
-    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (legacyDueCut merge) ∧
-    (world (legacyDueCut merge)).currentArchitect key 3 ∧
-    DutyOpen (legacyDueCut merge) key (.work 7) ∧
-    (world (legacyDueCut merge)).dispatch.obligations 7 = some ⟨key, 0, 1⟩ ∧
-    1 ≤ (timed (legacyDueCut merge)).now ∧ ¬ NativeSilentArchitect (legacyDueCut merge) key 3 := by
-  have base := (guardedStaleArchitectWaitWrites merge).1
-  refine ⟨((base.next (legacyBasisStep merge)).next (legacyCheckStep merge)).next (legacyDueStep merge),
-    ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩, rfl, (by change 1 ≤ 1; decide), ?_⟩
-  rintro ⟨_, ⟨_, _, _, _, impossible, _⟩, _⟩
-  cases impossible
-
-#print axioms staleLegacySilenceControl
 
 end
 end Engine.V7.Contracts.Proofs.R9

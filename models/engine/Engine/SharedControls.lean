@@ -11,33 +11,16 @@ private def fixtureMode := OpaqueModeDrain.initial .a2
 def fleetState (s : TimedFleet.State) : State := ⟨s, fixtureMerge, fixtureMode, none, none, none, {}⟩
 
 theorem fleetMove {v : TimedFleet.Audit.Variant} {s t : TimedFleet.State} {owner e}
-    (move : TimedFleet.Audit.MoveWith v s owner e t)
-    (legacy : v ≠ .renudgesAfterRetention := by decide) :
+    (move : TimedFleet.Audit.MoveWith v s owner e t) :
     Step { fleet := v } (fleetState s) owner (.fleet e) (fleetState t) :=
   .fleet _ move (by intro _ noneIsSome; cases noneIsSome) rfl
     (originalPermitsFleetEvent (rules := { fleet := v }) rfl _ _) (Or.inl rfl)
-    (by simp [Rules.permitsNativeFleet, fleetState, legacy])
+    (by simp [Rules.permitsNativeFleet, fleetState])
 
 private theorem fleetNativeMove (v : TimedFleet.Audit.Variant) {s t : TimedFleet.State} {owner e}
-    (move : TimedFleet.Step s owner e t) : Step { fleet := v } (fleetState s) owner (.fleet e) (fleetState t) := by
-  refine .fleet _ (.native move) (by intro i h; cases h) rfl (originalPermitsFleetEvent rfl _ _) (Or.inl rfl) ?_
-  by_cases selected : v = .renudgesAfterRetention
-  · subst v
-    cases e <;> try trivial
-    case base action =>
-      cases action <;> try trivial
-      case engine core =>
-        cases core <;> try trivial
-        case engine event =>
-          cases event <;> try trivial
-          case nudgeArchitect id =>
-            change s.fleet.engine.world.daemon.nudged id = none
-            cases move
-            cases ‹Fleet.Step _ _ _ _›
-            cases ‹V7.Step _ _ _ _›
-            cases ‹Engine.V6.Move _ _ _ _›
-            assumption
-  · simp [Rules.permitsNativeFleet, fleetState, selected]
+    (move : TimedFleet.Step s owner e t) : Step { fleet := v } (fleetState s) owner (.fleet e) (fleetState t) :=
+  .fleet _ (.native move) (by intro i h; cases h) rfl (originalPermitsFleetEvent rfl _ _) (Or.inl rfl)
+    (by simp [Rules.permitsNativeFleet, fleetState])
 
 theorem fleetPrefix {s : TimedFleet.State} (reach : TimedFleet.Reachable s) :
     ∃ start, ∀ v : TimedFleet.Audit.Variant, Path { fleet := v } start (fleetState s) := by
@@ -76,21 +59,6 @@ theorem reachableReservationCapacity {s : TimedFleet.State} (reach : TimedFleet.
   | initial => exact Nat.zero_le _
   | next _ move ih =>
     exact admissionCapacityPreserved (Fleet.stepProjectsAdmission (TimedFleet.projectsFleet move)) ih
-
-/-- Two parents cannot both retain admitted slots when capacity is one. -/
-theorem oneSlotCannotHoldTwoParents {s : TimedFleet.State} (reach : TimedFleet.Reachable s)
-    (one : s.fleet.engine.capacity = 1) (a b : Admission.Reservation)
-    (heldA : a ∈ s.fleet.occupied) (heldB : b ∈ s.fleet.occupied) : a = b := by
-  have bound := reachableReservationCapacity reach
-  rw [one] at bound
-  cases rows : s.fleet.occupied with
-  | nil => simp [rows] at heldA
-  | cons slot rest =>
-    cases rest with
-    | nil =>
-      rw [rows] at heldA heldB
-      exact (List.mem_singleton.mp heldA).trans (List.mem_singleton.mp heldB).symm
-    | cons _ _ => rw [rows] at bound; simp at bound
 
 theorem lastSlotRunnerControl :
     ∃ before good bad : State, Path {} before good ∧ Path { fleet := .oversubscribes } before bad ∧
@@ -150,10 +118,9 @@ def WrongCloseRunnerControl (rules : Rules) : Prop :=
     req.completed (bad.state 1).fleet.fleet.engine.world
 
 private theorem embedWrongClose {v : TimedFleet.Audit.Variant} {basis : CloseBasis}
-    (witness : TimedFleet.Audit.WrongCloseControl v basis)
-    (legacy : v ≠ .renudgesAfterRetention := by decide) : WrongCloseRunnerControl { fleet := v } := by
+    (witness : TimedFleet.Audit.WrongCloseControl v basis) : WrongCloseRunnerControl { fleet := v } := by
   obtain ⟨good, bad, _, same, _, _, _, eq, unready, denied, approved, done⟩ := witness
-  exact ⟨embedFleetRun good fixtureMerge fixtureMode, embedFleetRun bad fixtureMerge fixtureMode (noRenudge := legacy),
+  exact ⟨embedFleetRun good fixtureMerge fixtureMode, embedFleetRun bad fixtureMerge fixtureMode,
     _, (congrArg fleetState same).symm, congrArg Event.fleet eq, unready, denied, approved, done⟩
 
 theorem undeliveredCloseRunnerControl : WrongCloseRunnerControl { fleet := .acceptsUndelivered } :=

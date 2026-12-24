@@ -5,9 +5,7 @@ namespace Engine.V7
 open Engine.V6
 
 private def baseIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-private def childIssue : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def rootKey : EscalationKey := ⟨0, 0⟩
-private def childKey : EscalationKey := ⟨1, 0⟩
 private def root : World := {
   dispatch := { issues := put (fun _ => none) 0 (some baseIssue) }
   daemon := { slots := [0], attempts := put (fun _ => none) 0 (some ⟨rootKey, .architect, .pending⟩) } }
@@ -33,79 +31,6 @@ theorem rootFailureRetriesWithoutNotice :
     rfl, .retryArchitect failed rootKey 1 baseIssue 1 rfl rfl (Or.inl rfl) (by decide) rfl noRootPersonWait
       (by decide : 1 ≤ 1), rfl, rfl⟩
 
-private def mixed : State := {
-  capacity := 2
-  eligibleSince := put (fun _ => none) childKey (some 0)
-  world := {
-    dispatch := {
-      issues := put (put (put (fun _ => none) 0 (some baseIssue)) 1 (some childIssue)) 2 (some baseIssue)
-      parents := put (fun _ => none) 1 (some 0) }
-    daemon := {
-      slots := [0, 2]
-      attempts := put (put (fun _ => none) 2 (some ⟨⟨2, 0⟩, .worker, .running⟩))
-        0 (some ⟨rootKey, .architect, .running⟩)
-      architectAuthority := put (fun _ => none) rootKey (some 0) } } }
-private def parentKey : ParentDutyKey := ⟨rootKey, childKey, .childOverdue, 0, 0⟩
-private def notice : ParentDuty := ⟨4, 8⟩
-private def queued : State := { mixed with pending := put mixed.pending parentKey (some notice) }
-private def committed : State := { queued with owed := put queued.owed parentKey (some notice) }
-private def response : ParentChoice := ⟨0, 0, 0, .waitUntil 9⟩
-private def choice : State := { committed with parentChoices := put committed.parentChoices parentKey (some response) }
-private def decided : State := { choice with decisions := put choice.decisions parentKey (some (.waitUntil 9)) }
-private def rearmed : ParentDutyKey := { parentKey with episode := 1 }
-private def later : State := { decided with pending := put decided.pending rearmed (some ⟨9, 13⟩) }
-
-private theorem currentMixed (episode : Nat) : ({ parentKey with episode }).current mixed.world :=
-  ⟨rfl, baseIssue, childIssue, rfl, rfl, rfl, rfl, Or.inl rfl,
-    (fun _ => (by decide : 1 ∉ ([0, 2] : List Nat))), rfl⟩
-
-/-- With no free slot and a productive second holder, the old all-held-waiting
-    predicate is false. The child timer still creates the parent's owed decision. -/
-theorem parentDutyMixedHolderAndRearms :
-    mixed.world.blocked 2 = false ∧
-    Step mixed .daemon (.enqueue parentKey) queued ∧
-    Step queued .dispatch (.commit parentKey) committed ∧
-    Step committed .agent (.decide parentKey) choice ∧
-    Step choice .dispatch (.commitParentChoice parentKey) decided ∧
-    Step decided .daemon (.engine .reboot) decided ∧
-    Step decided .daemon (.enqueue rearmed) later ∧
-    later.pending rearmed = some ⟨9, 13⟩ := by
-  refine ⟨rfl, .overdueChild mixed parentKey 0 4 4 8 rfl (currentMixed 0) rfl (by decide) (by decide)
-    (Or.inl rfl) rfl, .commitDuty queued parentKey notice rfl (currentMixed 0) rfl rfl,
-    .parentDecides committed parentKey notice baseIssue response rfl (currentMixed 0) rfl rfl rfl ⟨rfl, rfl⟩ rfl,
-    .commitParentChoice choice parentKey response baseIssue rfl (currentMixed 0) rfl rfl rfl ⟨rfl, rfl⟩
-      rfl rfl (by decide),
-    .engine decided .daemon .reboot mixed.world (.reboot _) rfl,
-    .overdueChild decided rearmed 0 9 4 13 rfl (currentMixed 1) rfl (by decide) (by decide) ?_ rfl, rfl⟩
-  exact Or.inr ⟨0, 9, rfl, rfl, Nat.le_refl _⟩
-
-/-- The original mixed-holder trigger never creates this request, even though
-    the new rule opens it at the child's own admission deadline. -/
-theorem mixedHolderRuleRemovalControl :
-    mixed.world.blocked 2 = false ∧ mixed.pending parentKey = none ∧
-      Step mixed .daemon (.enqueue parentKey) queued ∧ queued.pending parentKey = some notice :=
-  ⟨rfl, rfl, parentDutyMixedHolderAndRearms.2.1, rfl⟩
-
-private def ignoredParentRequest : Run where
-  state _ := queued
-  owner _ := .daemon
-  action _ := .engine .reboot
-  valid _ := .engine queued .daemon .reboot queued.world (.reboot _) rfl
-
-theorem parentRequestWithoutDispatchFairness :
-    (∀ n, ¬ (ignoredParentRequest.state n).parentRequestAnswered parentKey notice) ∧
-    ¬ ignoredParentRequest.weakFair parentKey.answer := by
-  constructor
-  · intro _ answered
-    rcases answered with committed | refused
-    · cases committed
-    · cases refused
-  · intro fair
-    obtain ⟨_, _, reply⟩ := fair 0 (fun _ _ =>
-      ⟨.dispatch, .commit parentKey, committed,
-        .commitDuty queued parentKey notice rfl (currentMixed 0) rfl rfl, rfl⟩)
-    exact reply
-
 private def ask : PersonAsk := ⟨rootKey, 8, .workDecision 11⟩
 private def asking : World := {
   dispatch := { root.dispatch with personAsks := put root.dispatch.personAsks 3 (some ask) }
@@ -118,7 +43,7 @@ private def waiting : World := { declared with daemon := { declared.daemon with
   personWaits := put declared.daemon.personWaits 0 (some 3) } }
 private def answered : World := { waiting with dispatch := { waiting.dispatch with
   personAnswers := put waiting.dispatch.personAnswers 3 (some ())
-  obligations := put waiting.dispatch.obligations 11 (some ⟨rootKey, 5, 10⟩) } }
+  obligations := put waiting.dispatch.obligations 11 (some ⟨rootKey, 5, none⟩) } }
 private def woken : World := { answered with daemon := { answered.daemon with
   personWaits := put answered.daemon.personWaits 0 none } }
 
@@ -133,7 +58,7 @@ theorem personWaitAndWakeControl :
   refine ⟨.declarePersonWait asking 3 0 0 ask baseIssue rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide),
     .acceptPersonWait declared 0 3 rfl rfl, person, rfl,
     fun _ => r9B_noReplacementDuringPersonWait person,
-    .answerAsk waiting 3 11 5 10 ask rfl rfl rfl, .wakePersonWait answered 0 3 rfl rfl, rfl⟩
+    .answerAsk waiting 3 11 5 ask rfl rfl rfl, .wakePersonWait answered 0 3 rfl rfl, rfl⟩
 
 private def ignoredWake : FleetRun where
   state _ := answered

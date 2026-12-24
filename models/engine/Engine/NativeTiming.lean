@@ -5,13 +5,6 @@ namespace Engine.V7.NativeTiming
 
 open Engine.V6 TimedFleet
 
-structure RetentionRecord where
-  architect : SessionId
-  worker : SessionId
-  deadline : Nat
-  reason : String
-  deriving DecidableEq
-
 /-- Retirement uses the epoch of this Dispatch receipt, even if the issue
     resumed again before the feed reached the daemon. -/
 def retires (stop : StopReceipt) (attempt : Attempt) : Prop :=
@@ -81,17 +74,13 @@ theorem queueExpiryEffects (s : TimedFleet.State) (id : SessionId) (ticket : Sta
 
 def parentDue (limits : Limits) (s : TimedFleet.State) (k : ParentDutyKey) : Prop :=
   k.current s.fleet.engine.world ∧ s.fleet.hasAdmittedSlot k.parent ∧
-  s.fleet.engine.firstOrRearmed k s.now ∧
   match k.cause with
-  | .childOverdue => ∃ entered, s.fleet.engine.eligibleSince k.child = some entered ∧
-      entered + limits.admission k.child.issue ≤ s.now
   | .childArchitectFailed => ∃ retry, s.fleet.engine.retries k.child = some retry ∧
       0 < limits.failure k.child.issue ∧ limits.failure k.child.issue ≤ retry.consecutive
 
 def parentEnvelope (before after : TimedFleet.State) (key : ParentDutyKey) (limits : Limits) : Prop :=
   ∀ entry, before.fleet.engine.pending key = none → after.fleet.engine.pending key = some entry →
-    parentDue limits before key ∧ entry.owedSince = before.now ∧
-      entry.deadline = before.now + limits.replace key.parent.issue
+    parentDue limits before key ∧ entry.owedSince = before.now
 
 def timelyReady (s : TimedFleet.State) (id : SessionId) : Prop :=
   ∃ ticket, s.pending id ticket ∧ s.sent id = some () ∧ s.current ticket.key ∧ s.now < ticket.dueAt
@@ -104,24 +93,11 @@ theorem lateReadyIsNotActionable {s : TimedFleet.State} {id : SessionId} {ticket
   subst other
   exact (Nat.not_lt_of_ge late) timely
 
-def acceptReady (s : TimedFleet.State) (id : SessionId) (ticket : StartClock)
+/-- Accepts the ready frame of the exact pending ticket that the step checks. -/
+def acceptReady (s : TimedFleet.State) (id : SessionId) (_ticket : StartClock)
     (next : World) : TimedFleet.State :=
-  let next := if ticket.role = .worker then
-      { next with daemon := { next.daemon with clocks := put next.daemon.clocks id (some s.now) } }
-    else next
   { s with
     fleet := { s.fleet with engine := { s.fleet.engine with world := next } }
     results := put s.results id (some (.running s.now)) }
-
-def meters (s : TimedFleet.State) (spent : SessionId → Nat) (targetTime : Nat) (id : SessionId) : Nat :=
-  spent id + (match s.fleet.engine.world.daemon.attempts id with
-    | some ⟨_, .worker, .running⟩ => targetTime - s.now
-    | _ => 0)
-
-theorem metersRunningWorker (s : TimedFleet.State) (spent : SessionId → Nat) (targetTime : Nat)
-    (id : SessionId) (key : EscalationKey)
-    (running : s.fleet.engine.world.daemon.attempts id = some ⟨key, .worker, .running⟩) :
-    meters s spent targetTime id = spent id + (targetTime - s.now) := by
-  simp [meters, running]
 
 end Engine.V7.NativeTiming

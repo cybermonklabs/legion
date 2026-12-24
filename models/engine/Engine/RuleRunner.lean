@@ -7,11 +7,9 @@ import Engine.OpaqueModeDrain
 import Engine.RequestTransport
 import Engine.ParentCapacityControls
 import Engine.NativeTiming
-import Engine.WorkerDueSource
 import Engine.NativeDrain
 import Engine.NativeDuties
 import Engine.NativeDutyDrain
-import Engine.NativeChoice
 
 namespace Engine.V7.RuleRunner
 
@@ -63,32 +61,20 @@ structure NativeState where
   stopAt : Table StopReceipt Nat := fun _ => none
   limits : Option NativeTiming.Limits := none
   pendingInput : Option Ingress := none
-  spent : SessionId → Nat := fun _ => 0
-  workers : NativeWorker.State := {}
-  workerSources : WorkerDueSource.State := {}
   drain : NativeDrain.State := {}
   duties : NativeDuties.State := {}
   dutyDrain : NativeDutyDrain.State := {}
-  firstDeliveryAt : Table (NativeDuties.Duty × SessionId) Nat := fun _ => none
   finalization : NativeFinalization.State := {}
   releaseEnds : Table Nat Unit := fun _ => none
   releasePending : Table SessionId (Nat × StartClock) := fun _ => none
   blockers : IssueId → List IssueId := fun _ => []
   lastVerdict : Table IssueId Nat := fun _ => none
   releaseDebt : ReleaseDebt := {}
-  choice : NativeChoice.State := {}
   pendingRelease : Option (Nat × ReleaseActor) := none
 
 def NativeState.captureDutyInput (s : NativeState) (next : NativeDuties.State)
-    (finalization : NativeFinalization.State) (duty : NativeDuties.Duty) (attempt : SessionId)
-    (now : Nat) : NativeState :=
-  let address := (duty, attempt)
-  { s with
-    duties := next
-    finalization
-    firstDeliveryAt := if (s.duties.reads address).isNone && (next.reads address).isSome &&
-        (s.firstDeliveryAt address).isNone then
-      put s.firstDeliveryAt address (some now) else s.firstDeliveryAt }
+    (finalization : NativeFinalization.State) : NativeState :=
+  { s with duties := next, finalization }
 
 def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
   if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
@@ -106,7 +92,6 @@ theorem NativeState.ingestKeepsLimits (s : NativeState) (now : Nat) (event : Ing
 
 def NativeState.afterFleet (s : NativeState) (before after : TimedFleet.State) : NativeState :=
   { s with
-    spent := if s.limits.isSome then NativeTiming.meters before s.spent after.now else s.spent
     pendingRelease := s.pendingRelease.bind fun queued =>
       match before.fleet.release, after.fleet.release with
       | .ready _, .active _ => none
@@ -161,54 +146,13 @@ theorem NativeState.captureReleaseDebtQuiet (s : NativeState) (before : TimedFle
     s.captureReleaseDebt before .tick = s.releaseDebt :=
   s.captureReleaseDebtQuiet before .tick
 
-def NativeState.captureChoice (s : NativeState) (before after : TimedFleet.State) : NativeChoice.State :=
-  if s.limits.isSome then s.choice.capture before after else s.choice
-
-/-- A worker can end before the autonomous exhaustion handler runs. Classify
-that actual end using the worker's already accumulated spend and exact run. -/
-def NativeState.captureWorkerEnd (s : NativeState) (before after : TimedFleet.State)
-    (event : TimedFleet.Event) : NativeWorker.State :=
-  match s.limits with
-  | none => s.workers
-  | some limits =>
-    match event with
-    | .base (.engine (.engine (.attemptEnded id))) => classify id limits
-    | _ => s.workers
-where
-  classify (id : SessionId) (limits : NativeTiming.Limits) : NativeWorker.State :=
-    let w := before.fleet.engine.world
-    match w.daemon.attempts id with
-    | some ⟨key, .worker, .running⟩ =>
-      match w.dispatch.issues key.issue with
-      | some row =>
-        letI : Decidable row.active := by unfold Issue.active; infer_instance
-        if row.active ∧ row.key key.issue = key ∧ limits.workerBudget key.issue ≤ s.spent id ∧
-            after.fleet.engine.world.daemon.attempts id = some ⟨key, .worker, .ended⟩ ∧
-            s.workers.exhausted id = none then
-          s.workers.recordExhaustion id key
-        else s.workers
-      | none => s.workers
-    | _ => s.workers
-
-theorem NativeState.captureWorkerEndQuiet (s : NativeState) (before after : TimedFleet.State)
-    {event : TimedFleet.Event} (quiet : NativeDrain.NoAuthoring event) :
-    s.captureWorkerEnd before after event = s.workers := by
-  unfold captureWorkerEnd
-  split <;> cases quiet <;> rfl
-
-@[simp] theorem NativeState.captureWorkerEndTick (s : NativeState) (before after : TimedFleet.State) :
-    s.captureWorkerEnd before after .tick = s.workers :=
-  s.captureWorkerEndQuiet before after .tick
-
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
   { s.afterFleet before after with
     drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
     duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
-    workers := s.captureWorkerEnd before after event
     releasePending := s.captureReleasePending before event
-    releaseDebt := s.captureReleaseDebt before event
-    choice := if s.limits.isSome && NativeChoice.observesFleet event then s.choice.capture before after else s.choice }
+    releaseDebt := s.captureReleaseDebt before event }
 
 def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
     (after : TimedFleet.State) : NativeState :=
@@ -218,23 +162,6 @@ def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event 
     match event with
     | .fleet event => s.captureFleet before event after
     | _ => s.afterFleet before after
-
-theorem NativeState.terminalAnswerSupersedesChoice (s : NativeState) (before after : TimedFleet.State)
-    (limits : NativeTiming.Limits) (configured : s.limits = some limits)
-    (id : Nat) (key : EscalationKey) (since : Nat) (owed : s.choice.candidate key since)
-    (invalidated : ¬ NativeChoice.idleScope after key) :
-    let ordinary := s.captureFleet before (.base (.terminal (.answer id))) after
-    let replayed := s.captureGap before (.fleet (.base (.terminal (.answer id)))) after
-    (¬ ordinary.choice.candidate key since ∧ ordinary.choice.superseded key since) ∧
-    (¬ replayed.choice.candidate key since ∧ replayed.choice.superseded key since) := by
-  have captured := s.choice.captureInvalidatedCandidate before after key since owed invalidated
-  simpa [NativeState.captureFleet, NativeState.captureGap, configured, NativeChoice.observesFleet] using
-    And.intro captured captured
-
-#print axioms NativeState.terminalAnswerSupersedesChoice
-
-def NativeState.sessionProvenance (s : NativeState) (id : Nat) : Option (SessionId × Nat) :=
-  (s.workerSources.sourceFor id).orElse fun _ => s.duties.sourceFor id
 
 theorem NativeState.captureGapKeepsLimits (s : NativeState) (before after : TimedFleet.State)
     (event : GapControls.Event) : (s.captureGap before event after).limits = s.limits := by
@@ -271,46 +198,17 @@ structure Rules where
   readsGitBeforeSend : Bool := false
   request : RequestTransport.Variant := .original
   parent : ParentCapacityControls.Variant := .original
-  replacesUnread : Bool := false
   dropsCrashedReady : Bool := false
   authorsForeignStart : Bool := false
   dropsDutyHandover : Bool := false
-  replacesAfterFence : Bool := false
   growsDutyCut : Bool := false
   wakesAfterFence : Bool := false
   authorsWaitAfterFence : Bool := false
-
-def State.pendingInheritedWorkerNudge (s : State) (owed : Nat) : Prop :=
-  ∃ attempt record stamp, s.native.drain.workerCancellations attempt = some record ∧
-    record.successor = some owed ∧ record.source.nudge = some stamp ∧
-    (NativeDrain.world s.fleet).daemon.nudged owed = none
-
-def State.carriedWorkerNudgeEnabled (s : State) (attempt owed stamp : Nat) : Prop :=
-  let w := NativeDrain.world s.fleet
-  ∃ record, s.native.drain.workerCancellations attempt = some record ∧
-    record.successor = some owed ∧ record.source.nudge = some stamp ∧
-    w.dispatch.obligations owed = some record.source.clock ∧
-    w.dispatch.decided owed = none ∧
-    let key := record.source.clock.key
-    let installed := s.native.drain.ledger s.fleet key.issue
-    s.native.limits.isSome = true ∧ s.fleet.current key ∧ w.daemon.nudged owed = none ∧
-    ∃ row, w.dispatch.issues key.issue = some row ∧
-      installed.phase = .active (NativeDrain.issueMode row) ∧ installed.epoch = row.modeEpoch ∧
-      s.native.dutyDrain.workerNudges (key.issue, owed) =
-        some ⟨attempt, record.source, record.fence, some installed.epoch⟩ ∧
-      record.fence ≤ installed.epoch
-
-def State.applyCarriedWorkerNudge (s : State) (owed stamp : Nat) : State :=
-  { s with fleet := NativeTiming.mapDaemon s.fleet fun d =>
-    { d with nudged := put d.nudged owed (some stamp) } }
 
 def State.nativeStampedArchitect (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   nativeDeciderOwns s.native.drain s.fleet key ∧
     (s.native.drain.rows key.issue).effects (.start, id) =
       some ⟨id, .start, .a2, (s.native.drain.ledger s.fleet key.issue).epoch⟩
-
-def Rules.permitsSilentReplacement (rules : Rules) (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
-  s.nativeStampedArchitect key id ∨ rules.replacesAfterFence = true
 
 /-- Waking clears the exact answered registration. Only its current native
 decider can make that write; it does not need a live architect. -/
@@ -387,19 +285,9 @@ def Rules.deferReady (rules : Rules) (s : State) (id : SessionId) (frame : Saved
   rw [missing] at found
   cases found
 
-private def RetainedNudge (s : State) (limits : NativeTiming.Limits) (id : Nat) : Prop :=
-  let w := s.fleet.fleet.engine.world
-  ∃ owed record, w.dispatch.obligations id = some owed ∧ w.dispatch.decided id = none ∧
-    s.native.workers.retained (id, owed.deadline) = some record ∧ record.deadline = owed.deadline ∧
-    w.daemon.nudged id = some owed.deadline ∧
-    w.currentArchitect owed.key record.architect ∧
-    s.fleet.current owed.key ∧
-    w.daemon.attempts record.worker = some ⟨owed.key, .worker, .running⟩ ∧
-    s.native.spent record.worker < limits.workerBudget owed.key.issue
-
 /-- A stuttering moved-parent handler must still have a genuinely enabled
 configured enqueue. Checking the stuttering poststate alone cannot establish
-the lost write's admission deadline and clock. -/
+the lost write's premise and owed time. -/
 def Rules.permitsMovedParentReconciliation (rules : Rules) (s : State) (limits : NativeTiming.Limits)
     (event : TimedFleet.Event) : Prop :=
   match rules.fleet with
@@ -412,11 +300,7 @@ def Rules.permitsMovedParentReconciliation (rules : Rules) (s : State) (limits :
 
 def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
-  | none => if rules.fleet = .renudgesAfterRetention then
-      match e with
-      | .base (.engine (.engine (.nudgeArchitect id))) => s.fleet.fleet.engine.world.daemon.nudged id = none
-      | _ => True
-    else True
+  | none => True
   | some limits =>
     rules.allowsNormal s.native ∧
     match e with
@@ -466,16 +350,6 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         t.fleet.engine.world.daemon.personWaits issue = some id ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
     | .base (.engine (.engine (.wakePersonWait issue))) => rules.permitsWake s issue
-    | .base (.engine (.engine (.nudgeArchitect id))) =>
-      let w := s.fleet.fleet.engine.world
-      (∃ owed attempt, w.dispatch.obligations id = some owed ∧ w.dispatch.decided id = none ∧
-        s.fleet.current owed.key ∧ w.currentArchitect owed.key attempt ∧
-        s.nativeStampedArchitect owed.key attempt) ∧
-      (NativeDrain.world t).daemon.nudged id = some s.fleet.now ∧
-      ¬ s.pendingInheritedWorkerNudge id ∧
-      (if rules.fleet = .renudgesAfterRetention then
-        w.daemon.nudged id = none ∨ RetainedNudge s limits id
-      else True)
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
     | .base (.work (.rejectDecision obligation _)) =>
@@ -491,9 +365,8 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | _ => True
 
 private theorem unconfiguredNativeFleet {rules : Rules} {s : State} {e : TimedFleet.Event}
-    {t : TimedFleet.State} (limits : s.native.limits = none)
-    (noRenudge : rules.fleet ≠ .renudgesAfterRetention) : rules.permitsNativeFleet s e t := by
-  simp [Rules.permitsNativeFleet, limits, noRenudge]
+    {t : TimedFleet.State} (limits : s.native.limits = none) : rules.permitsNativeFleet s e t := by
+  simp [Rules.permitsNativeFleet, limits]
 
 def Rules.permitsNativeGap (rules : Rules) (s : State) (e : GapControls.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
@@ -556,11 +429,9 @@ noncomputable def Rules.afterDutyDrain (rules : Rules) (s : State) (i : IssueId)
     match phase, action with
     | .active old, some none => s.native.dutyDrain.fence s.fleet i old epoch rules.growsDutyCut
     | .draining old _, some (some target) =>
-      let decided := s.native.dutyDrain.conclude s.fleet i old (epoch - 1) target epoch
-      s.native.dutyDrain.installWorkerNudges decided s.fleet i epoch epoch
+      s.native.dutyDrain.conclude s.fleet i old (epoch - 1) target epoch
     | .draining old _, some none =>
-      let decided := s.native.dutyDrain.conclude s.fleet i old (epoch - 1) old (epoch + 1)
-      s.native.dutyDrain.installWorkerNudges decided s.fleet i epoch (epoch + 1)
+      s.native.dutyDrain.conclude s.fleet i old (epoch - 1) old (epoch + 1)
     | _, _ => s.native.dutyDrain
 
 noncomputable def Rules.afterNativeDutyDrain (rules : Rules) (s : State) (i : IssueId)
@@ -574,11 +445,10 @@ noncomputable def Rules.afterNativeDutyDrain (rules : Rules) (s : State) (i : Is
   | .transfer _ address id =>
     if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
       s.native.dutyDrain.inherit next i ((s.native.drain.ledger s.fleet i).epoch - 1) id address
-  | .cancelWorkerReservation _ attempt source (some id) =>
+  | .cancelWorkerReservation _ _ source (some id) =>
     if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
       let fence := (s.native.drain.ledger s.fleet i).epoch
-      let inherited := s.native.dutyDrain.inherit next i (fence - 1) id (.workDecision, source.obligation)
-      inherited.seedWorkerNudge i attempt id fence source
+      s.native.dutyDrain.inherit next i (fence - 1) id (.workDecision, source.obligation)
   | _ => s.native.dutyDrain
 
 noncomputable def Rules.afterAttachedDutyDrain (rules : Rules) (s : State) (i : IssueId) :
@@ -909,10 +779,6 @@ inductive Event where
   | retireReady (attempt : SessionId)
   | applyStop (receipt : StopReceipt)
   | queueExpired (attempt : SessionId)
-  | workerClock (event : NativeWorker.Event)
-  | workerDueSource (event : WorkerDueSource.Event)
-  | replaceSilent (obligation : Nat) (attempt : SessionId)
-  | applyCarriedWorkerNudge (attempt : SessionId) (obligation : Nat)
   | drain (event : NativeDrain.Event)
   | dutyDrain (issue : IssueId) (epoch : Nat) (duty : NativeDuties.Duty)
       (disposition : NativeDutyDrain.Disposition)
@@ -923,7 +789,6 @@ inductive Event where
   | finalization (event : NativeFinalization.Event)
   | releaseEndInput (episode : Nat)
   | eligibility (verdict : EligibilityVerdict)
-  | openChoice (key : EscalationKey) (owed : Nat)
   | queueRelease (episode : Nat) (actor : ReleaseActor)
   | retireOlder (attempt : SessionId)
 
@@ -1080,17 +945,6 @@ private def expireQueueState (s : State) (id : SessionId) (ticket : StartClock) 
   let duties := s.native.duties.captureFailedWorker s.fleet fleet .queueExpiry id
   { s with fleet, native := { s.native with duties } }
 
--- A heartbeat is not progress. The control resets just the reported
--- attempt's progress clock; it does not refund its accumulated budget.
-def Rules.afterWorkerClock (rules : Rules) (next : TimedFleet.State)
-    (event : NativeWorker.Event) : TimedFleet.State :=
-  match event with
-  | .heartbeat id =>
-    if rules.fleet = .restartsWorkerProgressOnHeartbeat then
-      NativeTiming.mapDaemon next fun d => { d with clocks := put d.clocks id (some next.now) }
-    else next
-  | _ => next
-
 /-- A dropped child-failure enqueue must satisfy the configured guards on
 the state the normal enqueue would produce, not on the retained prestate. -/
 structure ChildFailureDrop (rules : Rules) (s : State) (key : ParentDutyKey)
@@ -1144,12 +998,6 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | request (s : State) {p e cursor next} (tracked : s.request = some cursor)
       (move : RequestTransport.Step rules.request s.fleet cursor p e next) :
       Step rules s p (.request e) { s with request := some next }
-  | parent (s : State) {p e t} (move : ParentCapacityControls.MoveWith rules.parent s.fleet p e t)
-      (keepsMode : s.keepsMode t) (untracked : s.gap = none)
-      (permits : rules.permitsFleetEvent s e)
-      (native : rules.permitsNativeFleet s e t := by trivial)
-      (drain : rules.permitsDrainFleet s e t := by trivial) :
-      Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
   | dropChildFailureDuty (s : State) (key : ParentDutyKey) {next}
       (untracked : s.gap = none)
       (actual : TimedFleet.Step s.fleet .daemon (ParentCapacityControls.enqueueEvent key) next)
@@ -1220,45 +1068,6 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (outsideOrderedGap : s.native.releasePending id = none ∧ ¬ s.native.releaseDebt.issued id)
       (current : s.fleet.current ticket.key) (due : ticket.dueAt ≤ s.fleet.now) :
       Step rules s .daemon (.queueExpired id) (expireQueueState s id ticket)
-  | workerClock (s : State) {p event workers next} (limits : NativeTiming.Limits)
-      (configured : s.native.limits = some limits)
-      (move : NativeWorker.Step limits s.native.spent s.native.sessionProvenance
-        s.native.workers s.fleet p event workers next)
-      (keepsMode : s.keepsMode (rules.afterWorkerClock next event))
-      (enabled : (if rules.fleet = .ignoresSpentWorkerBudget then
-        match event with | .exhaust _ => False | _ => True
-        else True) := by trivial) :
-      Step rules s p (.workerClock event) {
-        s with fleet := rules.afterWorkerClock next event, native := { s.native with workers } }
-  | workerDueSource (s : State) {p event source next}
-      (move : WorkerDueSource.Step s.native.workers s.native.workerSources s.fleet p event source next)
-      (keepsMode : s.keepsMode next) :
-      Step rules s p (.workerDueSource event) { s with
-        fleet := next
-        native := { s.native with workerSources := source, choice := s.native.captureChoice s.fleet next } }
-  | applyCarriedWorkerNudge (s : State) (attempt owed stamp : Nat)
-      (allowed : s.carriedWorkerNudgeEnabled attempt owed stamp) :
-      Step rules s .daemon (.applyCarriedWorkerNudge attempt owed) (s.applyCarriedWorkerNudge owed stamp)
-  | replaceSilent (s : State) (id : Nat) (attempt : SessionId) (owed : OwedRecord)
-      (limits : NativeTiming.Limits) (nudge : Nat)
-      (configured : s.native.limits = some limits)
-      (duty : s.fleet.fleet.engine.world.dispatch.obligations id = some owed)
-      (openDuty : s.fleet.fleet.engine.world.dispatch.decided id = none)
-      (current : s.fleet.current owed.key)
-      (architect : s.fleet.fleet.engine.world.currentArchitect owed.key attempt)
-      (nudged : s.fleet.fleet.engine.world.daemon.nudged id = some nudge)
-      (noPersonWait : ¬ s.fleet.fleet.engine.world.openPersonWait owed.key)
-      (due : if rules.fleet = .dropsSilentReplacement then False else
-        (∃ delivered, s.native.duties.reads (.work id, attempt) = some owed.key ∧
-          s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
-          max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
-        (rules.replacesUnread = true ∧ nudge + limits.replace owed.key.issue ≤ s.fleet.now))
-      (notRetained : s.native.workers.retained (id, owed.deadline) = none)
-      (ownership : rules.permitsSilentReplacement s owed.key attempt)
-      (inherited : ¬ s.pendingInheritedWorkerNudge id := by rintro ⟨_, _, _, missing, _⟩; cases missing) :
-      Step rules s .daemon (.replaceSilent id attempt) { s with
-        fleet := { s.fleet with
-          fleet := s.fleet.afterFailure attempt ⟨owed.key, .architect, s.fleet.now⟩ .endedWithoutAct } }
   | drain (s : State) {p e next fleet issue}
       (identified : e.cutoverIssue = some issue)
       (move : NativeDrain.Step s.native.drain s.fleet p e next fleet)
@@ -1270,10 +1079,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         fleet
         native := { s.native with
           drain := next
-          dutyDrain := rules.afterNativeDutyDrain s issue fleet e
-          choice := match e with
-            | .transfer .. | .cancelWorkerReservation .. => s.native.captureChoice s.fleet fleet
-            | _ => s.native.choice }
+          dutyDrain := rules.afterNativeDutyDrain s issue fleet e }
         gap := s.gap.map fun cursor =>
           { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
   | dutyDrain (s : State) (i epoch : Nat) (duty : NativeDuties.Duty)
@@ -1287,7 +1093,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (allowed : s.permitsDutyIntake duty attempt next := by first | exact Or.inl rfl | exact s.unchangedDutyIntake _ _) :
       Step rules s p (.dutyInput duty attempt) { s with
         fleet
-        native := s.native.captureDutyInput next finalization duty attempt s.fleet.now }
+        native := s.native.captureDutyInput next finalization }
   | discardDutyInput (s : State) (duty : NativeDuties.Duty) (attempt : SessionId)
       (unaddressed : ∃ key, NativeDuties.Open s.fleet key duty ∧ s.fleet.current key ∧
         (NativeDuties.world s.fleet).currentArchitect key attempt ∧
@@ -1304,7 +1110,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.duties event) { s with
         fleet
-        native := { s.native with duties := next, finalization, choice := s.native.captureChoice s.fleet fleet } }
+        native := { s.native with duties := next, finalization } }
   | finalization (s : State) {p event next fleet}
       (internal : match event with | .approve .. | .publish .. => True | _ => False)
       (move : NativeFinalization.StepWith (decide (rules.fleet = .acceptsSelfPass))
@@ -1328,14 +1134,6 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         native := { s.native.captureFleet s.fleet verdict.event next with
           blockers := fun i => if i = verdict.issue then verdict.nextBlockers s else s.native.blockers i
           lastVerdict := put s.native.lastVerdict verdict.issue (some verdict.ordinal) } }
-  | openChoice (s : State) (key : EscalationKey) (owed since : Nat) (limits : NativeTiming.Limits)
-      (configured : s.native.limits = some limits)
-      (candidate : s.native.choice.candidate key since) (idle : NativeChoice.idleScope s.fleet key)
-      (fresh : NativeDuties.FreshOwed s.native.duties s.fleet owed)
-      (undecided : s.fleet.fleet.engine.world.dispatch.decided owed = none) :
-      Step rules s .dispatch (.openChoice key owed) { s with
-        fleet := NativeChoice.openOwed s.fleet key owed since (limits.choice key.issue)
-        native := { s.native with choice := s.native.choice.openChoice key owed } }
   | queueRelease (s : State) (last episode : Nat) (actor : ReleaseActor)
       (active : s.fleet.fleet.release = .active last) (newer : last < episode)
       (empty : s.native.pendingRelease = none) :
@@ -1350,11 +1148,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (keepsMode : s.keepsMode (NativeFinalization.withDelivery fleet key issue (some .landedProtected))) :
       Step rules s .dispatch (.duties (.finalized key result owed)) { s with
         fleet := NativeFinalization.withDelivery fleet key issue (some .landedProtected)
-        native := { s.native with
-          duties := next
-          finalization
-          choice := s.native.captureChoice s.fleet
-            (NativeFinalization.withDelivery fleet key issue (some .landedProtected)) } }
+        native := { s.native with duties := next, finalization } }
   | dropFinalization (s : State) (key : NativeFinalization.DeliveryKey)
       (result : NativeFinalization.Result) (owed : Nat) {next fleet finalization}
       (fault : rules.fleet = .dropsFinalizationRecord)
@@ -1368,38 +1162,6 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (live : attempt.phase ≠ .ended) :
       Step rules s .daemon (.retireOlder id) { s with fleet := NativeTiming.retireOlder s.fleet id attempt }
 
-theorem Step.replacedDeliveredDuty {s t : State} {p id attempt}
-    (step : Step {} s p (.replaceSilent id attempt) t) :
-    ∃ owed limit nudged delivered, s.native.limits = some limit ∧
-      (NativeDuties.world s.fleet).dispatch.obligations id = some owed ∧
-      (NativeDuties.world t.fleet).dispatch.obligations id = some owed ∧
-      (NativeDuties.world s.fleet).daemon.nudged id = some nudged ∧
-      (NativeDuties.world t.fleet).daemon.nudged id = some nudged ∧
-      s.native.duties.reads (.work id, attempt) = some owed.key ∧
-      s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
-      max nudged delivered + limit.replace owed.key.issue ≤ s.fleet.now := by
-  cases step with
-  | replaceSilent _ _ owed limit nudge configured duty _ _ _ nudged _ due _ _ =>
-    rcases due with ⟨delivered, read, sample, elapsed⟩ | ⟨impossible, _⟩
-    · exact ⟨owed, limit, nudge, delivered, configured, duty, duty, nudged, nudged, read, sample, elapsed⟩
-    · cases impossible
-
-#print axioms Step.replacedDeliveredDuty
-
-theorem Step.replacementKeepsNativeOwnership {s t : State} {p id attempt}
-    (step : Step {} s p (.replaceSilent id attempt) t) :
-    ∃ owed, (NativeDuties.world s.fleet).dispatch.obligations id = some owed ∧
-      nativeDeciderOwns s.native.drain s.fleet owed.key ∧
-      (s.native.drain.rows owed.key.issue).effects (.start, attempt) =
-        some ⟨attempt, .start, .a2, (s.native.drain.ledger s.fleet owed.key.issue).epoch⟩ := by
-  cases step with
-  | replaceSilent _ _ owed _ _ _ duty _ _ _ _ _ _ _ ownership =>
-    rcases ownership with permitted | fault
-    · exact ⟨owed, duty, permitted⟩
-    · cases fault
-
-#print axioms Step.replacementKeepsNativeOwnership
-
 theorem Step.droppedChildFailureStutters {rules : Rules} {s t : State} {p : Part} {key : ParentDutyKey}
     (fault : rules.parent = .dropsChildFailureDuty) (cause : key.cause = .childArchitectFailed)
     (step : Step rules s p (.fleet (ParentCapacityControls.enqueueEvent key)) t) : t = s := by
@@ -1409,13 +1171,6 @@ theorem Step.droppedChildFailureStutters {rules : Rules} {s t : State} {p : Part
   cases step
   case fleet => exact (removed (by assumption)).elim
   case admission => exact (removed (by assumption)).elim
-  case parent =>
-    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› with
-    | native _ kept => exact (removed kept).elim
-    | observed observation => cases observation
-    | dropsOverdueChildDuty =>
-      have overdue : key.cause = .childOverdue := by assumption
-      cases overdue.symm.trans cause
   case dropChildFailureDuty => rfl
 
 theorem Step.droppedTrackedChildFailureStutters {rules : Rules} {s t : State} {p : Part} {key : ParentDutyKey}
@@ -1462,8 +1217,7 @@ theorem Step.runningRetirementFrame {rules : Rules} {s t : State} {p id attempt}
     t.fleet.results = s.fleet.results ∧ t.fleet.now = s.fleet.now ∧ t.native = s.native ∧
     t.fleet.fleet.occupied = s.fleet.fleet.occupied ∧ t.fleet.fleet.grantReplies = s.fleet.fleet.grantReplies ∧
     (NativeDrain.world t.fleet).dispatch = (NativeDrain.world s.fleet).dispatch ∧
-    (NativeDrain.world t.fleet).daemon.architectAuthority = (NativeDrain.world s.fleet).daemon.architectAuthority ∧
-    (NativeDrain.world t.fleet).daemon.nudged = (NativeDrain.world s.fleet).daemon.nudged := by
+    (NativeDrain.world t.fleet).daemon.architectAuthority = (NativeDrain.world s.fleet).daemon.architectAuthority := by
   obtain ⟨_, actual, _, stored, _, _, _, fleetEq⟩ := step.retireOlderEffect
   have same := Option.some.inj (stored.symm.trans found)
   subst actual
@@ -1471,7 +1225,7 @@ theorem Step.runningRetirementFrame {rules : Rules} {s t : State} {p id attempt}
   rw [fleetEq, sameNative]
   exact ⟨(NativeTiming.retireOlderExactly _ _ _).1,
     by simp [NativeTiming.retireOlder, NativeTiming.mapDaemon, running],
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :
@@ -1655,36 +1409,6 @@ theorem Step.appliesStopReceipt {rules : Rules} {s t : State} {p stop}
   obtain ⟨owner, buffered, applied, _, consumed⟩ := move.appliesObservedStop
   exact ⟨owner, buffered, by simpa [Rules.stopFromView, original] using applied, consumed⟩
 
-theorem Step.workerClockEffect {rules : Rules} {s t : State} {p e}
-    (move : Step rules s p (.workerClock e) t) :
-    ∃ limits next, s.native.limits = some limits ∧
-      NativeWorker.Step limits s.native.spent s.native.sessionProvenance
-        s.native.workers s.fleet p e t.native.workers next ∧ t.fleet = rules.afterWorkerClock next e := by
-  cases move
-  exact ⟨_, _, by assumption, by assumption, rfl⟩
-
-theorem originalHeartbeatLeavesFleet {s t : State} {p id}
-    (step : Step {} s p (.workerClock (.heartbeat id)) t) : t.fleet = s.fleet := by
-  obtain ⟨_, _, _, heartbeat, after⟩ := step.workerClockEffect
-  exact after.trans heartbeat.heartbeatExactly.2.2.1
-
-theorem resetHeartbeatChangesOnlyClock {s t : State} {p id}
-    (step : Step { fleet := .restartsWorkerProgressOnHeartbeat } s p (.workerClock (.heartbeat id)) t) :
-    t.fleet = NativeTiming.mapDaemon s.fleet (fun d =>
-      { d with clocks := put d.clocks id (some s.fleet.now) }) ∧ t.native.spent = s.native.spent := by
-  obtain ⟨_, _, _, heartbeat, after⟩ := step.workerClockEffect
-  refine ⟨?_, ?_⟩
-  · rw [after, heartbeat.heartbeatExactly.2.2.1]
-    rfl
-  · cases step
-    rfl
-
-theorem Step.workerDueEffect {rules : Rules} {s t : State} {p e}
-    (move : Step rules s p (.workerDueSource e) t) :
-    WorkerDueSource.Step s.native.workers s.native.workerSources s.fleet p e t.native.workerSources t.fleet := by
-  cases move
-  assumption
-
 /-- Both configured architect launch routes check the same durable worker
 address. The cursor cannot bypass the check. -/
 theorem Step.architectStartHasUnclaimedId {rules : Rules} {s t : State} {key : EscalationKey}
@@ -1745,8 +1469,6 @@ theorem daemonFleetDecisionIgnoresGit {s t : State} {e : TimedFleet.Event}
     exact .fleet _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) parent native drain
   | admission move mode gap _ parent native drain =>
     exact .admission _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) parent native drain
-  | parent move mode gap _ native drain =>
-    exact .parent _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) native drain
   | dropChildFailureDuty =>
     have impossible := (‹ChildFailureDrop _ _ _ _ _›).fault
     cases impossible
@@ -1771,18 +1493,12 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · expose_names
     exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
   · exact ⟨rfl, id⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, id⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
-  · exact ⟨rfl, id⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
   case releaseEndInput => exact ⟨rfl, id⟩
-  case openChoice => exact ⟨rfl, id⟩
   case queueRelease => exact ⟨rfl, id⟩
   case dropFinalization => exact ⟨rfl, id⟩
   all_goals exact ⟨rfl, fun kept => by first | exact kept | assumption⟩
@@ -1836,27 +1552,25 @@ theorem fleetTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (Audit.MoveWith rules.fleet) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl)
-    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
+    (parent : rules.parent = .original := by rfl) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.fleet _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl))
 
 theorem admissionTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (AdmissionControls.MoveWith rules.admission) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl)
-    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
+    (parent : rules.parent = .original := by rfl) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.admission _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl))
 
 def attachGap (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (gap : GapControls.State) : State :=
   ⟨gap.fleet, merge, mode, none, some gap.cursor, none, {}⟩
@@ -1972,13 +1686,12 @@ structure Run (rules : Rules) where
 
 def embedFleetRun {rules : Rules} (run : Audit.Run rules.fleet) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl)
-    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) : Run rules where
+    (parent : rules.parent = .original := by rfl) : Run rules where
   state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
   owner := run.owner
   event n := .fleet (run.event n)
   valid n := .fleet _ (run.valid n) (by intro _ impossible; cases impossible) rfl
-    (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge)
+    (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl)
 
 def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (parent : rules.parent = .original := by rfl) : Run rules where
@@ -1986,33 +1699,6 @@ def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : Opaqu
   owner := run.owner
   event n := .gap (run.event n)
   valid n := gapStepEmbeds (run.valid n) merge mode parent
-
-private theorem parentCapacityStep {rules : Rules} {a b : TimedFleet.State} {p e}
-    (move : ParentCapacityControls.MoveWith rules.parent a p e b)
-    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false)
-    (noRenudge : rules.fleet ≠ .renudgesAfterRetention) :
-    Step rules ⟨a, merge, mode, none, none, none, {}⟩ p (.fleet e) ⟨b, merge, mode, none, none, none, {}⟩ :=
-  .parent _ move (by intro _ impossible; cases impossible) rfl (originalPermitsFleetEvent clean _ _)
-    (unconfiguredNativeFleet rfl noRenudge)
-
-theorem parentCapacityTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
-    (trace : Fleet.Path (ParentCapacityControls.MoveWith rules.parent) a b)
-    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
-    (clean : rules.readsGitBeforeSend = false := by rfl)
-    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
-    Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
-  induction trace with
-  | initial => exact .initial
-  | next _ move ih => exact .next ih (parentCapacityStep move merge mode clean noRenudge)
-
-def embedParentCapacityRun {rules : Rules} (run : ParentCapacityControls.Run rules.parent)
-    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
-    (clean : rules.readsGitBeforeSend = false := by rfl)
-    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) : Run rules where
-  state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
-  owner := run.owner
-  event n := .fleet (run.event n)
-  valid n := parentCapacityStep (run.valid n) merge mode clean noRenudge
 
 def MergeControl (mutation : OpaqueMerge.Variant) (fleet : TimedFleet.State)
     (mode : OpaqueModeDrain.State) : Prop :=
@@ -2200,7 +1886,7 @@ theorem daemonGitReadControl (mode : OpaqueModeDrain.State) :
     .next .initial (moved _ rfl), ?_⟩
   intro t blocked
   cases blocked with
-  | fleet _ _ _ permits _ _ _ | admission _ _ _ permits _ _ _ | parent _ _ _ permits _ _ =>
+  | fleet _ _ _ permits _ _ _ | admission _ _ _ permits _ _ _ =>
     exact permits.elim (by decide) (fun mismatch => Nat.noConfusion (congrArg OpaqueMerge.BaseRevision.id mismatch))
 
 def attachRequest (fleet : TimedFleet.State) (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)

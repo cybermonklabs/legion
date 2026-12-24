@@ -1,11 +1,8 @@
 import Engine.RuleRunner
-import Engine.SilentDeliveryControl
 import Engine.ReadyRecoveryControl
-import Engine.RetentionNudgeControl
 import Engine.WorkerAuthoringControl
 import Engine.DutyDrainControl
 import Engine.WorkerRedeliveryControl
-import Engine.ParentRearmPrefix
 import Engine.WakeCutoverControl
 import Engine.AdmissionReleaseControl
 import Engine.NativeAdmissionStopRace
@@ -16,7 +13,6 @@ namespace Engine.V7.RuleRunner.TimingControls
 open Engine.V6
 
 private def config : NativeTiming.Limits := {
-  admission := fun _ => 3
   stop := fun _ => 2
   stopFeed := fun _ => 1 }
 
@@ -44,14 +40,12 @@ private theorem permitOnBlank {rules : Rules} {s : State} {e : TimedFleet.Event}
 
 private theorem captureOnBlank {s : State} {e : TimedFleet.Event} {t : TimedFleet.State}
     (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e)
-    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties)
-    (choiceStable : NativeChoice.observesFleet e = false) :
+    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties) :
     s.native.captureFleet s.fleet e t = s.native.afterFleet s.fleet t := by
   unfold NativeState.captureFleet
-  rw [blank, NativeState.captureReleasePendingQuiet _ _ quiet, NativeState.captureReleaseDebtQuiet _ _ quiet,
-    NativeState.captureWorkerEndQuiet _ _ _ quiet]
+  rw [blank, NativeState.captureReleasePendingQuiet _ _ quiet, NativeState.captureReleaseDebtQuiet _ _ quiet]
   cases limits : s.native.limits <;>
-    simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet, dutiesStable, choiceStable]
+    simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet, dutiesStable]
 
 private theorem daemonKeepsModes {s t : TimedFleet.State} {e : TimedFleet.Event}
     (move : TimedFleet.Step s .daemon e t) (i : IssueId) (row : Issue)
@@ -71,8 +65,7 @@ private theorem readyKeepsModes {s : TimedFleet.State} {id : SessionId} {ticket 
     cases move
     rfl
   refine ⟨row, ?_, rfl, rfl⟩
-  by_cases worker : ticket.role = .worker <;>
-    simpa [NativeDrain.world, NativeTiming.acceptReady, worker, same] using found
+  simpa [NativeDrain.world, NativeTiming.acceptReady, same] using found
 
 private theorem quietFleetStep {rules : Rules} {s : State} {p : Part} {e : TimedFleet.Event}
     {t : TimedFleet.State} (move : TimedFleet.Audit.MoveWith rules.fleet s.fleet p e t)
@@ -82,18 +75,17 @@ private theorem quietFleetStep {rules : Rules} {s : State} {p : Part} {e : Timed
     (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
       ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧
         y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless)
-    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties := by rfl)
-    (choiceStable : NativeChoice.observesFleet e = false := by rfl) :
+    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties := by rfl) :
     Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t } := by
   have actual : Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t } :=
     .fleet _ move (by simp [State.keepsModeAt, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
-  simpa only [captureOnBlank blank quiet dutiesStable choiceStable] using actual
+  simpa only [captureOnBlank blank quiet dutiesStable] using actual
 
 private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none) (unattached : s.modeIssue = none)
     (allowed : rules.permitsNativeFleet s .tick (ticked s).fleet) (blank : s.native.drain = {}) :
     Step rules s .daemon (.fleet .tick) (ticked s) :=
   quietFleetStep (.native (.tick _)) unattached gap trivial
-    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule])) allowed blank .tick
+    (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.Variant.keeps]) allowed blank .tick
     (daemonKeepsModes (.tick _))
 
 private theorem noTickWhileReady {s t : State} {id : SessionId} {limits : NativeTiming.Limits}
@@ -371,7 +363,7 @@ private theorem startAfterReadingEpoch (merge : OpaqueMerge.State) {rules : Rule
     Step rules (wrap merge f) .daemon (.fleet (.start key id))
       { wrap merge f with fleet := t, native := (wrap merge f).native.captureFleet f (.start key id) t } :=
   .fleet _ (.native launch) (by simp [wrap, State.keepsModeAt]) rfl trivial
-    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule]))
+    (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.Variant.keeps])
     ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence, Or.inl decider, unclaimed⟩
     (NativeDrain.permitsBlankIntent (daemonKeepsModes launch))
 
@@ -440,90 +432,5 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
   · cases mutant
 
 #print axioms configuredReadmissionRejectsLiveOldAttempt
-
-private def workerAtBudget (merge : OpaqueMerge.State) : State := {
-  merge
-  mode := OpaqueModeDrain.initial .a2
-  native := { limits := some {}, spent := fun _ => 1 }
-  fleet := { fleet := { engine := { world := {
-    dispatch := { issues := put (fun _ => none) 0 (some { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }) }
-    daemon := { attempts := put (fun _ => none) 7 (some ⟨⟨0, 0⟩, .worker, .running⟩) } } } } } }
-
-/-- The fault deletes exhaustion, not the clock or budget meter. -/
-theorem spentWorkerBudgetExhaustionRemoved (merge : OpaqueMerge.State) :
-    ∃ ended advanced,
-      Step {} (workerAtBudget merge) .daemon (.workerClock (.exhaust 7)) ended ∧
-      (NativeDuties.world ended.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .ended⟩ ∧
-      (∀ p next, ¬ Step { fleet := .ignoresSpentWorkerBudget } (workerAtBudget merge) p
-        (.workerClock (.exhaust 7)) next) ∧
-      Step { fleet := .ignoresSpentWorkerBudget } (workerAtBudget merge) .daemon (.fleet .tick) advanced ∧
-      advanced.fleet.now = 1 ∧ advanced.native.spent 7 = 2 ∧
-      (NativeDuties.world advanced.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .running⟩ := by
-  let s := workerAtBudget merge
-  let next := { s.fleet with now := s.fleet.now + 1 }
-  have original : Step {} s .daemon (.workerClock (.exhaust 7)) _ :=
-    .workerClock _ {} rfl (.exhaust _ _ 7 ⟨0, 0⟩ rfl (Nat.le_refl 1)) (by intro issue h; cases h)
-  have clock : Step { fleet := .ignoresSpentWorkerBudget } s .daemon (.fleet .tick)
-      { s with fleet := next, native := s.native.captureFleet s.fleet .tick next } :=
-    .fleet _ (.native (.tick _)) (by intro issue h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
-      (NativeDrain.permitsBlank .tick (fun _ x found => ⟨x, found, rfl, rfl⟩))
-  refine ⟨_, _, original, rfl, ?_, clock, rfl, rfl, rfl⟩
-  intro p next move
-  cases move
-  exact (by assumption : False)
-
-#print axioms spentWorkerBudgetExhaustionRemoved
-
-private def ordinaryWorkerEnd : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 7)))
-private def workerEndCut (merge : OpaqueMerge.State) (spent : Nat) : State :=
-  { workerAtBudget merge with native := { (workerAtBudget merge).native with spent := fun _ => spent } }
-
-private def ordinaryWorkerEndState (s : State) : State :=
-  let f := NativeTiming.mapDaemon s.fleet fun d => {
-    d with attempts := put d.attempts 7 (some ⟨⟨0, 0⟩, .worker, .ended⟩) }
-  { s with fleet := f, native := s.native.captureFleet s.fleet ordinaryWorkerEnd f }
-
-private theorem ordinaryWorkerEndStep (merge : OpaqueMerge.State) (spent : Nat) :
-    Step {} (workerEndCut merge spent) .daemon (.fleet ordinaryWorkerEnd) (ordinaryWorkerEndState (workerEndCut merge spent)) := by
-  let s := workerEndCut merge spent
-  let t := (ordinaryWorkerEndState s).fleet
-  let a : Attempt := ⟨⟨0, 0⟩, .worker, .running⟩
-  have actual : TimedFleet.Step s.fleet .daemon ordinaryWorkerEnd t :=
-    .base s.fleet .daemon (.engine (.engine (.attemptEnded 7))) _
-      (.engine s.fleet.fleet .daemon (.engine (.attemptEnded 7)) _
-        (.engine _ _ _ _ (.endAttempt _ 7 a rfl (by decide)) rfl) trivial trivial)
-      trivial ⟨a, rfl, rfl⟩
-  have guard : ({} : Rules).permitsDrainFleet s ordinaryWorkerEnd t := by
-    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
-    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
-    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
-  exact .fleet s (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ guard
-
-/-- Both ordinary ends are real daemon steps. Only the worker already at
-its own limit records the same durable disposition as autonomous exhaustion. -/
-theorem ordinaryWorkerEndRecordsSpentBudget (merge : OpaqueMerge.State) :
-    let atBudget := workerEndCut merge 1
-    let belowBudget := workerEndCut merge 0
-    let spent := ordinaryWorkerEndState atBudget
-    let below := ordinaryWorkerEndState belowBudget
-    Step {} atBudget .daemon (.fleet ordinaryWorkerEnd) spent ∧
-    Step {} belowBudget .daemon (.fleet ordinaryWorkerEnd) below ∧
-    atBudget.native.workers.exhausted 7 = none ∧
-    (NativeDuties.world atBudget.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .running⟩ ∧
-    (NativeDuties.world spent.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .ended⟩ ∧
-    spent.native.workers.exhausted 7 = some ⟨0, 0⟩ ∧
-    (NativeDuties.world below.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .ended⟩ ∧
-    below.native.workers.exhausted 7 = none ∧
-    (NativeDuties.world spent.fleet).dispatch.issues = (NativeDuties.world atBudget.fleet).dispatch.issues ∧
-    spent.fleet.now = atBudget.fleet.now ∧ spent.native.spent 7 = atBudget.native.spent 7 ∧
-    ∃ autonomous, Step {} atBudget .daemon (.workerClock (.exhaust 7)) autonomous ∧
-      autonomous.native.workers.exhausted 7 = spent.native.workers.exhausted 7 := by
-  let s := workerEndCut merge 1
-  have autonomous : Step {} s .daemon (.workerClock (.exhaust 7)) _ :=
-    .workerClock _ {} rfl (.exhaust _ _ 7 ⟨0, 0⟩ rfl (Nat.le_refl 1)) (by intro _ impossible; cases impossible)
-  exact ⟨ordinaryWorkerEndStep merge 1, ordinaryWorkerEndStep merge 0, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, _, autonomous, rfl⟩
-
-#print axioms ordinaryWorkerEndRecordsSpentBudget
 
 end Engine.V7.RuleRunner.TimingControls

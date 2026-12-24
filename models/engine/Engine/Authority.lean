@@ -41,10 +41,12 @@ structure WorkRejection where
   transport : Nat
   decision : AuthoredDecision
   deriving DecidableEq, Repr
+/-- An obligation keeps its owed time. Only an obligation that transfers a
+declared wait keeps that wait's deadline (R54); no other obligation has one. -/
 structure OwedRecord where
   key : EscalationKey
   since : Nat
-  deadline : Nat
+  deadline : Option Nat
   deriving DecidableEq, Repr
 
 structure WaitDeclaration where
@@ -144,13 +146,11 @@ structure Daemon where
   slots : List IssueId := []
   attempts : Table SessionId Attempt := fun _ => none
   acceptedWaits : Table IssueId WaitDeclaration := fun _ => none
-  clocks : Table SessionId Nat := fun _ => none
   deadlock : DeadlockWatch := {}
   exhausted : List EscalationKey := []
   runtimeOutbox : Table SessionId EscalationKey := fun _ => none
   workerTickets : Table SessionId WorkerTurn := fun _ => none
   workerOutbox : List WorkerTurn := []
-  nudged : Table Nat Nat := fun _ => none
   personWaits : Table IssueId Nat := fun _ => none
   architectAuthority : Table EscalationKey SessionId := fun _ => none
 
@@ -301,10 +301,10 @@ def World.openPersonWait (s : World) (key : EscalationKey) : Prop :=
 
 inductive Fact where
   | issue | parent | committedRank | reportRecord | obligation | workRecord
-  | slot | attempt | acceptedWait | clock | deadlockNotice | replacementNotice | runtimeOutbox
+  | slot | attempt | acceptedWait | deadlockNotice | replacementNotice | runtimeOutbox
   | workerTicket | workerDispatch
   | authoredReport | workDecision | waitDeclaration | rankProposal
-  | decisionRecord | workRejection | nudge
+  | decisionRecord | workRejection
   | personAsk | personAnswer | personWait | personAskIntent | personWaitIntent
   | lateReportApproval | architectAuthority
   | creationOrder
@@ -313,7 +313,7 @@ inductive Fact where
 def Fact.owner : Fact → Part
   | .issue | .parent | .committedRank | .reportRecord | .obligation | .workRecord | .decisionRecord | .workRejection
   | .personAsk | .personAnswer | .lateReportApproval | .creationOrder => .dispatch
-  | .slot | .attempt | .acceptedWait | .clock | .deadlockNotice | .replacementNotice | .runtimeOutbox | .nudge
+  | .slot | .attempt | .acceptedWait | .deadlockNotice | .replacementNotice | .runtimeOutbox
   | .personWait | .architectAuthority | .workerTicket | .workerDispatch => .daemon
   | .authoredReport | .workDecision | .waitDeclaration | .personAskIntent | .personWaitIntent => .agent
   | .rankProposal => .controller
@@ -328,7 +328,6 @@ def Fact.Value : Fact → Type
   | .slot => List IssueId
   | .attempt => Table SessionId Attempt
   | .acceptedWait | .waitDeclaration => Table IssueId WaitDeclaration
-  | .clock => Table SessionId Nat
   | .deadlockNotice => DeadlockWatch
   | .replacementNotice => List EscalationKey
   | .runtimeOutbox => Table SessionId EscalationKey
@@ -337,7 +336,6 @@ def Fact.Value : Fact → Type
   | .workDecision => Table Nat AuthoredDecision
   | .decisionRecord => Table Nat V3.WorkRequest
   | .workRejection => Table Nat WorkRejection
-  | .nudge => Table Nat Nat
   | .personAsk | .personAskIntent => Table Nat PersonAsk
   | .personAnswer => Table Nat Unit
   | .personWait | .personWaitIntent => Table IssueId Nat
@@ -358,7 +356,6 @@ def World.read (s : World) : (f : Fact) → f.Value
   | .attempt => s.daemon.attempts
   | .acceptedWait => s.daemon.acceptedWaits
   | .waitDeclaration => s.agents.waitRequests
-  | .clock => s.daemon.clocks
   | .deadlockNotice => s.daemon.deadlock
   | .replacementNotice => s.daemon.exhausted
   | .runtimeOutbox => s.daemon.runtimeOutbox
@@ -367,7 +364,6 @@ def World.read (s : World) : (f : Fact) → f.Value
   | .workDecision => s.agents.decisions
   | .decisionRecord => s.dispatch.decided
   | .workRejection => s.dispatch.workRejections
-  | .nudge => s.daemon.nudged
   | .personAsk => s.dispatch.personAsks
   | .personAnswer => s.dispatch.personAnswers
   | .personWait => s.daemon.personWaits
@@ -401,7 +397,6 @@ inductive Event where
   | sendStart (attempt : SessionId) | receiveRunning (attempt : SessionId)
   | attemptEnded (attempt : SessionId) | replacementFailed (key : EscalationKey)
   | sampleDeadlock (capacity : Nat) | reboot
-  | nudgeArchitect (obligation : Nat)
   | authorAsk (id : Nat) (attempt : SessionId) | commitAsk (id : Nat) | answerAsk (id : Nat)
   | declarePersonWait (issue : IssueId) (id : Nat) (attempt : SessionId)
   | acceptPersonWait (issue : IssueId) | wakePersonWait (issue : IssueId)
@@ -471,13 +466,13 @@ inductive Move : World → Part → Event → World → Prop where
       (found : s.dispatch.issues i = some x) :
       Move s .dispatch (.modeFenced i) { s with dispatch := { s.dispatch with
         issues := put s.dispatch.issues i (some { x with modeEpoch := x.modeEpoch + 1, stepless }) } }
-  | recordReport (s : World) (id now deadline : Nat) (r : AuthoredReport) (x : Issue)
+  | recordReport (s : World) (id now : Nat) (r : AuthoredReport) (x : Issue)
       (authored : s.agents.reports id = some r) (found : s.dispatch.issues r.key.issue = some x)
       (epoch : r.key = x.key r.key.issue) (fresh : s.dispatch.recordedReports id = none)
       (newOwed : s.dispatch.obligations r.obligation = none) (allowed : s.reportMayCommit id r x) :
       Move s .dispatch (.reportRecorded id) { s with dispatch := { s.dispatch with
         recordedReports := put s.dispatch.recordedReports id (some r)
-        obligations := put s.dispatch.obligations r.obligation (some ⟨r.key, now, deadline⟩) } }
+        obligations := put s.dispatch.obligations r.obligation (some ⟨r.key, now, none⟩) } }
   | decideWork (s : World) (id : Nat) (owed : OwedRecord) (x : Issue) (d : AuthoredDecision)
       (found : s.dispatch.obligations id = some owed) (current : s.dispatch.issues d.key.issue = some x)
       (answers : owed.key = d.key) (custody : s.decisionMayCommit d x)
@@ -498,13 +493,12 @@ inductive Move : World → Part → Event → World → Prop where
       (running : ∃ a, s.daemon.attempts w.attempt = some a ∧ a.key = w.key ∧ a.phase = .running) :
       Move s .agent (.waitDeclared w.key.issue) { s with agents := { s.agents with
         waitRequests := put s.agents.waitRequests w.key.issue (some w) } }
-  | acceptWait (s : World) (w : WaitDeclaration) (x : Issue) (now : Nat)
+  | acceptWait (s : World) (w : WaitDeclaration) (x : Issue)
       (sent : s.agents.waitRequests w.key.issue = some w)
       (found : s.dispatch.issues w.key.issue = some x) (current : w.key = x.key w.key.issue)
       (fresh : s.daemon.acceptedWaits w.key.issue ≠ some w) :
       Move s .daemon (.waitAccepted w.key.issue) { s with daemon := { s.daemon with
-        acceptedWaits := put s.daemon.acceptedWaits w.key.issue (some w)
-        clocks := put s.daemon.clocks w.attempt (some now) } }
+        acceptedWaits := put s.daemon.acceptedWaits w.key.issue (some w) } }
   | intent (s : World) (i : IssueId) (x : Issue) (id : SessionId) (role : Role)
       (found : s.dispatch.issues i = some x) (active : x.active) (slot : i ∈ s.daemon.slots)
       (fresh : s.daemon.attempts id = none) :
@@ -543,12 +537,6 @@ inductive Move : World → Part → Event → World → Prop where
   | sampleDeadlock (s : World) (capacity : Nat) :
       Move s .daemon (.sampleDeadlock capacity) { s with daemon := { s.daemon with
         deadlock := s.daemon.deadlock.sample (s.blocked capacity) } }
-  | nudgeArchitect (s : World) (id now : Nat) (owed : OwedRecord) (attemptId : SessionId)
-      (recorded : s.dispatch.obligations id = some owed) (openAct : s.dispatch.decided id = none)
-      (due : owed.deadline ≤ now) (once : s.daemon.nudged id = none)
-      (live : s.daemon.attempts attemptId = some ⟨owed.key, .architect, .running⟩) :
-      Move s .daemon (.nudgeArchitect id) { s with daemon := { s.daemon with
-        nudged := put s.daemon.nudged id (some now) } }
   | authorAsk (s : World) (id actor : Nat) (attempt : SessionId) (ask : PersonAsk) (x : Issue)
       (found : s.dispatch.issues ask.key.issue = some x) (custody : actor = x.custody.architect)
       (epoch : ask.key = x.key ask.key.issue) (fresh : s.agents.personAskIntents id = none)
@@ -561,12 +549,12 @@ inductive Move : World → Part → Event → World → Prop where
       (fresh : s.dispatch.personAsks id = none) :
       Move s .dispatch (.commitAsk id) { s with dispatch := { s.dispatch with
         personAsks := put s.dispatch.personAsks id (some ask) } }
-  | answerAsk (s : World) (id obligation now deadline : Nat) (ask : PersonAsk)
+  | answerAsk (s : World) (id obligation now : Nat) (ask : PersonAsk)
       (openAsk : s.dispatch.personAsks id = some ask) (unanswered : s.dispatch.personAnswers id = none)
       (fresh : s.dispatch.obligations obligation = none) :
       Move s .dispatch (.answerAsk id) { s with dispatch := { s.dispatch with
         personAnswers := put s.dispatch.personAnswers id (some ())
-        obligations := put s.dispatch.obligations obligation (some ⟨ask.key, now, deadline⟩) } }
+        obligations := put s.dispatch.obligations obligation (some ⟨ask.key, now, none⟩) } }
   | declarePersonWait (s : World) (id actor : Nat) (attempt : SessionId) (ask : PersonAsk) (x : Issue)
       (openAsk : s.dispatch.personAsks id = some ask)
       (found : s.dispatch.issues ask.key.issue = some x) (custody : actor = x.custody.architect)

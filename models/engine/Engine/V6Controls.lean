@@ -32,7 +32,7 @@ private def report : AuthoredReport := ⟨⟨0, 0⟩, 1, 10, .workReady, 0, ⟨0
 private def authored : World := { workerOnly with agents := { reports := put (fun _ => none) 8 (some report) } }
 private def recorded : World := { authored with dispatch := { authored.dispatch with
   recordedReports := put authored.dispatch.recordedReports 8 (some report)
-  obligations := put authored.dispatch.obligations 10 (some ⟨⟨0, 0⟩, 0, 2⟩) } }
+  obligations := put authored.dispatch.obligations 10 (some ⟨⟨0, 0⟩, 0, none⟩) } }
 
 /-- An architect being absent does not excuse losing an outcome or splitting
     the Dispatch report and its owed decision into two commits. -/
@@ -40,24 +40,22 @@ theorem reportWhileArchitectAbsentControl :
     Move workerOnly .agent (.reportAuthored 8) authored ∧ authored.daemon.attempts 0 = none ∧
     Move authored .dispatch (.reportRecorded 8) recorded ∧
     recorded.dispatch.recordedReports 8 = some report ∧
-    recorded.dispatch.obligations 10 = some ⟨⟨0, 0⟩, 0, 2⟩ :=
+    recorded.dispatch.obligations 10 = some ⟨⟨0, 0⟩, 0, none⟩ :=
   ⟨.authorReport workerOnly 8 report ⟨worker, rfl, rfl, rfl⟩ activeIssue rfl rfl rfl rfl rfl, rfl,
-    .recordReport authored 8 0 2 report activeIssue rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩,
+    .recordReport authored 8 0 report activeIssue rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩,
     rfl, rfl⟩
 
 private def parentWait : WaitDeclaration := ⟨22, 1, ⟨0, 0⟩, 2, 9⟩
 private def requestedWait : World := { workerOnly with agents := {
   waitRequests := put workerOnly.agents.waitRequests 0 (some parentWait) } }
 private def waiting : World := { requestedWait with daemon := { requestedWait.daemon with
-  acceptedWaits := put requestedWait.daemon.acceptedWaits 0 (some parentWait)
-  clocks := put requestedWait.daemon.clocks 1 (some 3) } }
+  acceptedWaits := put requestedWait.daemon.acceptedWaits 0 (some parentWait) } }
 
 theorem acceptingWaitDoesNotReleaseIssueSlot :
     Move workerOnly .agent (.waitDeclared 0) requestedWait ∧
-    requestedWait.daemon.clocks 1 = none ∧
     Move requestedWait .daemon (.waitAccepted 0) waiting ∧
-    waiting.daemon.clocks 1 = some 3 ∧ waiting.daemon.slots = [0] :=
-  ⟨.declareWait workerOnly parentWait ⟨worker, rfl, rfl, rfl⟩, rfl,
-    .acceptWait requestedWait parentWait activeIssue 3 rfl rfl rfl (by decide : none ≠ some parentWait), rfl, rfl⟩
+    waiting.daemon.slots = [0] :=
+  ⟨.declareWait workerOnly parentWait ⟨worker, rfl, rfl, rfl⟩,
+    .acceptWait requestedWait parentWait activeIssue rfl rfl rfl (by decide : none ≠ some parentWait), rfl⟩
 
 end Engine.V6

@@ -5,25 +5,27 @@ namespace Engine.V7
 
 open Engine.V6
 
+/-- Repeated failure of a child architect is the only cause of a parent
+obligation (R62). -/
 inductive ParentCause where
-  | childOverdue | childArchitectFailed
+  | childArchitectFailed
   deriving DecidableEq, Repr
 
 structure ParentDutyKey where
   parent : EscalationKey
   child : EscalationKey
   cause : ParentCause
-  episode : Nat
   linkGeneration : Nat := 0
   deriving DecidableEq, Repr
 
+/-- R62: the parent architect can stop the child or let its retries continue. -/
 inductive ParentDecision where
-  | waitUntil (deadline : Nat) | takeWork | replanChild | closeChild | stopParent
+  | stopChild | letRetry
   deriving DecidableEq, Repr
 
+/-- An obligation keeps its owed time and has no deadline. -/
 structure ParentDuty where
   owedSince : Nat
-  deadline : Nat
   deriving DecidableEq, Repr
 
 structure Retry where
@@ -36,7 +38,7 @@ def Retry.failed (r : Retry) (now cap : Nat) : Retry :=
 
 inductive FailureCause where
   | runtimeRefused | firstTurnTimedOut | endedWithoutAct
-  | queueExpired | workerBudgetExhausted
+  | queueExpired
   deriving DecidableEq, Repr
 
 structure ParentChoice where
@@ -47,7 +49,7 @@ structure ParentChoice where
   deriving DecidableEq, Repr
 
 inductive ParentCancellation where
-  | childMoved | childAdmitted | staleRun
+  | childMoved | staleRun
   deriving DecidableEq, Repr
 
 structure State where
@@ -57,7 +59,6 @@ structure State where
   decisions : Table ParentDutyKey ParentDecision := fun _ => none
   retries : Table EscalationKey Retry := fun _ => none
   failures : Table SessionId FailureCause := fun _ => none
-  eligibleSince : Table EscalationKey Nat := fun _ => none
   refused : Table ParentDutyKey Unit := fun _ => none
   parentChoices : Table ParentDutyKey ParentChoice := fun _ => none
   cancelledChoices : Table ParentDutyKey ParentCancellation := fun _ => none
@@ -72,13 +73,10 @@ inductive Action where
   | failedAttempt (id : SessionId)
   | retryArchitect (key : EscalationKey) (id : SessionId)
   | workerIntent (key : EscalationKey) (id : SessionId)
-  | eligibleChild (key : EscalationKey)
   | reserveV7 (issue : IssueId)
   | refuseStaleDuty (key : ParentDutyKey)
-  | rearmDuty (key : ParentDutyKey)
   | commitParentChoice (key : ParentDutyKey)
   | cancelParentChoice (key : ParentDutyKey)
-  | stopForChild (key : ParentDutyKey)
   | commitParentEffect (key : ParentDutyKey)
   deriving DecidableEq, Repr
 
@@ -87,11 +85,10 @@ def Action.worldEvent : Action → Event
   | .failedAttempt id => .attemptEnded id
   | .retryArchitect key id | .workerIntent key id => .intent key.issue id
   | .reserveV7 i => .reserve i
-  | .stopForChild key => .stop key.parent.issue
   | _ => .reboot
 
 def Action.worldOwner (action : Action) (owner : Part) : Part :=
-  match action with | .engine _ | .stopForChild _ => owner | _ => .daemon
+  match action with | .engine _ => owner | _ => .daemon
 
 def ParentDutyKey.current (key : ParentDutyKey) (s : World) : Prop :=
   s.dispatch.parents key.child.issue = some key.parent.issue ∧
@@ -99,21 +96,19 @@ def ParentDutyKey.current (key : ParentDutyKey) (s : World) : Prop :=
       s.dispatch.issues key.parent.issue = some parent ∧
       s.dispatch.issues key.child.issue = some child ∧
       parent.key key.parent.issue = key.parent ∧ child.key key.child.issue = key.child ∧ parent.active ∧
-      (key.cause = .childOverdue → key.child.issue ∉ s.daemon.slots) ∧
       key.linkGeneration = s.dispatch.parentLinkGeneration key.child.issue
 
 def ParentCancellation.matches (reason : ParentCancellation) (key : ParentDutyKey) (s : World) : Prop :=
   match reason with
   | .childMoved => s.dispatch.parents key.child.issue ≠ some key.parent.issue ∨
       key.linkGeneration ≠ s.dispatch.parentLinkGeneration key.child.issue
-  | .childAdmitted => key.cause = .childOverdue ∧ key.child.issue ∈ s.daemon.slots
   | .staleRun => key.current s → False
 
 /-- The old key becomes stale even when the same parent is again named. -/
 theorem ParentDutyKey.notCurrentOfDifferentLinkGeneration {key : ParentDutyKey} {s : World}
     (changed : key.linkGeneration ≠ s.dispatch.parentLinkGeneration key.child.issue) :
     ¬ key.current s := by
-  rintro ⟨_, _, _, _, _, _, _, _, _, generation⟩
+  rintro ⟨_, _, _, _, _, _, _, _, generation⟩
   exact changed generation
 
 theorem ParentDutyKey.differentLinkGeneration {a b : ParentDutyKey}
@@ -149,18 +144,6 @@ theorem ParentDutyKey.historicalAfterReturn (key : ParentDutyKey) (before : Disp
 #print axioms ParentDutyKey.differentLinkGeneration
 #print axioms ParentDutyKey.historicalAfterReturn
 
-def State.firstOrRearmed (s : State) (key : ParentDutyKey) (now : Nat) : Prop :=
-  key.episode = 0 ∨ ∃ k earlier,
-    key.episode = k + 1 ∧
-    s.decisions { key with episode := k } = some (.waitUntil earlier) ∧ earlier ≤ now
-
-noncomputable def State.recordParentStop (s : State) (key : ParentDutyKey)
-    (choice : ParentChoice) (parent : Issue) : State :=
-  { s with
-    decisions := put s.decisions key (some .stopParent)
-    parentEffects := put s.parentEffects key (some .stopParent)
-    world := s.world.stopFamily key.parent parent (.architect choice.actor) }
-
 def Event.currentV7 : Event → Bool
   | .replacementFailed _ | .sampleDeadlock _ | .intent .. | .reserve _ => false
   | _ => true
@@ -172,11 +155,6 @@ inductive Step : State → Part → Action → State → Prop where
   | engine (s : State) (p : Part) (e : Event) (after : World)
       (move : Move s.world p e after) (current : Event.currentV7 e = true) :
       Step s p (.engine e) { s with world := after }
-  | eligibleChild (s : State) (key : EscalationKey) (now : Nat) (x : Issue)
-      (found : s.world.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
-      (todo : x.row.status = .todo) (managed : x.row.managed = true)
-      (fresh : s.eligibleSince key = none) :
-      Step s .daemon (.eligibleChild key) { s with eligibleSince := put s.eligibleSince key (some now) }
   | reserve (s : State) (i : IssueId) (x : Issue) (ranked : Nat)
       (found : s.world.dispatch.issues i = some x) (todo : x.row.status = .todo)
       (managed : x.row.managed = true) (unheld : i ∉ s.world.daemon.slots)
@@ -186,17 +164,11 @@ inductive Step : State → Part → Action → State → Prop where
         y.row.managed = true → j ∉ s.world.daemon.slots → ranked ≤ (s.world.dispatch.rank j).getD j) :
       Step s .daemon (.reserveV7 i) { s with world := { s.world with daemon :=
         { s.world.daemon with slots := i :: s.world.daemon.slots } } }
-  | overdueChild (s : State) (key : ParentDutyKey) (eligibleAt now limit deadline : Nat)
-      (cause : key.cause = .childOverdue) (current : key.current s.world)
-      (queued : s.eligibleSince key.child = some eligibleAt)
-      (unadmitted : key.child.issue ∉ s.world.daemon.slots) (due : eligibleAt + limit ≤ now)
-      (episode : s.firstOrRearmed key now) (new : s.pending key = none) :
-      Step s .daemon (.enqueue key) { s with pending := put s.pending key (some ⟨now, deadline⟩) }
-  | reportRepeatedFailure (s : State) (key : ParentDutyKey) (now limit deadline : Nat) (r : Retry)
+  | reportRepeatedFailure (s : State) (key : ParentDutyKey) (now limit : Nat) (r : Retry)
       (cause : key.cause = .childArchitectFailed) (current : key.current s.world)
       (recorded : s.retries key.child = some r) (failed : limit ≤ r.consecutive)
       (new : s.pending key = none) :
-      Step s .daemon (.enqueue key) { s with pending := put s.pending key (some ⟨now, deadline⟩) }
+      Step s .daemon (.enqueue key) { s with pending := put s.pending key (some ⟨now⟩) }
   | commitDuty (s : State) (key : ParentDutyKey) (duty : ParentDuty)
       (sent : s.pending key = some duty) (current : key.current s.world) (fresh : s.owed key = none)
       (unanswered : s.refused key = none) :
@@ -205,12 +177,6 @@ inductive Step : State → Part → Action → State → Prop where
       (sent : s.pending key = some duty) (stale : ¬ key.current s.world) (fresh : s.owed key = none)
       (unanswered : s.refused key = none) :
       Step s .dispatch (.refuseStaleDuty key) { s with refused := put s.refused key (some ()) }
-  -- The refusal remains the answer to the original request. Once the exact
-  -- envelope is current again, Dispatch opens its retained duty, not a new timer.
-  | rearmDuty (s : State) (key : ParentDutyKey) (duty : ParentDuty)
-      (sent : s.pending key = some duty) (refused : s.refused key = some ())
-      (current : key.current s.world) (fresh : s.owed key = none) :
-      Step s .dispatch (.rearmDuty key) { s with owed := put s.owed key (some duty) }
   | parentDecides (s : State) (key : ParentDutyKey) (duty : ParentDuty)
       (parent : Issue) (choice : ParentChoice)
       (recorded : s.owed key = some duty) (current : key.current s.world)
@@ -223,8 +189,7 @@ inductive Step : State → Part → Action → State → Prop where
       (found : s.world.dispatch.issues key.parent.issue = some parent)
       (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
       (session : s.world.currentArchitect key.parent choice.authority)
-      (fresh : s.decisions key = none) (notCancelled : s.cancelledChoices key = none)
-      (notStop : choice.choice ≠ .stopParent) :
+      (fresh : s.decisions key = none) (notCancelled : s.cancelledChoices key = none) :
       Step s .dispatch (.commitParentChoice key) { s with decisions := put s.decisions key (some choice.choice) }
   | cancelParentChoice (s : State) (key : ParentDutyKey)
       (reason : ParentCancellation) (received : (s.owed key).isSome)
@@ -234,18 +199,8 @@ inductive Step : State → Part → Action → State → Prop where
         cancelledChoices := put s.cancelledChoices key (some reason) }
   | commitParentEffect (s : State) (key : ParentDutyKey) (choice : ParentDecision)
       (decided : s.decisions key = some choice) (current : key.current s.world)
-      (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none)
-      (notStop : choice ≠ .stopParent) :
+      (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
       Step s .dispatch (.commitParentEffect key) { s with parentEffects := put s.parentEffects key (some choice) }
-  | stopForChild (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
-      (sent : s.parentChoices key = some choice) (intended : choice.choice = .stopParent)
-      (current : key.current s.world)
-      (found : s.world.dispatch.issues key.parent.issue = some parent) (epoch : key.parent = parent.key key.parent.issue)
-      (custody : choice.actor = parent.custody.architect) (mode : choice.mode = parent.modeEpoch)
-      (session : s.world.currentArchitect key.parent choice.authority) (active : parent.active)
-      (fresh : s.decisions key = none) (unapplied : s.parentEffects key = none)
-      (notCancelled : s.cancelledChoices key = none) :
-      Step s .dispatch (.stopForChild key) (s.recordParentStop key choice parent)
   | failAttempt (s : State) (id : SessionId) (a : Attempt) (now cap : Nat) (why : FailureCause)
       (found : s.world.daemon.attempts id = some a) (live : a.phase ≠ .ended) :
       Step s .daemon (.failedAttempt id) { s with
@@ -318,36 +273,28 @@ theorem projectsWorldStep {s t : State} {p : Part} {e : Action} (step : Step s p
   | exact worldIntentAtKey _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
   | exact .intentWorker _ _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption) (by assumption) (by assumption)
-  | exact .stop _ _ _ (.architect _) _ (by assumption) (by assumption) (by assumption) (by assumption)
 
 theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Step s p e t) :
     (∀ f : Fact, p ≠ f.owner → t.world.read f = s.world.read f) ∧
     (p ≠ .daemon → t.pending = s.pending ∧ t.retries = s.retries ∧
-      t.failures = s.failures ∧ t.eligibleSince = s.eligibleSince) ∧
+      t.failures = s.failures) ∧
     (p ≠ .dispatch → t.owed = s.owed ∧ t.refused = s.refused ∧
       t.decisions = s.decisions ∧ t.cancelledChoices = s.cancelledChoices ∧ t.parentEffects = s.parentEffects) ∧
     (p ≠ .agent → t.parentChoices = s.parentChoices) := by
   cases step <;> refine ⟨?_, ?_, ?_, ?_⟩
   all_goals first
   | intro f other; exact everyWriteUsesFactOwner (by assumption) f other
-  | intro f other; exact everyWriteUsesFactOwner (Move.stop _ _ _ (.architect _) _
-      (by assumption) (by assumption) (by assumption) (by assumption)) f other
   | intro f other; cases f <;> first | rfl | exact (other rfl).elim
   | intro other; exact (other rfl).elim
-  | intro; exact ⟨rfl, rfl, rfl, rfl⟩
+  | intro; exact ⟨rfl, rfl, rfl⟩
   | intro; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   | intro; exact ⟨rfl, rfl⟩
   | intro; rfl
 
-/-- Currency is checked on the source of each committing transition. The
-    stop has no separately replayable effect after the disposition. -/
+/-- Currency is checked on the source of each committing transition. -/
 def ParentCommitCurrent (s : State) (action : Action) (t : State) : Prop :=
   match action with
-  | .commit key | .rearmDuty key | .commitParentChoice key | .commitParentEffect key => key.current s.world
-  | .stopForChild key => key.current s.world ∧ t.decisions key = some .stopParent ∧
-      t.parentEffects key = some .stopParent ∧ ∃ parent actor,
-        t.world.dispatch.issues key.parent.issue = some parent ∧
-        parent.stopped = some ⟨key.parent, .architect actor, key.parent.epoch + 1⟩
+  | .commit key | .commitParentChoice key | .commitParentEffect key => key.current s.world
   | .cancelParentChoice key => ¬ key.current s.world ∧
       ∃ reason, t.cancelledChoices key = some reason ∧ reason.matches key s.world
   | _ => True
@@ -357,12 +304,6 @@ theorem parentCommitsUseCurrentPremise {s t : State} {owner : Part} {action : Ac
   cases step <;> simp only [ParentCommitCurrent] <;> try assumption
   case cancelParentChoice key reason _ stale evidence _ _ =>
     exact ⟨stale, reason, by simp [put], evidence⟩
-  case stopForChild key choice parent _ _ current _ _ _ _ _ _ _ _ _ =>
-    let stopped := { parent with
-      row := parent.row.edit .backlog true
-      stopped := some ⟨key.parent, .architect choice.actor, key.parent.epoch + 1⟩ }
-    exact ⟨current, by simp [State.recordParentStop, put], by simp [State.recordParentStop, put],
-      stopped, choice.actor, by simp [State.recordParentStop, World.stopFamily, Issue.withStop, put, stopped]⟩
 
 structure Run where
   state : Nat → State
@@ -434,7 +375,7 @@ private theorem owedParentConsistent {s t : State} {p : Part} {e : Action} {key 
     (consistent : s.owed key = none ∨ s.owed key = some duty) :
     t.owed key = none ∨ t.owed key = some duty := by
   cases step <;> try exact consistent
-  case commitDuty k recorded sent _ _ _ | rearmDuty k recorded sent _ _ _ =>
+  case commitDuty k recorded sent _ _ _ =>
     by_cases same : key = k
     · subst k
       have eq := Option.some.inj (sent.symm.trans pending)
@@ -446,34 +387,27 @@ theorem Step.parentOwedSticks {s t : State} {p : Part} {e : Action} {key : Paren
     {duty : ParentDuty} (step : Step s p e t) (held : s.owed key = some duty) :
     t.owed key = some duty := by
   cases step <;> try exact held
-  case commitDuty k _ _ _ fresh _ | rearmDuty k _ _ _ _ fresh =>
+  case commitDuty k _ _ _ fresh _ =>
     by_cases same : key = k
     · subst k
       rw [fresh] at held
       cases held
     · simpa [put, same] using held
 
-/-- An answered stale envelope cannot acquire an owed row from any other
-parent handler, even if its issue and reservation become current again. -/
-theorem Step.refusedParentOwedOnlyByRearm {s t : State} {p : Part} {e : Action}
+/-- An answered stale envelope never acquires an owed row. -/
+theorem Step.refusedParentNeverOwed {s t : State} {p : Part} {e : Action}
     {key : ParentDutyKey} (step : Step s p e t) (refused : s.refused key = some ())
-    (fresh : s.owed key = none) (written : t.owed key ≠ none) :
-    e = .rearmDuty key := by
-  cases step <;> try exact (written fresh).elim
+    (fresh : s.owed key = none) : t.owed key = none := by
+  cases step <;> try exact fresh
   case commitDuty k _ _ _ _ unanswered =>
     by_cases same : key = k
     · subst k
       rw [refused] at unanswered
       cases unanswered
-    · exact (written (by simpa [put, same] using fresh)).elim
-  case rearmDuty k _ _ _ _ _ =>
-    by_cases same : key = k
-    · subst k
-      rfl
-    · exact (written (by simpa [put, same] using fresh)).elim
+    · simpa [put, same] using fresh
 
 #print axioms Step.parentOwedSticks
-#print axioms Step.refusedParentOwedOnlyByRearm
+#print axioms Step.refusedParentNeverOwed
 
 /-- A parent notice is a durable daemon request. Until it is answered, the
     receiver can always commit the current obligation or refuse the stale key.

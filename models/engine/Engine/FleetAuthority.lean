@@ -10,7 +10,7 @@ inductive FleetFact where
   | workRequests | workReplies | finalRequests | finalReplies | refusalActs
   | release | parentPending | parentOwed | parentRefused | parentDecisions | parentChoices | cancelledParentChoices
   | parentEffects
-  | retry | failures | eligibleSince | capacity
+  | retry | failures | capacity
   | time | limits | starts | startOutbox | startResults | releaseActor | deliveries | releasePolicy
   | refusalDuties | refusalDecisions
 
@@ -38,7 +38,6 @@ def FleetFact.Value : FleetFact → Type
   | .parentDecisions => Table ParentDutyKey ParentDecision
   | .retry => Table EscalationKey Retry
   | .failures => Table SessionId FailureCause
-  | .eligibleSince => Table EscalationKey Nat
   | .capacity | .time => Nat
   | .limits => Nat × Nat
   | .starts => Table SessionId StartClock
@@ -71,7 +70,6 @@ def State.read (s : State) : (f : FleetFact) → f.Value
   | .parentDecisions => s.fleet.engine.decisions
   | .retry => s.fleet.engine.retries
   | .failures => s.fleet.engine.failures
-  | .eligibleSince => s.fleet.engine.eligibleSince
   | .capacity => s.fleet.engine.capacity
   | .time => s.now
   | .limits => (s.startLimit, s.backoffCap)
