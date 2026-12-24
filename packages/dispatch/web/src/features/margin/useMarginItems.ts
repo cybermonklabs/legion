@@ -38,7 +38,7 @@ import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-r
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
-import { useAnsweredAsks } from "./useAnsweredAsks";
+import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
 export type MarginTab = "comments" | "pinned";
@@ -308,6 +308,7 @@ function inInboxOrder(asks: readonly OwnerAsk[], comments?: readonly Comment[]):
 
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
+const SCOPED_ASKS: MarginAsksRead = { issueRead: true, outline: false, reached: false };
 
 export const issueMarginCommentsKey = (key: string, artifact: string | null | undefined) =>
   ["comments", key, "margin", { artifact }] as const;
@@ -350,18 +351,18 @@ export function useMarginItems(
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,
   {
+    asksRead = SCOPED_ASKS,
     documentShown = false,
     held = NO_THREADS,
     issue,
     issueClosed,
-    scopeSpecAsks,
   }: {
+    readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
     readonly held?: ReadonlySet<string>;
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
     readonly issueClosed?: boolean;
-    readonly scopeSpecAsks?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -404,11 +405,11 @@ export function useMarginItems(
   });
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
-  const answeredAsks = useAnsweredAsks(
-    owner,
-    visibleArtifact?.id,
-    (scopeSpecAsks ?? showsDecisions) && tab === "comments"
-  );
+  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
+    issueRead: asksRead.issueRead,
+    outline: asksRead.outline,
+    reached: asksRead.reached || tab === "pinned",
+  });
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
