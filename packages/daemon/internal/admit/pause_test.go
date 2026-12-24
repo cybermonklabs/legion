@@ -202,6 +202,10 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	now = ended.Add(pastTheHandshake)
 	dateStarts(unclaimed, pastTheHandshake)
 	applySweep(t, pool, admission, "after-the-pause-1")
+	if starts := architectStartsOf(t, pool, failed); len(starts) != 2 || starts[1].Task != "" {
+		t.Fatalf("the failed root %s holds the starts %+v after the pause bound, want its overdue start and one taskless retry", failed, starts)
+	}
+	ageUnattemptedArchitectStarts(t, pool, failed)
 	assertArm(unsent, record.ArchitectTookNothing)
 	assertArm(unclaimed, record.ArchitectClaimUnreachable)
 	assertArm(failed, record.ArchitectClaimUnreachable)

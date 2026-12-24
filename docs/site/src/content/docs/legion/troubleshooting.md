@@ -1559,7 +1559,9 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   To retry by hand, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
-  stands at. The death notice carries the structured cause and runtime detail. The catch-up names each issue of the tree
+  stands at. The daemon drops every notice it could
+  not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
+  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
   waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
   else would wake the architect for it:
 
@@ -1683,7 +1685,7 @@ An architect whose plugin was built before the daemon API contract entry that ad
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
-A root architect that fails at its acceptance starts again in the same way. Its `worker-died` notice goes to the architect's own role, not to the controller.
+A root architect that fails at its acceptance starts again in the same way, and no notice of its failure is sent.
 
 ## Which role made a commit
 

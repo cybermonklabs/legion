@@ -40,48 +40,6 @@ func oomKilledDeath(role claim.Role) string {
 		string(role) + ":\n" + roleLogTail
 }
 
-func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "architect-failed",
-		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, PodEnd: evictedPodEnd},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
-	}
-	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
-	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d worker-died notices for the architect, want one", len(notices))
-	}
-	for _, want := range []string{budgetRanOut, evictedPodEnd} {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the tree architect's worker-died does not name %q: %q", want, notices[0].Reason)
-		}
-	}
-}
-
-func TestATreeArchitectsFailedClaimKeepsTheFailureDetailWithNoPodEnd(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "architect-failed",
-		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: budgetRanOut, Cause: supervise.CauseDied},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
-	}
-	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
-	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d worker-died notices for the architect, want one", len(notices))
-	}
-	if notices[0].Reason != "" || notices[0].Failure == nil || notices[0].Failure.Detail != budgetRanOut {
-		t.Errorf("the tree architect's worker-died = %+v, want the supervisor's sentence in its failure detail alone", notices[0])
-	}
-}
-
 func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -188,9 +146,12 @@ func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
 	t.Parallel()
 	death := oomKilledDeath(claim.RoleArchitect)
 	reason := deathReason(intake.ClaimFailed{Reason: budgetRanOut, Death: death, Cause: supervise.CauseDied}, false)
+	if strings.Contains(reason, "gone: gone:") {
+		t.Errorf("the worker-died reads %q, which names the verdict twice", reason)
+	}
 	const firstLine = "gone: pod legion-legion-208 (uid 8a1f) container roles terminated (OOMKilled, exit code 137)"
 	if want := strconv.Quote(budgetRanOut) + "; the process was last found " + strconv.Quote(firstLine); reason != want {
-		t.Errorf("the worker-died reason reads %q, want %q", reason, want)
+		t.Errorf("the worker-died reads %q, want %q", reason, want)
 	}
 }
 
@@ -204,13 +165,7 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 		cause supervise.FailureCause
 	}
 	rows := []row{
-		{"the tree architect's, its fact naming no cause", claim.RoleArchitect, phase.Planning, ""},
 		{"a held phase's, its fact naming no cause", claim.RoleImplementer, phase.Implementing, ""},
-	}
-	for _, cause := range supervise.FailureCauses {
-		if cause != supervise.CauseDied {
-			rows = append(rows, row{"the tree architect's, failed with cause " + string(cause), claim.RoleArchitect, phase.Planning, cause})
-		}
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,17 +182,11 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
 			}
-			want := strconv.Quote(sentence)
-			if tc.cause != "" {
-				want = ""
-				if failure := notices[0].Failure; failure == nil || failure.Cause != string(tc.cause) || failure.Detail != sentence {
-					t.Fatalf("worker-died failure = %+v, want its cause and the supervisor's sentence", failure)
-				}
-			} else if notices[0].Failure != nil {
-				t.Fatalf("an unrecorded cause has an unexpected failure record: %+v", notices[0].Failure)
+			if notices[0].Failure != nil {
+				t.Fatalf("the worker-died carries the failure record %+v, want none: this row is a notice whose reason carries the sentence", notices[0].Failure)
 			}
-			if reason := notices[0].Reason; reason != want {
-				t.Errorf("worker-died reason = %q, want %q without the unrelated death", reason, want)
+			if reason, want := notices[0].Reason, strconv.Quote(sentence); reason != want {
+				t.Errorf("the worker-died reads %q, want the sentence of the failure alone, quoted, %q", reason, want)
 			}
 		})
 	}
@@ -274,7 +223,6 @@ func TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 		cause      supervise.FailureCause
 		wantReason string
 	}{
-		{"the tree architect's", claim.RoleArchitect, phase.Planning, "", carried},
 		{"a held phase's whose fact names no cause", claim.RoleImplementer, phase.Implementing, "", carried},
 		{"a held phase's whose fact names a cause", claim.RoleImplementer, phase.Implementing, supervise.CauseProviderError, ""},
 	} {
@@ -322,20 +270,7 @@ func TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters(t *testing.T) {
 	keep := runtime.PodEndRunes - utf8.RuneCountInString(deathReasonCut)
 	for _, char := range []string{"é", "€", "𝄞"} {
 		t.Run(fmt.Sprintf("%d bytes a character", len(char)), func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "claim-failed",
-				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Reason: strings.Repeat(char, 1000)},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-				t.Fatalf("ApplyFact the failed claim: %v", err)
-			}
-			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
-			if len(notices) != 1 {
-				t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
-			}
-			reason := notices[0].Reason
+			reason := deathReason(intake.ClaimFailed{Reason: strings.Repeat(char, 1000)}, false)
 			quoted, marked := strings.CutSuffix(reason, deathReasonCut)
 			text, err := strconv.Unquote(quoted)
 			if !utf8.ValidString(reason) || !marked || err != nil {
@@ -363,9 +298,6 @@ func TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons(t *te
 		podEnd     string
 		wantReason string
 	}{
-		{"the tree architect's, with no pod end", claim.RoleArchitect, phase.Planning, "", strconv.Quote(sentence)},
-		{"the tree architect's, with a pod end", claim.RoleArchitect, phase.Planning, evictedPodEnd,
-			strconv.Quote(sentence) + "; the pod ended: " + evictedPodEnd},
 		{"a held phase's whose fact names no cause", claim.RoleImplementer, phase.Implementing, "", strconv.Quote(sentence)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -426,7 +358,6 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 		role  claim.Role
 		phase phase.Phase
 	}{
-		{"the tree architect's", claim.RoleArchitect, phase.Planning},
 		{"a held phase's whose fact names no cause", claim.RoleImplementer, phase.Implementing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

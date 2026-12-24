@@ -335,21 +335,11 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 			starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
 			t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of %s's architect", n, starts, root.Key)
 		}
-		died := noticesOf(t, pool, root.Key, "worker-died")
-		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
-			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
+		if notices := outboxStrings(t, pool, `select kind || ':' || (payload->>'kind') from outbox where issue = $1
+			and kind in ('notice', 'controller_notice') and payload->>'kind' = 'worker-died'`, root.Key); len(notices) != 0 {
+			t.Fatalf("failure %d wrote the death notices %v, want none", n, notices)
 		}
-		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
-			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
-		}
-		if got := died[0].Failure; got == nil || got.Cause != "died" || got.Detail != "the launch failed" {
-			t.Fatalf("failure %d carried %+v, want the structured launch failure", n, got)
-		}
-		if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
-			and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
-			t.Fatalf("failure %d told the controller %+v, want no copy", n, copies)
-		}
-		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice')`, root.Key)
+		execSQL(t, pool, `delete from outbox where issue = $1 and kind = 'supervise'`, root.Key)
 	}
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
@@ -360,20 +350,6 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	}
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 1 {
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
-	}
-	died := noticesOf(t, pool, root.Key, "worker-died")
-	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
-	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
-		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
-	}
-	for _, notice := range died {
-		if got := notice.Failure; got == nil || got.Cause != "died" || got.Detail != "the launch failed" {
-			t.Fatalf("the queued start's notice carried %+v, want the structured launch failure", got)
-		}
-	}
-	if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
-		and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
-		t.Fatalf("failures with a queued restart told the controller %+v, want no copy", copies)
 	}
 }
 

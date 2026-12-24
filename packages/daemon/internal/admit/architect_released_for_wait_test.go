@@ -67,6 +67,10 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if holdsSlot(t, pool, root) {
 			t.Fatalf("%s holds a row while its open child %s goes first, want none: this test is about a root released for a wait", root, child)
 		}
+		if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].Task != "" {
+			t.Fatalf("the root without a slot queued %+v, want one taskless retry", starts)
+		}
+		ageUnattemptedArchitectStarts(t, pool, root)
 		want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
 		why := "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach, and the root's wait for its child takes nothing of that away"
 		if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {

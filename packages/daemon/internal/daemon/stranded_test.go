@@ -207,6 +207,9 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	var logs syncBuffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.holdOutbox = func(row record.OutboxRow) bool {
+		return row.Kind == record.OutboxKindSupervise && row.Issue == planning
+	}
 	reported := strandedReportDone(&o)
 
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -227,7 +230,7 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	}
 	resume := []string{implementing + " architect"}
 	workers := []string{implementing + " implementer", tested + " tester"}
-	retry := []string{planning + " architect"}
+	retry := []string{}
 	workflowStart := []string{reviewing + " reviewer", retired + " tester"}
 	if line["level"] != "ERROR" || line["project"] != cfg.Project || line["count"] != float64(len(resume)+len(workers)+len(retry)+len(workflowStart)) ||
 		!reflect.DeepEqual(listed("resume"), resume) || !reflect.DeepEqual(listed("suspendedWorkers"), workers) ||
@@ -240,11 +243,21 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 		{"issue": implementing, "role": "implementer", "state": "suspended"},
 		{"issue": reviewing, "role": "reviewer", "state": "failed"},
 		{"issue": tested, "role": "tester", "state": "suspended"},
-		{"issue": planning, "role": "architect", "state": "failed"},
 		{"issue": retired, "role": "tester", "state": "retired"},
 	}
 	if got := strandedOnTheWire(t, bootState(t, d)); !reflect.DeepEqual(got, wantWire) {
 		t.Fatalf("strandedClaims = %v, want %v", got, wantWire)
+	}
+	st, err := testpg.OpenStore(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var starts, retries int
+	if err := st.Pool().QueryRow(t.Context(), `select count(*), count(*) filter (where coalesce(payload->>'task', '') = '')
+		from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'`,
+		planning).Scan(&starts, &retries); err != nil || starts != 1 || retries != 1 {
+		t.Fatalf("boot queued %d architect starts for %s (%d without a task), want one taskless retry: %v", starts, planning, retries, err)
 	}
 }
 

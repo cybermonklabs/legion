@@ -1,7 +1,7 @@
 kind: Changed
 body: >-
     The daemon retries a failed root architect while its issue runs, on the outbox's growing backoff.
-    The architect gets its structured failure notice; the daemon sends no copy to the controller.
+    A root architect's failure sends no notice, to the architect or the controller.
     Before rolling back, stop the daemon and run the project-scoped core_obligation_config_way_back.sql to remove core-obligation-config notices the earlier daemon cannot decode.
 time: 2026-12-22T17:57:03Z
 custom:

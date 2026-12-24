@@ -283,18 +283,6 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
 }
 
-func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
-	start := "so the daemon starts it again now"
-	switch restart {
-	case ownerRestarted:
-	case ownerStartQueued:
-		start = "and a start of it is queued already"
-	default:
-		return ""
-	}
-	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to park %[1]s.", issue.Key, start)
-}
-
 func stoppedAtAcceptance(s TaskScope) bool {
 	at, hold := s.standing()
 	return record.HeldForOf(at, hold, record.HoldTaskStopped) && record.StandsAtOf(at, hold) == phase.Accepting

@@ -29,19 +29,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
-		failure := noticeFailure(fact)
-		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
-			Failure: failure, Reason: deathReason(fact, failure != nil)}
 		if issue.Phase == phase.Done {
-			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+			return intake.Result{}, nil
 		}
-		restart, err := e.restartFailedOwner(ctx, tx, *issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		restarted := rootRestartSentence(*issue, restart)
-		died.Reason = strings.TrimPrefix(died.Reason+restarted, " ")
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+		_, err := e.restartFailedOwner(ctx, tx, *issue)
+		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
