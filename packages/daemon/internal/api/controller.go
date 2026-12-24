@@ -122,7 +122,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 			named = fmt.Sprintf("holds the controller's pi-legion to daemon API contract %d", req.PluginContract)
 		}
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"legion controller start %s; this daemon requires %d: run the legion built with this daemon",
+			"legion controller start %s; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release",
 			named, DaemonAPIVersion()))
 		return
 	}
