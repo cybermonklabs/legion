@@ -63,6 +63,18 @@ theorem onlyAuthorizedCloseWritesDone {s t : World} {p : Part} {e : Event} (i : 
           · simp [World.stopFamily, statusAt, put, self, child, found, done,
               Issue.withStop, V3.IssueRow.edit] at after
       · exact (before (by simpa [World.stopFamily, statusAt, put, self, child] using after)).elim
+  case stopByParent j _ row _ _ key _ _ _ _ _ _ =>
+    by_cases self : i = key.issue
+    · simp [World.stopFamily, statusAt, put, self, Issue.withStop, V3.IssueRow.edit] at after
+    · by_cases child : s.stopDescendant key.issue i = true
+      · cases found : s.dispatch.issues i with
+        | none => simp [World.stopFamily, statusAt, put, self, child, found] at after
+        | some childRow =>
+          by_cases done : childRow.row.status = .done
+          · exact (before (by simp [statusAt, found, done])).elim
+          · simp [World.stopFamily, statusAt, put, self, child, found, done,
+              Issue.withStop, V3.IssueRow.edit] at after
+      · exact (before (by simpa [World.stopFamily, statusAt, put, self, child] using after)).elim
 
 private def mergeCheck : CheckSubject := ⟨0, 12⟩
 private def oldCheck : CheckSubject := ⟨0, 11⟩

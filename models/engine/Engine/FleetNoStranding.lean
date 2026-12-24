@@ -95,6 +95,7 @@ private theorem regularNoNew (e : Fleet.Action) (native : regular e) :
     case retryArchitect => exact False.elim (show False from native)
     case workerIntent => exact False.elim (show False from native)
     case retryWorker => exact False.elim (show False from native)
+    case commitParentEffect _ choice => cases choice <;> exact (fun h => h)
 
 private theorem stageTracks {s t : Fleet.State} {key : EscalationKey} {id : SessionId}
     {starts : Table SessionId StartClock} (before : Tracks s.engine.world.daemon.attempts starts)

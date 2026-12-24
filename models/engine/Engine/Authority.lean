@@ -397,7 +397,7 @@ def World.blocked (s : World) (capacity : Nat) : Bool :=
 
 inductive Event where
   | create (issue : IssueId) | reserve (issue : IssueId) | admit (issue : IssueId)
-  | close (issue : IssueId) | stop (issue : IssueId) | release (issue : IssueId)
+  | close (issue : IssueId) | stop (issue : IssueId) | stopByParent (issue : IssueId) | release (issue : IssueId)
   | basisRecorded (issue : IssueId)
   | rankProposed (issue : IssueId) | rankCommitted (issue : IssueId)
   | reportAuthored (id : Nat) | reportRecorded (id : Nat) | workDecided (id : Nat)
@@ -455,6 +455,14 @@ inductive Move : World → Part → Event → World → Prop where
       (current : s.dispatch.issues i = some x) (epoch : key = x.key i)
       (authorized : x.custody.authorizesStop actor) (active : x.active) :
       Move s .dispatch (.stop i) (s.stopFamily key x actor)
+  /-- R35, R36: the managing parent architect, the architect of the child's
+  current parent, stops its active child. Dispatch makes the same write as any
+  stop: the child's run epoch rises and each open descendant stops with it. -/
+  | stopByParent (s : World) (i parent : IssueId) (x row : Issue) (architect : Nat) (key : EscalationKey)
+      (current : s.dispatch.issues i = some x) (epoch : key = x.key i)
+      (linked : s.dispatch.parents i = some parent) (managing : s.dispatch.issues parent = some row)
+      (custody : architect = row.custody.architect) (active : x.active) :
+      Move s .dispatch (.stopByParent i) (s.stopFamily key x (.managingArchitect architect))
   | release (s : World) (i : IssueId) (x : Issue) (found : s.dispatch.issues i = some x)
       (terminal : x.row.status = .done ∨ x.row.status = .backlog) :
       Move s .daemon (.release i) { s with daemon := { s.daemon with slots := s.daemon.slots.filter (· != i) } }

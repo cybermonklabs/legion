@@ -59,7 +59,7 @@ inductive Action where
 def allowCore : V7.Action → Prop
   | .reserveV7 _ => False
   | .engine (.reserve _) | .engine (.admit _) | .engine (.release _) | .engine (.close _)
-  | .engine (.stop _) | .engine (.reportRecorded _) | .engine (.workCommitted ..) => False
+  | .engine (.stop _) | .engine (.stopByParent _) | .engine (.reportRecorded _) | .engine (.workCommitted ..) => False
   | _ => True
 
 def allowAdmission : Admission.Action → Prop

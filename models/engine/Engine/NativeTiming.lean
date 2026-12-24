@@ -78,6 +78,14 @@ def parentDue (limits : Limits) (s : TimedFleet.State) (k : ParentDutyKey) : Pro
   | .childArchitectFailed => ∃ retry, s.fleet.engine.retries k.child = some retry ∧
       0 < limits.failure k.child.issue ∧ limits.failure k.child.issue ≤ retry.consecutive
 
+/-- R62: "The failed child attempt must still meet the repeated-failure
+condition", under the configured limit. Dispatch rechecks it at the
+obligation, disposition and effect commits. -/
+def childFailed (limits : Limits) (s : TimedFleet.State) (k : ParentDutyKey) : Prop :=
+  match k.cause with
+  | .childArchitectFailed => ∃ retry, s.fleet.engine.retries k.child = some retry ∧
+      0 < limits.failure k.child.issue ∧ limits.failure k.child.issue ≤ retry.consecutive
+
 def parentEnvelope (before after : TimedFleet.State) (key : ParentDutyKey) (limits : Limits) : Prop :=
   ∀ entry, before.fleet.engine.pending key = none → after.fleet.engine.pending key = some entry →
     parentDue limits before key ∧ entry.owedSince = before.now

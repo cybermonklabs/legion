@@ -253,8 +253,11 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
       (unapplied : s.fleet.engine.parentEffects key = none)
       (notCancelled : s.fleet.engine.cancelledChoices key = none) :
-      MoveWith variant s .dispatch (.base (.engine (.commitParentEffect key))) { s with fleet := {
+      MoveWith variant s .dispatch (.base (.engine (.commitParentEffect key choice.choice))) { s with fleet := {
         s.fleet with engine := { s.fleet.engine with
+          world := match choice.choice with
+            | .stopChild => s.fleet.engine.world.stopFamily key.child child (.managingArchitect choice.actor)
+            | .letRetry => s.fleet.engine.world
           parentEffects := put s.fleet.engine.parentEffects key (some choice.choice) } } }
   | acceptsWrongCloseEvidence (s : State) (id actor mode : Nat) (key : EscalationKey) (session : SessionId)
       (row : Issue) (credited : CloseBasis)

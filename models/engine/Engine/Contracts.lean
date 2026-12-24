@@ -182,7 +182,7 @@ def DaemonHandler : TimedFleet.Event → Prop
 def DispatchHandler : TimedFleet.Event → Prop
   | .base (.admission (.reply _)) | .base (.work (.answer _)) | .base (.terminal (.answer _))
   | .base (.engine (.commit _)) | .base (.engine (.refuseStaleDuty _))
-  | .base (.engine (.commitParentChoice _)) | .base (.engine (.commitParentEffect _))
+  | .base (.engine (.commitParentChoice _)) | .base (.engine (.commitParentEffect _ _))
   | .base (.engine (.cancelParentChoice _)) => True
   | _ => False
 
@@ -1327,21 +1327,64 @@ def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : Escala
           let ledger := (r.state k).native.drain.ledger (timed (r.state k)) key.issue
           ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch
 
+/-- R62: "The failed child attempt must still meet the repeated-failure
+condition", under the configured limit. -/
+def ParentFailed (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
+  match k.cause with
+  | .childArchitectFailed => ∃ retry, (fleet s).engine.retries k.child = some retry ∧
+      0 < b.failureLimit k.child.issue ∧ b.failureLimit k.child.issue ≤ retry.consecutive
+
 def ParentDue (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
   k.current (world s) ∧ (fleet s).hasAdmittedSlot k.parent ∧
   (match k.cause with
    | .childArchitectFailed => ∃ retry, (fleet s).engine.retries k.child = some retry ∧
        0 < b.failureLimit k.child.issue ∧ b.failureLimit k.child.issue ≤ retry.consecutive)
 
+/-- R62: a due parent obligation commits. If its premise goes stale first,
+Dispatch refuses a request already sent for it; the current parent's own key
+is then due in its own right. -/
 def ParentProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n k, ParentDue (r.state n) b k → (fleet (r.state n)).engine.owed k = none →
     ∃ m ≥ n, (∃ d, (fleet (r.state (m + 1))).engine.owed k = some d) ∨
-      ¬ k.current (world (r.state m))
+      (¬ k.current (world (r.state m)) ∧
+        ((fleet (r.state m)).engine.pending k = none ∨ (fleet (r.state (m + 1))).engine.refused k = some ()))
 
 def ParentTimerSafe {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n k, Seen r n (.base (.engine (.enqueue k))) →
     (fleet (r.state n)).engine.pending k = none → (fleet (r.state (n + 1))).engine.pending k ≠ none →
     ParentDue (r.state n) b k
+
+/-- R62: the effect of the parent's disposition, written by the commit `m`.
+`stopChild` stops the child's run as the managing parent architect's stop;
+`letRetry` leaves the child's run as it was, so its retries go on. -/
+def ParentEffectAt {rules : Rules} (r : Runner rules) (m : Nat) (key : ParentDutyKey) :
+    ParentDecision → Prop
+  | .stopChild => (fleet (r.state m)).engine.parentEffects key = none ∧ ∃ choice child,
+      (fleet (r.state m)).engine.parentChoices key = some choice ∧
+      (world (r.state m)).dispatch.issues key.child.issue = some child ∧
+      (world (r.state (m + 1))).dispatch.issues key.child.issue =
+        some (child.withStop key.child (.managingArchitect choice.actor))
+  | .letRetry => (fleet (r.state m)).engine.parentEffects key = none ∧
+      (world (r.state (m + 1))).dispatch.issues key.child.issue =
+        (world (r.state m)).dispatch.issues key.child.issue
+
+/-- R62: a stale obligation is cancelled with its reason and the current
+parent gets a new one while the condition holds; a current disposition takes
+effect, or is cancelled with its reason. -/
+def ParentReconcile {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ParentProgress r b ∧
+  (∀ n key d, (fleet (r.state n)).engine.owed key = some d →
+    (fleet (r.state n)).engine.cancelledChoices key = none → (fleet (r.state n)).engine.parentEffects key = none →
+    (∀ m ≥ n, ¬ key.current (world (r.state m))) →
+    ∃ m ≥ n, ∃ why, (fleet (r.state (m + 1))).engine.cancelledChoices key = some why ∧
+      why.matches key (world (r.state m)) ∧
+      (∀ current, current.child = key.child → current ≠ key →
+        ParentDue (r.state (m + 1)) b current →
+        ∃ k > m, (fleet (r.state (k + 1))).engine.owed current ≠ none ∨ ¬ current.current (world (r.state k)))) ∧
+  (∀ n key choice, (fleet (r.state n)).engine.decisions key = some choice → key.current (world (r.state n)) →
+    ∃ m ≥ n, ((fleet (r.state (m + 1))).engine.parentEffects key = some choice ∧ ParentEffectAt r m key choice) ∨
+      (∃ why, (fleet (r.state (m + 1))).engine.cancelledChoices key = some why ∧
+        why.matches key (world (r.state m))))
 
 def NativeDutyGenerationAt (s : RuleRunner.State) (key : EscalationKey) (generation : Nat)
     (res : Admission.Reservation) : Prop :=
@@ -1536,8 +1579,11 @@ def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   StartProgress r b ∧ ReleaseGap r b ∧ ReadyFrameService r b ∧ WorkSubmission r ∧ OutboxProgress r ∧
   SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧ FreshDelivery r b
 
+/-- (B), with R62's parent remedy: a stale parent obligation is cancelled
+with its reason, the current parent gets a new one, and a current
+disposition takes effect. -/
 def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  KeepPersonWait r b ∧ WakeProgress r b ∧ DeclaredWaitProgress r b ∧ ParentProgress r b
+  KeepPersonWait r b ∧ WakeProgress r b ∧ DeclaredWaitProgress r b ∧ ParentReconcile r b
 
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   ∀ m ≥ n, ∀ id decision, (world (r.state m)).agents.decisions id ≠ some decision →
@@ -2043,27 +2089,12 @@ def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ∀ k' attempt' seq' id', k' ≠ k → b.sourceCommit k' = some (.session attempt' seq', key, id') →
         (timed (r.state k')).workerRun attempt' ≠ some run)
 
-def ParentCurrency {rules : Rules} (r : Runner rules) : Prop :=
+def ParentCurrency {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key, let s := (fleet (r.state n)).engine; let t := (fleet (r.state (n + 1))).engine
     ((t.owed key ≠ s.owed key ∨ t.decisions key ≠ s.decisions key ∨
-      t.parentEffects key ≠ s.parentEffects key) → key.current s.world) ∧
+      t.parentEffects key ≠ s.parentEffects key) → key.current s.world ∧ ParentFailed (r.state n) b key) ∧
     (∀ why, t.cancelledChoices key = some why → s.cancelledChoices key = none →
       ¬ key.current s.world ∧ why.matches key s.world)
-
-def ParentReconcile {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ParentProgress r b ∧
-  (∀ n key d, (fleet (r.state n)).engine.owed key = some d →
-    (fleet (r.state n)).engine.cancelledChoices key = none → (fleet (r.state n)).engine.parentEffects key = none →
-    (∀ m ≥ n, ¬ key.current (world (r.state m))) →
-    ∃ m ≥ n, ∃ why, (fleet (r.state (m + 1))).engine.cancelledChoices key = some why ∧
-      why.matches key (world (r.state m)) ∧
-      (∀ current, current.child = key.child → current.parent.issue ≠ key.parent.issue →
-        ParentDue (r.state (m + 1)) b current →
-        ∃ k > m, (fleet (r.state (k + 1))).engine.owed current ≠ none ∨ ¬ current.current (world (r.state k)))) ∧
-  (∀ n key choice, (fleet (r.state n)).engine.decisions key = some choice → key.current (world (r.state n)) →
-    ∃ m ≥ n, (fleet (r.state (m + 1))).engine.parentEffects key = some choice ∨
-      (∃ why, (fleet (r.state (m + 1))).engine.cancelledChoices key = some why ∧
-        why.matches key (world (r.state m))))
 
 def OncePerAction {rules : Rules} (_r : Runner rules) (b : Boundary) : Prop :=
   ∀ n m i a, b.actionReceipt n i a → b.actionReceipt m i a → n = m
@@ -3216,7 +3247,7 @@ def r12_05_lostFinalization (mutant : Rules) : Prop :=
       ∀ k ≥ m, ¬ b.finalizedPublished k w.issue w.request w.revision result)
 
 def robustness {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  r9A r b ∧ r9B r b ∧ ReportCurrent r ∧ ReleaseSafe r ∧ ParentCurrency r
+  r9A r b ∧ r9B r b ∧ ReportCurrent r ∧ ReleaseSafe r ∧ ParentCurrency r b
 
 def LateReportControl (property : ∀ {rules}, Scenario rules) : Prop :=
   ExactControl { fleet := .acceptsUnapprovedLateReport } property false
@@ -3724,7 +3755,7 @@ def r12_19_exhaustedWorker : Prop :=
       b.sourceCommit k ≠ some (.session attempt seq, ⟨w.1, w.2.1.runEpoch⟩, id))
 
 def ParentRemedy {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  r9B r b ∧ ParentCurrency r ∧ ParentReconcile r b ∧ ParentTimerSafe r b
+  r9B r b ∧ ParentCurrency r b ∧ ParentTimerSafe r b
 
 def r12_20_childMoved (mutant : Rules) : Prop :=
   ExactControl mutant ParentRemedy true

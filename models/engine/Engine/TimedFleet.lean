@@ -652,6 +652,7 @@ private theorem regularUntouched {s : State} {e : Fleet.Action} {id : SessionId}
     case retryArchitect => exact False.elim (show False from ok)
     case workerIntent => exact False.elim (show False from ok)
     case retryWorker => exact False.elim (show False from ok)
+    case commitParentEffect _ choice => cases choice <;> exact (fun h => h)
     case engine event =>
       cases event <;> try exact (fun h => h)
       case intent => exact False.elim (show False from ok)

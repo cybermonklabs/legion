@@ -81,7 +81,7 @@ inductive Action where
   | refuseStaleDuty (key : ParentDutyKey)
   | commitParentChoice (key : ParentDutyKey)
   | cancelParentChoice (key : ParentDutyKey)
-  | commitParentEffect (key : ParentDutyKey)
+  | commitParentEffect (key : ParentDutyKey) (choice : ParentDecision)
   deriving DecidableEq, Repr
 
 def Action.worldEvent : Action → Event
@@ -89,10 +89,11 @@ def Action.worldEvent : Action → Event
   | .failedAttempt id => .attemptEnded id
   | .retryArchitect key id | .workerIntent key id | .retryWorker key _ id => .intent key.issue id
   | .reserveV7 i => .reserve i
+  | .commitParentEffect key .stopChild => .stopByParent key.child.issue
   | _ => .reboot
 
 def Action.worldOwner (action : Action) (owner : Part) : Part :=
-  match action with | .engine _ => owner | _ => .daemon
+  match action with | .engine _ | .commitParentEffect _ .stopChild => owner | _ => .daemon
 
 def ParentDutyKey.current (key : ParentDutyKey) (s : World) : Prop :=
   s.dispatch.parents key.child.issue = some key.parent.issue ∧
@@ -201,10 +202,27 @@ inductive Step : State → Part → Action → State → Prop where
       (notApplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
       Step s .dispatch (.cancelParentChoice key) { s with
         cancelledChoices := put s.cancelledChoices key (some reason) }
-  | commitParentEffect (s : State) (key : ParentDutyKey) (choice : ParentDecision)
-      (decided : s.decisions key = some choice) (current : key.current s.world)
+  -- R62: the disposition takes effect at its own commit, which rechecks the
+  -- premise. `stopChild` is the managing parent architect's stop of the
+  -- child's current run (R35, R36): the ordinary stop write, which raises the
+  -- child's run epoch and stops its open descendants in the same commit.
+  | commitParentStop (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent child : Issue)
+      (authored : s.parentChoices key = some choice) (chosen : choice.choice = .stopChild)
+      (decided : s.decisions key = some .stopChild) (current : key.current s.world)
+      (foundParent : s.world.dispatch.issues key.parent.issue = some parent)
+      (custody : choice.actor = parent.custody.architect)
+      (foundChild : s.world.dispatch.issues key.child.issue = some child) (active : child.active)
       (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
-      Step s .dispatch (.commitParentEffect key) { s with parentEffects := put s.parentEffects key (some choice) }
+      Step s .dispatch (.commitParentEffect key .stopChild) { s with
+        world := s.world.stopFamily key.child child (.managingArchitect choice.actor)
+        parentEffects := put s.parentEffects key (some .stopChild) }
+  -- `letRetry` commits the continuation: the child's run and its retry record
+  -- stay as they are, and its architect's retries go on with R49's capped backoff.
+  | commitParentRetry (s : State) (key : ParentDutyKey)
+      (decided : s.decisions key = some .letRetry) (current : key.current s.world)
+      (unapplied : s.parentEffects key = none) (notCancelled : s.cancelledChoices key = none) :
+      Step s .dispatch (.commitParentEffect key .letRetry) { s with
+        parentEffects := put s.parentEffects key (some .letRetry) }
   | failAttempt (s : State) (id : SessionId) (a : Attempt) (now cap : Nat) (why : FailureCause)
       (found : s.world.daemon.attempts id = some a) (live : a.phase ≠ .ended) :
       Step s .daemon (.failedAttempt id) { s with
@@ -302,7 +320,14 @@ private theorem worldIntentAtKey (s : World) (key : EscalationKey) (id : Session
 
 theorem projectsWorldStep {s t : State} {p : Part} {e : Action} (step : Step s p e t) :
     Move s.world (e.worldOwner p) e.worldEvent t.world := by
-  cases step <;> first
+  cases step
+  case commitParentStop key choice parent child _ _ _ current foundParent custody foundChild active _ _ =>
+    obtain ⟨linked, _, child', _, found', _, run, _, _⟩ := current
+    have same : child' = child := Option.some.inj (found'.symm.trans foundChild)
+    subst same
+    exact .stopByParent _ key.child.issue key.parent.issue child' parent choice.actor key.child
+      foundChild run.symm linked foundParent custody active
+  all_goals first
   | assumption
   | exact .reboot _
   | exact .endAttempt _ _ _ (by assumption) (by assumption)
@@ -333,7 +358,7 @@ theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Ste
 /-- Currency is checked on the source of each committing transition. -/
 def ParentCommitCurrent (s : State) (action : Action) (t : State) : Prop :=
   match action with
-  | .commit key | .commitParentChoice key | .commitParentEffect key => key.current s.world
+  | .commit key | .commitParentChoice key | .commitParentEffect key _ => key.current s.world
   | .cancelParentChoice key => ¬ key.current s.world ∧
       ∃ reason, t.cancelledChoices key = some reason ∧ reason.matches key s.world
   | _ => True
@@ -343,6 +368,29 @@ theorem parentCommitsUseCurrentPremise {s t : State} {owner : Part} {action : Ac
   cases step <;> simp only [ParentCommitCurrent] <;> try assumption
   case cancelParentChoice key reason _ stale evidence _ _ =>
     exact ⟨stale, reason, by simp [put], evidence⟩
+
+/-- R62: a committed `stopChild` stops the child's current run in the same
+commit, as the managing parent architect's stop. -/
+theorem Step.parentStopStopsChild {s t : State} {key : ParentDutyKey}
+    (step : Step s .dispatch (.commitParentEffect key .stopChild) t) :
+    ∃ choice child, s.parentChoices key = some choice ∧
+      s.world.dispatch.issues key.child.issue = some child ∧ child.active ∧
+      t.world.dispatch.issues key.child.issue =
+        some (child.withStop key.child (.managingArchitect choice.actor)) ∧
+      t.parentEffects key = some .stopChild := by
+  cases step
+  exact ⟨_, _, by assumption, by assumption, by assumption, by simp [World.stopFamily, put], by simp [put]⟩
+
+/-- R62: a committed `letRetry` leaves the child's run and its retry record
+as they were, so the child's architect keeps its capped-backoff retries. -/
+theorem Step.parentRetryContinues {s t : State} {key : ParentDutyKey}
+    (step : Step s .dispatch (.commitParentEffect key .letRetry) t) :
+    t.world = s.world ∧ t.retries = s.retries ∧ t.parentEffects key = some .letRetry := by
+  cases step
+  exact ⟨rfl, rfl, by simp [put]⟩
+
+#print axioms Step.parentStopStopsChild
+#print axioms Step.parentRetryContinues
 
 structure Run where
   state : Nat → State

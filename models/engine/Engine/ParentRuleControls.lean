@@ -223,4 +223,85 @@ theorem stoppedChildDispositionControl :
 
 #print axioms stoppedChildDispositionControl
 
+private def decided (d : ParentDecision) := withEngine (authored d) { (authored d).fleet.engine with
+  decisions := put (authored d).fleet.engine.decisions duty (some d) }
+
+private theorem commitDecision (d : ParentDecision) :
+    Step (authored d) .dispatch (.base (.engine (.commitParentChoice duty))) (decided d) :=
+  engineStep (.commitParentChoice _ duty (author d) parent rfl current rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl)
+    trivial trivial trivial trivial
+
+private noncomputable def stoppedByParent := withEngine (decided .stopChild) { (decided .stopChild).fleet.engine with
+  world := fixture.fleet.engine.world.stopFamily childKey child (.managingArchitect 0)
+  parentEffects := put (decided .stopChild).fleet.engine.parentEffects duty (some .stopChild) }
+
+/-- R62: the parent's architect stops the child. Its disposition commits
+while the premise holds, and the effect stops the child's run as the
+managing parent architect: the run epoch rises, so the obligation's premise
+is no longer current. -/
+theorem parentStopsChildWitness :
+    Path .original fixture stoppedByParent ∧
+      stoppedByParent.fleet.engine.parentEffects duty = some .stopChild ∧
+      stoppedByParent.fleet.engine.world.dispatch.issues 1 =
+        some (child.withStop childKey (.managingArchitect 0)) ∧
+      (stoppedByParent.fleet.engine.world.dispatch.issues 1).map (·.row.basis.epoch) = some 1 ∧
+      ¬ duty.current stoppedByParent.fleet.engine.world := by
+  have effect : Step (decided .stopChild) .dispatch (.base (.engine (.commitParentEffect duty .stopChild)))
+      stoppedByParent :=
+    engineStep (.commitParentStop _ duty (author .stopChild) parent child rfl rfl rfl
+      current rfl rfl rfl (Or.inl rfl) rfl rfl) trivial trivial trivial trivial
+  have row : stoppedByParent.fleet.engine.world.dispatch.issues 1 =
+      some (child.withStop childKey (.managingArchitect 0)) := by
+    simp [stoppedByParent, withEngine, World.stopFamily, put, childKey]
+  have epoch : (stoppedByParent.fleet.engine.world.dispatch.issues 1).map (·.row.basis.epoch) = some 1 := by
+    rw [row]
+    rfl
+  refine ⟨.next (.next (setup _ .stopChild) (.native (commitDecision _))) (.native effect),
+    by simp [stoppedByParent, withEngine, put], row, epoch, ?_⟩
+  rintro ⟨_, _, x, _, found, _, same, _, _⟩
+  change stoppedByParent.fleet.engine.world.dispatch.issues 1 = some x at found
+  rw [found] at epoch
+  have zero := congrArg EscalationKey.epoch same
+  simp [Issue.key, duty, childKey] at zero epoch
+  omega
+
+private def retried := withEngine (decided .letRetry) { (decided .letRetry).fleet.engine with
+  parentEffects := put (decided .letRetry).fleet.engine.parentEffects duty (some .letRetry) }
+
+/-- R62: the parent's architect lets the retries continue. The effect leaves
+the child's run current, and the child's architect then gets a fresh attempt
+under R49's capped backoff. -/
+theorem parentLetsRetryWitness :
+    ∃ restarted, Path .original fixture retried ∧
+      retried.fleet.engine.parentEffects duty = some .letRetry ∧
+      retried.fleet.engine.world.dispatch.issues 1 = some child ∧ duty.current retried.fleet.engine.world ∧
+      Step retried .daemon (.start childKey 6) restarted ∧
+      restarted.fleet.engine.world.daemon.attempts 6 = some ⟨childKey, .architect, .pending⟩ := by
+  have effect : Step (decided .letRetry) .dispatch (.base (.engine (.commitParentEffect duty .letRetry)))
+      retried :=
+    engineStep (.commitParentRetry _ duty rfl current rfl rfl) trivial trivial trivial trivial
+  have noWait : ¬ retried.fleet.engine.world.openPersonWait childKey := by
+    rintro ⟨_, _, h, _⟩
+    cases h
+  have noLive : ¬ LiveOrReplacing retried.fleet.engine.world childKey := by
+    rintro ⟨id, a, h, same, _, _⟩
+    change put (fun _ => none) 5 (some ⟨parentKey, .architect, .running⟩) id = some a at h
+    by_cases at5 : id = 5
+    · subst at5
+      simp [put] at h
+      subst h
+      simp [parentKey, childKey] at same
+    · simp [put, at5] at h
+  have slot : retried.fleet.hasAdmittedSlot childKey :=
+    ⟨⟨7, childKey, child.row.basis, .alreadyWorking⟩, List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)),
+      rfl, Or.inl rfl⟩
+  have start : Step retried .daemon (.start childKey 6) _ :=
+    .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ childKey 6 child 1 rfl rfl (Or.inl rfl)
+      (by decide) rfl noWait (Nat.le_refl 1)) trivial ⟨⟨0, rfl⟩, slot⟩) (by decide) noLive rfl rfl
+  exact ⟨_, .next (.next (setup _ .letRetry) (.native (commitDecision _))) (.native effect),
+    by simp [retried, withEngine, put], rfl, current, start, by simp [put]⟩
+
+#print axioms parentStopsChildWitness
+#print axioms parentLetsRetryWitness
+
 end Engine.V7.TimedFleet.ParentControls
