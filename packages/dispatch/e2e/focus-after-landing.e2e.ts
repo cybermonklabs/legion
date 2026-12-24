@@ -200,7 +200,7 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
 }) => {
   await seedProject();
   const issue = await createIssue({ project: "CORE", title: "Margin read refused" });
-  const read = new RegExp(`/api/v1/issues/${issue.key}$`);
+  const read = new RegExp(`/api/v1/issues/${issue.key}(?:\\?.*)?$`);
   const refuse = async (route: Route) => {
     if (route.request().method() !== "GET") return route.fallback();
     await route.fulfill({ json: { code: "UNAVAILABLE", error: "Dispatch is down." }, status: 503 });

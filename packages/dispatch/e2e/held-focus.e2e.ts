@@ -1323,7 +1323,7 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
   await sql(
     `UPDATE artifacts SET is_primary = false WHERE issue_key = ${sqlLiteral(issue.key)} AND is_primary`
   );
-  const read = issueURL(issue.key);
+  const read = new RegExp(`/api/v1/issues/${issue.key}(?:\\?.*)?$`);
   const issueRead = page.waitForResponse(
     (response) => response.request().method() === "GET" && read.test(response.url())
   );
