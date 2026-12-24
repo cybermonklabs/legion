@@ -181,6 +181,7 @@ def ci_run_targets():
             "deadline_timeouts.py",
             "deadline_timeouts_test.py",
             "//bazel:bazel_patterns.py",
+            "//bazel:size_ratchet.py",
         ],
     )
 
