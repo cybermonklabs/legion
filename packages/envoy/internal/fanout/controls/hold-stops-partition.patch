@@ -17,13 +17,3 @@ It must fail each of these tests:
  			}
  		case rec != nil:
  			if p.confirms(cls, known, *rec, src.Seq) {
-@@ -1500,7 +1503,8 @@
- 					if stop := p.stopped(ctx); stop != nil {
- 						return stop
- 					}
--					return p.holdHead(ctx, src, cls, err)
-+					p.held = &heldSource{src: src, head: true}
-+					return nil
- 				}
- 				rec = confirmed
- 			}
