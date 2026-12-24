@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -571,7 +573,8 @@ func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
 	}
 }
 
-func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
+func newTypedWaitArchitect(t *testing.T) (*harness, liveClaim, time.Time) {
+	t.Helper()
 	h, _, _ := newEntryHarness(t)
 	const issue = "LEGION-208"
 	seedIssueAt(t, h, issue, phase.Planning)
@@ -596,6 +599,12 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return h, architect, at
+}
+
+func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
+	h, architect, at := newTypedWaitArchitect(t)
+	ctx := t.Context()
 	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
 		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
 		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
@@ -702,5 +711,67 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	reused := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if got := refused(t, reused, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "waitId is already taken; declare the wait with a new waitId" {
 		t.Fatalf("reused wait ID refusal: %q", got)
+	}
+}
+
+func TestTypedWaitPredicateWireParity(t *testing.T) {
+	const fixture = "validation/wait-predicates.json"
+	data, err := os.ReadFile(apifixture.Path(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors struct {
+		Cases []struct {
+			Name      string          `json:"name"`
+			Predicate json.RawMessage `json:"predicate"`
+			Verdict   string          `json:"verdict"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatalf("decode %s: %v", fixture, err)
+	}
+	if len(vectors.Cases) == 0 {
+		t.Fatalf("%s contains no cases", fixture)
+	}
+	h, architect, at := newTypedWaitArchitect(t)
+	for i, tc := range vectors.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			waitID := fmt.Sprintf("predicate-%d", i)
+			req := map[string]any{
+				"claimToken": architect.token,
+				"sessionId":  architect.session,
+				"secret":     architect.secret,
+				"waitingOn":  "worker report",
+				"wakeAt":     at.Add(time.Hour).Format(time.RFC3339),
+				"waitId":     waitID,
+				"endsOn":     []json.RawMessage{tc.Predicate},
+			}
+			res := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
+			switch tc.Verdict {
+			case "accepted":
+				if res.Code != http.StatusOK {
+					t.Fatalf("declare wait = %d, want 200; body %s", res.Code, res.Body)
+				}
+				var exact bool
+				err := h.store.Pool().QueryRow(t.Context(), `select ends_on = jsonb_build_array($2::jsonb)
+					from declared_waits where wait_id = $1`, waitID, string(tc.Predicate)).Scan(&exact)
+				if err != nil || !exact {
+					t.Fatalf("wait did not store predicate %s: exact match %t, error %v", tc.Predicate, exact, err)
+				}
+				return
+			case "WAIT_PREDICATE_INVALID":
+				refused(t, res, http.StatusBadRequest, tc.Verdict)
+			case "invalid body":
+				wantRefusal(t, res, http.StatusBadRequest, `invalid request body: json: unknown field "unexpected"`)
+			default:
+				t.Fatalf("unknown fixture verdict %q", tc.Verdict)
+			}
+			var stored bool
+			err := h.store.Pool().QueryRow(t.Context(), `select exists
+				(select 1 from declared_waits where wait_id = $1)`, waitID).Scan(&stored)
+			if err != nil || stored {
+				t.Fatalf("refused wait %s: stored %t, error %v", waitID, stored, err)
+			}
+		})
 	}
 }

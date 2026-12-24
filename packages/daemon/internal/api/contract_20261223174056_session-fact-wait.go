@@ -1,7 +1,8 @@
 package api
 
-// 20261223174056 session-fact-wait: An A2 wait can name a Dispatch session
-// request UUID and state, including a receipt committed before registration.
+// 20261223174056 session-fact-wait: A pre-existing running receipt can satisfy
+// a wait only while it belongs to the current attempt. Other session states
+// match only after registration. Invalid selectors return WAIT_PREDICATE_INVALID (400).
 const sessionFactWaitContract = 20261223174056
 
 func init() {

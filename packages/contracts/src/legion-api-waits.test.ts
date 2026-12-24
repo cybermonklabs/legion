@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { z } from "zod";
+import waitPredicates from "../fixtures/daemon-api/validation/wait-predicates.json";
 import {
   type LegionEngineWaitRequest,
   LegionWaitEnd,
@@ -52,6 +53,14 @@ test("a session fact wait names an exact Dispatch request and state", () => {
   const review = { type: "review.ready_changed", id: request_id, state: "running" };
   expect(LegionWaitEnd.safeParse(review).success).toBe(false);
 });
+
+for (const { name, predicate, verdict } of waitPredicates.cases) {
+  test(`wait predicate parity: ${name}`, () => {
+    const result = LegionWaitEnd.safeParse(predicate);
+    expect(result.success).toBe(verdict === "accepted");
+    if (result.success) expect<unknown>(result.data).toEqual(predicate);
+  });
+}
 
 test("an architect wait has no legacy task, while an A1 wait keeps a named task", () => {
   const wait = {

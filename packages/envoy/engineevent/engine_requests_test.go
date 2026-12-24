@@ -55,6 +55,57 @@ func TestEngineContractRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWorkDecisionRequestValidatorCheckoutCommit(t *testing.T) {
+	t.Parallel()
+	validate, err := RequestValidator(reflect.TypeFor[EngineWorkDecisionRequest]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validate == nil {
+		t.Fatal("no validator for EngineWorkDecisionRequest")
+	}
+	const pinned = `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+	for _, row := range []struct {
+		role, form, commit string
+		valid              bool
+	}{
+		{"reviewer", "null", "null", false},
+		{"reviewer", "absent", "", false},
+		{"reviewer", "pinned", pinned, true},
+		{"tester", "null", "null", false},
+		{"tester", "absent", "", false},
+		{"tester", "pinned", pinned, true},
+		{"implementer", "null", "null", true},
+		{"implementer", "absent", "", false},
+	} {
+		t.Run(row.role+"/"+row.form, func(t *testing.T) {
+			checkout := map[string]any{
+				"repo": "example/project", "ref": "main", "base": nil, "copy_key": nil, "pod_key": nil,
+			}
+			if row.commit != "" {
+				checkout["commit"] = json.RawMessage(row.commit)
+			}
+			wire, err := json.Marshal(map[string]any{
+				"request_id": "10000000-0000-4000-8000-000000000001",
+				"run_epoch":  1, "mode_epoch": 1, "expected_revision": 1,
+				"authority_epoch": 1, "expected_record_revision": 0,
+				"obligation_ids": []string{}, "defer": []any{},
+				"actions": []any{map[string]any{
+					"action_id": "50000000-0000-4000-8000-000000000001", "kind": "session_request", "task_id": "ship",
+					"role": row.role, "model": nil, "work_label": "Check", "agent_key": nil,
+					"brief": "Check this task.", "inputs": []string{}, "checkout": checkout,
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validate(wire); (err == nil) != row.valid {
+				t.Fatalf("validate checkout commit: %v; want accepted=%t", err, row.valid)
+			}
+		})
+	}
+}
+
 func newEngineContractFixture(name string) any {
 	switch name {
 	case "EngineArchitectAuthorityRequest":

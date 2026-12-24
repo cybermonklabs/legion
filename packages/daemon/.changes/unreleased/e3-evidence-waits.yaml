@@ -1,5 +1,14 @@
 kind: Added
-body: The daemon wakes A2 waits on matching review, evidence, or session facts from Dispatch. A session fact can satisfy its wait even if it arrived before registration.
+body: >-
+  The daemon wakes architect-directed (A2) waits on matching review, evidence, or session
+  facts from Dispatch. A running receipt for the current attempt can satisfy its wait even
+  if it arrived before registration; other states match only after registration.
+  An unsupported predicate or invalid selector returns `WAIT_PREDICATE_INVALID` (400).
+  Let current A2 work finish before an upgrade or roll-forward that creates the wait signal
+  table. If an A2 issue must stay open, have its architect read the current session receipt
+  in the Dispatch work record before declaring a wait. For a wait already open, let its
+  deadline wake the architect, then read that work record before waiting again.
+  The daemon does not replay receipts it read before the table existed.
 time: 2026-12-23T13:49:18Z
 custom:
     Issue: INFRA-3570

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,7 +16,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, held supervise.Claim, req WaitRequest, wakeAt time.Time) {
+type waitWireRequest struct {
+	WaitRequest
+	EndsOn []waitWirePredicate `json:"endsOn,omitempty"`
+}
+
+type waitWirePredicate struct {
+	Type      string       `json:"type"`
+	ID        waitSelector `json:"id"`
+	RequestID waitSelector `json:"request_id"`
+	State     waitSelector `json:"state"`
+}
+
+type waitSelector struct {
+	value   string
+	present bool
+}
+
+func (s *waitSelector) UnmarshalJSON(data []byte) error {
+	*s = waitSelector{present: true}
+	return json.Unmarshal(data, &s.value)
+}
+
+func (s waitSelector) invalid() bool {
+	return s.present && s.value == ""
+}
+
+func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, held supervise.Claim, req waitWireRequest, wakeAt time.Time) {
 	text := strings.TrimSpace(req.WaitingOn)
 	if text == "" {
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for; nothing was recorded")
@@ -34,15 +61,18 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		s.refuseBadBody(w, r, errors.New("endsOn must contain at least one predicate"))
 		return
 	}
-	for _, predicate := range req.EndsOn {
-		if !validEngineWaitPredicate(predicate) {
+	predicates := make([]record.WaitPredicate, len(req.EndsOn))
+	for i, wire := range req.EndsOn {
+		predicate := record.WaitPredicate{Type: wire.Type, ID: wire.ID.value, RequestID: wire.RequestID.value, State: wire.State.value}
+		if wire.ID.invalid() || wire.RequestID.invalid() || wire.State.invalid() || !validEngineWaitPredicate(predicate) {
 			s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_PREDICATE_INVALID",
 				"endsOn must name a supported event with its required selectors; nothing was recorded")
 			return
 		}
+		predicates[i] = predicate
 	}
 	declared := record.EngineWait{ID: req.WaitID, Issue: held.Issue, SessionID: held.Session,
-		WaitingOn: text, EndsOn: req.EndsOn, Deadline: wakeAt, DeclaredAt: at}
+		WaitingOn: text, EndsOn: predicates, Deadline: wakeAt, DeclaredAt: at}
 	var stored record.EngineWait
 	var accepted bool
 	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -82,7 +112,7 @@ func validEngineWaitPredicate(predicate record.WaitPredicate) bool {
 	default:
 		return false
 	}
-	if predicate.ID != "" || len(predicate.RequestID) != 36 || uuid.Validate(predicate.RequestID) != nil {
+	if predicate.ID != "" || !validWaitRequestUUID(predicate.RequestID) {
 		return false
 	}
 	switch predicate.State {
@@ -92,4 +122,19 @@ func validEngineWaitPredicate(predicate record.WaitPredicate) bool {
 	default:
 		return false
 	}
+}
+
+func validWaitRequestUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	id, err := uuid.Parse(value)
+	if err != nil {
+		return false
+	}
+	switch value {
+	case "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff":
+		return true
+	}
+	return id.Variant() == uuid.RFC4122 && id.Version() >= 1 && id.Version() <= 8
 }

@@ -22,6 +22,7 @@ func TestEngineWaitOrderE3(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			w, _, _ := newEngineRequestFixture(t)
+			w.engineWaitChanged = make(chan struct{}, 1)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
 			at := w.clockNow()
 			const issue = "TEST-215"
@@ -42,9 +43,7 @@ func TestEngineWaitOrderE3(t *testing.T) {
 				t.Helper()
 				wire := fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":%q,"issue_key":%q,"project":"TEST","revision":%d,"run_epoch":%d,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":{%q:%q,%s}}`,
 					seq, seq, tc.kind, subject, seq, epoch, at.UTC().Format(time.RFC3339Nano), tc.key, id, tc.condition)
-				if _, err := applyEngineFeedEvent(ctx, w.pool, "TEST", wire); err != nil {
-					t.Fatal(err)
-				}
+				applyWaitEventAndCheckSignal(t, ctx, w, wire)
 			}
 			apply(10, 2, issue, target)
 			transact(func(tx pgx.Tx) error {
@@ -58,7 +57,14 @@ func TestEngineWaitOrderE3(t *testing.T) {
 				if _, _, err := record.RunSessionAttempt(ctx, tx, attempt, 1, wait.SessionID, at); err != nil {
 					return err
 				}
-				registered, ok, err := record.DeclareEngineWait(ctx, tx, claim, wait)
+				declare := record.DeclareEngineWait
+				if tc.kind == "evidence.standing_changed" {
+					wait.AttemptID, wait.RunEpoch, wait.ModeEpoch = attempt, 2, 1
+					declare = func(ctx context.Context, tx pgx.Tx, _ string, w record.EngineWait) (record.EngineWait, bool, error) {
+						return record.RegisterEngineWait(ctx, tx, w)
+					}
+				}
+				registered, ok, err := declare(ctx, tx, claim, wait)
 				if err != nil || !ok || registered.State != "open" {
 					t.Fatalf("declare evidence wait: %+v, accepted %t, error %v", registered, ok, err)
 				}
@@ -92,5 +98,17 @@ func TestEngineWaitOrderE3(t *testing.T) {
 				return err
 			})
 		})
+	}
+}
+
+func applyWaitEventAndCheckSignal(t *testing.T, ctx context.Context, w *workflowRuntime, wire []byte) {
+	t.Helper()
+	if err := w.applySequencedEngineEvent(ctx, wire); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.engineWaitChanged:
+	default:
+		t.Errorf("applying %s did not signal the wait loop", wire)
 	}
 }

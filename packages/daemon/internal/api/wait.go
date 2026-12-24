@@ -60,7 +60,7 @@ type WaitResponse struct {
 }
 
 func (s *server) wait(w http.ResponseWriter, r *http.Request) {
-	var req WaitRequest
+	var req waitWireRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.waitFields(w, r, req.ClaimToken,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"wakeAt", req.WakeAt}) {
 		return

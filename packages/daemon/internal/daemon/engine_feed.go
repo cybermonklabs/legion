@@ -192,15 +192,14 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 	obligation := record.EngineObligation{IssueKey: event.IssueKey, AppliedEventSeq: event.EventSeq}
 	switch fact := event.Value.(type) {
 	case *engineevent.ReviewReadyChangedEngine:
-		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.RoundID)
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.RoundID, "")
 	case *engineevent.EvidenceStandingChangedEngine:
-		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.EvidenceID)
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.EvidenceID, "")
 	case *engineevent.SessionFactRecordedEngine:
 		if event.Mode != "a2" || fact.Payload.RequestID == nil {
 			return nil
 		}
-		match := strings.ToLower(*fact.Payload.RequestID) + ":" + string(fact.Payload.State)
-		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, match)
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, strings.ToLower(*fact.Payload.RequestID), fact.Payload.State)
 	case *engineevent.IssueStatusChangedEngine:
 		issue.Status = fact.Payload.NewStatus
 		_, err := record.ApplyEngineIssueStatus(ctx, tx, issue)
