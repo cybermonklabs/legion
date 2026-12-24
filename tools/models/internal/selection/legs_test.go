@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// legged is a Quint model whose ci depth runs in two legs: the Quint stages, and the Go tests,
-// which need PostgreSQL.
 func legged() manifest.Model {
 	return manifest.Model{ID: "notice", Kind: "quint", Dir: "models/notice",
 		Properties: []manifest.Property{{Name: "safe", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}, {Name: "agrees", Kind: "hold", GoTest: "replay"}},
@@ -27,8 +25,6 @@ func legged() manifest.Model {
 	}
 }
 
-// Each leg of the depth is a matrix leg of its own, with an ID that names it and the tools and
-// services its own stages need; a depth without legs is one leg, as before.
 func TestMatrixEmitsOneLegPerLegOfTheDepth(t *testing.T) {
 	models := []manifest.Model{legged()}
 	for _, tc := range []struct {
@@ -49,8 +45,6 @@ func TestMatrixEmitsOneLegPerLegOfTheDepth(t *testing.T) {
 	}
 }
 
-// A leg's run takes the leg's stages and reports only the checks they decide: the Go leg leaves
-// out the temporal property, which only exhaustive decides, so it reports no NOTRUN for it.
 func TestRunLegSelectsItsStagesAndTheChecksTheyDecide(t *testing.T) {
 	models := []manifest.Model{legged()}
 	for leg, want := range map[string]Model{

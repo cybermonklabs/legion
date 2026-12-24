@@ -78,8 +78,8 @@ func paddedBody(size int) []byte {
 	return []byte(prefix + strings.Repeat("x", size-len(prefix)-2) + `"}`)
 }
 
+//nolint:paralleltest // each row reads back a 25 MiB body beside its buffered request.
 func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
-	// Not parallel: each row reads back a 25 MiB body beside its buffered request.
 	for _, size := range []int{2 << 20, 25 << 20} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			body := paddedBody(size)
@@ -145,67 +145,62 @@ func TestADeliveryNotStoredWithinTheBoundGets503(t *testing.T) {
 
 func TestABodyNotReadWithin7SecondsGets503(t *testing.T) {
 	t.Parallel()
-	rig := newRouteRig(t, nil)
-	server := httptest.NewServer(rig.handler)
-	defer server.Close()
-	reader, writer := io.Pipe()
-	defer writer.Close()
-	request := intaketest.GitHubRequest(t, server.URL+"/webhook/github", "push", "slow-body", []byte(`{}`), nil)
-	request.Body = reader
-	request.ContentLength = 2
-	sent := make(chan struct{})
-	go func() { _, _ = writer.Write([]byte("{")); close(sent) }()
-	before := time.Now()
-	response, err := server.Client().Do(request)
-	require.NoError(t, err)
-	defer response.Body.Close()
-	<-sent
-	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
-	require.GreaterOrEqual(t, time.Since(before), 7*time.Second)
-	require.Less(t, time.Since(before), 8*time.Second)
-	require.Empty(t, rig.store.Calls())
+	synctest.Test(t, func(t *testing.T) {
+		rig := newRouteRig(t, nil)
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		request := intaketest.GitHubRequest(t, "/webhook/github", "push", "slow-body", []byte(`{}`), nil)
+		request.Body = reader
+		request.ContentLength = 2
+		go func() { _, _ = writer.Write([]byte("{")) }()
+		before := time.Now()
+		answer := rig.serve(request)
+		require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+		require.Equal(t, 7*time.Second, time.Since(before))
+		require.Empty(t, rig.store.Calls())
+	})
 }
 
 func TestASlackEventIsAnsweredWhileGitHubHoldsTheBodyBudget(t *testing.T) {
 	t.Parallel()
-	entered, release := make(chan struct{}, 8), make(chan struct{})
-	rig := newRouteRig(t, func(c *receiver.Config) {
-		c.BodyBudget, c.RoomWait = 4<<20, 10*time.Millisecond
-		c.Store = &recordingStore{publish: func(_ context.Context, msg *nats.Msg) (bool, error) {
-			if strings.Contains(msg.Subject, ".github.") {
-				entered <- struct{}{}
-				<-release
+	synctest.Test(t, func(t *testing.T) {
+		entered, release := make(chan struct{}, 8), make(chan struct{})
+		rig := newRouteRig(t, func(c *receiver.Config) {
+			c.BodyBudget, c.RoomWait = 4<<20, 10*time.Millisecond
+			c.Store = &recordingStore{publish: func(_ context.Context, msg *nats.Msg) (bool, error) {
+				if strings.Contains(msg.Subject, ".github.") {
+					entered <- struct{}{}
+					<-release
+				}
+				return false, nil
+			}}
+		})
+		answered := make(chan int, 8)
+		accepted := 0
+		defer func() {
+			close(release)
+			for range accepted {
+				<-answered
 			}
-			return false, nil
-		}}
+		}()
+		body := paddedBody(1 << 20)
+		for range 8 {
+			request := signedRequest(t, delivery.GitHub, "/webhook/github", body)
+			go func() { answered <- rig.serve(request).Code }()
+			select {
+			case <-entered:
+				accepted++
+			case code := <-answered:
+				require.Equal(t, http.StatusServiceUnavailable, code)
+			}
+		}
+		require.Positive(t, accepted, "GitHub must hold body memory")
+		require.Positive(t, intaketest.Count(rig.registry, receiver.RefusalsMetric, map[string]string{"route": "github", "reason": "no_room"}))
+		before := time.Now()
+		answer := rig.serve(signedRequest(t, delivery.Slack, "/webhook/slack", []byte(slackEvent)))
+		require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+		require.Equal(t, before, time.Now(), "Slack waited while GitHub held its body budget")
 	})
-	answered := make(chan int, 8)
-	accepted := 0
-	defer func() {
-		close(release)
-		for range accepted {
-			<-answered
-		}
-	}()
-	body := paddedBody(1 << 20)
-	// Fill GitHub's share until it refuses more bodies while its earlier
-	// publishes hold their charges. A single legacy shared pool would grow
-	// past the total here and prevent Slack from reading its first bytes.
-	for range 8 {
-		go func() { answered <- rig.serve(signedRequest(t, delivery.GitHub, "/webhook/github", body)).Code }()
-		select {
-		case <-entered:
-			accepted++
-		case code := <-answered:
-			require.Equal(t, http.StatusServiceUnavailable, code)
-		}
-	}
-	require.Positive(t, accepted, "GitHub must actually hold body memory")
-	require.Positive(t, intaketest.Count(rig.registry, receiver.RefusalsMetric, map[string]string{"route": "github", "reason": "no_room"}), "the GitHub share was not filled")
-	before := time.Now()
-	answer := rig.serve(signedRequest(t, delivery.Slack, "/webhook/slack", []byte(slackEvent)))
-	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-	require.Less(t, time.Since(before), 2500*time.Millisecond)
 }
 
 func TestSlacksURLVerificationIsAnsweredWithItsChallengeAndStoresNothing(t *testing.T) {
@@ -269,10 +264,6 @@ func TestTheReceiverDeletesItsObjectWhenTheStreamRefuses(t *testing.T) {
 	}
 }
 
-// A reconnect that fails the publish of a delivery the stream has stored, before its
-// acknowledgement arrives, leaves the delivery stored: nats.go fails the waiting request with
-// nats.ErrDisconnected, which is no answer of the stream's. So the receiver keeps the delivery's
-// object and answers store_timeout (R6), as it does after a timeout.
 func TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery(t *testing.T) {
 	t.Parallel()
 	rig := intaketest.NewRig(t)
@@ -298,10 +289,8 @@ func TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery(t *testing.T)
 	require.Len(t, rig.Objects(t), 1, "the receiver deleted the object of a stored delivery")
 }
 
-// A body of unknown length past its route's cap is answered 413 on both routes, Slack's read to its
-// cap within Slack's share. provocations[TooLarge] covers a body that declares its length.
+//nolint:paralleltest // GitHub's row holds a 25 MiB body.
 func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
-	// Not parallel: GitHub's row holds a 25 MiB body.
 	for _, route := range receiver.Routes() {
 		t.Run(string(route.Route), func(t *testing.T) {
 			served := newRouteRig(t, nil)
@@ -318,8 +307,6 @@ func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
 	}
 }
 
-// refuseEveryDelivery cuts rig's delivery stream's largest message below a delivery's headers, so
-// nats-server answers each publish of a delivery with a JetStream API error.
 func refuseEveryDelivery(t *testing.T, rig *intaketest.Rig) {
 	t.Helper()
 	info, err := rig.JS.StreamInfo(bus.IntakeDeliveriesStream)
@@ -330,8 +317,6 @@ func refuseEveryDelivery(t *testing.T, rig *intaketest.Rig) {
 	require.NoError(t, err)
 }
 
-// A delivery nats-server itself refuses is not stored, so the receiver deletes its attempt's object
-// and answers store_error (R6).
 func TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil)
@@ -343,7 +328,6 @@ func TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError(t *testing.T)
 	require.Empty(t, rig.Objects(t), "the receiver kept the object of a delivery the stream refused")
 }
 
-// fixedClock is the real clock but for Now, which is at.
 type fixedClock struct {
 	clock.Clock
 	at time.Time
@@ -351,8 +335,6 @@ type fixedClock struct {
 
 func (c fixedClock) Now() time.Time { return c.at }
 
-// wireHeaderBlock is the length of header's block as NATS sends it: the version line, each
-// header's name, ": ", value and line end, and the blank line that ends the block.
 func wireHeaderBlock(header nats.Header) int {
 	n := len("NATS/1.0\r\n") + len("\r\n")
 	for name, values := range header {
@@ -365,13 +347,6 @@ func wireHeaderBlock(header nats.Header) int {
 
 func headerLine(name, value string) int { return len(name) + len(": ") + len(value) + len("\r\n") }
 
-// A signed Slack object whose published header block is exactly the 65,535 bytes nats-server
-// stores keeps its event, and one byte more is stored without it; inline and object-backed, each
-// stored in the real stream and read back. The clock gives Envoy-Intake-Received its longest form,
-// a nanosecond part of nine digits, within the five minutes Slack's signature check allows, and
-// the test sizes each block from the headers a stored delivery holds: its message id, the stream it
-// expects, its event, received time, digest, size and, where the body is an object, its object's
-// name.
 func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWithout(t *testing.T) {
 	t.Parallel()
 	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
@@ -395,7 +370,6 @@ func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWitho
 				}
 				return []byte(b + "}")
 			}
-			// published is the block of the delivery of a type of n bytes with its event.
 			published := func(n int) int {
 				b := body(n)
 				digest := sha256.Sum256(b)
@@ -407,7 +381,6 @@ func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWitho
 					headerLine("Envoy-Intake-Digest", hex.EncodeToString(digest[:])) +
 					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b)))
 				if len(b) > delivery.InlineLimit {
-					// <route>.<token>.<digest>.<attempt>, the attempt a 22-byte nuid.
 					block += headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
 				}
 				return block
@@ -439,11 +412,6 @@ func TestASlackObjectAtTheHeaderBlockCapKeepsItsEventAndOneByteMoreIsStoredWitho
 	}
 }
 
-// A signed Slack delivery whose stored message, its header block as nats.go sends it and its
-// content, takes exactly delivery.LargestMessage is stored, and one byte more is refused with 503
-// store_error before any object is put, so nothing is left behind; inline, where the content holds
-// the event_id and the body, and object-backed, where it holds the event_id alone. The clock gives
-// Envoy-Intake-Received its longest form, as in the header block's test.
 func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeItsObject(t *testing.T) {
 	t.Parallel()
 	at := time.Now().UTC().Truncate(time.Second).Add(time.Second + 123456789)
@@ -462,9 +430,6 @@ func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeI
 			body := func(id, pad int) []byte {
 				return []byte(fmt.Sprintf(`{"type":"e","event_id":%q,"pad":%q}`, strings.Repeat("E", id), strings.Repeat("p", pad)))
 			}
-			// stored is the size of the stored message of the delivery of b, whose event_id has id
-			// bytes: the headers a stored Slack delivery holds, and its content, the length-framed
-			// event_id and, for an inline body, the body.
 			stored := func(b []byte, id int) int {
 				sender := strings.Repeat("E", id)
 				digest := sha256.Sum256(b)
@@ -477,14 +442,10 @@ func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeI
 					headerLine("Envoy-Intake-Size", strconv.Itoa(len(b))) +
 					len(strconv.Itoa(id)) + len(":") + id
 				if len(b) > delivery.InlineLimit {
-					// <route>.<token>.<digest>.<attempt>, the attempt a 22-byte nuid.
 					return size + headerLine("Envoy-Intake-Object", "slack."+bus.SenderToken(sender)+"."+hex.EncodeToString(digest[:])+"."+strings.Repeat("a", 22))
 				}
 				return size + len(b)
 			}
-			// Each event_id byte adds one to an object-backed message, and two to an inline one,
-			// whose body holds the event_id too; the pad, which only the body holds, gives an
-			// inline message its odd byte.
 			id, perByte := 500_000, 2
 			if row.object {
 				id, perByte = 1_000_000, 1
@@ -509,7 +470,6 @@ func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeI
 			var puts atomic.Int32
 			served := newRouteRig(t, func(c *receiver.Config) {
 				c.Clock = fixedClock{Clock: clock.Real(), at: at}
-				// A 1 MiB object and a 1 MiB message, stored on a loaded test runner.
 				c.SlackBound = 7 * time.Second
 				c.Store = storeOps{Store: store, put: func(ctx context.Context, name string, body []byte) error {
 					puts.Add(1)
@@ -532,10 +492,6 @@ func TestASlackDeliveryAtTheLargestMessageIsStoredAndOneByteMoreIsRefusedBeforeI
 	}
 }
 
-// A body put is classed as a publish is (receiver.Store): one the store refused stores nothing, so
-// the receiver deletes the attempt's object and answers store_error, or full_store for want of
-// room; after any other error, a lost connection's or an unreadable acknowledgement's, chunks of it
-// may remain, so the object stays for the processor's reclaim and the answer is store_timeout.
 func TestABodyPutTheStoreRefusedDeletesItsObjectAndAnyOtherFailureKeepsIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -576,12 +532,6 @@ func TestABodyPutTheStoreRefusedDeletesItsObjectAndAnyOtherFailureKeepsIt(t *tes
 	}
 }
 
-// The NATS store marks as refused (receiver.Store) only an error after which nothing of the write
-// can be stored: a refusal nats.go makes before it sends, as of a message above the server's
-// max_payload, bodies' refusal of a name that holds no attempt id, and a publish no stream answers.
-// A context's end, which nats.go returns both before and after it sends, stays unmarked. The
-// stream's own refusal is TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError's row, and
-// a reconnect's TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery's.
 func TestTheNATSStoreMarksAsRefusedOnlyAWriteNothingOfWhichCanBeStored(t *testing.T) {
 	t.Parallel()
 	rig := intaketest.NewRig(t)
@@ -643,7 +593,7 @@ func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
 	rig, served := realReceiver(t, nil)
 	for _, kind := range []string{"repository", "organization", "integration"} {
 		for range 2 {
-			request := intaketest.GitHubRequest(t, "/webhook/github", "push", kind, []byte(`{}`), map[string]string{"X-GitHub-Hook-ID": "hook-" + kind, "X-GitHub-Hook-Installation-Target-Type": kind})
+			request := intaketest.GitHubRequest(t, "/webhook/github", "push", kind, []byte(`{}`), map[string]string{"X-GitHub-Hook-ID": "hook-" + kind, "X-GitHub-Hook-Installation-Target-Type": kind, "X-GitHub-Hook-Installation-Target-ID": "314159"})
 			require.Equal(t, http.StatusOK, served.serve(request).Code)
 		}
 	}
@@ -654,6 +604,7 @@ func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
 		require.Equal(t, kind, line["sender_id"])
 		require.Equal(t, "hook-"+kind, line["X-GitHub-Hook-ID"])
 		require.Equal(t, kind, line["X-GitHub-Hook-Installation-Target-Type"])
+		require.Equal(t, "314159", line["X-GitHub-Hook-Installation-Target-ID"])
 		require.NotEmpty(t, line["time"])
 		want := "stored"
 		if i%2 == 1 {
@@ -729,9 +680,9 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "same", []byte(`{}`), nil)).Code)
 	require.Equal(t, uint64(len(ids)+1), rig.Stored(t))
 	for i, msg := range intaketest.Take(t, rig.JS, delivery.Slack, len(ids)) {
-		identity := intaketest.Identity(t, delivery.Slack, ids[i], msg.Header.Get("Envoy-Intake-Digest"))
-		require.Equal(t, delivery.MessageID(identity), msg.Header.Get(nats.MsgIdHdr))
-		require.True(t, strings.HasPrefix(msg.Subject, delivery.Filter(delivery.Slack)[:len(delivery.Filter(delivery.Slack))-1]+identity.Token()+"."))
+		token := bus.SenderToken(ids[i])
+		require.Equal(t, "slack."+token, msg.Header.Get(nats.MsgIdHdr))
+		require.True(t, strings.HasPrefix(msg.Subject, "envoy.intake.deliveries.slack."+token+"."))
 		d, err := delivery.Read(testnats.Context(t), msg, nil)
 		require.NoError(t, err)
 		require.Equal(t, ids[i], d.SenderID)
@@ -743,7 +694,6 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 	}
 }
 
-// The receiver stores both deliveries, each under its own route.
 func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil)
@@ -758,9 +708,6 @@ func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 	}
 }
 
-// A refusal line written before the signature checks carries at most the first 128 bytes of the
-// unverified X-GitHub-Delivery in its sender_id: the signature covers no header, and the public
-// server reads up to 48 KiB of them.
 func TestAnUnverifiedDeliveryIDIsCutTo128BytesInItsRefusalLine(t *testing.T) {
 	t.Parallel()
 	rig := newRouteRig(t, nil)

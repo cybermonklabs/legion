@@ -141,10 +141,11 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
+    "$root/.github/runner-image" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
-    "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/packages/envoy/internal/eventstoreimage" \
@@ -223,6 +224,18 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
 YAML
+  cat > "$root/.github/runner-image/runner.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the runner image
+YAML
+  cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the CI tools
+YAML
+  cat > "$root/packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the front-door tailscaled
+YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
@@ -244,8 +257,7 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+  for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     packages/envoy/internal/eventstoreimage/main.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
@@ -464,12 +476,15 @@ tar_row() {
 YAML
 }
 
-# tar_stage <root> <digest>: appends to the worker's Dockerfile the stage production copies its
-# /usr/bin/tar from, built on that digest.
+# tar_stage <root> <digest> [<checked base> [<copy stage>]]: appends the two tar stages and
+# the runtime COPY.
 tar_stage() {
   cat >> "$1/packages/daemon/docker/worker.Dockerfile" <<YAML
 FROM $REGISTRY@$2 AS tar
 RUN echo the tar this image builds
+FROM ${3:-tar} AS tar-checked
+FROM $REGISTRY@$BUN_SLIM AS runtime
+COPY --from=${4:-tar-checked} /out/tar /usr/bin/tar
 YAML
 }
 
@@ -912,7 +927,7 @@ check "and the pgvector-textsearch row" \
 check "with the branch dispatch as their remedy" \
   "$(contains "$out" 'Dispatch .github/workflows/image-publish.yaml on this branch')"
 
-echo "case: rule 12 — the worker's tar stage builds on the tar-build row alone"
+echo "case: rule 13 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
 # row. The package mode holds that stage to the tar-build row, whose image alone main builds.
 root=$(fixture tar-stage-other-row)
@@ -925,7 +940,7 @@ LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_
   run_check package "$root"
 check "the package mode refuses it" "$(is "$status" 1)"
 check "naming the stage, its FROM and the tar-build row's digest" \
-  "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:4: the tar stage, whose /usr/bin/tar production's worker image copies, builds FROM $REGISTRY@$BROWSER, and only the digest of the row built from $TAR_DOCKERFILE may feed it (which pins $TAR_BUILD)")"
+  "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:4: the tar compile stage builds FROM $REGISTRY@$BROWSER, and only the digest of the row built from $TAR_DOCKERFILE may feed it (which pins $TAR_BUILD)")"
 
 root=$(fixture tar-stage-no-row)
 tar_stage "$root" "$NATS"
@@ -951,6 +966,44 @@ LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_
 check "the package mode refuses a worker Dockerfile with no tar stage" "$(is "$status" 1)"
 check "naming the tar-build row it must build on" \
   "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:1: this Dockerfile names no stage tar, and .github/ci-images.yaml holds the row built from $TAR_DOCKERFILE ($TAR_BUILD)")"
+
+echo "case: rule 13 — tar-checked cannot take a different base"
+root=$(fixture tar-checked-good)
+tar_row "$root" "$TAR_BUILD"
+tar_stage "$root" "$TAR_BUILD"
+LABELS="$TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" run_check package "$root"
+check "the package mode accepts tar-checked on the pinned compile stage" "$(is "$status" 0)"
+
+root=$(fixture tar-checked-other-row)
+tar_row "$root" "$TAR_BUILD"
+browser_row "$root"
+tar_stage "$root" "$TAR_BUILD" "$REGISTRY@$BROWSER"
+run_check tree "$root"
+check "the alternate base is an otherwise valid image pin" "$(is "$status" 0)"
+LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" \
+  run_check package "$root"
+check "the package mode refuses an alternate base for tar-checked" "$(is "$status" 1)"
+check "the refusal names tar-checked and its actual base" \
+  "$(contains "$out" "the tar-checked stage builds FROM $REGISTRY@$BROWSER; it must build FROM tar")"
+
+root=$(fixture tar-checked-renamed)
+tar_row "$root" "$TAR_BUILD"
+cat >> "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
+FROM $REGISTRY@$TAR_BUILD AS tar
+FROM tar AS tar-checked-renamed
+FROM $REGISTRY@$BUN_SLIM AS runtime
+COPY --from=tar-checked-renamed /out/tar /usr/bin/tar
+YAML
+LABELS="$TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" run_check package "$root"
+check "the package mode refuses a renamed tar-checked stage" "$(is "$status" 1)"
+check "the refusal names the missing stage" "$(contains "$out" 'this Dockerfile names no stage tar-checked')"
+
+root=$(fixture tar-checked-ignored)
+tar_row "$root" "$TAR_BUILD"
+tar_stage "$root" "$TAR_BUILD" tar tar
+LABELS="$TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" run_check package "$root"
+check "the package mode refuses a runtime copy that bypasses tar-checked" "$(is "$status" 1)"
+check "the refusal names the required COPY source" "$(contains "$out" 'runtime must COPY /usr/bin/tar from tar-checked')"
 
 echo "case: the build's prepare step builds the tar-build image on main alone"
 # ci_images.py's build_outputs, which .github/workflows/ci-image-build.yaml's prepare job runs,
@@ -1175,11 +1228,9 @@ check "an unreadable image supplied through an expression fails" "$(is "$status"
 check "names the action input and asks for a digest" \
   "$(contains "$out" "ci.yaml:14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
 
-echo "case: a reference outside a Dockerfile whose digest no row holds"
+echo "case: a reference outside a Dockerfile, a service aside, whose digest no row holds"
 # A row's digest moves when its image moves, and the package keeps the digest it left under the
 # tag it had, so a branch that pinned the old digest still pulls it. The tree mode holds such a
-# reference to the package and to a digest, not to a current row; the package mode reads that the
-# package holds it (rule 9).
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 run_check tree "$root"
@@ -1194,7 +1245,6 @@ check "names the string and its line" \
   "$(contains "$out" "nats-server.ts:1: this string names docker.io/library/nats")"
 
 # A job's container is read from the parsed YAML, like a service's image, and is held to the
-# package and a digest the same way.
 root=$(fixture container-digest-unknown)
 browser_job "$root" "$UNKNOWN"
 run_check tree "$root"
@@ -1226,6 +1276,59 @@ check "says which checks read the row" \
   "$(contains "$out" "this FROM names a digest no row of .github/ci-images.yaml holds")"
 check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
 
+echo "case: rule 6 — a service whose digest no row holds"
+for variant in left-behind on-row matrix-left-behind; do
+  root=$(fixture "service-$variant")
+  cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $PGVECTOR_TEXTSEARCH
+YAML
+  case "$variant" in
+    left-behind) image=$RUNNER_REGISTRY@$UNKNOWN ;;
+    on-row) image=$RUNNER_REGISTRY@$PGVECTOR_TEXTSEARCH ;;
+    matrix-left-behind) image="\${{ matrix.model.postgres && '$RUNNER_REGISTRY@$UNKNOWN' || '' }}" ;;
+  esac
+  cat > "$root/.github/workflows/postgres.yaml" <<YAML
+name: Postgres
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: $image
+    steps:
+      - run: go test ./...
+YAML
+  run_check tree "$root"
+  if [ "$variant" = on-row ]; then
+    check "$variant: a service on a row's digest passes" "$(is "$status" 0)"
+    continue
+  fi
+  check "$variant: a service on a digest no row holds fails" "$(is "$status" 1)"
+  check "$variant: names the file, the line, the service and the digest" \
+    "$(contains "$out" "postgres.yaml:8: the postgres service's image names $UNKNOWN, which no row of .github/ci-images.yaml holds")"
+  check "$variant: says a service names a row's digest, which pin-built moves with the row" \
+    "$(contains "$out" "A service must name a row's digest, so that .*mirror-ci-images.sh pin-built. moves it with its row")"
+done
+
+root=$(fixture service-block-expression)
+cat > "$root/.github/workflows/postgres.yaml" <<'YAML'
+name: Postgres
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services: ${{ fromJSON(vars.SERVICES) }}
+    steps:
+      - run: go test ./...
+YAML
+run_check tree "$root"
+check "a services block written as an expression fails" "$(is "$status" 1)"
+check "names the file, the line and that this check cannot read it" \
+  "$(contains "$out" "postgres.yaml:6: this job's services are .*, which this check cannot read")"
+
 echo "case: the merge window worker's Dockerfile is in CI's reach"
 # //packages/envoy:merge_window_image builds it in a test-x86_64 leg of ci.yaml and
 # release-envoy-listener.yaml releases it, so its FROM lines are held to the package and a digest
@@ -1237,6 +1340,16 @@ run_check tree "$root"
 check "a FROM named by a tag alone fails" "$(is "$status" 1)"
 check "names the file and the line" \
   "$(contains "$out" "merge-window.Dockerfile:3: this FROM is $REGISTRY:nats-2.10-0a1b2c3d, which names tag")"
+
+echo "case: the CI tools image's Dockerfile is in CI's reach"
+# .github/workflows/ci-tools-image.yaml builds it on main and no row names the image it pushes,
+# but its FROM is held to a row like every other image a CI job fetches.
+root=$(fixture ci-tools-from-unknown)
+sed -i "s|FROM $REGISTRY@$NATS|FROM $REGISTRY@$UNKNOWN|" "$root/.github/ci-tools/ci-tools.Dockerfile"
+run_check tree "$root"
+check "a FROM on a digest no row holds fails" "$(is "$status" 1)"
+check "names the file and the line" \
+  "$(contains "$out" ".github/ci-tools/ci-tools.Dockerfile:1: this FROM names a digest no row of .github/ci-images.yaml holds")"
 
 echo "case: rule 7 — a FROM on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. Its
@@ -1321,9 +1434,6 @@ check "and rule 3 reads the pinned row under its short spelling" \
 echo "case: rules 4, 6 and 11 — an oci.pull of MODULE.bazel is a reference held to a row"
 # rules_oci fetches <image>@<digest>, and a requires-docker test loads what it fetched under its
 # loader's tag, which rule 11 holds to the row of the pull's digest. So a pull names a row's
-# digest, even where a pin elsewhere in CI's reach keeps that digest (a pin may name a digest no
-# current row holds; a pull may not). A row that moves to a new digest leaves a pull that did not
-# move on a digest no row holds.
 root=$(fixture pull-digest-unknown)
 sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
 run_check tree "$root"
@@ -1348,6 +1458,23 @@ run_check tree "$root"
 check "a pull from another registry fails" "$(is "$status" 1)"
 check "names the pull and the registry it found" \
   "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names docker.io/library/nats')"
+
+echo "case: rules 4 and 11 — an oci.pull of a file MODULE.bazel includes"
+root=$(fixture pull-included)
+sed -n '/^oci = /,$p' "$root/MODULE.bazel" > "$root/bazel/images/images.MODULE.bazel"
+sed -i '/^oci = /,$d' "$root/MODULE.bazel"
+printf 'include("//bazel/images:images.MODULE.bazel")\n' >> "$root/MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file passes" "$(is "$status" 0)"
+sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file on a digest no row holds fails" "$(is "$status" 1)"
+check "names the included file and the pull's line in it" \
+  "$(contains "$out" 'bazel/images/images.MODULE.bazel:3: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
+rm "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "an included file that is gone fails" "$(is "$status" 1)"
+check "names it" "$(contains "$out" 'bazel/images/images.MODULE.bazel:1: MODULE.bazel includes this file, and it is gone')"
 
 echo "case: rule 11 — a loader whose tag is not the tag of its pull's row"
 # A requires-docker test starts the loaded image by this tag, and the tag carries the first eight
@@ -1444,6 +1571,38 @@ check "a file with no such constant fails" "$(is "$status" 1)"
 check "naming the file and the constant" \
   "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:1: the test of //bazel/images:ci_pgvector_textsearch holds its loaded tag to this file's constant Image, and the file assigns Image no string literal")"
 
+# The judge image's constant is a shell assignment in rig.sh, read at the start of its line.
+# as_judge_loader <root> <digest>: renames the fixture's loader to the one LOADED_CONSTANTS holds to
+# rig.sh's judge_image, and moves the fixture rig.sh's judge_image (its line 2) to `digest`.
+as_judge_loader() {
+  sed -i "s|\"ci_nats\"|\"ci_ubuntu_24_04\"|; s|ci_nats_linux_amd64|ci_ubuntu_24_04_linux_amd64|" \
+    "$1/MODULE.bazel"
+  sed -i "s|:ci_nats\"|:ci_ubuntu_24_04\"|" "$1/bazel/images/tags.bzl"
+  sed -i "s|^judge_image=$REGISTRY@$NATS\$|judge_image=$REGISTRY@$2|" \
+    "$1/packages/pi-legion/scripts/skill-scenarios/rig.sh"
+}
+root=$(fixture loaded-shell-constant-kept)
+as_judge_loader "$root" "$UNKNOWN"
+run_check tree "$root"
+check "a shell constant left on another digest fails" "$(is "$status" 1)"
+check "naming the script, its line and the loader's tag" \
+  "$(contains "$out" "packages/pi-legion/scripts/skill-scenarios/rig.sh:2: judge_image is $REGISTRY@$UNKNOWN, and //bazel/images:ci_ubuntu_24_04 loads its image under $REGISTRY:nats-2.10-0a1b2c3d, whose digest starts with 0a1b2c3d")"
+
+root=$(fixture loaded-shell-constant-moved)
+as_judge_loader "$root" "$NATS"
+run_check tree "$root"
+check "a shell constant at its tag's digest passes" "$(is "$status" 0)"
+check "and is counted" \
+  "$(contains "$out" "1 constant(s) a loader's test holds its tag to name that tag's digest")"
+
+root=$(fixture loaded-shell-constant-gone)
+as_judge_loader "$root" "$NATS"
+sed -i 's|^judge_image=|  judge_image=|' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh"
+run_check tree "$root"
+check "a script that assigns it only inside a block fails" "$(is "$status" 1)"
+check "naming the script and the constant" \
+  "$(contains "$out" "packages/pi-legion/scripts/skill-scenarios/rig.sh:1: the test of //bazel/images:ci_ubuntu_24_04 holds its loaded tag to this file's constant judge_image, and the file assigns judge_image no string literal")"
+
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
@@ -1456,9 +1615,6 @@ MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row or pin names changes nothing" "$(is "$status" 0)"
 
 echo "case: rule 9 — a pin whose digest the package does not hold"
-# A reference outside a Dockerfile may name a digest no row holds, so the package mode reads each
-# such digest too. A job that pulls it may run only after the merge, on a schedule or by hand, and
-# its own pull would say so too late.
 root=$(fixture pin-not-published)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 MISSING=$UNKNOWN run_check package "$root"

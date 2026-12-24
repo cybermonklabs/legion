@@ -58,8 +58,6 @@ func init() {
 			{contract: p0BoundContract, issue: withoutResolvedPriority, dropped: "the issues' resolvedPriority and priorityFrom"},
 		},
 		answers: []Answer{
-			// The P0 bound the controller's set or clear left in force (`api.P0BoundView`). The two
-			// routes arrive with the answer, so no contract below this entry records either.
 			{ID: AnswerP0Bound, Routes: []string{
 				"POST /legion/v1/project/p0-bound",
 				"POST /legion/v1/project/p0-bound/clear",

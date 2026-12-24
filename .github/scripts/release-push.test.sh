@@ -15,9 +15,7 @@
 # published release and never over an asset it holds; for
 # `release-push.sh release-section`, which writes one section into
 # a release's body, replacing the one that heading already holds and editing
-# nothing when the body already holds it; for `release-push.sh restart`, which
-# leaves a lost version's commit to a later unfinished run or starts a run for
-# it, bounded, against a stub gh;
+# nothing when the body already holds it;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
 # key;
 # for `release-push.sh check-built`, which refuses a build no release may
@@ -33,10 +31,12 @@
 # legion archive check (`release-push.sh legion-assets`) and
 # go-release-notices.sh run over what it prints and refuses; for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
+# `fold-check` and `fold-orphans`, the changelog fragments; for
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job, and its gate: it names a version only once the image's
-# attestation verifies.
+# attestation verifies; and for the steps that write an image and read it
+# back (the two version tag steps and release-envoy-listener.yaml's index
+# step), which read again while the registry does not show it yet.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -74,7 +74,28 @@
 # --notes-file held, so each case reads the body release-section would write,
 # byte for byte, over bodies holding that section nowhere, in the middle, at
 # the end, before another heading and already as it would be written, and over
-# a content or a heading it must refuse. The
+# a content or a heading it must refuse. The `aws-provider-decision` cases run
+# against a stub gh of their own, whose REST tag route answers a 404 or a
+# published release held in a directory, over a tag another clone pushed: no
+# tag builds, a tag on this commit whose release is not published, or is
+# published short of a file, finishes, the same tag from another commit
+# refuses, a complete release recording this identity does nothing, a record
+# of another identity refuses, and a SHA256SUMS that does not hold the record
+# or a file, a record with no identity, a failed lookup and malformed
+# arguments each refuse. The `release-gaps` cases drive that stub too, whose
+# upload refuses a name the release holds as gh does without --clobber, and
+# put what it names on the release with `add-asset`: no published release
+# uploads every file and a SHA256SUMS over them; a published one gets the
+# files it lacks alone, refused where the published SHA256SUMS does not list
+# a rebuilt file with its digest, and a SHA256SUMS of the published files' own
+# digests where it has none; an upload over a held name exits 3 with the
+# published file unchanged. The `aws-provider-notes` cases tag a repository's
+# commits as release runs do and read the section each release gets, the
+# consumer contract copied from README.md with its patterns made concrete, and
+# pipe one through release-section; a README.md without the contract's heading
+# or with nothing under it refuses. The
+# provider's version form, X.Y.Z-infra8591.N, is read by `tagged`, `tag` and
+# `handed` under envoy-infra-aws-v alone, each malformed form refused. The
 # `push-tag` cases push to a local bare origin through a URL rewrite. The cases that reach
 # github.com itself, with the pinned host keys and with a copy of the script whose pinned key
 # GitHub does not hold, and the comparison of the pinned keys with `gh api meta`, are
@@ -752,6 +773,12 @@ check "the tag on another commit: the tag still names the commit it named" \
   "$(is "$(git -C "$clone" rev-list -n 1 pkg-v1.0.1)" "$run")"
 check "the tag on another commit: nothing else is tagged and nothing is committed" \
   "$(is "$(git -C "$clone" tag -l)|$(state "$clone")" "pkg-v1.0.1|$before")"
+set +e
+out=$(cd "$clone" && env RELEASE_SHA="$run" GITHUB_SHA="$later" "$release_push" tag 1.0.2 pkg-v1.0.2 2>&1)
+rc=$?
+set -e
+check "a checked pin different from the source claim cannot create a tag" \
+  "$(is "$rc|$(contains "$out" 'RELEASE_SHA does not match GITHUB_SHA')|$(git -C "$clone" tag -l)" '1|true|pkg-v1.0.1')"
 for v in 1.0 1.0.1-rc.1 01.0.0; do
   tag_run "$clone" "$v" "pkg-v$v"
   check "a version that is not X.Y.Z ($v): exits 1" "$(is "$rc" 1)"
@@ -801,6 +828,71 @@ git -C "$work/t2/b" push -q origin pkg-v1.4.0
 tag_run "$work/t2/a" 1.4.0 pkg-v1.4.0
 check "tag fetches the tags and no branch: the new tag arrives, refused as another commit's, and origin/side is not fetched" \
   "$(is "$rc|$(git -C "$work/t2/a" rev-list -n 1 pkg-v1.4.0)|$(git -C "$work/t2/a" for-each-ref refs/remotes/origin/side)" "1|$other|")"
+
+echo
+echo "Case 10d: tagged and tag take X.Y.Z-infra8591.N under the AWS provider's prefix, and that prefix nothing else"
+# The patched AWS provider plugin's own releases, envoy-infra-aws-v<version>, carry a build number N
+# after the Pulumi AWS release they are built from. Each malformed provider version below is named
+# by what is wrong with it.
+provider_malformed=(
+  "no build number=7.50.0"
+  "no N=7.50.0-infra8591"
+  "an N of 0=7.50.0-infra8591.0"
+  "an N with a leading zero=7.50.0-infra8591.01"
+  "a base with a leading zero=07.50.0-infra8591.1"
+  "a base of two fields=7.50-infra8591.1"
+  "another issue's base=7.50.0-infra8592.1"
+  "an extra suffix=7.50.0-infra8591.1-rc.1"
+  "an extra field=7.50.0-infra8591.1.2"
+)
+setup "$work/pv"
+clone="$work/pv/a"
+head_sha=$(git -C "$clone" rev-parse HEAD)
+git -C "$clone" tag envoy-infra-aws-v7.50.0-infra8591.1
+tagged "$clone" envoy-infra-aws-v
+check "tagged: the provider's tag on HEAD is printed" "$(is "$rc $out" "0 envoy-infra-aws-v7.50.0-infra8591.1")"
+tagged "$clone" envoy-infra-v
+check "tagged: envoy-infra-v reads no envoy-infra-aws-v tag" "$(is "$rc|$out|$err" "0||")"
+git -C "$clone" tag envoy-infra-aws-v7.50.0-infra8591.12
+tagged "$clone" envoy-infra-aws-v
+check "tagged: of two provider tags on HEAD, the higher build number" "$(is "$out" envoy-infra-aws-v7.50.0-infra8591.12)"
+git -C "$clone" tag -d envoy-infra-aws-v7.50.0-infra8591.1 envoy-infra-aws-v7.50.0-infra8591.12 >/dev/null
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  git -C "$clone" tag "envoy-infra-aws-v$v"
+  tagged "$clone" envoy-infra-aws-v
+  check "tagged: a provider tag of $what on HEAD: refused, naming it and the form, with no tag printed" \
+    "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh tagged: envoy-infra-aws-v${v//./\\.}, the release tag for this checkout, is not envoy-infra-aws-vX\.Y\.Z-infra8591\.N; refusing it$")" "1||true")"
+  git -C "$clone" tag -d "envoy-infra-aws-v$v" >/dev/null
+done
+git -C "$clone" tag pkg-v7.50.0-infra8591.1
+tagged "$clone" pkg-v
+check "tagged: another prefix still refuses the provider's form as not X.Y.Z" \
+  "$(is "$rc|$out|$(contains "$err" 'pkg-v7\.50\.0-infra8591\.1, the release tag for this checkout, is not pkg-vX\.Y\.Z; refusing it$')" "1||true")"
+git -C "$clone" tag -d pkg-v7.50.0-infra8591.1 >/dev/null
+tag_run "$clone" 7.50.0-infra8591.1 envoy-infra-aws-v7.50.0-infra8591.1
+check "tag: makes the provider's tag on \$GITHUB_SHA" \
+  "$(is "$rc|$(git -C "$clone" rev-list -n 1 envoy-infra-aws-v7.50.0-infra8591.1)" "0|$head_sha")"
+tag_run "$clone" 7.50.0-infra8591.1 envoy-infra-aws-v7.50.0-infra8591.1
+check "tag: reuses the provider's tag already on this commit" \
+  "$(is "$rc|$(contains "$out" '^Tag envoy-infra-aws-v7\.50\.0-infra8591\.1 already exists for version 7\.50\.0-infra8591\.1; reusing it$')" '0|true')"
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  tag_run "$clone" "$v" "envoy-infra-aws-v$v"
+  check "tag: a provider version of $what: refused, naming it and the form, with nothing tagged" \
+    "$(is "$rc|$(contains "$out" "^::error::release-push\.sh tag: the release version ${v//./\\.} is not X\.Y\.Z-infra8591\.N, each field a number without leading zeros and N above 0; refusing it$")|$(git -C "$clone" tag -l)" \
+      "1|true|envoy-infra-aws-v7.50.0-infra8591.1")"
+done
+tag_run "$clone" 7.50.0-infra8591.2 envoy-infra-aws-v7.50.0-infra8591.3
+check "tag: a provider tag that is not envoy-infra-aws-v<version>: refused, with nothing tagged" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh tag: the tag envoy-infra-aws-v7\.50\.0-infra8591\.3 is not envoy-infra-aws-v7\.50\.0-infra8591\.2, the tag of version 7\.50\.0-infra8591\.2; refusing it$')|$(git -C "$clone" tag -l)" \
+    "1|true|envoy-infra-aws-v7.50.0-infra8591.1")"
+tag_run "$clone" 1.2.3 envoy-infra-aws-v1.2.3
+check "tag: a plain X.Y.Z under the provider's prefix: refused" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh tag: the release version 1\.2\.3 is not X\.Y\.Z-infra8591\.N')" "1|true")"
+tag_run "$clone" 7.50.0-infra8591.2 envoy-infra-v7.50.0-infra8591.2
+check "tag: the provider's form under another prefix: refused as not X.Y.Z" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh tag: the release version 7\.50\.0-infra8591\.2 is not X\.Y\.Z, each field a number without leading zeros; refusing it$')" "1|true")"
 
 echo
 echo "Case: one publish job releases two packages from the run's commit"
@@ -956,7 +1048,11 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # published (true or false), or odd (a value the lookup never prints), and is
 # refused as GitHub refuses a GraphQL call where $GH_TEST_GRAPHQL_SPENT is set;
 # `gh release view --json body -q .body` prints $GH_TEST_DIR/body.md, the
-# release's body as the case left it, for the release-section cases below, and
+# release's body as the case left it, for the release-section cases below, or,
+# where the case wrote $GH_TEST_DIR/views, answers its n-th read with the n-th
+# line of that file (the last line again once they run out): `404` refuses the
+# read as gh refuses a release GitHub does not show, and any other line names
+# the file under $GH_TEST_DIR that read prints; and
 # `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
 # the lane reads back before it publishes it. An upload, edit or create fails
 # when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
@@ -1018,7 +1114,18 @@ case "$1 $2" in
     if [[ " $* " == *" --json name,body "* ]]; then
       cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
     elif [[ " $* " == *" --json body -q .body "* ]]; then
-      cat "$GH_TEST_DIR/body.md"
+      if [ -s "$GH_TEST_DIR/views" ]; then
+        reads=$(grep -c '^\[release\]\[view\].*\[--json\]\[body\]' "$GH_TEST_DIR/calls")
+        answers=$(wc -l < "$GH_TEST_DIR/views")
+        answer=$(sed -n "$((reads < answers ? reads : answers))p" "$GH_TEST_DIR/views")
+        if [ "$answer" = 404 ]; then
+          echo "release not found" >&2
+          exit 1
+        fi
+        cat "$GH_TEST_DIR/$answer"
+      else
+        cat "$GH_TEST_DIR/body.md"
+      fi
     else
       echo "view without --json name,body or --json body: $*" >&2
       exit 3
@@ -1205,18 +1312,37 @@ echo "Case 11a: release-section writes one section into the release's body, repl
 entries="$work/section-entries.md"
 printf '### Added\n\n- an entry\n- another entry\n\n### Fixed\n\n- a bug\n' > "$entries"
 : > "$work/section-stdin.md"
+# The sleep release-section's re-reads wait with, first on PATH: it waits for nothing and logs each
+# wait to $work/sleeps, so a case reads the waits without taking them.
+mkdir -p "$work/section-bin"
+cat > "$work/section-bin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$GH_TEST_DIR/sleeps"
+SH
+chmod +x "$work/section-bin/sleep"
+# section_run <argument>...: release-section of pkg-v1.0.1 with those arguments, after
+# `--after $section_after` where that is set, the body reads answering $section_views (the stub's
+# views file, one line each) where that is set; leaves rc, out, calls, edited and sleeps.
 section_run() {
-  rm -f "$work/edited.md"
+  local args=(release-section)
+  [ -z "${section_after:-}" ] || args+=(--after "$section_after" "${section_after_sha:-}")
+  args+=(pkg-v1.0.1 "$@")
+  rm -f "$work/edited.md" "$work/views"
+  # shellcheck disable=SC2086 # $section_views is a list of file names, split on purpose
+  [ -z "${section_views:-}" ] || printf '%s\n' $section_views > "$work/views"
   : > "$work/calls"
+  : > "$work/sleeps"
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE=published \
-    GH_TEST_FAIL='' LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" release-section pkg-v1.0.1 "$@" \
+    GH_TEST_FAIL='' LEAK_REFUSE="$leak_refuse" PATH="$work/section-bin:$work/bin:$PATH" "$release_push" "${args[@]}" \
     < "$work/section-stdin.md" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
   edited=''
   [ ! -e "$work/edited.md" ] || edited=$(<"$work/edited.md")
+  sleeps=$(tr '\n' ' ' < "$work/sleeps")
+  rm -f "$work/views"
 }
 edited_is() {
   { [ -z "$1" ] || printf '%s\n\n' "$1"; printf '%s\n\n' "$2"; cat "$3"; } > "$work/expected-body.md"
@@ -1280,8 +1406,10 @@ section_run '## Worker image' -
 check "empty standard input: exits 1, calling no gh, naming it" \
   "$(is "$rc|$calls|$([[ $out == *"release pkg-v1.0.1: standard input holds no content"* ]] && echo true || echo false)" '1||true')"
 # A heading that is no level-two heading line: refused, since the awk that finds the section again
-# would find nothing and a re-run would add a second copy.
-for heading in '### Changelog' '# Changelog' 'Changelog' '## ' '## Changelog ' '##Changelog'; do
+# would find nothing and a re-run would add a second copy. A newline or a carriage return inside it
+# would make it two lines, neither of which the awk finds.
+for heading in '### Changelog' '# Changelog' 'Changelog' '## ' '## Changelog ' '##Changelog' \
+  $'## Changelog\nextra' $'## Change\rlog'; do
   printf -v shown '%q' "$heading"
   section_run "$heading" "$entries"
   check "a heading that is no level-two heading line ($shown): exits 2, calling no gh" "$(is "$rc|$calls|$edited" '2||')"
@@ -1290,7 +1418,634 @@ for heading in '### Changelog' '# Changelog' 'Changelog' '## ' '## Changelog ' '
 done
 section_run '## Changelog'
 check "a missing argument: exits 2, calling no gh, naming what is needed" \
-  "$(is "$rc|$calls|$(contains "$out" 'a tag, a heading and a content file are needed; usage: release-push\.sh release-section <tag> <heading> <content-file>$')" '2||true')"
+  "$(is "$rc|$calls|$(contains "$out" 'a tag, a heading and a content file are needed; usage: release-push\.sh release-section \[--after <heading> <sha256>\] <tag> <heading> <content-file>$')" '2||true')"
+
+echo
+echo "Case 11a2: release-section reads the body again while GitHub does not show the release, or the --after section's content, yet"
+# GitHub can answer a read of a release it has just created as no release, and a read of a body it
+# has just edited with the body before the edit. A write over that older body would drop, or roll
+# back, the section the edit wrote: worker_image_release writes "## Worker image" after the publish
+# job wrote "## Changelog", and names that heading and its content's section-sha256 with --after.
+# The stub's body reads answer the case's list in order (`404`, or the file a read prints); the
+# stand-in sleep logs each wait.
+printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body-lead.md"
+printf -- '- an entry\n' > "$work/changelog-entry.md"
+printf 'Pkg v1.0.1, built from the tag.\n\n## Changelog\n\n- an entry\n' > "$work/body-changelog.md"
+printf 'Pkg v1.0.1, built from the tag.\r\n\r\n## Changelog\r\n\r\n- an entry\r\n' > "$work/body-changelog-crlf.md"
+printf 'Pkg v1.0.1, built from the tag.\n\n## Changelog\n\n- an older entry\n' > "$work/body-older-changelog.md"
+# shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
+printf '`%s`\n' 'ghcr.io/example/worker@sha256:c3' > "$work/section-worker.md"
+entry_sha=$("$release_push" section-sha256 "$work/changelog-entry.md")
+check "section-sha256: the digest of the content's text" \
+  "$(is "$entry_sha" "$(printf -- '- an entry\n' | sha256sum | cut -d' ' -f1)")"
+printf '\r\n\n- an entry\r\n\n\n' > "$work/changelog-entry-padded.md"
+check "section-sha256: blank lines around the text and carriage returns do not change it" \
+  "$(is "$("$release_push" section-sha256 "$work/changelog-entry-padded.md")" "$entry_sha")"
+printf '\n \r\n\t\n' > "$work/changelog-blank.md"
+for none in section-empty.md changelog-blank.md; do
+  set +e
+  out=$("$release_push" section-sha256 "$work/$none" 2>&1)
+  rc=$?
+  set -e
+  check "section-sha256 of a file without text ($none): exits 1, naming the usage" \
+    "$(is "$rc|$(contains "$out" 'usage: release-push\.sh section-sha256 <content-file>, a file that holds a line of text$')" '1|true')"
+done
+# A line starting a heading of level one or two ends the section in the body, so the section a read
+# gives would never be the whole content. A level-three heading and an indented one do not.
+printf '### Fixed\n\n- an entry\n  ## indented\n' > "$work/changelog-deeper.md"
+check "section-sha256: a level-three heading and an indented '## ' are content" \
+  "$(is "$("$release_push" section-sha256 "$work/changelog-deeper.md")" "$(sha256sum < "$work/changelog-deeper.md" | cut -d' ' -f1)")"
+for breaking in '# Title' '## Title'; do
+  printf -- '- an entry\n%s\n- another\n' "$breaking" > "$work/changelog-breaking.md"
+  set +e
+  out=$("$release_push" section-sha256 "$work/changelog-breaking.md" 2>&1)
+  rc=$?
+  set -e
+  check "section-sha256 of content with a line '$breaking': exits 1, naming why" \
+    "$(is "$rc|$(contains "$out" "holds a line starting '# ' or '## ', which would end its section in a release body before its content ends; refusing it$")" '1|true')"
+done
+view_calls() { grep -c '^\[release\]\[view\]' <<<"$calls" || true; }
+edit_calls() { grep -c '^\[release\]\[edit\]' <<<"$calls" || true; }
+section_views='404 body-lead.md'
+section_run '## Changelog' "$entries"
+check "a release the first read does not show: read again after a second, then written once" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$(edited_is 'Pkg v1.0.1, built from the tag.' '## Changelog' "$entries")" \
+    '0|2|1|1 |true')"
+check "  saying why it reads again" \
+  "$(contains "$out" "^Release pkg-v1\.0\.1: GitHub's read of the release failed, as gh says above; reading it again in 1s$")"
+section_views='404'
+section_run '## Changelog' "$entries"
+check "a release no read shows: exits 1 after six reads and waits of 1, 2, 4, 8 and 16 seconds, writing nothing" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$edited" '1|6|0|1 2 4 8 16 |')"
+check "  naming why and what it did not write" \
+  "$(contains "$out" "^::error::release-push\.sh release-section: GitHub's read of the release failed, as gh says above, in six reads with waits of 1, 2, 4, 8 and 16 seconds between them, so nothing was written into the ## Changelog section of release pkg-v1\.0\.1$")"
+section_after='## Changelog'
+section_after_sha=$entry_sha
+section_views='body-lead.md body-changelog.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, a first read that gives the body before that section: read again, then written over the newer body" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$(edited_is "$(<"$work/body-changelog.md")" '## Worker image' "$work/section-worker.md")" \
+    '0|2|1|1 |true')"
+check "  saying why it reads again" \
+  "$(contains "$out" "^Release pkg-v1\.0\.1: the ## Changelog section of the body GitHub gives is not the one an earlier step wrote (sha256 $entry_sha); reading it again in 1s$")"
+section_views='body-older-changelog.md body-changelog.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, a first read whose section holds older content under that heading: read again, the newer content kept" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$(edited_is "$(<"$work/body-changelog.md")" '## Worker image' "$work/section-worker.md")" \
+    '0|2|1|1 |true')"
+section_views='body-changelog.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, a body that holds that content at once: one read, no wait, written once" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps" '0|1|1|')"
+section_views='body-changelog-crlf.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after, that content with carriage returns: the same content, one read, written once" \
+  "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps" '0|1|1|')"
+for stale in body-lead.md body-older-changelog.md; do
+  section_views=$stale
+  section_run '## Worker image' "$work/section-worker.md"
+  check "--after, a body that never holds that content ($stale): exits 1 after six reads, writing nothing" \
+    "$(is "$rc|$(view_calls)|$(edit_calls)|$sleeps|$edited" '1|6|0|1 2 4 8 16 |')"
+  check "  naming the section and the content it waited for" \
+    "$(contains "$out" "^::error::release-push\.sh release-section: the ## Changelog section of the body GitHub gives is not the one an earlier step wrote (sha256 $entry_sha), in six reads")"
+done
+section_views=''
+for bad in '### Changelog' $'## Changelog\nextra' $'## Changelog\r'; do
+  section_after=$bad
+  printf -v shown '%q' "$bad"
+  section_run '## Worker image' "$work/section-worker.md"
+  check "--after a heading that is no level-two heading line ($shown): exits 2, calling no gh, naming it" \
+    "$(is "$rc|$calls|$([[ $out == *"the heading $shown is not a level-two heading line"* ]] && echo true || echo false)" '2||true')"
+done
+section_after='## Changelog'
+for bad in '' 'ABC' "${entry_sha}0"; do
+  section_after_sha=$bad
+  section_run '## Worker image' "$work/section-worker.md"
+  check "--after with a digest that is not 64 lower-case hex ($(printf '%q' "$bad")): exits 2, calling no gh" \
+    "$(is "$rc|$calls|$(contains "$out" 'not 64 lower-case hex; refusing it$')" '2||true')"
+done
+# The digest of no text is what a body without the section gives: it would let any body through.
+section_after_sha=$(sha256sum < /dev/null | cut -d' ' -f1)
+section_views='body-lead.md'
+section_run '## Worker image' "$work/section-worker.md"
+check "--after with the digest of no text: exits 2, calling no gh, naming why" \
+  "$(is "$rc|$calls|$(printf -v shown '%q' "$section_after"; [[ $out == *"::error::release-push.sh release-section: --after $shown names the digest of no text, which a body without that section matches too; refusing it"* ]] && echo true || echo false)" '2||true')"
+section_views=''
+section_after=''
+section_after_sha=''
+
+echo
+echo "Case 11c: aws-provider-decision decides from the AWS provider's own release: build, nothing, refuse or finish"
+# A bare origin and two clones, as the tag cases have them. The provider's tag is pushed from clone
+# b, so clone a, which the command runs in, meets it only through the fetch the command makes. The
+# stub gh, first on PATH in a directory of its own, logs each call to $APD_DIR/calls. The REST tag
+# route answers GitHub's 404, as it does for a draft and for no release alike, unless
+# $APD_DIR/release exists: that directory is then the published release, and the route applies
+# the call's --jq to {draft: false, assets: [each file there]}. `gh release download` copies each
+# --pattern file of it into --dir, and `gh release upload` copies each asset into it, refusing a
+# name it holds without --clobber as gh 2.98.0 does. $APD_FAIL=read fails the lookup as a 502.
+# gh-read.sh's read of the rate_limit route is answered with both budgets whole.
+apd="$work/apd"
+mkdir -p "$apd/bin"
+cat > "$apd/bin/gh" <<'GH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "api rate_limit" ]; then
+  jq -n --argjson reset "$(($(date +%s) + 3600))" \
+    '{resources: {core: {remaining: 5000, reset: $reset}, graphql: {remaining: 5000, reset: $reset}}}' | jq -r "$4"
+  exit 0
+fi
+{ printf '[%s]' "$@"; printf '\n'; } >> "$APD_DIR/calls"
+release=$APD_DIR/release
+case "$1 $2" in
+  "api repos/example/repo/releases/tags/"*)
+    if [ "${APD_FAIL:-}" = read ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    elif [ ! -d "$release" ]; then
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi
+    [ "$3" = --jq ] || { echo "a lookup without --jq: $*" >&2; exit 3; }
+    (cd "$release" && ls -A) | jq -R . | jq -s '{draft: false, assets: map({name: .})}' | jq -r "$4" ;;
+  "release download")
+    dir='' patterns=()
+    shift 3
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --dir) dir=$2; shift 2 ;;
+        --pattern) patterns+=("$2"); shift 2 ;;
+        --repo) shift 2 ;;
+        *) echo "unexpected download argument: $1" >&2; exit 3 ;;
+      esac
+    done
+    mkdir -p "$dir"
+    for pattern in "${patterns[@]}"; do cp "$release/$pattern" "$dir/"; done ;;
+  "release upload")
+    assets=() clobber=false
+    shift 3
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --repo) shift 2 ;;
+        --clobber) clobber=true; shift ;;
+        *) assets+=("$1"); shift ;;
+      esac
+    done
+    for asset in "${assets[@]}"; do
+      if [ -e "$release/${asset##*/}" ] && ! "$clobber"; then
+        echo "asset under the same name already exists: [${asset##*/}]" >&2
+        exit 1
+      fi
+    done
+    for asset in "${assets[@]}"; do cp "$asset" "$release/"; done ;;
+  *) echo "unexpected gh call: $*" >&2; exit 3 ;;
+esac
+GH
+chmod +x "$apd/bin/gh"
+apd_version=7.50.0-infra8591.1
+apd_tag=envoy-infra-aws-v$apd_version
+apd_record=pulumi-resource-aws-v$apd_version-build.json
+apd_files=("pulumi-resource-aws-v$apd_version-source.tar.gz")
+for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+  apd_files+=("pulumi-resource-aws-v$apd_version-$target.tar.gz")
+done
+apd_identity=$(printf '1%.0s' $(seq 64))
+apd_other=$(printf '2%.0s' $(seq 64))
+# apd_release <identity>: the complete published release of $apd_tag: each file, the build record
+# holding <identity>, and SHA256SUMS over them, as aws-provider-publish writes it.
+apd_release() {
+  rm -rf "$apd/release"
+  mkdir -p "$apd/release"
+  for name in "${apd_files[@]}"; do
+    printf 'bytes of %s\n' "$name" > "$apd/release/$name"
+  done
+  jq -n --arg identity "$1" '{version: "7.50.0-infra8591.1", identity: $identity}' > "$apd/release/$apd_record"
+  (cd "$apd/release" && sha256sum -- "${apd_files[@]}" "$apd_record" > SHA256SUMS)
+}
+# apd_run <sha> [<argument>...]: the command from clone a with $GITHUB_SHA <sha>, over the tag, this
+# checkout's identity, the record and the files where no argument is given; sets out, rc, err and
+# calls.
+apd_run() {
+  local sha=$1
+  shift
+  [ $# -gt 0 ] || set -- "$apd_tag" "$apd_identity" "$apd_record" "${apd_files[@]}"
+  : > "$apd/calls"
+  set +e
+  out=$(cd "$apd/repo/a" && env GITHUB_SHA="$sha" GITHUB_REPOSITORY=example/repo APD_DIR="$apd" \
+    APD_FAIL="${apd_fail:-}" PATH="$apd/bin:$PATH" "$release_push" aws-provider-decision "$@" 2>"$apd/err")
+  rc=$?
+  set -e
+  err=$(<"$apd/err")
+  calls=$(<"$apd/calls")
+}
+apd_lookup=$(argv api "repos/example/repo/releases/tags/$apd_tag" --jq '.draft, .assets[].name')
+# The lookup, then one download of the record and SHA256SUMS alone, into a directory of the
+# command's own.
+apd_read_record() {
+  local first=${calls%%$'\n'*} second=${calls#*$'\n'}
+  [ "$first" = "$apd_lookup" ] && [[ $second != *$'\n'* ]] &&
+    [[ $second == "[release][download][$apd_tag][--repo][example/repo][--dir]["*"][--pattern][$apd_record][--pattern][SHA256SUMS]" ]] &&
+    echo true || echo false
+}
+setup "$apd/repo"
+x=$(git -C "$apd/repo/a" rev-parse HEAD)
+
+apd_run "$x"
+check "no tag: action=build, with no call to GitHub" "$(is "$rc|$out|$calls" "0|action=build|")"
+
+git -C "$apd/repo/b" tag "$apd_tag"
+git -C "$apd/repo/b" push -q origin "$apd_tag"
+change "$apd/repo/a" README.md "fix: a later commit"
+y=$(git -C "$apd/repo/a" rev-parse HEAD)
+apd_run "$x"
+check "a tag on this commit with no published release: action=finish, after the lookup alone" \
+  "$(is "$rc|$out|$calls" "0|action=finish|$apd_lookup")"
+check "a tag another clone pushed: the command fetched it" \
+  "$(is "$(git -C "$apd/repo/a" rev-list -n 1 "$apd_tag")" "$x")"
+apd_run "$y"
+check "a tag on another commit with no published release: refused, naming both commits, with no action" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: tag ${apd_tag//./\\.} names $x, not $y, the commit this run builds, and has no published release: only a run at $x finishes it, so nothing was built$")" "1||true")"
+
+apd_release "$apd_identity"
+apd_run "$y"
+check "a complete release recording this checkout's identity: action=none" "$(is "$rc|$out" "0|action=none")"
+check "a complete release recording this checkout's identity: reads the release, then its record and SHA256SUMS alone" \
+  "$(apd_read_record)"
+apd_run "$x"
+check "a complete release recording this checkout's identity, from the tag's own commit: action=none" \
+  "$(is "$rc|$out" "0|action=none")"
+apd_run "$y" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
+check "a complete release recording another identity: refused before any build, naming both identities" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: the release ${apd_tag//./\\.} records the source identity $apd_identity, and this checkout's is $apd_other: the build inputs changed under a version a release holds, so give pins\.json a new version; nothing was built$")" "1||true")"
+check "a complete release recording another identity: read no more than the record and SHA256SUMS" "$(apd_read_record)"
+
+rm "$apd/release/pulumi-resource-aws-v$apd_version-darwin-arm64.tar.gz"
+apd_run "$x"
+check "a published release short of an archive, from the tag's commit: action=finish, naming what it lacks" \
+  "$(is "$rc|$out|$(contains "$err" "^The published release ${apd_tag//./\\.} lacks pulumi-resource-aws-v${apd_version//./\\.}-darwin-arm64\.tar\.gz: this run builds it at its tag's commit and uploads those files alone$")" "0|action=finish|true")"
+check "a published release short of an archive: read no more than the record and SHA256SUMS" "$(apd_read_record)"
+apd_run "$y"
+check "a published release short of an archive, from another commit: refused, naming both commits and what it lacks" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh aws-provider-decision: tag ${apd_tag//./\\.} names $x, not $y, the commit this run builds, and its published release lacks pulumi-resource-aws-v${apd_version//./\\.}-darwin-arm64\.tar\.gz: only a run at $x finishes it, so nothing was built$")" "1||true")"
+apd_run "$x" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
+check "a published release short of an archive whose record holds another identity: refused, even from the tag's commit" \
+  "$(is "$rc|$out|$(contains "$err" "records the source identity $apd_identity, and this checkout's is $apd_other")" "1||true")"
+apd_release "$apd_identity"
+rm "$apd/release/SHA256SUMS"
+apd_run "$x"
+check "a published release without SHA256SUMS, from the tag's commit: action=finish, naming SHA256SUMS" \
+  "$(is "$rc|$out|$(contains "$err" "lacks SHA256SUMS: this run builds it")" "0|action=finish|true")"
+apd_run "$y"
+check "a published release without SHA256SUMS, from another commit: refused naming both commits" \
+  "$(is "$rc|$out|$(contains "$err" "names $x, not $y, the commit this run builds, and its published release lacks SHA256SUMS")" "1||true")"
+apd_release "$apd_identity"
+rm "$apd/release/$apd_record"
+apd_run "$x"
+check "a published release without its record, from the tag's commit: action=finish, downloading SHA256SUMS alone" \
+  "$(is "$rc|$out|$([[ ${calls#*$'\n'} == "[release][download][$apd_tag][--repo][example/repo][--dir]["*"][--pattern][SHA256SUMS]" ]] && echo true || echo false)" "0|action=finish|true")"
+apd_release "$apd_identity"
+jq -n --arg identity "$apd_other" '{identity: $identity}' > "$apd/release/$apd_record"
+apd_run "$y" "$apd_tag" "$apd_other" "$apd_record" "${apd_files[@]}"
+check "a record that is not the one SHA256SUMS lists: refused, even where it holds this checkout's identity" \
+  "$(is "$rc|$out|$(contains "$err" "$apd_record of the release ${apd_tag//./\\.} is not the file its SHA256SUMS lists$")" "1||true")"
+apd_release "$apd_identity"
+grep -v -- "-linux-arm64.tar.gz$" "$apd/release/SHA256SUMS" > "$apd/sums" && mv "$apd/sums" "$apd/release/SHA256SUMS"
+rm "$apd/release/pulumi-resource-aws-v$apd_version-linux-arm64.tar.gz"
+apd_run "$x"
+check "a published SHA256SUMS that does not list an archive the release lacks: refused before any build, from the tag's commit too" \
+  "$(is "$rc|$out|$(contains "$err" "lists pulumi-resource-aws-v${apd_version//./\\.}-linux-arm64\.tar\.gz 0 times, not once, and a published checksum file is never changed")" "1||true")"
+apd_release "$apd_identity"
+printf '{}\n' > "$apd/release/$apd_record"
+(cd "$apd/release" && sha256sum -- "${apd_files[@]}" "$apd_record" > SHA256SUMS)
+apd_run "$y"
+check "a record with no identity: refused" \
+  "$(is "$rc|$out|$(contains "$err" "$apd_record of the release ${apd_tag//./\\.} records no source identity$")" "1||true")"
+apd_release "$apd_identity"
+apd_fail='read' apd_run "$y"
+check "a lookup GitHub fails other than with its 404: refused, showing gh's words" \
+  "$(is "$rc|$out|$(contains "$err" "GitHub's release lookup for ${apd_tag//./\\.} failed, as gh says above, so nothing was decided$")|$(contains "$err" 'HTTP 502')" "1||true|true")"
+
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  apd_run "$y" "envoy-infra-aws-v$v" "$apd_identity" "$apd_record" "${apd_files[@]}"
+  check "a provider tag of $what: refused before git or GitHub is read" \
+    "$(is "$rc|$out|$calls|$(contains "$err" "the tag envoy-infra-aws-v${v//./\\.} is not envoy-infra-aws-vX\.Y\.Z-infra8591\.N; refusing it$")" "1|||true")"
+done
+apd_run "$y" "envoy-infra-v$apd_version" "$apd_identity" "$apd_record" "${apd_files[@]}"
+check "a tag of another prefix: refused" "$(is "$rc|$out|$calls" "1||")"
+for bad in "${apd_identity:1}" "${apd_identity}1" "${apd_identity:1}g" "$(printf 'A%.0s' $(seq 64))" ''; do
+  printf -v shown '%q' "$bad"
+  apd_run "$y" "$apd_tag" "$bad" "$apd_record" "${apd_files[@]}"
+  check "an identity that is not 64 lower-case hex ($shown): refused" \
+    "$(is "$rc|$out|$calls|$(contains "$err" 'is not 64 lower-case hex; refusing it$')" "1|||true")"
+done
+apd_run "$y" "$apd_tag" "$apd_identity" "$apd_record" '*.tar.gz'
+check "a file name gh would read as more than one file: refused" \
+  "$(is "$rc|$out|$calls|$(contains "$err" "is not a file name of letters, digits")" "1|||true")"
+apd_run not-a-sha
+check "a \$GITHUB_SHA that is not 40 lower-case hex: refused" \
+  "$(is "$rc|$out|$(contains "$err" 'GITHUB_SHA names the commit this run releases')" "1||true")"
+apd_run "$y" "$apd_tag" "$apd_identity" "$apd_record"
+check "no file: refused naming what is needed" \
+  "$(is "$rc|$out|$(contains "$err" 'a tag, a source identity, a record and at least one file are needed')" "1||true")"
+
+echo
+echo "Case 11c2: release-gaps names what the provider's publish uploads, and add-asset replaces no published file"
+# The stub gh of Case 11c, whose release directory is the published release of $apd_tag.
+# $apd/built holds the six files a build hands over, each archive a gzipped tar as the leak guard
+# lists one. Each case makes the published release from them, copies them to $apd/out as this
+# run's build, changes one thing, and runs release-gaps there; where it names files to upload,
+# gaps_upload puts each on the release with add-asset, as aws-provider-publish's last step does.
+mkdir -p "$apd/built" "$apd/tar"
+for name in "${apd_files[@]}"; do
+  printf 'payload of %s\n' "$name" > "$apd/tar/payload"
+  tar -czf "$apd/built/$name" -C "$apd/tar" payload
+done
+jq -n --arg identity "$apd_identity" '{version: "7.50.0-infra8591.1", identity: $identity, seconds: 1}' > "$apd/built/$apd_record"
+gaps_names=("${apd_files[@]}" "$apd_record")
+darwin=pulumi-resource-aws-v$apd_version-darwin-arm64.tar.gz
+amd64=pulumi-resource-aws-v$apd_version-linux-amd64.tar.gz
+source_archive=pulumi-resource-aws-v$apd_version-source.tar.gz
+sha_of() { sha256sum -- "$1" | cut -d' ' -f1; }
+# gaps_published [<name>...]: the published release, every built file and SHA256SUMS over them,
+# without the <name>s.
+gaps_published() {
+  local name
+  rm -rf "$apd/release"
+  cp -r "$apd/built" "$apd/release"
+  (cd "$apd/release" && sha256sum -- "${gaps_names[@]}" > SHA256SUMS)
+  for name in "$@"; do
+    rm "$apd/release/$name"
+  done
+}
+gaps_fresh() {
+  rm -rf "$apd/out"
+  cp -r "$apd/built" "$apd/out"
+}
+# gaps_run [<argument>...]: release-gaps from $apd, over the tag, out and the six files where no
+# argument is given; sets rc, out, err and calls.
+gaps_run() {
+  [ $# -gt 0 ] || set -- "$apd_tag" out "${gaps_names[@]}"
+  : > "$apd/calls"
+  set +e
+  out=$(cd "$apd" && env GITHUB_REPOSITORY=example/repo APD_DIR="$apd" APD_FAIL='' PATH="$apd/bin:$PATH" \
+    "$release_push" release-gaps "$@" 2>"$apd/err")
+  rc=$?
+  set -e
+  err=$(<"$apd/err")
+  calls=$(<"$apd/calls")
+}
+# gaps_block <subjects|files>: the lines of that multiline output.
+gaps_block() {
+  awk -v opening="$1<<${1^^}" -v closing="${1^^}" 'on && $0 == closing { exit } on { print } $0 == opening { on = 1 }' <<<"$out"
+}
+gaps_add_asset() {
+  (cd "$apd" && env GITHUB_REPOSITORY=example/repo APD_DIR="$apd" APD_FAIL='' PATH="$apd/bin:$PATH" \
+    "$release_push" add-asset "$apd_tag" "$1") >> "$apd/upload.out" 2>&1
+}
+# gaps_upload: add-asset of each file the files output names, stopping at the first that fails;
+# sets rc.
+gaps_upload() {
+  local file
+  rc=0
+  : > "$apd/upload.out"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    gaps_add_asset "$file" || { rc=$?; return 0; }
+  done <<<"$(gaps_block files)"
+}
+
+rm -rf "$apd/release"
+gaps_fresh
+gaps_run
+check "no published release: published=false, every file attested, every file and SHA256SUMS uploaded" \
+  "$(is "$rc|$(head -n 1 <<<"$out")|$(gaps_block subjects)|$(gaps_block files)" \
+    "0|published=false|$(printf 'out/%s\n' "${gaps_names[@]}")|$(printf 'out/%s\n' "${gaps_names[@]}" SHA256SUMS)")"
+check "no published release: SHA256SUMS over the six files this run built" \
+  "$(is "$(<"$apd/out/SHA256SUMS")" "$(cd "$apd/built" && sha256sum -- "${gaps_names[@]}")")"
+
+gaps_published
+gaps_fresh
+gaps_run
+check "a complete published release: nothing to attest or upload, and no SHA256SUMS written" \
+  "$(is "$rc|$out|$([ ! -e "$apd/out/SHA256SUMS" ] && echo none)" "0|published=true"$'\n''subjects<<SUBJECTS'$'\n''SUBJECTS'$'\n''files<<FILES'$'\n''FILES|none')"
+
+gaps_published "$darwin"
+gaps_fresh
+gaps_run
+check "a published release short of an archive this run rebuilt as SHA256SUMS lists it: that archive alone attested and uploaded" \
+  "$(is "$rc|$(head -n 1 <<<"$out")|$(gaps_block subjects)|$(gaps_block files)|$([ ! -e "$apd/out/SHA256SUMS" ] && echo none)" \
+    "0|published=true|out/$darwin|out/$darwin|none")"
+gaps_upload
+check "a published release short of an archive: add-asset puts it there, every file and the SHA256SUMS it held unchanged" \
+  "$(is "$rc|$(cd "$apd/release" && sha256sum --quiet -c SHA256SUMS && echo all-match)|$(find "$apd/release" -type f | wc -l)" "0|all-match|7")"
+
+gaps_published "$darwin" "$apd_record"
+gaps_fresh
+printf 'another build\n' > "$apd/tar/payload"
+tar -czf "$apd/out/$darwin" -C "$apd/tar" payload
+jq -n --arg identity "$apd_identity" '{version: "7.50.0-infra8591.1", identity: $identity, seconds: 2}' > "$apd/out/$apd_record"
+gaps_run
+check "rebuilt files whose digests are not the ones the published SHA256SUMS lists: refused naming each and both digests" \
+  "$(is "$rc|$out|$(contains "$err" "does not hold this run's $darwin, which it lists as $(sha_of "$apd/built/$darwin") and this run built as $(sha_of "$apd/out/$darwin"); $apd_record, which it lists as $(sha_of "$apd/built/$apd_record") and this run built as $(sha_of "$apd/out/$apd_record"): nothing was uploaded$")" "1||true")"
+
+gaps_published "$darwin"
+grep -v -- "$darwin\$" "$apd/release/SHA256SUMS" > "$apd/sums" && mv "$apd/sums" "$apd/release/SHA256SUMS"
+gaps_fresh
+gaps_run
+check "a file the release lacks that its SHA256SUMS does not list: refused, with nothing to upload" \
+  "$(is "$rc|$out|$(contains "$err" "$darwin, which it does not list once: nothing was uploaded$")" "1||true")"
+
+# The published source archive is another build's than this run's, so the SHA256SUMS written can
+# hold its digest only by hashing the published copy.
+gaps_published "$amd64" SHA256SUMS
+printf 'the published source\n' > "$apd/tar/payload"
+tar -czf "$apd/release/$source_archive" -C "$apd/tar" payload
+rm -rf "$apd/expected"
+cp -r "$apd/release" "$apd/expected"
+cp "$apd/built/$amd64" "$apd/expected/"
+gaps_fresh
+gaps_run
+check "a published release without SHA256SUMS: the archive it lacks attested, that archive and SHA256SUMS uploaded" \
+  "$(is "$rc|$(head -n 1 <<<"$out")|$(gaps_block subjects)|$(gaps_block files)" "0|published=true|out/$amd64|out/$amd64"$'\n'"out/SHA256SUMS")"
+check "a published release without SHA256SUMS: written from the published files' own digests and the rebuilt archive's" \
+  "$(is "$(<"$apd/out/SHA256SUMS")" "$(cd "$apd/expected" && sha256sum -- "${gaps_names[@]}")")"
+gaps_upload
+check "a published release without SHA256SUMS: add-asset puts both there, the published source archive unchanged" \
+  "$(is "$rc|$(cd "$apd/release" && sha256sum --quiet -c SHA256SUMS && echo all-match)|$(sha_of "$apd/release/$source_archive")" \
+    "0|all-match|$(sha_of "$apd/expected/$source_archive")")"
+
+held_before=$(sha_of "$apd/release/$source_archive")
+gaps_fresh
+: > "$apd/upload.out"
+gaps_add_asset "out/$source_archive" && rc=0 || rc=$?
+check "an upload over a name the published release holds: exits 3, the published file unchanged" \
+  "$(is "$rc|$(sha_of "$apd/release/$source_archive")|$(contains "$(<"$apd/upload.out")" "holds an asset named ${source_archive//./\\.} already, and it was not replaced")" "3|$held_before|true")"
+
+gaps_published
+gaps_fresh
+rm "$apd/out/$darwin"
+gaps_run
+check "a file this run did not build: refused before GitHub is read" \
+  "$(is "$rc|$out|$calls|$(contains "$err" "out/$darwin is not a regular file$")" "1|||true")"
+gaps_fresh
+printf 'a build job wrote this\n' > "$apd/out/SHA256SUMS"
+gaps_run
+check "a directory already holding SHA256SUMS: refused before GitHub is read" \
+  "$(is "$rc|$out|$calls|$(contains "$err" 'already holds a SHA256SUMS, which this command writes$')" "1|||true")"
+gaps_fresh
+gaps_run "$apd_tag" out "${gaps_names[@]}" SHA256SUMS
+check "SHA256SUMS among the files: refused, since the command writes it" \
+  "$(is "$rc|$out|$calls|$(contains "$err" 'other than SHA256SUMS, which this command writes; refusing it$')" "1|||true")"
+
+echo
+echo "Case 11d: aws-provider-notes names the AWS provider a component release accepts where the previous release accepted another"
+# One repository whose commits release runs tagged: the first holds no pins.json, the next accepts
+# 7.50.0-infra8591.1, then one changes neither and the next raises N. Each README.md holds the
+# consumer contract between a heading above and one below; the contract holds a level-five heading
+# and a code fence whose `#` line is no heading, both of which the copy keeps, and the patterns
+# envoy-infra-aws-v<version> and ${VERSION}, twice each, which the notes write as the concrete tag
+# and version. A tag that is no release (an rc, the provider's own tag) and a higher release on an
+# older commit bound nothing.
+an="$work/an"
+git init -q -b main "$an"
+identity "$an"
+an_contract=$(
+  cat <<'CONTRACT'
+Set both on the existing registration, in one update: the version the release envoy-infra-aws-v<version> carries and `https://github.com/example/repo/releases/download/envoy-infra-aws-v${VERSION}`.
+
+##### A detail
+
+```
+# a comment, no heading
+pulumi plugin install resource aws --server 'https://github.com/example/repo/releases/download/envoy-infra-aws-v${VERSION}'
+```
+
+Run a preview first, with no replacement of the Cloud Map service or the ECS service. envoy-infra-aws-v<version> holds the archives.
+CONTRACT
+)
+# What the notes hold for that contract, @V@ standing for the provider version.
+an_concrete=$(
+  cat <<'CONTRACT'
+Set both on the existing registration, in one update: the version the release envoy-infra-aws-v@V@ carries and `https://github.com/example/repo/releases/download/envoy-infra-aws-v@V@`.
+
+##### A detail
+
+```
+# a comment, no heading
+pulumi plugin install resource aws --server 'https://github.com/example/repo/releases/download/envoy-infra-aws-v@V@'
+```
+
+Run a preview first, with no replacement of the Cloud Map service or the ECS service. envoy-infra-aws-v@V@ holds the archives.
+CONTRACT
+)
+# an_commit <tag> <README.md's contract section, or - for none> [<pins.json version>]: commit README.md
+# and pins.json as given, then tag the commit.
+an_commit() {
+  mkdir -p "$an/packages/envoy/infra/aws-provider"
+  if [ "$2" = - ]; then
+    printf '# envoy-infra\n\n### The command\n\nMore.\n' > "$an/packages/envoy/infra/README.md"
+  else
+    printf '# envoy-infra\n\n### The AWS provider for `aws:NatsService`\n\nIntro.\n\n#### The consumer contract\n\n%s\n\n### The command\n\nMore.\n' \
+      "$2" > "$an/packages/envoy/infra/README.md"
+  fi
+  if [ -n "${3:-}" ]; then
+    printf '{\n  "version": "%s"\n}\n' "$3" > "$an/packages/envoy/infra/aws-provider/pins.json"
+  fi
+  git -C "$an" add -A
+  git -C "$an" commit -q -m "release $1"
+  git -C "$an" tag "$1"
+}
+aws_notes_run() {
+  set +e
+  out=$(cd "$an" && GITHUB_REPOSITORY=example/repo "$release_push" aws-provider-notes "$@" 2>"$work/an.err")
+  rc=$?
+  set -e
+  err=$(<"$work/an.err")
+}
+an_expected() {
+  # shellcheck disable=SC2016 # literal Markdown backticks
+  printf 'This release'\''s `aws:NatsService` accepts the corrected AWS provider plugin pulumi-resource-aws `%s` alone. %s\n\n' "$1" "$2"
+  # shellcheck disable=SC2016 # literal Markdown backticks
+  printf -- '- version: `%s`\n' "$1"
+  printf -- '- provider release: [envoy-infra-aws-v%s](https://github.com/example/repo/releases/tag/envoy-infra-aws-v%s)\n' "$1" "$1"
+  # shellcheck disable=SC2016 # literal Markdown backticks
+  printf -- '- download URL: `https://github.com/example/repo/releases/download/envoy-infra-aws-v%s`\n\n%s' "$1" "${an_concrete//@V@/$1}"
+}
+# no_pattern: whether the notes in $out hold neither pattern and name the concrete download URL
+# where the README.md section named the pattern's.
+no_pattern() {
+  # shellcheck disable=SC2016 # the literal pattern, which no notes may hold
+  if [[ $out != *'${VERSION}'* && $out != *'envoy-infra-aws-v<version>'* ]] &&
+    [ "$(grep -o "https://github\.com/example/repo/releases/download/envoy-infra-aws-v${1//./\\.}" <<<"$out" | wc -l)" = 3 ]; then
+    echo true
+  else
+    echo false
+  fi
+}
+an_commit envoy-infra-v0.1.0 "$an_contract"
+git -C "$an" tag envoy-infra-v0.2.5-rc.1
+an_commit envoy-infra-v0.2.0 "$an_contract" 7.50.0-infra8591.1
+git -C "$an" tag envoy-infra-v0.9.0
+git -C "$an" tag envoy-infra-aws-v7.50.0-infra8591.1
+printf 'A later line.\n' >> "$an/packages/envoy/infra/README.md"
+git -C "$an" commit -q -am "docs: a line outside the contract"
+git -C "$an" tag envoy-infra-v0.3.0
+an_commit envoy-infra-v0.4.0 "$an_contract" 7.50.0-infra8591.2
+
+aws_notes_run envoy-infra-v0.1.0
+check "a release that accepts no provider: prints nothing" "$(is "$rc|$out" "0|")"
+aws_notes_run envoy-infra-v0.2.0
+check "the first release to accept a provider: the section, the contract copied from README.md with its patterns made concrete" \
+  "$(is "$rc|$out" "0|$(an_expected 7.50.0-infra8591.1 'The previous release, envoy-infra-v0.1.0, accepted no corrected AWS provider.')")"
+check "the first release to accept a provider: no envoy-infra-aws-v<version> or \${VERSION} left, the concrete URL each time" \
+  "$(no_pattern 7.50.0-infra8591.1)"
+aws_notes_run envoy-infra-v0.3.0
+check "a release that accepts what the release below it accepted: prints nothing, past an rc tag" "$(is "$rc|$out" "0|")"
+aws_notes_run envoy-infra-v0.4.0
+check "a release that raised N: the section names the previous release below it and what it accepted" \
+  "$(is "$rc|$out" "0|$(an_expected 7.50.0-infra8591.2 'The previous release, envoy-infra-v0.3.0, accepted 7.50.0-infra8591.1.')")"
+check "a release that raised N: the raised version's concrete tag and URL, with no pattern left" \
+  "$(no_pattern 7.50.0-infra8591.2)"
+an_section=$out
+printf 'envoy-infra v0.4.0\n' > "$work/body.md"
+rm -f "$work/edited.md"
+set +e
+printf '%s\n' "$an_section" | (cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE=published \
+  GH_TEST_FAIL='' LEAK_REFUSE='' PATH="$work/bin:$PATH" "$release_push" release-section envoy-infra-v0.4.0 '## AWS provider' -) \
+  > "$work/an-section.out" 2>&1
+rc=$?
+set -e
+check "the section, piped to release-section as publish's step does: written under ## AWS provider" \
+  "$(is "$rc|$(<"$work/edited.md")" "0|$(printf 'envoy-infra v0.4.0\n\n## AWS provider\n\n%s' "$an_section")")"
+
+an_commit envoy-infra-v0.5.0 - 7.50.0-infra8591.3
+aws_notes_run envoy-infra-v0.5.0
+check "a README.md without the contract's heading: refused naming it, printing nothing" \
+  "$(is "$rc|$out|$(contains "$err" "packages/envoy/infra/README\.md at envoy-infra-v0\.5\.0 holds no heading line '#### The consumer contract'")" "1||true")"
+an_commit envoy-infra-v0.6.0 '' 7.50.0-infra8591.4
+aws_notes_run envoy-infra-v0.6.0
+check "a contract section with no text: refused naming it, printing nothing" \
+  "$(is "$rc|$out|$(contains "$err" "the '#### The consumer contract' section of packages/envoy/infra/README\.md at envoy-infra-v0\.6\.0 holds no text$")" "1||true")"
+an_commit envoy-infra-v0.7.0 "$an_contract" 7.50.0
+aws_notes_run envoy-infra-v0.7.0
+check "a pins.json version of another form: refused naming it" \
+  "$(is "$rc|$out|$(contains "$err" "packages/envoy/infra/aws-provider/pins\.json at envoy-infra-v0\.7\.0 holds the version 7\.50\.0, not X\.Y\.Z-infra8591\.N")" "1||true")"
+aws_notes_run envoy-infra-v9.9.9
+check "a tag the checkout lacks: refused" "$(is "$rc|$out|$(contains "$err" 'this checkout holds no tag envoy-infra-v9\.9\.9$')" "1||true")"
+for bad in envoy-infra-aws-v7.50.0-infra8591.1 envoy-infra-v0.4 envoy-infra-v0.04.0; do
+  aws_notes_run "$bad"
+  check "a tag that is not envoy-infra-vX.Y.Z ($bad): refused" \
+    "$(is "$rc|$out|$(contains "$err" "the tag ${bad//./\\.} is not envoy-infra-vX\.Y\.Z; refusing it$")" "1||true")"
+done
+aws_notes_run
+check "no tag: refused naming the usage" "$(is "$rc|$out|$(contains "$err" 'usage: release-push\.sh aws-provider-notes <tag>$')" "1||true")"
+an2="$work/an2"
+git init -q -b main "$an2"
+identity "$an2"
+an=$an2 an_commit envoy-infra-v0.1.0 "$an_contract" 7.50.0-infra8591.1
+an=$an2 aws_notes_run envoy-infra-v0.1.0
+check "the first envoy-infra release of all: the section says no earlier release exists" \
+  "$(is "$rc|$out" "0|$(an_expected 7.50.0-infra8591.1 'No earlier envoy-infra release exists.')")"
 
 echo
 echo "Case: release.yaml's worker_image_release names the image on the release from a checkout"
@@ -1335,33 +2090,37 @@ check "  so a step of that next job is no step of this one" \
   "$(is "$(workflow="$work/two-jobs.yaml" workflow_step_run first "Later step")" "")"
 name_step=$(workflow_step_run worker_image_release "Name the worker image on the legion release")
 check "that job's last step runs the checkout's release-push.sh release-section over the worker image reference" \
-  "$(contains "$name_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" release-section "\$RELEASE_TAG" .## Worker image. -')"
+  "$(contains "$name_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" release-section "\${after\[@\]}" "\$RELEASE_TAG" .## Worker image. -')"
 ref='ghcr.io/example/repo/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111'
 printf 'Generated notes\n' > "$work/body.md"
-# run_name_step <dir>: that step's body in <dir>, under `bash -e`, the shell GitHub runs a `run:`
-# with where neither the step nor the workflow's or the job's `defaults.run.shell` names one, and
-# with the environment worker_image_release gives it, GITHUB_WORKSPACE being <dir> whatever the
-# environment this test runs in holds (a CI job sets its own); leaves rc, out (combined) and the
-# stub's call log in calls.
+# run_name_step <dir> [<changelog digest> [<notes>]]: that step's body in <dir>, under `bash -e`,
+# the shell GitHub runs a `run:` with where neither the step nor the workflow's or the job's
+# `defaults.run.shell` names one, and with the environment worker_image_release gives it,
+# GITHUB_WORKSPACE being <dir> whatever the environment this test runs in holds (a CI job sets its
+# own), CHANGELOG the publish job's legion_changelog output and NOTES legion_build's notes output;
+# leaves rc, out (combined), the stub's call log in calls and the waits in sleeps.
 run_name_step() {
   : > "$work/calls"
+  : > "$work/sleeps"
   rm -f "$work/edited.md"
   set +e
   out=$(cd "$1" && env GITHUB_WORKSPACE="$1" GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" \
     GH_TEST_RELEASE=published GH_TEST_FAIL='' GH_TOKEN=token REF="$ref" RELEASE_TAG=legion-v1.2.3 \
-    PATH="$work/bin:$PATH" bash -e -c "$name_step" 2>&1)
+    CHANGELOG="${2-}" NOTES="${3-}" PATH="$work/section-bin:$work/bin:$PATH" bash -e -c "$name_step" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
+  sleeps=$(tr '\n' ' ' < "$work/sleeps")
 }
 mkdir -p "$work/wir-bare" "$work/wir-checkout/.github/scripts"
 cp "$release_push" "$work/wir-checkout/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$work/wir-checkout/.github/scripts/gh-read.sh"
 leak_rules_into "$work/wir-checkout"
-run_name_step "$work/wir-bare"
+# Both runs are a release with no changelog rendered: no digest, and legion_build's notes false.
+run_name_step "$work/wir-bare" '' false
 check "with no checkout: the step exits 127, having called no gh, as every legion release did" \
   "$(is "$rc|$calls|$(contains "$out" 'release-push\.sh: No such file or directory')" "127||true")"
-run_name_step "$work/wir-checkout"
+run_name_step "$work/wir-checkout" '' false
 # The notes file release-section hands gh is its own temporary one, so the last argument of the
 # edit call is cut away before the two calls are compared.
 check "with the checkout: the step exits 0, viewing the body and editing it once" \
@@ -1369,12 +2128,106 @@ check "with the checkout: the step exits 0, viewing the body and editing it once
     "0|2|$(argv release view legion-v1.2.3 --repo example/repo --json body -q .body)|$(argv release edit legion-v1.2.3 --repo example/repo --notes-file)")"
 check "with the checkout: the body keeps its notes and gets the digest under ## Worker image" \
   "$(is "$(<"$work/edited.md")" "$(printf 'Generated notes\n\n## Worker image\n\n`%s`' "$ref")")"
+# The chain that keeps legion's changelog in the body: the publish job's changelog step (id
+# legion_changelog) writes its content's section-sha256 to its outputs before the write, the job
+# exports it as legion_changelog, and this step reads that output as CHANGELOG and names it with
+# --after; where that is empty, it reads legion_build's notes output as NOTES and writes nothing
+# when notes were rendered. The workflow is read as YAML and each link is read from the one job,
+# step or env that holds it; then the changelog step's own body runs, and the digest it leaves is
+# the one this step runs with.
+# workflow_value <key>...: the value under those keys in $workflow as YAML reads it, a key in a
+# list of steps naming the one step of that name; a list prints one item a line; empty where the
+# keys lead to nothing.
+workflow_value() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+node = yaml.safe_load(open(sys.argv[1]))
+for key in sys.argv[2:]:
+    if isinstance(node, list):
+        named = [step for step in node if isinstance(step, dict) and step.get("name") == key]
+        node = named[0] if len(named) == 1 else None
+    elif isinstance(node, dict):
+        node = node.get(key)
+    else:
+        node = None
+print("\n".join(map(str, node)) if isinstance(node, list) else "" if node is None else node)
+' "$workflow" "$@"
+}
+changelog_name='"legion: Write the changelog into the release body"'
+name_name='Name the worker image on the legion release'
+# shellcheck disable=SC2016 # the workflow's own ${{ }} expressions, compared as text
+{
+  check "the publish job exports its changelog step's digest as legion_changelog" \
+    "$(is "$(workflow_value jobs publish outputs legion_changelog)" '${{ steps.legion_changelog.outputs.sha256 }}')"
+  check "  that step's id is legion_changelog" \
+    "$(is "$(workflow_value jobs publish steps "${changelog_name//\"/}" id)" legion_changelog)"
+  check "  and the worker step reads that output as CHANGELOG, in its own env" \
+    "$(is "$(workflow_value jobs worker_image_release steps "$name_name" env CHANGELOG)" '${{ needs.publish.outputs.legion_changelog }}')"
+  check "  and legion_build's notes output as NOTES, in its own env" \
+    "$(is "$(workflow_value jobs worker_image_release steps "$name_name" env NOTES)" '${{ needs.legion_build.outputs.notes }}')"
+  check "  an output legion_build sets" \
+    "$(is "$(workflow_value jobs legion_build outputs notes)" '${{ steps.notes.outputs.notes }}')"
+  check "  from jobs worker_image_release needs" \
+    "$(is "$(workflow_value jobs worker_image_release needs | grep -cxE 'publish|legion_build')" 2)"
+}
+changelog_step=$(workflow_step_run publish "$changelog_name")
+mkdir -p "$work/changelog-temp/legion-notes"
+# run_changelog_step <gh failure>: the publish job's changelog step under `bash -e`, with the notes
+# file under $work/changelog-temp and GH_TEST_FAIL as given; leaves rc, out, the digest it wrote to
+# its outputs in changelog_sha and the stub's call log in calls.
+run_changelog_step() {
+  printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
+  : > "$work/changelog-output"
+  : > "$work/calls"
+  set +e
+  out=$(cd "$work/wir-checkout" && env GITHUB_WORKSPACE="$work/wir-checkout" GITHUB_REPOSITORY=example/repo \
+    GITHUB_OUTPUT="$work/changelog-output" RUNNER_TEMP="$work/changelog-temp" GH_TEST_DIR="$work" \
+    GH_TEST_RELEASE=published GH_TEST_FAIL="$1" GH_TOKEN=token TAG=legion-v1.2.3 \
+    PATH="$work/section-bin:$work/bin:$PATH" bash -e -c "$changelog_step" 2>&1)
+  rc=$?
+  set -e
+  changelog_sha=$(sed -n 's/^sha256=//p' "$work/changelog-output")
+  calls=$(<"$work/calls")
+}
+cp "$work/changelog-entry.md" "$work/changelog-temp/legion-notes/release-notes.md"
+run_changelog_step edit
+check "the changelog step leaves its content's digest even when GitHub refuses its write" \
+  "$(is "$rc|$changelog_sha|$(grep -c '^\[release\]\[edit\]' <<<"$calls")" "1|$entry_sha|1")"
+printf '%s\n' body-lead.md body-changelog.md > "$work/views"
+run_name_step "$work/wir-checkout" "$changelog_sha"
+rm -f "$work/views"
+check "with that digest: a first read without the changelog is read again after a second, and the body written keeps it" \
+  "$(is "$rc|$(grep -c '^\[release\]\[view\]' <<<"$calls")|$sleeps|$(<"$work/edited.md")" \
+    "0|2|1 |$(printf 'Pkg v1.0.1, built from the tag.\n\n## Changelog\n\n- an entry\n\n## Worker image\n\n`%s`' "$ref")")"
+printf '%s\n' body-older-changelog.md > "$work/views"
+run_name_step "$work/wir-checkout" "$changelog_sha"
+rm -f "$work/views"
+check "with that digest: a body whose changelog is never that content is left alone, and the step fails" \
+  "$(is "$rc|$(grep -c '^\[release\]\[edit\]' <<<"$calls")|$sleeps" "1|0|1 2 4 8 16 ")"
+# legion_build rendered notes, and the publish job's changelog step failed before it wrote a digest
+# (here its notes file never arrived), so this step cannot tell a body that holds the changelog an
+# earlier attempt wrote from an older one: it writes nothing, though the first read lacks it. A notes
+# output that is not there at all is as unknown, and only false lets the step write unguarded.
+rm "$work/changelog-temp/legion-notes/release-notes.md"
+run_changelog_step ''
+check "the changelog step with no notes file: fails before any GitHub call, leaving no digest" \
+  "$(is "$rc|$changelog_sha|$calls" '1||')"
+for notes in true ''; do
+  printf '%s\n' body-lead.md > "$work/views"
+  run_name_step "$work/wir-checkout" "$changelog_sha" "$notes"
+  rm -f "$work/views"
+  check "  then, no digest and the notes output '$notes': the worker step exits 1, calling no gh, naming why" \
+    "$(is "$rc|$calls|$(contains "$out" "^::error::The publish job left no digest of legion's changelog, and legion_build's notes output is '$notes', not false: release legion-v1\.2\.3's body may hold a changelog")" '1||true')"
+done
+run_name_step "$work/wir-checkout" '' false
+check "no notes rendered (false): the step writes its section with nothing to wait for, one read and one edit" \
+  "$(is "$rc|$(grep -c '^\[release\]\[view\]' <<<"$calls")|$(grep -c '^\[release\]\[edit\]' <<<"$calls")|$sleeps" '0|1|1|')"
 
 echo
 echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
 # worker_image_release names the worker image's version reference only once the digest
 # worker_image reported has an attestation that verifies. Its verify step runs the consumers'
-# `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over that digest and
+# `gh attestation verify` (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag") over that digest and
 # refuses a digest with no attestation whatever result worker_image_attest reports, as when that
 # call's own attest job skipped. No step after it may carry an if: or a continue-on-error:, else
 # that step could run past a failed verify.
@@ -1531,7 +2384,7 @@ run_verify_step() {
   : > "$work/calls"
   set +e
   out=$(cd "$work" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
-    GITHUB_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
+    RELEASE_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
     DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -c "$verify_step" 2>&1)
   rc=$?
   set -e
@@ -1548,141 +2401,6 @@ done
 run_verify_step refused
 check "no attestation that verifies: the step fails, so the steps after it name no version" \
   "$(is "$rc|$(contains "$out" 'no attestations found')" "1|true")"
-
-echo
-echo "Case 11b: restart leaves the release to a later unfinished run that holds this commit, else starts one"
-# The stub gh, first on PATH in a directory of its own. It logs each call to $GH_TEST_DIR/calls
-# as one line, each argument in brackets. `gh run list` prints $GH_TEST_RUNS, as `gh run list
-# --json databaseId,number,headSha,status` does; with $GH_TEST_LAND naming a clone, it first
-# lands a merge on origin's main from that clone, as a merge landing while the runs are listed
-# does, and lists that merge's queued run, number 101. `gh workflow run` prints a run URL, as gh
-# 2.102.0 does (nothing when $GH_TEST_QUIET is set). Either fails when $GH_TEST_FAIL names it
-# (list or run). Any other call fails as unexpected; gh-read.sh's read of the rate_limit route
-# after a call that exits 1 is answered apart, as in the stub above.
-mkdir -p "$work/restart-bin"
-cat > "$work/restart-bin/gh" <<'GH'
-#!/usr/bin/env bash
-[ "$1 $2" != "api rate_limit" ] || { echo 0; exit 0; }
-{ printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
-case "$1 $2" in
-  "run list")
-    [ "$GH_TEST_FAIL" != list ] || { echo "HTTP 502: the test failed this list" >&2; exit 1; }
-    if [ -n "$GH_TEST_LAND" ]; then
-      git -C "$GH_TEST_LAND" commit -q --allow-empty -m "fix: a merge landing while the runs are listed"
-      git -C "$GH_TEST_LAND" push -q origin HEAD:main
-      printf '[{"databaseId":9101,"number":101,"headSha":"%s","status":"queued"}]\n' "$(git -C "$GH_TEST_LAND" rev-parse HEAD)"
-    else
-      printf '%s\n' "$GH_TEST_RUNS"
-    fi ;;
-  "workflow run")
-    [ "$GH_TEST_FAIL" != run ] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
-    [ -n "$GH_TEST_QUIET" ] || echo "https://github.com/example/repo/actions/runs/7" ;;
-  *) echo "unexpected gh call: $*" >&2; exit 3 ;;
-esac
-GH
-chmod +x "$work/restart-bin/gh"
-# The commits: x1, the run's own checkout, and x2 on main from clone a, both pushed; then x3 on
-# main from clone b, pushed after clone a last fetched, so clone a holds it only once restart's
-# fetch has run. Clone a stands at x1, detached, as a publish job's checkout does.
-setup "$work/rs"
-ra="$work/rs/a"
-rseed=$(git -C "$ra" rev-parse HEAD)
-change "$ra" packages/pkg/index.js "fix: the first bug"
-x1=$(git -C "$ra" rev-parse HEAD)
-change "$ra" packages/pkg/index.js "fix: the second bug"
-x2=$(git -C "$ra" rev-parse HEAD)
-git -C "$ra" push -q origin HEAD:main
-git -C "$work/rs/b" pull -q --ff-only origin main
-change "$work/rs/b" packages/pkg/index.js "fix: the third bug"
-x3=$(git -C "$work/rs/b" rev-parse HEAD)
-git -C "$work/rs/b" push -q origin HEAD:main
-git -C "$ra" checkout -q --detach "$x1"
-# runs <number> <status> <commit>...: what `gh run list --json databaseId,number,headSha,status`
-# prints for those runs, the run numbered N having the id 9000+N.
-runs() {
-  local json='' sep=''
-  while [ $# -gt 0 ]; do
-    json+="$sep{\"databaseId\":$((9000 + $1)),\"number\":$1,\"headSha\":\"$3\",\"status\":\"$2\"}"
-    sep=,
-    shift 3
-  done
-  printf '[%s]' "$json"
-}
-restart_run() {
-  local lost=$1
-  shift
-  : > "$work/calls"
-  set +e
-  out=$(cd "$ra" && env GITHUB_REPOSITORY=example/repo GITHUB_REF_NAME=main GITHUB_RUN_NUMBER=100 \
-    GITHUB_SERVER_URL=https://github.com GH_TEST_DIR="$work" GH_TEST_RUNS='[]' GH_TEST_FAIL='' \
-    GH_TEST_QUIET='' GH_TEST_LAND='' PATH="$work/restart-bin:$PATH" "$@" "$release_push" restart release.yaml "$lost" 2>&1)
-  rc=$?
-  set -e
-  calls=$(<"$work/calls")
-}
-list=$(argv run list --repo example/repo --workflow release.yaml --branch main --limit 50 --json databaseId,number,headSha,status)
-dispatch() { argv workflow run release.yaml --repo example/repo --ref main -f "lost_races=$1"; }
-by_hand='gh workflow run release\.yaml --repo example/repo --ref main'
-check "clone a does not hold the third fix yet" "$(git -C "$ra" cat-file -e "$x3^{commit}" 2>/dev/null && echo false || echo true)"
-restart_run 0 GH_TEST_RUNS="$(runs 100 in_progress "$x1" 101 in_progress "$x3")"
-check "a later unfinished run on a commit only origin holds: exits 0, starting nothing" "$(is "$rc|$calls" "0|$list")"
-check "a later unfinished run on a commit only origin holds: the notice names the run and its commit" \
-  "$(contains "$out" "^::notice title=No release run started::another run took this run.s version first; run https://github\.com/example/repo/actions/runs/9101, started later and not finished, is on main at $x3, which holds this commit: it releases this commit, or fails where a person sees it$")"
-check "a later unfinished run on a commit only origin holds: restart fetched it" "$(git -C "$ra" cat-file -e "$x3^{commit}" 2>/dev/null && echo true || echo false)"
-restart_run 0 GH_TEST_RUNS="$(runs 100 in_progress "$x1" 99 in_progress "$x2")"
-check "only this run and an older one unfinished: starts a run with lost_races 1" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-check "only this run and an older one unfinished: the notice names the run gh printed" \
-  "$(contains "$out" '^::notice title=Release run started::another run took this run.s version first, so a new run on main, https://github\.com/example/repo/actions/runs/7, releases this commit (lost_races 1)$')"
-restart_run 2
-check "lost_races 2, no other run: starts a run with lost_races 3" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 3)")"
-restart_run 3
-check "lost_races 3, no other run: exits 1, starting nothing" "$(is "$rc|$calls" "1|$list")"
-check "lost_races 3, no other run: the error names the command a person runs" \
-  "$(contains "$out" "^::error title=No release run started::release-push\.sh restart: this run and the 3 before it each lost their version to another run; start a run by hand once releases stop landing: $by_hand$")"
-for status in queued in_progress; do
-  restart_run 0 GH_TEST_RUNS="$(runs 101 "$status" "$x2")"
-  check "a later $status run on a descendant: exits 0, starting nothing" "$(is "$rc|$calls" "0|$list")"
-done
-restart_run 3 GH_TEST_RUNS="$(runs 101 queued "$x2")"
-check "the same at lost_races 3: left to that run, exit 0" "$(is "$rc|$calls" "0|$list")"
-restart_run 0 GH_TEST_RUNS="$(runs 102 in_progress "$x1")"
-check "a later unfinished run on this very commit: exits 0, starting nothing, naming it" \
-  "$(is "$rc|$calls|$(contains "$out" 'actions/runs/9102, started later')" "0|$list|true")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 completed "$x2" 99 in_progress "$x2")"
-check "a later finished run and an older unfinished one on a descendant: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress "$rseed")"
-check "a later unfinished run on an ancestor: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress 0123456789abcdef0123456789abcdef01234567)"
-check "a later unfinished run on a commit neither side holds: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress HEAD)"
-check "a later run whose commit is a ref name, not a sha: not read as git would read it, a run is started" \
-  "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_QUIET=1
-check "gh prints no URL: the notice says where to look" "$(contains "$out" 'so a new run on main, the newest run of release\.yaml, releases this commit (lost_races 1)$')"
-restart_run 0 GH_TEST_FAIL=list
-check "gh run list fails: exits non-zero, starting nothing" "$([ "$rc" != 0 ] && [ "$calls" = "$list" ] && echo true || echo false)"
-restart_run 0 GH_TEST_FAIL=run
-check "gh workflow run fails: exits non-zero, gh's own error shown" \
-  "$(is "$([ "$rc" != 0 ] && echo failed || echo passed)|$(contains "$out" '^HTTP 403: Resource not accessible by integration$')" 'failed|true')"
-# shellcheck disable=SC2016 # literal $(…), the forged count under test
-for lost in 'a[$(touch pwned)]' 1e3 100 01 ''; do
-  restart_run "$lost"
-  printf -v shown '%q' "$lost"
-  check "lost_races $shown: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-done
-check "a forged lost_races: nothing in it ran" "$([ ! -e "$ra/pwned" ] && echo true || echo false)"
-check "a forged lost_races: the error names it and the command a person runs" \
-  "$(contains "$out" "^::error title=No release run started::release-push\.sh restart: lost_races '' is not a count from 0 to 99; start a run by hand: $by_hand$")"
-for name in GITHUB_REPOSITORY GITHUB_REF_NAME GITHUB_RUN_NUMBER; do
-  restart_run 0 "$name="
-  check "no $name: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-done
-restart_run 0 GITHUB_RUN_NUMBER=abc
-check "a GITHUB_RUN_NUMBER that is not a number: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-restart_run 0 GH_TEST_LAND="$work/rs/b"
-landed=$(git -C "$work/rs/b" rev-parse HEAD)
-check "a merge that lands while the runs are listed: fetched after the list, so its run is waited for, not doubled" \
-  "$(is "$rc|$calls|$(contains "$out" "is on main at $landed, which holds this commit")" "0|$list|true")"
 
 echo
 echo "Case: push-tag pushes a tag with the deploy key and leaves no key behind"
@@ -2472,6 +3190,42 @@ out=$("$release_push" handed envoy-infra-v 0.1.0 "$hd/real" 2>"$hd/no-files.err"
 rc=$?
 set -e
 refused "no file to check"
+
+echo
+echo "Case: handed takes X.Y.Z-infra8591.N under the AWS provider's prefix, and that prefix nothing else"
+# The six files aws-provider-publish names from pins.json's version, as aws-provider-build hands
+# them over.
+pd="$hd/provider"
+mkdir -p "$pd"
+provider_names=()
+for target in "${handed_targets[@]}"; do
+  provider_names+=("pulumi-resource-aws-v7.50.0-infra8591.1-$target.tar.gz")
+done
+provider_names+=(pulumi-resource-aws-v7.50.0-infra8591.1-source.tar.gz pulumi-resource-aws-v7.50.0-infra8591.1-build.json)
+for name in "${provider_names[@]}"; do
+  printf 'bytes of %s\n' "$name" > "$pd/$name"
+done
+handed_provider() {
+  set +e
+  out=$(cd "$hd" && "$release_push" handed "$1" "$2" "$pd" "${provider_names[@]}" 2>"$hd/provider.err")
+  rc=$?
+  set -e
+  err=$(<"$hd/provider.err")
+}
+handed_provider envoy-infra-aws-v 7.50.0-infra8591.1
+check "the provider's files and version: prints exactly its tag, saying nothing on stderr" \
+  "$(is "$rc|$out|$err" "0|envoy-infra-aws-v7.50.0-infra8591.1|")"
+for entry in "${provider_malformed[@]}"; do
+  what=${entry%%=*} v=${entry#*=}
+  handed_provider envoy-infra-aws-v "$v"
+  refused "a provider version of $what"
+  check "a provider version of $what: names it and the form" \
+    "$(contains "$err" "version ${v//./\\.} is not X\.Y\.Z-infra8591\.N, each field a number without leading zeros and N above 0; refusing it$")"
+done
+handed_provider envoy-infra-v 7.50.0-infra8591.1
+refused "the provider's version under envoy-infra-v"
+check "the provider's version under envoy-infra-v: refused as not X.Y.Z" \
+  "$(contains "$err" 'version 7\.50\.0-infra8591\.1 is not X\.Y\.Z, each field a number without leading zeros; refusing it$')"
 
 echo
 echo "Case: legion-targets prints the legion targets, one a line, and refuses one that is not <os>/<arch>"
@@ -3683,4 +4437,135 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+echo
+echo "Case: the version tag steps and the index step read what they wrote again until the registry shows it"
+# release-envoy-listener.yaml's 'Tag the Envoy image with the release version' and release.yaml's
+# 'Tag the worker image with the legion version' write the version tag with `docker buildx
+# imagetools create` and read it back, failing unless it names the digest they tagged; the index
+# step the three index jobs of release-envoy-listener.yaml share writes the index and reads it
+# back by its digest. A registry can answer "not found", or the digest a tag named before, for a
+# moment after it writes a reference, so each step reads up to six times, with waits of 1, 2, 4,
+# 8 and 16 seconds between the reads, fails unless one of them shows what it wrote, and writes
+# once. Each step's `run:` is read out of its workflow by name and run under `bash -e`, as GitHub
+# runs it, with a stand-in docker whose reads answer the case's list in order and refuse a read of
+# any reference but the one the step wrote, a stand-in gh for the Envoy step's attestation check,
+# and a stand-in sleep that waits for nothing and logs each wait. buildx's words for a reference
+# the registry does not hold are the ones the 'Determine latest' case above records.
+mkdir -p "$work/readback-bin"
+cat > "$work/readback-bin/docker" <<'SH'
+#!/usr/bin/env bash
+# `docker buildx imagetools create …` writes, putting READBACK_INDEX in its --metadata-file where
+# one is given. `docker buildx imagetools inspect …` refuses any arguments but READBACK_READ, and
+# answers the next line of $READBACK_DIR/answers, the last one again once they run out:
+# `digest:<digest>` prints the digest; `err:<text>` prints the text on stderr and exits 1, as
+# buildx refuses; any other line is refused.
+printf '%s\n' "$*" >> "$READBACK_DIR/calls"
+[ "$1 $2" = "buildx imagetools" ] || { echo "unexpected docker call: $*" >&2; exit 3; }
+case $3 in
+  create)
+    shift 3
+    while [ $# -gt 1 ]; do
+      [ "$1" != --metadata-file ] || printf '{"containerimage.descriptor":{"digest":"%s"}}\n' "$READBACK_INDEX" > "$2"
+      shift
+    done
+    ;;
+  inspect)
+    [ "${*:4}" = "$READBACK_READ" ] || { echo "unexpected read: ${*:4}" >&2; exit 3; }
+    reads=$(grep -c '^buildx imagetools inspect' "$READBACK_DIR/calls")
+    answers=$(wc -l < "$READBACK_DIR/answers")
+    answer=$(sed -n "$((reads < answers ? reads : answers))p" "$READBACK_DIR/answers")
+    case $answer in
+      digest:*) echo "${answer#digest:}" ;;
+      err:*) printf '%s\n' "${answer#err:}" >&2; exit 1 ;;
+      *) echo "unknown answer: $answer" >&2; exit 3 ;;
+    esac
+    ;;
+  *) echo "unexpected docker call: $*" >&2; exit 3 ;;
+esac
+SH
+cat > "$work/readback-bin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "$1 $2" = "attestation verify" ] || { echo "unexpected gh call: $*" >&2; exit 3; }
+SH
+cat > "$work/readback-bin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$READBACK_DIR/sleeps"
+SH
+chmod +x "$work/readback-bin/docker" "$work/readback-bin/gh" "$work/readback-bin/sleep"
+readback_image=ghcr.io/example/repo/envoy
+readback_digest=sha256:$(printf '4%.0s' $(seq 64))
+readback_other=sha256:$(printf '5%.0s' $(seq 64))
+# readback_run <step body> <read> <answer>...: that body under `bash -e` with the environment its
+# job gives it, the stand-ins first on PATH and the stand-in docker's reads, of <read> alone,
+# answering the <answer>s in order; leaves rc, out (combined), writes (how many `imagetools create`
+# it ran) and sleeps (each wait, a space after each).
+readback_run() {
+  local body=$1 read=$2 dir="$work/readback"
+  shift 2
+  rm -rf "$dir"
+  mkdir -p "$dir/temp/digests"
+  touch "$dir/temp/digests/$(printf '6%.0s' $(seq 64))" "$dir/temp/digests/$(printf '7%.0s' $(seq 64))"
+  printf '%s\n' "$@" > "$dir/answers"
+  : > "$dir/calls"
+  : > "$dir/sleeps"
+  set +e
+  out=$(cd "$dir" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
+    GITHUB_SHA=8888888888888888888888888888888888888888 SHA=8888888888888888888888888888888888888888 \
+    GITHUB_OUTPUT="$dir/output" RUNNER_TEMP="$dir/temp" IMAGE="$readback_image" \
+    DIGEST="$readback_digest" VERSION=1.2.3 READBACK_DIR="$dir" READBACK_INDEX="$readback_digest" \
+    READBACK_READ="$read" \
+    PATH="$work/readback-bin:$PATH" bash -e -c "$body" 2>&1)
+  rc=$?
+  set -e
+  writes=$(grep -c '^buildx imagetools create' "$dir/calls" || true)
+  sleeps=$(tr '\n' ' ' < "$dir/sleeps")
+}
+tag_read="--format {{.Manifest.Digest}} $readback_image:1.2.3"
+tag_missing="err:ERROR: $readback_image:1.2.3: not found"
+for tag_step in \
+  "release-envoy-listener.yaml|release_publish|Tag the Envoy image with the release version" \
+  "release.yaml|worker_image_release|Tag the worker image with the legion version"; do
+  IFS='|' read -r file job name <<<"$tag_step"
+  body=$(workflow="$script_dir/../workflows/$file" workflow_step_run "$job" "$name")
+  check "$file's '$name' step writes the version tag" \
+    "$(contains "$body" 'docker buildx imagetools create --prefer-index=false --tag "\$IMAGE:\$VERSION" "\$IMAGE@\$DIGEST"')"
+  readback_run "$body" "$tag_read" "digest:$readback_digest"
+  check "  a tag the first read finds: exit 0 after one write and no wait" \
+    "$(is "$rc|$writes|$sleeps|$(contains "$out" "^$readback_image:1\.2\.3 names $readback_digest$")" "0|1||true")"
+  readback_run "$body" "$tag_read" "$tag_missing" "digest:$readback_digest"
+  check "  a tag the first read does not find: read again after a second and not written again, exit 0" \
+    "$(is "$rc|$writes|$sleeps|$(contains "$out" "^$readback_image:1\.2\.3 names $readback_digest$")" "0|1|1 |true")"
+  readback_run "$body" "$tag_read" "digest:$readback_other" "digest:$readback_digest"
+  check "  a tag the first read finds at the digest it named before: read again after a second, exit 0" \
+    "$(is "$rc|$writes|$sleeps|$(contains "$out" "^$readback_image:1\.2\.3 names $readback_other yet; reading it again in 1s$")" \
+      "0|1|1 |true")"
+  readback_run "$body" "$tag_read" "$tag_missing" "$tag_missing" "$tag_missing" "$tag_missing" \
+    "$tag_missing" "digest:$readback_digest"
+  check "  a tag the sixth read finds: exit 0 after waits of 1, 2, 4, 8 and 16 seconds" \
+    "$(is "$rc|$writes|$sleeps" "0|1|1 2 4 8 16 ")"
+  readback_run "$body" "$tag_read" "$tag_missing"
+  check "  a tag no read finds: exit 1 after those waits, naming the tag beside buildx's words" \
+    "$(is "$rc|$sleeps|$(contains "$out" "^::error::$readback_image:1\.2\.3 names nothing buildx could read (its words are above), not $readback_digest, ")|$(contains "$out" "^ERROR: $readback_image:1\.2\.3: not found$")" \
+      "1|1 2 4 8 16 |true|true")"
+  readback_run "$body" "$tag_read" "digest:$readback_other"
+  check "  a tag that names another digest at every read: exit 1 after those waits, naming that digest" \
+    "$(is "$rc|$sleeps|$(contains "$out" "^::error::$readback_image:1\.2\.3 names $readback_other, not $readback_digest, ")" \
+      "1|1 2 4 8 16 |true")"
+done
+index_body=$(workflow="$listener_workflow" workflow_step_run image_index "Create the image index")
+index_read="$readback_image@$readback_digest"
+index_missing="err:ERROR: $readback_image@$readback_digest: not found"
+check "release-envoy-listener.yaml's index step writes the index" \
+  "$(contains "$index_body" 'docker buildx imagetools create --metadata-file')"
+readback_run "$index_body" "$index_read" "digest:$readback_digest"
+check "  an index the first read finds: exit 0 after one write and no wait, its digest the step's output" \
+  "$(is "$rc|$writes|$sleeps|$(<"$work/readback/output")" "0|1||digest=$readback_digest")"
+readback_run "$index_body" "$index_read" "$index_missing" "digest:$readback_digest"
+check "  an index the first read does not find: read again after a second and not written again, exit 0" \
+  "$(is "$rc|$writes|$sleeps" "0|1|1 ")"
+readback_run "$index_body" "$index_read" "$index_missing"
+check "  an index no read finds: exit 1 after waits of 1, 2, 4, 8 and 16 seconds, naming it" \
+  "$(is "$rc|$sleeps|$(contains "$out" "^::error::buildx could not read $readback_image@$readback_digest, the index this step pushed")" \
+    "1|1 2 4 8 16 |true")"
+
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-gaps, release-section, aws-provider-decision, aws-provider-notes, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"

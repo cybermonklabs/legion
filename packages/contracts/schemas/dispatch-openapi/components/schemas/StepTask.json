@@ -1,5 +1,15 @@
 {
   "properties": {
+    "document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/StepPlanDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "needs": {
       "items": {
         "type": "string"
@@ -29,6 +39,7 @@
     }
   },
   "required": [
+    "document",
     "task",
     "needs",
     "steps"

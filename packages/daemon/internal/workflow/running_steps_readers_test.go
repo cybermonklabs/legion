@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
-// reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
-// reviewer's step 2, and c stopped at the tester's step 3. The rows are written through the record
-// directly, so each task stands where the case puts it without driving its moves, and then the
-// copy of where they put key (standAsRows). It answers the issue as the store reads it, whose
-// running steps are the implementer's and the reviewer's: a stopped task's step is no running step.
 func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -41,6 +35,10 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 				Type: roles[role].Type, Agent: claim.Agent(role + "-" + task)})
 		}
 	}
+	tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+		State: record.TaskWaiting, Needs: []string{"a", "b", "c"}})
+	steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "z", Position: 1, Role: "implementer",
+		Type: roles["implementer"].Type, Agent: "implementer-z"})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
 		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
@@ -63,38 +61,15 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	return *read
 }
 
-// Each path that gives a claim work at a boot or a wake reaches each running step of an issue:
-// with task a at the implementer's step 1, task b at the reviewer's step 2 and task c stopped at the
-// tester's step 3, while the issue stands in implementing, each path reaches the claim of the
-// implementer's step and of the reviewer's, each once, and not the tester's, whose task runs no
-// step. The paths are the readers of the worker of an issue's open step:
-//   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
-//     runs as (suspendedPhaseOwners);
-//   - a paused release's cancel selects each open step's worker for its backstop (OpenStepsOf, StepWorker);
-//   - a CI settlement wakes each step's released claim (wakeOnSettlement);
-//   - the catch-up gives the ready claim of each step its step's task (readyStep, which
-//     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
-//   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
-//     which phaseWorkerRecord's guard shares);
-//   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion selects each step's worker and task scope (OpenStepWorkers).
+//   - the tick and stalled-tree measure use unpromptedPhaseWorker to classify each step's worker;
 //
-// An issue of one task reaches its one role on each path, since the steps of an issue of one
-// task that take work name the role of the phase it stands in, and at step the role of its step
-// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). Each path
-// that composes a step's start (the boot's start, the ready's start, the silence repair's prompt)
-// is held at its selection here: that start reads the walk of the issue's run, which reads the one
-// task of a plan.
-//
-// The fault it catches is a running step that no resume path reaches (its control: one path read
-// through the role of the issue's phase alone, recordtest.LineRole, which gives the reviewer
-// nothing on that path).
+// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). The test
+// checks which step each reader selects, not the task text composed for the selected step.
 func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
 	reached := []claim.Role{claim.RoleImplementer, claim.RoleReviewer}
-	// stepPhase is the phase each reached role's step runs as.
 	stepPhase := map[claim.Role]phase.Phase{claim.RoleImplementer: phase.Implementing, claim.RoleReviewer: phase.Reviewing}
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -134,8 +109,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	// An issue of one task at a step of a role the deployment defines: the boot's resume by rule
-	// starts its suspended worker again, at step.
 	t.Run("the boot's resume of a step of the deployment", func(t *testing.T) {
 		const atStep = "LEGION-210"
 		seedIssue(t, pool, record.Issue{Key: atStep, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -223,7 +196,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)
 		}
-		// Each running step's worker is its role's own claim here: no row names another.
 		var wantWoken []claim.Token
 		for _, role := range reached {
 			wantWoken = append(wantWoken, wakeToken(t, role))
@@ -252,7 +224,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the silence repair", func(t *testing.T) {
+	t.Run("the silence classification", func(t *testing.T) {
 		for _, role := range roles {
 			s := aSilentImplementer()
 			s.issue.Running, s.role = stored.Running, role
@@ -322,15 +294,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 
 }
 
-// The idle release takes no claim of a running step: with task a at the implementer's step and
-// task b at the reviewer's while the issue stands in implementing, the phase reminder of each one's
-// claim, due now, holds the pod (IdleHoldReminder, idlePhaseOpen over the view's running steps), and
-// a due reminder of the tester's claim, whose role runs no step, holds nothing, so the pod is
-// released.
-//
-// The fault it catches is a release that reads the role of the issue's phase alone (its control:
-// idlePhaseOpen on recordtest.LineRole(view.Phase), which releases the pod and takes the reviewer's
-// claim under its due reminder).
 func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 	t.Parallel()
 	view := idleChild()
@@ -377,16 +340,6 @@ func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 	}
 }
 
-// The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and
-// in each hold the issue can take, name the role of the phase it stands in (recordtest.LineRole) and, at
-// step, the role of the step the plan names. They name none at the architect's admitted and
-// accepting, none while the issue is held and none where no role works. Each row reads its running
-// steps from the rows the read of its plan rows gives (pods.RunningColumn: one row for its task
-// while that task runs, none for a task waiting, stopped or done), as the issue's own record reads
-// them (record.IssueStanding).
-//
-// The fault it catches is a change to OpenStepsOf itself: one that reads a held issue's steps as
-// taking work fails the rows of the holds, and one that takes the architect's step fails accepting.
 func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {
 	t.Parallel()
 	row := func(kind string, position int, role string, at int) []pods.RunningRow {
@@ -423,8 +376,6 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A held task's row carries its hold, as pods.RunningColumn reads it; the owner's
-			// acceptance likewise carries its owner key rather than a phase worker's agent.
 			for i := range tc.rows {
 				tc.rows[i].Held = tc.at == phase.Held
 			}
