@@ -1,7 +1,7 @@
 # v2c-no-latch-write: V2c's repair removed: a committing registration leaves the latch as it is, so a registration after R2 makes a live head with no latch. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -602,8 +602,7 @@
+@@ -606,8 +606,7 @@
      // equal to the head), where the key is activated and the latch is absent or below the key's place,
      // catch-up writes the latch from the key in the registration's batch; a refused registration
      // (transfer_pending, a moved binding or a challenge) writes no latch.

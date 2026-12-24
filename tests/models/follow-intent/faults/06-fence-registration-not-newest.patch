@@ -10,7 +10,7 @@
          revision: h.revision, seenHigh: highestSeen(h), readPlace: h.session.place, readOps: h.log.length() }),
          lastEvent: "tail" })
      }
-@@ -580,7 +580,7 @@
+@@ -584,7 +584,7 @@
      // An acknowledged registration writes conditionally on its binding's revision: a head that became
      // live, or any write of the key since the read, answers a new challenge.
      val bindingMoved = old.kind == "live" or old.rev != l.answer.head.rev

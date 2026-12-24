@@ -10,7 +10,7 @@
        base: snapshotOf(s.hosts.get(host(i)), ctx(i)).base, position: s.hosts.get(host(i)).position }), lastEvent: "start" })
    }
    action readTail(i: int): bool = {
-@@ -580,7 +580,7 @@
+@@ -584,7 +584,7 @@
      // An acknowledged registration writes conditionally on its binding's revision: a head that became
      // live, or any write of the key since the read, answers a new challenge.
      val bindingMoved = old.kind == "live" or old.rev != l.answer.head.rev

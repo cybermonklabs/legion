@@ -1,8 +1,8 @@
 # 21-plain-snapshot-at-arrival: A settle places its snapshot at its arrival: host changes before it are not replayed. Violates noDroppedHostTopicReturns.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -462,7 +462,7 @@
-     val supplied = if (l.failedTexts) composed else l.resolved
+@@ -466,7 +466,7 @@
+     val supplied = if (l.failedTexts) composed else settledSet
      val tid = if (l.transfer > 0) l.transfer else l.answer.latch
      val base = if (BASE_RULE == "read") l.readOps
 -      else if (BASE_RULE == "older") (if (l.transfer > 0) h.session.base else snapshotOf(h, ctx(i)).base)

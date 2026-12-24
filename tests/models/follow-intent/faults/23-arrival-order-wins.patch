@@ -1,7 +1,7 @@
 # 23-arrival-order-wins: The settle that arrives last replaces the snapshot, whatever its place. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -469,7 +469,7 @@
+@@ -473,7 +473,7 @@
      val fresh = l.transfer > 0 and not(h.recorded.contains(l.transfer))
      // A transfer's set replaces the session snapshot only at a place above the one the library read;
      // a lower place records the id. The revision guard makes the read place the stored one.

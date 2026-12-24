@@ -1,7 +1,7 @@
 # 11a-missing-loss-not-signalled: A lost head with missing transferred topics gives no signal. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -652,7 +652,7 @@
+@@ -656,7 +656,7 @@
      // signals those the intent lacks. Over a head that gives no set, transfer_topics decide, or, where
      // the answer has none, a loss naming the latch's transfer.
      val byDigests = l.answer.head.kind == "retired" or l.answer.hasTopics

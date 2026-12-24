@@ -1,7 +1,7 @@
 # 29-unconditional-host-write: The host applies a write whatever revision the library read. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -524,7 +524,7 @@
+@@ -528,7 +528,7 @@
      all {
        l.phase == "settle",
        // The host applies a write only if its revision is still the one the library read.

@@ -458,8 +458,12 @@ module follow_intent_core {
   action settle(i: int): bool = {
     val l = s.libs.get(i)
     val h = s.hosts.get(host(i))
-    val composed = compose(l.resolved, l.deltas)
-    val supplied = if (l.failedTexts) composed else l.resolved
+    // R10: the activation's own settle (hold) settles the head's current follows as the session's
+    // intent, so a host change that another host committed since the activation counts; over a head
+    // that is no longer live it settles the activation's accepted set.
+    val settledSet = if (l.hold and s.heads.get(ctx(i)).kind == "live") s.heads.get(ctx(i)).follows else l.resolved
+    val composed = compose(settledSet, l.deltas)
+    val supplied = if (l.failedTexts) composed else settledSet
     val tid = if (l.transfer > 0) l.transfer else l.answer.latch
     val base = if (BASE_RULE == "read") l.readOps
       else if (BASE_RULE == "older") (if (l.transfer > 0) h.session.base else snapshotOf(h, ctx(i)).base)
@@ -872,10 +876,11 @@ module follow_intent_core {
     s.key == "activated", s.budget > 0,
     s' = norm({ ...s, key: "deleted", budget: s.budget - 1, lastEvent: "transfer key deleted" })
   }
-  // The collector deletes the session's latch record with no restore: no tail answer carries
-  // session_transfer or session_place until an activation writes the latch again.
+  // The collector deletes the session's latch record only once the transfer key holds a delete marker
+  // (read twice an hour apart, catch-up's latchExpired): while the key is activated the latch stays. No
+  // tail answer then carries session_transfer or session_place until an activation writes the latch.
   action collectLatch = all {
-    s.latch >= 1, s.budget > 0,
+    s.latch >= 1, s.key == "deleted", s.budget > 0,
     s' = norm({ ...s, latch: 0, budget: s.budget - 1, tags: s.tags.union(Set("latchCollected")),
       lastEvent: "collector deleted the latch" })
   }

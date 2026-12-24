@@ -1,7 +1,7 @@
 # 02-change-before-activation-settle: A follow is sent while the activation's settle is pending. Violates changesWaitForStartAndSettle.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -709,7 +709,7 @@
+@@ -713,7 +713,7 @@
      all {
        s.calls.contains(k), not(k.retry), old.kind == "live", id > 0,
        k.resend or not(s.calls.exists(q => q.i == i and not(q.retry) and not(q.resend) and q.n < k.n)),

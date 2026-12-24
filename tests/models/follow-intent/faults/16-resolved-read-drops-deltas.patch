@@ -1,12 +1,12 @@
 # 16-resolved-read-drops-deltas: The settle after a resolved texts read drops the changes committed while unknown. Violates resolvedReadKeepsCommittedDeltas.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -459,7 +459,7 @@
-     val l = s.libs.get(i)
-     val h = s.hosts.get(host(i))
-     val composed = compose(l.resolved, l.deltas)
--    val supplied = if (l.failedTexts) composed else l.resolved
-+    val supplied = l.resolved
+@@ -463,7 +463,7 @@
+     // that is no longer live it settles the activation's accepted set.
+     val settledSet = if (l.hold and s.heads.get(ctx(i)).kind == "live") s.heads.get(ctx(i)).follows else l.resolved
+     val composed = compose(settledSet, l.deltas)
+-    val supplied = if (l.failedTexts) composed else settledSet
++    val supplied = settledSet
      val tid = if (l.transfer > 0) l.transfer else l.answer.latch
      val base = if (BASE_RULE == "read") l.readOps
        else if (BASE_RULE == "older") (if (l.transfer > 0) h.session.base else snapshotOf(h, ctx(i)).base)
