@@ -233,7 +233,6 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 			return row, nil
 		}
 		delete(env, "LEGION_MODELS_GO_EXEC")
-		// test2json observes the wrapper's exit as well as the binary's frames.
 		argv = append(argv, filepath.Join(root, runner))
 	}
 	argv = append(argv, declared.Binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)
@@ -316,9 +315,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goTestCommand(test, "-json", "-run", pattern)
-	// On the Bazel Go leg, go test keeps its JSON report and runs its native test
-	// binary through the declared live case clock. Fault and fuzz runs are controls,
-	// not acceptance cases; a cap violation must not be mistaken for a caught fault.
 	if runner != "" && fuzz == "" && row.Fault == "" {
 		root := env["TEST_SRCDIR"]
 		if !filepath.IsAbs(root) {
