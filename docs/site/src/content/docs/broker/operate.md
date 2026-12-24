@@ -2513,7 +2513,7 @@ See [`decideSession`](https://github.com/cybermonklabs/legion/blob/main/packages
 
 On a relayed approve or deny for a machine login or a box sign-in approval, the broker checks the approver's hold before starting the decision transaction.
 It asks Dispatch again if the request has time left to ask, even if a cached answer exists.
-With too little time to ask it uses a current cached or saved answer; if an ask fails because Dispatch cannot be reached, it uses the saved answer.
+If the fresh check runs out of time to ask, the broker does not use a cached or saved not-held answer to approve or deny. The approver can retry. If Dispatch is unreachable, the broker can still use the saved answer under its outage rules.
 A held approver gets `403 MEMBERSHIP_HELD` from the broker and `401 MEMBERSHIP_HELD` from Dispatch; an uncheckable hold gets `503 HOLD_UNCHECKABLE` from the broker and `503 IDENTITY_UNAVAILABLE` from Dispatch.
 The broker checks the approver's hold, not whether the caller's presenting credential was revoked after Dispatch's check.
 See [`decideRecord` and `decideSignInApprove`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/api/handlers_ui_records.go).
