@@ -62,11 +62,6 @@ func (p podSeries) state() State {
 	return StateUnknown
 }
 
-// seriesRead is one instant query of the reads readSeries makes, the labels its answer names the
-// pod and its place by, and what it sets of a pod from each series it answers. Kubernetes' system
-// metrics write pod_name, cluster_name and namespace_name; kube-state-metrics pod, cluster and
-// namespace; the pod-owner exporter's container info pod, cluster and exported_namespace; the
-// eviction counters pod, cluster_name and namespace.
 type seriesRead struct {
 	query                   string
 	pod, cluster, namespace string
@@ -148,9 +143,6 @@ func (r *Reader) readSeries(ctx context.Context, location Location, pods []strin
 			set: func(p *podSeries, _ promSample) { p.evicted = true }})
 	}
 	if r.cfg.OOMKills != "" {
-		// The kills name a container by its runtime id; kube_pod_container_info ties that id, which
-		// it writes with its runtime's scheme, to the pod. A restarted container has a new id, so an
-		// older kill names no container the pod runs now unless the series of its last hour holds it.
 		containers := `label_replace(last_over_time(kube_pod_container_info{pod=~` + match + held("cluster", "exported_namespace") +
 			ownerExporter + `}[` + endWindow + `]), "container_id", "$1", "container_id", "[a-z]+://(.+)")`
 		kills := `sum by (container_id) (sum_over_time(` + r.cfg.OOMKills + `{` + project + `,cluster_name=` + cluster + `}[` + endWindow + `])) > 0`
@@ -191,7 +183,6 @@ func (r *Reader) readSeries(ctx context.Context, location Location, pods []strin
 	return series, nil
 }
 
-// alternatives is a quoted PromQL regular expression matching exactly one of values.
 func alternatives(values []string) string {
 	quoted := make([]string, len(values))
 	for index, value := range values {
@@ -268,7 +259,6 @@ func shorten(body []byte) string {
 	return text
 }
 
-// escapeConsole writes text as the Cloud console reads a value in its address.
 func escapeConsole(text string) string {
 	return strings.ReplaceAll(url.QueryEscape(text), "+", "%20")
 }

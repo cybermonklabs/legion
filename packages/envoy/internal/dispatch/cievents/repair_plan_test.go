@@ -7,22 +7,6 @@ import (
 	"testing"
 )
 
-// The read of one head's give-ups (headGaveUp, which Read runs) reads only that head's rows of the
-// record and of the pull request tables: no scan of ci_check_runs, ci_check_suites,
-// ci_workflow_runs, pull_request_heads or pull_request_former_heads returns or filters out more
-// rows a loop than the head holds in that table, and none has an index condition that names no
-// value of its index's first key, with sequential and bitmap scans off. Such a condition walks
-// every entry of the index and tests each, and no row count shows the entries it passes over. Head
-// A, an open pull request's head, holds 2 runs, 1 suite and 1 workflow run; head B, also open, 40
-// runs, 4 suites and 4 workflow runs, and its pull request 3 former heads; head C, a merge-group
-// head, 4 merge_group workflow runs. Postgres moves the head filter into a DISTINCT ON subquery
-// only where its keys name the head, and never into a set operation that holds EXCEPT, so a key
-// without the head reads B's rows, and quiet_heads' former-head exclusion as an EXCEPT reads every
-// open head, every merge-group run and every former head.
-// Mutants: need 7's newest attempt keyed by run alone (a scan of ci_workflow_runs reads B's;
-// fails); quiet_heads' exclusion as an EXCEPT (a scan of pull_request_heads reads B's; fails); no
-// pull_request_former_heads_repo_head (a scan of pull_request_former_heads walks its primary key,
-// (repo, number, head_sha), by head_sha; fails).
 func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

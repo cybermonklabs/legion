@@ -27,10 +27,6 @@ func Output(cmd *exec.Cmd) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// OutputWithin runs cmd, a go command exec.CommandContext made with ctx, as Output does, and
-// reports whether ctx had ended once go exited. A run that ctx ended always has an error for the
-// caller's message to carry: go's own, or, where go exited 0 as ctx ended, one that names the
-// command and carries its standard output.
 func OutputWithin(ctx context.Context, cmd *exec.Cmd) (out []byte, ended bool, err error) {
 	out, err = Output(cmd)
 	if ctx.Err() == nil {

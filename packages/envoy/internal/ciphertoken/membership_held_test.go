@@ -46,11 +46,6 @@ func TestVerifierCarriesHeld(t *testing.T) {
 	}
 }
 
-// The broker counts a not-held answer's validity no later than its not_held_until: the whole
-// seconds left to it. Once that deadline passes, the broker answers it passed
-// (oauthwire.NotHeldUntilPassed) with no validity at all, which every check refuses
-// ErrStandingLapsed, unavailable and not a refusal of the token, and never remembers. A held
-// answer that holds for no time is its token's expiry, never a lapse.
 func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)

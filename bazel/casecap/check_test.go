@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// In-memory durations; no sleep. Completes in milliseconds.
 func TestGoCaseCap(t *testing.T) {
 	for _, tc := range []struct {
 		name, records, fragment, wantText string
@@ -40,7 +39,6 @@ func TestGoCaseCap(t *testing.T) {
 	}
 }
 
-// Fabricated Bun 1.4.4 report shapes; completes in milliseconds.
 func TestBunCaseCap(t *testing.T) {
 	row := `<testcase name="row" file="a.test.ts" line="42" time="61.0"/>`
 	wrap := func(body string, count string) string {

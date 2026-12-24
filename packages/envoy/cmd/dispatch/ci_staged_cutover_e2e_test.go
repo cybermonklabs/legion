@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// GitHub reports a success and the lane reports a failure for the same check and head. The
-// sources must disagree so reading the wrong source cannot pass the test.
 func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T) {
 	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
 	s.env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"

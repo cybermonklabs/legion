@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-// The settings the probe reads from its environment (README.md). The hub's NATS credential and
-// its reach are bus.Dial's own variables, and a broker session credential's are
-// internal/cipherclient's; neither is read here.
 const (
 	ListenerURLSetting  = "ENVOY_PROBE_LISTENER_URL"
 	NATSURLsSetting     = "NATS_URLS"
@@ -24,19 +21,14 @@ const (
 	ReceiptBoundSetting = "ENVOY_PROBE_RECEIPT_BOUND"
 	MetricsAddrSetting  = "ENVOY_PROBE_METRICS_ADDR"
 	TokenFileSetting    = "ENVOY_PROBE_TOKEN_FILE"
-	// ControlAddrSetting is the observation build's control server's loopback address; every
-	// other build refuses it at its start (cmd/envoy-probe).
-	ControlAddrSetting = "ENVOY_PROBE_CONTROL_ADDR"
+	ControlAddrSetting  = "ENVOY_PROBE_CONTROL_ADDR"
 )
 
-// The defaults of the two durations: a send of each path every 15 s, so a stop of delivery fires
-// its rule within 15 + 60 + a scrape and an evaluation, and a message overdue 60 s after its send.
 const (
 	DefaultInterval     = 15 * time.Second
 	DefaultReceiptBound = 60 * time.Second
 )
 
-// Settings is what the probe runs with.
 type Settings struct {
 	ListenerURL  string
 	NATSURLs     []string
@@ -49,8 +41,6 @@ type Settings struct {
 	TokenFile    string
 }
 
-// LoadSettings reads the probe's settings from getenv, refusing each one that is missing or
-// unusable, naming it.
 func LoadSettings(getenv func(string) string) (Settings, error) {
 	value := func(name string) string { return strings.TrimSpace(getenv(name)) }
 	required := func(name string) (string, error) {

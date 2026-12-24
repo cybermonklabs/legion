@@ -15,13 +15,6 @@ func heldStatus(owner, repo, sha, state, createdAt string) contracts.StatusObser
 	}
 }
 
-// A commit status of a `status` delivery goes onto every record the store holds of its commit,
-// under either spelling of the repository, and onto no record of another commit or another
-// repository. Each record it changed holds the status and is re-armed, so the summary loop settles
-// it again, and keeps its webhook mark as it found it. The record keeps a terminal status alone, as
-// it keeps a read's: a newer pending status writes no record. The same status delivered again
-// changes nothing, and a commit the store holds no record of takes the status nowhere: the store
-// makes no record.
 func TestAStatusDeliveryFoldsOntoEveryRecordOfItsCommit(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

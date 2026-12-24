@@ -121,7 +121,6 @@ func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []
 	return s.Store.ArchitectEntries(ctx, tx, issues)
 }
 
-// A ready reads the phase rows once, whether it sends a conflict notice or resumes a review.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
@@ -271,14 +270,6 @@ func assertNothingActed(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 	}
 }
 
-// GitHub computes mergeability in a background job and can answer CONFLICTING about a base it has
-// not caught up with, so one read acts on nothing. The first read
-// records itself and queues the second read a minute after it; a MERGEABLE read releases it and
-// logs both reads; a CONFLICTING read sooner than the minute changes nothing, and the one a minute
-// after the first confirms the conflict and acts; the second read's row ending on GitHub's UNKNOWN
-// releases the first read, and the next CONFLICTING read is a first read again; a read against
-// another base branch is a first read of its own; and a read a minute later of another head than
-// the record stands at confirms nothing.
 func TestAConflictIsActedOnOnlyAfterASecondRead(t *testing.T) {
 	t.Parallel()
 	firstRead := func(t *testing.T, pool *pgxpool.Pool) {
@@ -539,7 +530,6 @@ func readingEngine(asked *[]string) *Engine {
 
 var basePushOntoMain = intake.BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-2"}
 
-// A late review report stays on the reviewer's row after the phase and head change.
 func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -577,7 +567,6 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 	}
 }
 
-// Updating the head after review does not start another review or hold the merger.
 func TestNoGateAfterTheSignOff(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -629,12 +618,6 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 	})
 }
 
-// A push onto the base can make a head conflict with it, and GitHub sends no event of the pull
-// request while it computes that. So a base push reads the merge
-// state of each open pull request on that base whose issue is still in the workflow.
-// In merging the read is one read rather than a ladder (classify.MergeStateReadOnce).
-// The control is an issue out of the workflow, parked at backlog in done: the push records the base
-// it moved to and reads nothing for it, so the gate, not the walk of the base, decides.
 func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -663,12 +646,6 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 	}
 }
 
-// GitHub runs no checks on a head that conflicts with its base, so a head pushed in implementing
-// is read for a conflict at once: without the read, a conflicting push
-// stands with no CI and nobody is told. The synchronize that carries the pushed head is the fact
-// that asks: the push of the same commits, delivered before it, moves no head of the record and
-// asks nothing, so one push to the branch asks for one ladder.
-// The control is an issue out of the workflow, parked at backlog in done: neither fact reads it.
 func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -698,11 +675,6 @@ func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 	}
 }
 
-// A base push can leave the record reading a merge state GitHub no longer answers: GitHub
-// recomputes whether the head still merges into the moved base and sends no event of the pull
-// request while it does. So a base push reads the merge state of an issue in reviewing though
-// no round waits on it — no review has approved the head — and the record then holds what
-// GitHub answered for the head.
 func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.T) {
 	t.Parallel()
 	blocked := settledGreen("ci")
@@ -729,14 +701,6 @@ func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.
 	})
 }
 
-// A read GitHub answered before the first CONFLICTING read of a head is no second read of it
-// (the second read is made at least a minute after the first), however late it is applied.
-// The per-issue read dates its answer before it follows the head, which waits
-// on the fact lock (daemon's readIssuePullRequest), so a MERGEABLE answer it had before a push to
-// the base can be applied after the ladder's CONFLICTING answer made since. That older answer
-// must leave the first read standing: released, the second read's row finds no first read and
-// finishes without a read (daemon's conflictReadLeft), and the conflict GitHub still answers is
-// read again only at the issue's next fact. The second read a minute after the first acts.
 func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
@@ -780,7 +744,6 @@ func TestTheMergerCanMoveBackAtAConflictingHead(t *testing.T) {
 	}
 }
 
-// A move from merging to retro leaves the updated head in place for the next merger task.
 func TestTheUpdatedHeadSurvivesABackwardMoveFromMerging(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -809,12 +772,6 @@ func entryStands(t *testing.T, pool *pgxpool.Pool, role claim.Role, before recor
 	}
 }
 
-// A merged pull request merges nothing more, so the record of its merge (merged) keeps no conflict
-// of its head with its base: neither a confirmed conflict (record.PullRequest.ConflictingHead) nor
-// a first conflicting read still waiting for its second (ConflictRead). That holds for a merge
-// GitHub made while the issue is held from merging, at the conflicting head or at a later one, and
-// for the merge of a row its issue left on another repository, which is written on that row alone.
-// Each case first holds the conflict on the record: the control that the merge is what clears it.
 func TestAMergedPullRequestKeepsNoConflict(t *testing.T) {
 	t.Parallel()
 	const mergeSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

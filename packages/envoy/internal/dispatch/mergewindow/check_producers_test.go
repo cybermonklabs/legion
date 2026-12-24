@@ -174,13 +174,6 @@ func TestAPinnedCheckRequiresEveryApp(t *testing.T) {
 	}
 }
 
-// R1 omits only the bot's own producer of merge-bot (spec, "Required checks and conflict"). The
-// bot posts merge-bot from its App (mergewindow.MergeBotApp) only right before it merges, so that
-// App's run holds no readiness, nor does merge-bot that the rules pin to no App, which the bot's
-// run satisfies, whatever either says. Merge-bot that the rules take from another App is a check
-// the bot does not post: that App's run decides it as any pinned check's run does, by the window's
-// rule over the rules' checks and over those the bot's mode judges (RequiredHeadChecks), and by
-// the strict rule.
 func TestOnlyTheBotsOwnMergeBotHoldsNoReadiness(t *testing.T) {
 	t.Parallel()
 	const actions = 15368

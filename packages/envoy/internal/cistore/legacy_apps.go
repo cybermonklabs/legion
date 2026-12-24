@@ -11,7 +11,6 @@ func appIDNumber(app string) uint64 {
 	return id
 }
 
-// AppRun keeps the existing per-App wire shape for other Dispatch and listener replicas.
 type AppRun struct {
 	CheckRunID checkRunID `json:"check_run_id"`
 	Status     string     `json:"status"`

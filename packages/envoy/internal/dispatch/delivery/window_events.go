@@ -70,9 +70,6 @@ func windowJournal(ctx context.Context, db windowDB, ci CIRecords, log *slog.Log
 	return nil, nil
 }
 
-// RecordWindowEvents journals an envelope without writing facts or claiming delivery.
-// Intake writes all three in one transaction. When event CI serves, required checks
-// are journalled by the CI intake, not from legacy settlements.
 func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string, legacy ...CIRecords) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {

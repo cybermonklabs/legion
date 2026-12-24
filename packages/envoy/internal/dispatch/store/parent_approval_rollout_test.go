@@ -70,7 +70,6 @@ func TestParentApprovalRolloutOwesPublishedChecksForUngatedChildren(t *testing.T
 		t.Helper()
 		var owed []string
 		var legacyOwed, marked bool
-		// Read a missing column as no stamp so the old schema can reach the repair assertion.
 		if err := db.Pool.QueryRow(ctx, `
 			select array(select issue_key from check_state_serials s
 				where to_jsonb(s)->>'parent_verification_owed' is not null order by issue_key),

@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A socket pause holds the first token step of its document to reach its point until the test
-// releases it: the wait answers once that step has parked, a second step at the same point and a
-// step of another document or at a point nobody armed pass, and the release reports that a step
-// had parked and disarms the pause. A point the token step has no seam for, a second arm and a
-// wait or release of a pause nobody armed are refused, and a service built without the test
-// hooks answers each hook ErrTestHooksOff and holds no step.
 func TestASocketPauseHoldsTheTokenStepUntilReleased(t *testing.T) {
 	t.Parallel()
 	service := &Service{hooks: newTestHooks()}
@@ -79,10 +73,6 @@ func TestASocketPauseHoldsTheTokenStepUntilReleased(t *testing.T) {
 	})
 }
 
-// A token step parked at a pause goes on, with no release, once its socket's context ends: a
-// delete closes the room's sockets before ygo's CloseRoom waits for each socket's read loop, which
-// the parked step runs on, so a pause that waited for its release alone would hold the delete until
-// the test released it. The pause stays taken, and its release reports the step that parked.
 func TestASocketPauseEndsWhenItsSocketsContextEnds(t *testing.T) {
 	t.Parallel()
 	service := &Service{hooks: newTestHooks()}

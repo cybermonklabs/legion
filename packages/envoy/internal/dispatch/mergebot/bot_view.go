@@ -13,20 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// View is the bot's view of the window (mergewindow.BotView): Bot's modes and readiness rule over
-// Store's records. The evaluator reads it where startup_github_loops.go builds both. Takes, where
-// set, keeps WouldTake's answers between passes (TakeCache).
 type View struct {
 	Bot   *Bot
 	Store ViewStore
 	Takes *TakeCache
 }
 
-// TakeCache keeps, by repository and number, each pull request's last WouldTake answer that read
-// every fact, with the digest of what it was decided from (takeDigest), so a pass that finds the
-// same digest asks none of the readers again: a judging pass asks WouldTake of every pull request
-// that may hold by rank, and the issue results read takes several queries, GitHub's check runs and
-// the conflict worker. Its zero value is ready to use.
 type TakeCache struct {
 	mu      sync.Mutex
 	answers map[takeKey]takeAnswer
@@ -42,12 +34,6 @@ type takeAnswer struct {
 	take   bool
 }
 
-// takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
-// exclusion it checks first: the repository's bot mode, which decides whether the design gate is
-// read, the pull request's facts as the snapshot holds them, the head of its base branch, the
-// repository's required checks, default branch and approval check, and its issue's revision
-// (BotFacts.Revisions), which moves with every write of what the results read. ok is false where
-// s carries no bot facts.
 func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
@@ -83,26 +69,12 @@ func (c *TakeCache) keep(key takeKey, digest [sha256.Size]byte, take bool) {
 	c.answers[key] = takeAnswer{digest: digest, take: take}
 }
 
-// ViewStore is what the bot's view of the window reads (mergebotstore.Store).
 type ViewStore interface {
-	// InFlightMembers is each member of repo's stagings that have not ended, at the head the
-	// staging took. A staging ends only once none of its queue entries is queued, so its members
-	// also hold every entry its journal wrote that is still queued (JournalledQueueEntries).
 	InFlightMembers(ctx context.Context, repo string) ([]mergewindow.HeadRef, error)
-	// ExcludedHeads is, by number, each candidate head that left a staging for its own failure, a
-	// conflict or a stale stack.
 	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
-	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
-	// design gate are computed from: its newest event, its newest design-gate change, the newest
-	// write of its plan, of a run of one of its acceptance steps or of a step that names a pull
-	// request, and the open heads of repo the gate places for it by explicit claims. An issue
-	// Dispatch holds no row of is left out.
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 }
 
-// Facts is the bot's facts of s's repository (mergewindow.BotView), nil where its mode is off:
-// the members of its groups in flight, the open pull requests it excluded at their current heads,
-// and each open pull request's revision of its issue's results and design gate.
 func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
 	if v.Bot.Modes.Of(s.Repo) == ModeOff {
 		return nil, nil
@@ -152,7 +124,6 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	return facts, nil
 }
 
-// forgetClosed drops the answers of s's repository whose pull request s does not hold open.
 func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -163,11 +134,6 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 	}
 }
 
-// WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
-// with the window's own verdict of pr taken as free, and the bot did not exclude that head
-// (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
-// GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
-// read every fact is kept in Takes, and given again while its digest stands (takeDigest).
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
@@ -197,7 +163,6 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	return take, unread
 }
 
-// takeOf is WouldTake's answer of r, Ready's answer of pr.
 func takeOf(r Readiness, pr mergewindow.PullRequest) (bool, string) {
 	switch {
 	case r.Ready:
@@ -210,7 +175,6 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) (bool, string) {
 	return false, ""
 }
 
-// factWords is a LeftOutFact name as a line of the window's check run says it.
 func factWords(fact string) string {
 	switch fact {
 	case LeftOutFactRank:

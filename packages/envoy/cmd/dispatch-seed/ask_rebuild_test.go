@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The seed's block asks point to paragraphs, not ask blocks. Their own edges must agree with the
-// server's rebuild, which reads their questions. The nonempty checks keep an empty seed from passing.
 func TestSeedBlockAskEdgesMatchRebuild(t *testing.T) {
 	db := storetest.Open(t)
 	seedAtOnce(t, pairScale, db)

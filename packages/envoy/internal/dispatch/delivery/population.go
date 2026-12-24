@@ -28,11 +28,6 @@ var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
 var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
 
-// IsPopulationPR reports whether pr belongs to LEGION-294's population: pr.Repo is not one of
-// settings.ExcludedRepos, pr.Author is one of settings.PopulationAuthors (exact string match --
-// the caller is responsible for passing author strings in GitHub's own form, [bot] suffix
-// included where GitHub adds one, matching settings.PopulationAuthors entries exactly), and pr is
-// not a task PR per IsTaskPR for the configured deploy repo.
 func IsPopulationPR(pr RawPullRequest, settings DeliverySettings) (bool, error) {
 	for _, excluded := range settings.ExcludedRepos {
 		if pr.Repo == excluded {

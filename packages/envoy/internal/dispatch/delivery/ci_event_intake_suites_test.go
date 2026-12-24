@@ -20,12 +20,6 @@ const workflowRunDeliveryBody = `{"action":"completed","workflow_run":{"id":88,"
 	`"status":"completed","conclusion":"success","run_started_at":"2026-12-19T05:00:00Z","updated_at":"2026-12-19T05:02:00Z"},` +
 	`"repository":{"id":1,"full_name":"octo-org/octo-repo","default_branch":"main"}}`
 
-// The check_suite and workflow_run messages a build with no handler of their kinds parked (W2-E1's,
-// which parks every one no_handler) are applied once by this build's handlers at its bind: the suite
-// and the attempt are stored at the parked messages' own positions, the parked rows are deleted, and
-// a copy of the suite's delivery fetched afterwards is refused as already applied, leaving the row
-// where it was (plan D6, "Projection versions, and replay at every bind"). Mutant: parked rows not
-// replayed (the suite and the attempt are never stored; fails).
 func TestCheckSuiteAndWorkflowRunMessagesParkedBeforeThisBuildAreAppliedOnce(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})

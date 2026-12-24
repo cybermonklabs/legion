@@ -300,9 +300,6 @@ func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
 	}
 }
 
-// A later observation of a run that names no App, of a run the record keeps beside the name's own
-// run (State.ChecksByApp), completes that run under the App it was kept for, and leaves the name's
-// own run, another App's newer one, in its place.
 func TestAWriteWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

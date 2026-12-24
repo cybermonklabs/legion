@@ -18,13 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// removalScript is the migration's by-hand removal script, which case i runs to put the database
-// one migration behind, as a database the build before served is.
 const removalScript = "packages/envoy/internal/dispatch/store/migrations/20261224022140_embeddings_write_counts.down.sql"
 
-// refuseTheUpdateTrigger makes the database refuse, at the end of its CREATE TRIGGER, the creation
-// of the write counts' UPDATE trigger, by an event trigger, so an install attempt fails after it
-// created the INSERT trigger.
 const refuseTheUpdateTrigger = `
 	create function write_counts_refuse_update() returns event_trigger language plpgsql as $$
 	begin
@@ -36,18 +31,10 @@ const refuseTheUpdateTrigger = `
 	create event trigger write_counts_refuse_update on ddl_command_end when tag in ('CREATE TRIGGER')
 	  execute function write_counts_refuse_update()`
 
-// dropTheRefusal drops refuseTheUpdateTrigger's event trigger and function.
 const dropTheRefusal = `drop event trigger write_counts_refuse_update; drop function write_counts_refuse_update()`
 
-// servingBehindAHolder bounds the boot of a server while another session holds embeddings: a boot
-// that waits for that lock, as a migration that creates the triggers does, takes the runner's
-// three minutes and fails.
 const servingBehindAHolder = 2 * time.Minute
 
-// holdEmbeddings opens a connection of its own to the case's database and takes SHARE UPDATE
-// EXCLUSIVE on embeddings in a transaction, the lock a vacuum to prevent wraparound, a manual VACUUM
-// or a concurrent index build holds, none of which Postgres cancels for a lock request. It answers
-// the release, which commits and closes, once.
 func holdEmbeddings(ctx context.Context, c *caseRun) (func() error, error) {
 	conn, err := pgx.Connect(ctx, c.dsn)
 	if err != nil {
@@ -73,8 +60,6 @@ func holdEmbeddings(ctx context.Context, c *caseRun) (func() error, error) {
 	}, nil
 }
 
-// removeTheCounts runs the removal script on the case's database, trying again on its lock
-// timeout, at most ten times a second apart: nothing holds embeddings then.
 func removeTheCounts(ctx context.Context, c *caseRun) error {
 	script, err := os.ReadFile(filepath.Join(c.root, removalScript))
 	if err != nil {
@@ -97,16 +82,11 @@ func removeTheCounts(ctx context.Context, c *caseRun) error {
 	}
 }
 
-// writerWrite is one write of the writer: its transaction's start, now() as it read it before its
-// insert, and a time on the database's clock read after its commit.
 type writerWrite struct {
 	Started   time.Time `json:"started"`
 	Committed time.Time `json:"committed_by"`
 }
 
-// writer is a session of the build before: it inserts a comment's row of embeddings in a
-// transaction of its own every 100 ms, knowing nothing of the counts, until stopped, and keeps each
-// write's start and a clock read after its commit.
 type writer struct {
 	mu       sync.Mutex
 	writes   []writerWrite
@@ -145,8 +125,6 @@ func startWriter(ctx context.Context, c *caseRun) *writer {
 	return w
 }
 
-// awaitStartedFrom waits, at most bound, until the writer has committed a write whose transaction
-// started at or after at.
 func (w *writer) awaitStartedFrom(ctx context.Context, at time.Time, bound time.Duration) error {
 	return await(ctx, "a write of the writer that started after the coverage start", bound, func() (bool, error) {
 		w.mu.Lock()
@@ -158,8 +136,6 @@ func (w *writer) awaitStartedFrom(ctx context.Context, at time.Time, bound time.
 	})
 }
 
-// finish stops the writer, once however often it is called, and answers its writes, or the error
-// of the one that failed.
 func (w *writer) finish() ([]writerWrite, error) {
 	w.stopOnce.Do(func() { close(w.stop) })
 	<-w.done
@@ -168,13 +144,6 @@ func (w *writer) finish() ([]writerWrite, error) {
 	return w.writes, w.err
 }
 
-// lockBarrier is a pgx tracer that stops each attempt's first statement locking embeddings until
-// need attempts have reached it, then lets them all go at once: both racing attempts have then read
-// the catalog before their transaction, and they request the lock together, with all of their
-// 500 ms lock_timeout left. A later lock statement passes through. An attempt that waits for the
-// others longer than ten seconds goes on, and the barrier records that it timed out. It also counts
-// every statement on its pool that ended in duplicate_object, so an attempt that met one and
-// retried or swallowed it is still seen.
 type lockBarrier struct {
 	mu         sync.Mutex
 	need       int
@@ -222,36 +191,15 @@ func (b *lockBarrier) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.Tra
 	}
 }
 
-// dropTheTriggers drops the three write-count triggers on the case's database, where nothing holds
-// embeddings and no server runs.
 const dropTheTriggers = `drop trigger if exists embeddings_write_counts_insert on public.embeddings;
 	drop trigger if exists embeddings_write_counts_update on public.embeddings;
 	drop trigger if exists embeddings_write_counts_delete on public.embeddings`
 
-// duplicateObject reports whether err, or its message, is Postgres's duplicate_object (42710).
 func duplicateObject(err error) bool {
 	var pgErr *pgconn.PgError
 	return (errors.As(err, &pgErr) && pgErr.Code == "42710") || (err != nil && strings.Contains(err.Error(), "SQLSTATE 42710"))
 }
 
-// caseI checks the install of the triggers after boot (Verification's case i).
-//
-// On a database one migration behind, a writer of the build before starts and a session of the
-// case holds embeddings; two servers of the build boot behind the holder and serve within
-// servingBehindAHolder (i/serves_behind_holder), log refused attempts (i/refused_logged) and
-// install nothing while held (i/none_while_held). Once the holder leaves, a server installs them
-// and logs so (i/installed_line), and pg_trigger reads the three with one coverage start
-// (i/pg_trigger, i/coverage_start). The writer, which wrote throughout, is not counted for a write
-// that committed before the coverage start, and is counted for one whose transaction started at or
-// after it (i/previous_build), the case waiting for such a write.
-//
-// The servers are then stopped, so no maintenance pass runs beside the case's own attempts, and the
-// triggers dropped. An attempt whose UPDATE trigger the database refuses leaves no trigger and no
-// coverage start (i/atomic). Two attempts of the build, the server's own install function, are
-// let go at once just before their lock (lockBarrier): each ends in success or already installed,
-// with one creator and one coverage start, and three triggers carry it (i/race); none answers
-// duplicate_object, none of their statements ended in it, answered or retried (lockBarrier), and
-// no server logged one (i/race_duplicate_object).
 func caseI(ctx context.Context, c *caseRun) error {
 	first, err := c.startServer(ctx, "first", serverReadiness)
 	if err != nil {
@@ -467,8 +415,6 @@ func caseI(ctx context.Context, c *caseRun) error {
 		"atomic_error": fmt.Sprint(atomicErr), "race_coverage_start": raced})
 }
 
-// checkRaceEnd reads the triggers after the race: the coverage start the three carry where all
-// three are there with one, and the zero time otherwise.
 func checkRaceEnd(ctx context.Context, c *caseRun) (time.Time, error) {
 	var names, comments []string
 	if err := c.pool.QueryRow(ctx, `select coalesce(array_agg(tgname::text order by tgname), '{}'),
@@ -486,12 +432,6 @@ func checkRaceEnd(ctx context.Context, c *caseRun) (time.Time, error) {
 	return start.UTC(), nil
 }
 
-// caseG checks the rollback under a held lock (Verification's case g): with the triggers in place
-// and embeddings held, stopping the server of the build, as a rollback to the build before does,
-// ends within the server's stop (g/rollback_ends) and leaves the triggers, the function and the
-// table in place (g/left_in_place); the build rolled back to writes embeddings, an insert, an update
-// that replaces a vector and a delete, within two seconds (g/previous_build_writes), and each is
-// counted (g/counted).
 func caseG(ctx context.Context, c *caseRun) error {
 	server, err := c.startServer(ctx, "server", serverReadiness)
 	if err != nil {
@@ -554,7 +494,6 @@ func caseG(ctx context.Context, c *caseRun) error {
 	return c.record("rollback", map[string]any{"triggers": triggers, "counted": got})
 }
 
-// mapsEqual reports whether two class counts hold the same classes and counts.
 func mapsEqual(a, b map[string]int64) bool {
 	if len(a) != len(b) {
 		return false

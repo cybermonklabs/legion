@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// validAdopt is an adoption Validate takes.
 func validAdopt() LauncherAdopt {
 	return LauncherAdopt{
 		ID: "a1", Issue: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", Workspace: "/vws/workspaces/acme/widgets/acme-7",
@@ -17,7 +16,6 @@ func validAdopt() LauncherAdopt {
 	}
 }
 
-// launcher_adopt and launcher_adopt_result cross the wire as themselves, every member kept.
 func TestLauncherAdoptFramesRoundTrip(t *testing.T) {
 	t.Parallel()
 	for _, frame := range []Frame{validAdopt(), LauncherAdoptResult{ID: "a1", Issue: "ACME-7", OK: true}, LauncherAdoptResult{ID: "a2", Error: "refused"}} {
@@ -35,8 +33,6 @@ func TestLauncherAdoptFramesRoundTrip(t *testing.T) {
 	}
 }
 
-// Validate refuses an adoption the launcher cannot act on before it writes anything, each refusal
-// naming the member; the control is the valid adoption, which it takes.
 func TestLauncherAdoptValidate(t *testing.T) {
 	t.Parallel()
 	if err := validAdopt().Validate(); err != nil {
@@ -71,8 +67,6 @@ func TestLauncherAdoptValidate(t *testing.T) {
 	}
 }
 
-// A pool hello names no role, and only a pool hello may; the controls are a role's hello and a
-// pool hello, each of which Validate takes.
 func TestPoolHelloValidate(t *testing.T) {
 	t.Parallel()
 	role := LauncherHello{Token: "t", Sandbox: "s", Role: "architect", PodUID: "u", LauncherID: "l"}

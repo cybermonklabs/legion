@@ -169,11 +169,6 @@ type holeFixture struct {
 	Reply   json.RawMessage `json:"reply"`
 }
 
-// TestCaptureTheStreamInfoAnswerWithAHole writes holeFixtureFile under -capture, and skips
-// without it: the notification stream's info, as the module's nats-server answers the read
-// SessionConsumers makes (readStreamState), once a DeleteMsg removed one of three messages from
-// inside the stream, so the answer counts that hole (num_deleted) between the first sequence and
-// the last.
 func TestCaptureTheStreamInfoAnswerWithAHole(t *testing.T) {
 	t.Parallel()
 	if !*captureFixtures {
@@ -204,10 +199,6 @@ func TestCaptureTheStreamInfoAnswerWithAHole(t *testing.T) {
 	})
 }
 
-// The stream state SessionConsumers reads (decodeStreamState, readStreamState's decode) counts the
-// messages deleted from inside the stream, as the captured answer of the module's nats-server
-// reports them (holeFixtureFile), beside the stream's identity and its first and last sequences:
-// one deleted of three stored, the first and the last still held.
 func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("testdata", holeFixtureFile))

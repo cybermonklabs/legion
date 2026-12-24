@@ -7,27 +7,6 @@ import (
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 )
 
-// l-v-probe (D12's P11): the built probe, its observation build, on a listener process and a hub
-// of its own, its clock moved through its control and every reading taken from the probe's own
-// /metrics and standard output. The clock moves to a moment only once the probe reports the timer
-// due there as armed, and the next move waits for the send, receipt or hold line, and the series,
-// the last move made; a held receipt's release is a timer of its own, armed once the probe holds
-// the message's frame.
-//
-//   - Two minutes of sends, one of each path every 15 s: each path's last send moves to each send,
-//     and each message is received, with no overdue count.
-//   - A direct receipt held to 58 s and a role receipt held to 62 s, each read before the clock
-//     moves on: the first counts in no overdue count; the second is counted once, 60 s after its
-//     send, and its late receipt lowers the overdue gauge but not the count.
-//   - The role claim released (the role path stops): the role messages are accepted and never
-//     received, so the role path's oldest unreceived send stays at its first, its overdue count
-//     grows from 60 s after that send, and the direct path's stays 0.
-//   - Both paths held: the direct path's oldest unreceived send stays at its first, and both
-//     overdue counts grow.
-//   - The sends paused while the probe runs: two intervals pass with no send and each path's last
-//     send stays at its last.
-//
-// At the end, each path's send-to-receipt histogram counts each receipt line of that path.
 func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-live")

@@ -52,43 +52,6 @@ func unansweredWrite(err error, changes ...Change) error {
 	return err
 }
 
-// Apply makes, through conn, each stream of stores and each declared consumer the hub lacks, a
-// stream before its consumers, and returns one change for each it made. For a stream or consumer
-// the hub holds, it reads the raw configuration nats-server returns and compares every key of it
-// as Check does. Where some key differs that Apply may set, it sends one update: the
-// hub's raw configuration with each declared field at its row's value and each other differing
-// key at the value nats-server gives a create that omits it, removed where the server omits it,
-// one change for each; every key it does not set goes back to the hub as the hub holds it, those
-// nats.go's configuration types do not decode among them. It raises a limit or a replica count
-// below the declared one, sets the subjects, the discard rule, the duplicate window, the message
-// size, roll-ups, direct gets and the declared metadata, and removes a source, a republish, a
-// subject transform, a mirror and each metadata key the row does not declare but the server's own.
-// nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
-// removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
-//
-// It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
-// an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
-// less, no limit, is the highest: a lower per-subject limit deletes stored messages at once
-// (fileStore.UpdateConfig, server/filestore.go:792-797). It never changes retention, since a change
-// from limits to interest deletes the stored messages no consumer wants, nor a key nats-server
-// changes on no update: a stream's storage (server/stream.go:2569-2571), deny delete or deny purge
-// turned off, and each key StreamRules and ConsumerRules give a refusal of the server's, among them
-// a stream's per-message TTLs turned off and a consumer's durability, deliver subject, ack policy,
-// storage, deliver policy and waiting requests. Nor does it change a key Check holds no rule for.
-// For each such difference it sends no request and returns a Refusal, all of them joined in its
-// error, beside the changes it made. It deletes nothing, and where nothing differs it sends no
-// request but the reads. Any other error ends it at once, with the changes it made so far. Each
-// read is bounded by requestTimeout within ctx (readConfig), and each create and update by
-// bus.RequestTimeout within ctx (write). A write whose answer was lost may have been applied.
-//
-// It updates an existing consumer with the update action alone, which nats-server refuses for a
-// consumer the hub lacks: one that vanished after the read is not made again, and Apply reports
-// that outcome; the next Check reports the durable missing. It creates each declared consumer that
-// the read found missing with the create action, which nats-server refuses where a consumer of
-// another configuration took the name meanwhile.
-//
-// A create or an update the hub answers ErrCodeTemporarilyUnavailable ends Apply with an
-// UnansweredWrite naming the changes that write carried, since the hub may have made it.
 func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Change, error) {
 	var changes []Change
 	var refusals []error

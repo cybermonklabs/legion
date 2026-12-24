@@ -17,14 +17,11 @@ func AnnounceAccessChange(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// AccessChanges invalidates every reader of an access epoch with one notification.
-// It holds no reader or socket references.
 type AccessChanges struct {
 	mu    sync.Mutex
 	epoch chan struct{}
 }
 
-// Epoch returns a channel that closes when the current access snapshot expires.
 func (changes *AccessChanges) Epoch() <-chan struct{} {
 	changes.mu.Lock()
 	defer changes.mu.Unlock()
@@ -34,7 +31,6 @@ func (changes *AccessChanges) Epoch() <-chan struct{} {
 	return changes.epoch
 }
 
-// Invalidate wakes holders of the old epoch without waiting for them to read.
 func (changes *AccessChanges) Invalidate() {
 	changes.mu.Lock()
 	defer changes.mu.Unlock()

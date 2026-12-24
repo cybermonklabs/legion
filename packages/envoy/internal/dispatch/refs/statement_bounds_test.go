@@ -19,14 +19,6 @@ import (
 
 const callersStatementTimeout = 7 * time.Second
 
-// The backlink count runs its statement under backlinkCountStatementTimeout, not the role's
-// default, whichever half sends it, and gives the statements after it the bound in force before.
-// The statement is read where it runs: the test's rewrite (WithCountStatement) wraps the count in a
-// statement that answers the statement_timeout in force inside it as its one address. The
-// sequential half runs on the pool, after which the pool's own is the role's default, and in a
-// caller's transaction with a bound of its own, which the transaction has again after it; the
-// batched half runs in a caller's batch, whose statement queued after the count reads the
-// caller's bound.
 func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,17 +73,6 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 	}
 }
 
-// The ask's count read (QueueAskBacklinkCounts) holds the live count wherever no stored count is
-// exact, so it runs under backlinkCountStatementTimeout, not the role's default, and the statement
-// a caller queues after it in the batch reads the caller's own bound. The kept-count worker's reads
-// run under its own transaction's bounds (keptCountBegin) and never take the live count's: an ask's
-// reader keys and its count (keptAskParts) and the expansion of the pending rows (expand) each run
-// at keptCountStatementBound, so a unit held past it ends at that bound with an error of its own,
-// before keptCountTransactionBound closes its connection. The read's count is read where it runs,
-// through the test's rewrite (WithCountStatement) as above; the worker's reads before each query
-// and inside any pipeline it sends (workerBoundProbe), so a read lifted to another bound in its own
-// pipeline is seen at that bound; and the expansion by a statement-level trigger on backlink_marks,
-// the table its insert writes.
 func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -150,11 +131,6 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	}
 }
 
-// The edges a reference read lists (readEdgeRows, through Edges and ReferencedBy) are read under
-// edgesStatementTimeout, not the role's default, and the statements after that read - the node
-// loaders, a caller's - run under the bound in force before it. The bound is read in the read's own
-// pipeline, just after the statement (boundProbe), on the pool and in a caller's transaction with a
-// bound of its own.
 func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -183,11 +159,6 @@ func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T)
 	}
 }
 
-// The window write (writeWindows) runs its one statement under windowsStatementTimeout, not the
-// role's default, in the caller's transaction, and gives that transaction back its own bound
-// after it. A statement-level trigger on embedding_window_states, which the statement stamps,
-// records the statement_timeout in force inside it: the stamp's insert … on conflict do update
-// fires the insert's and the update's statement-level triggers, both inside the one statement.
 func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -209,10 +180,6 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
-// A document's block_refs stamp (queueStamp) runs its update under blockRefsStampStatementTimeout,
-// not the role's default, in the caller's transaction, and gives that transaction back its own
-// bound after it. A statement-level trigger on block_refs records the statement_timeout in force
-// inside the update, which fires it whether or not the update names a row.
 func TestTheBlockRefsStampRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -231,12 +198,6 @@ func TestTheBlockRefsStampRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testi
 	}
 }
 
-// The reconciliation's record (RecordExcerpts) and the marking's owe of a stale document
-// (markStaleDocumentStatement) each write every mention row of one document, so each runs under
-// excerptWriteStatementTimeout, not the role's default. The record, in a caller's transaction with
-// a bound of its own, gives that transaction its bound back after it. The marking owes two
-// documents in one batch, whose second owe shows the bound still in force after the first. A
-// statement-level trigger on refs records the statement_timeout in force inside each update.
 func TestTheExcerptWritesRunUnderTheirOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

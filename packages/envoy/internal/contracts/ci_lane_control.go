@@ -11,36 +11,24 @@ import (
 	"time"
 )
 
-// GithubLaneControlKind is the payload kind of a lane control message (CILaneControl).
 const GithubLaneControlKind = "lane_control"
 
-// The owner and repository tokens of the lane control subject. A GitHub login cannot begin with an
-// underscore, so no repository's subject is this one.
 const (
 	CILaneControlOwner = "_lane"
 	CILaneControlRepo  = "_control"
 )
 
-// CILaneControlSource is the envelope source of every lane control message.
 const CILaneControlSource = "dispatch-ci-control"
 
-// CILaneControlSubject is the subject of every lane control message,
-// notifications.github._lane._control.ci.repair: the reserved repair subject, under dispatch-ci's
-// filter of every repository's repair subject (DispatchCIFilterSubjects).
 func CILaneControlSubject() string {
 	return GithubCIRepairSubject(CILaneControlOwner, CILaneControlRepo)
 }
 
-// The operations of a lane control.
 const (
 	LaneActivate = "activate"
 	LaneSuspend  = "suspend"
 )
 
-// CILaneControl is one lane control: the operation, its generation (the previous control's plus
-// one), the operator's fresh id for it, and for an activation the operator's evidence. Its
-// canonical form (Canonical) is its JSON with these fields in this order; its digest (Digest) tells
-// a repeat of the same request from another request.
 type CILaneControl struct {
 	Kind       string        `json:"kind"`
 	Op         string        `json:"op"`
@@ -49,16 +37,11 @@ type CILaneControl struct {
 	Evidence   *LaneEvidence `json:"evidence,omitempty"`
 }
 
-// LaneEvidence is the operator's attestation, from their own infrastructure and Kubernetes reads,
-// of every GitHub webhook receiver path and its serving replicas when they checked. The command
-// checks its shape only; that it names every receiver is the operator's attestation.
 type LaneEvidence struct {
 	ObservedAt time.Time      `json:"observed_at"`
 	Receivers  []LaneReceiver `json:"receivers"`
 }
 
-// LaneReceiver is one GitHub webhook receiver path: its name and platform, the ids of the replicas
-// its endpoints route to, and each replica that serves it.
 type LaneReceiver struct {
 	Name      string        `json:"name"`
 	Platform  string        `json:"platform"`
@@ -66,22 +49,17 @@ type LaneReceiver struct {
 	Replicas  []LaneReplica `json:"replicas"`
 }
 
-// LaneReplica is one replica of a receiver: its id, whether it copies each CI delivery onto the
-// lane (ENVOY_GITHUB_CI_COPIES on), and whether it is terminating.
 type LaneReplica struct {
 	ID          string `json:"id"`
 	Copies      bool   `json:"copies"`
 	Terminating bool   `json:"terminating"`
 }
 
-// Canonical is the control's canonical JSON: its fields in the struct's order, the kind set.
 func (c CILaneControl) Canonical() ([]byte, error) {
 	c.Kind = GithubLaneControlKind
 	return json.Marshal(c)
 }
 
-// Digest is the hex SHA-256 of the canonical JSON: two requests are the same request only where
-// their digests are equal, whatever their ids.
 func (c CILaneControl) Digest() (string, error) {
 	canonical, err := c.Canonical()
 	if err != nil {
@@ -91,19 +69,12 @@ func (c CILaneControl) Digest() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// MessageID is the control's message id, which the intake claims its apply by and JetStream
-// deduplicates its publish by: lane-control:<generation>:<id>.
 func (c CILaneControl) MessageID() string {
 	return "lane-control:" + strconv.FormatInt(c.Generation, 10) + ":" + c.ID
 }
 
-// ErrLaneControl is the error of a control whose shape the contract refuses (Validate).
 var ErrLaneControl = errors.New("lane control refused")
 
-// Validate checks the control's shape: a known operation, a positive generation and an id. An
-// activation names evidence with at least one receiver, each receiver with at least one replica and
-// at least one endpoint, each endpoint a replica's id, each replica copying and none terminating. A
-// suspension names no evidence.
 func (c CILaneControl) Validate() error {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrLaneControl, fmt.Sprintf(format, args...))
@@ -160,7 +131,6 @@ func (c CILaneControl) Validate() error {
 	return nil
 }
 
-// DecodeCILaneControl decodes a lane control payload and validates it (Validate).
 func DecodeCILaneControl(payload []byte) (CILaneControl, error) {
 	var c CILaneControl
 	if err := json.Unmarshal(payload, &c); err != nil {
@@ -172,9 +142,6 @@ func DecodeCILaneControl(payload []byte) (CILaneControl, error) {
 	return c, c.Validate()
 }
 
-// GithubLaneControlEnvelope is the envelope of c on CILaneControlSubject: source
-// CILaneControlSource, its message id (MessageID) as its source event id and dedupe key, and its
-// canonical JSON as its payload.
 func GithubLaneControlEnvelope(c CILaneControl) (Envelope, error) {
 	canonical, err := c.Canonical()
 	if err != nil {

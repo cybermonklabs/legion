@@ -1248,7 +1248,6 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	requireProcessMoves(t, p.e, 0, 0)
 }
 
-// Each named step is one D12 case, driven through the processes' own routes and barriers.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceipts(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t)

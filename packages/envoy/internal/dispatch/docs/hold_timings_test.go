@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// Each part of the store wait counts a duration in the first bucket whose upper bound holds it,
-// "inf" past the last, and figures serves every part with every bucket, an empty one as 0.
 func TestHoldTimingsCountEachDurationInItsBucket(t *testing.T) {
 	t.Parallel()
 	var h holdTimings
@@ -33,10 +31,6 @@ func TestHoldTimingsCountEachDurationInItsBucket(t *testing.T) {
 	}
 }
 
-// An append counts each class it stored in three parts: queued until the append started, locked
-// until its opening pipeline answered, committed until its commit did. A class classified after
-// the append started counts no queued time and its locked part from its classification, and each
-// class takes the commit's time as its committedAt, which the release lag reads.
 func TestAnAppendCountsEachClassInThreeParts(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)

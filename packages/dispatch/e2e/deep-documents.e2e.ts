@@ -276,10 +276,6 @@ function recordFirstScreen(): void {
   });
 }
 
-/**
- *
- *
- */
 async function readerWithoutWrite(context: BrowserContext): Promise<() => number> {
   let answered = 0;
   await context.route("**/auth/whoami", async (route) => {

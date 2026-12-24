@@ -519,8 +519,6 @@ func TestDecode(t *testing.T) {
 	}
 }
 
-// TestRepositoryCIChecksMapParses holds this repository's own .dispatch/ci-checks.yaml
-// to the same Parse rules Dispatch's architecture importer runs on it.
 func TestRepositoryCIChecksMapParses(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join("..", "..", "..", "..", "..", ".dispatch", FileName)

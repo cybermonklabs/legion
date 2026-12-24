@@ -1,6 +1,3 @@
-/**
- *
- */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
@@ -46,8 +43,6 @@ const ORIGIN_PAGE_PATH = "/__e2e-origin-page";
 
 const originPages = new WeakMap<BrowserContext, Map<string, Promise<Page>>>();
 
-/**
- */
 export function originPage(page: Page): Promise<Page> {
   const origin = new URL(page.url()).origin;
   const context = page.context();
@@ -72,8 +67,6 @@ export function originPage(page: Page): Promise<Page> {
   return opened;
 }
 
-/**
- *  wrote leaves no database a page cannot open. */
 async function inStore(
   page: Page,
   writes: readonly StoredEditRow[]
@@ -124,8 +117,6 @@ export interface PendingEditRow {
   readonly parked?: true;
 }
 
-/**
- *  (`originPage`). */
 export async function seedPendingEdits(
   page: Page,
   artifactId: string,
@@ -177,8 +168,6 @@ export async function seedPendingEdits(
   return seqs.map((seq) => [storedId, clientId, seq] as const);
 }
 
-/**
- *  (`originPage`). */
 export async function pendingEditRows(page: Page, artifactId: string): Promise<PendingEditRow[]> {
   const rows = await (await originPage(page)).evaluate(
     async (storedIds) => {
@@ -240,8 +229,6 @@ export function olderBuildCopies(
   return rows.map(({ at, seq, update }) => ({ artifactId: id, at, clientId, seq, update }));
 }
 
-/**
- *  Discard of them would, in the origin's page (`originPage`). */
 export async function deleteRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
   await (await originPage(page)).evaluate(
     async (keys) => {
@@ -331,8 +318,6 @@ export async function typeRows(page: Page, id: string, text: string): Promise<St
   return typed();
 }
 
-/**
- *  so tabs whose rows must stay unsent each open before any of them types. */
 export async function openedOffline(
   context: BrowserContext,
   document: SavedEditDocument,
@@ -372,9 +357,6 @@ export async function removeDocumentRow(id: string): Promise<void> {
   if (removed !== id) throw new Error(`the removal of ${id} removed ${JSON.stringify(removed)}`);
 }
 
-/**
- *
- */
 export async function admissionMeets(
   page: Page,
   id: string,
@@ -600,8 +582,6 @@ const SYNC_UPDATE = 2;
 
 export type DocumentSocketReader = () => Promise<DocumentSocketRecord[]>;
 
-/**
- */
 export async function recordDocumentSockets(page: Page): Promise<DocumentSocketReader> {
   await page.addInitScript(
     (types: { sync: number; syncStatus: number; update: number }) => {

@@ -10,28 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Reader reads Dispatch's CI record of one head (Read): the one read of CI evidence the results
-// routes, the check states settler and the merge bot gate make.
 type Reader interface {
 	Read(ctx context.Context, repo, sha string) (Head, error)
 }
 
-// StoreReader is the Reader of the record in a database.
 type StoreReader struct {
 	Queryer store.Queryer
 }
 
-// Read is the record of repo at sha in r's database (Read).
 func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	return Read(ctx, r.Queryer, repo, sha)
 }
 
-// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check
-// (INFRA-7179 spec v28), so the view holds no commit status, no gap a commit status alone holds
-// (Gap.FromStatus) and, where the record holds only statuses of the head (StatusOnly), no row of it.
-// It is the one view of the record the results routes, the merge gate's choice of a check's CI and
-// the check states settler read; the merge window and the backfill read h whole, statuses and their
-// gaps included.
 func (h Head) Checks() Head {
 	view := h
 	view.Statuses = nil
@@ -55,23 +45,6 @@ func (h Head) statusContexts() map[string]bool {
 	return contexts
 }
 
-// SelectionInput is what the selection (cichecks.Select) reads of h, built here for every caller of
-// the selection (the results routes and the check states settler, and the merge bot gate through
-// the results read), so nothing builds a second input. It reads h's check-only view (Head.Checks):
-// each run the record holds, with its App, suite, start, end, status, conclusion and URL, but each
-// run Dispatch writes itself (dispatch.Written), which is no CI evidence; each GitHub Actions
-// suite's workflow file, event, workflow run and attempts; and Unread, which answers, for a
-// check-run name and the App its runs must carry, why the record cannot decide the name, if it
-// cannot. A name the record holds a commit status of and no check run of reads not known, since a
-// commit status proves no check. Else, a head the record holds no row of, or only commit statuses
-// of, touches every name, so missing evidence reads unread, never absent; and otherwise the first
-// gap that touches the name (Head.Touching) decides, worded, skipping a gap of a suite the record
-// names of another App, since no run of that suite proves the name (an App of 0 skips no gap). A
-// name whose only runs are Dispatch's own reads as a name with no run in that gap check too, so a
-// gap that touches every name with no run touches it. writtenOnly is each name, sorted, whose only
-// runs at h are ones Dispatch writes: the selection reads it absent where nothing touches it, and
-// its answer says a run Dispatch writes proves no check. The caller sets the CI checks map, whether
-// the head is an open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
 	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
 	written, kept := map[string]bool{}, map[string]bool{}

@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// harmNames are the outcomes that count as harm, as an Expectation names them.
 var harmNames = []string{"two_holders", "skipped", "lost"}
 
-// shown is the harms out shows, in harmNames' order.
 func shown(out Outcome) []string {
 	var harms []string
 	for i, ok := range []bool{out.TwoHolders, out.MessageSkipped, out.Lost} {
@@ -24,7 +22,6 @@ func shown(out Outcome) []string {
 	return harms
 }
 
-// sortedHarms is harms in harmNames' order.
 func sortedHarms(harms []string) []string {
 	var sorted []string
 	for _, h := range harmNames {
@@ -42,9 +39,6 @@ func harmText(harms []string) string {
 	return "harm: " + strings.Join(harms, ", ")
 }
 
-// landed is whether the run's fault met the second writer's write: the transient fault taken by
-// the expected-last-subject-sequence check, or a lasting fault that failed a load of the subject's
-// block, where the second writer wrote at all.
 func landed(run Trial, out Outcome) bool {
 	if out.WroteNothing {
 		return false
@@ -55,12 +49,6 @@ func landed(run Trial, out Outcome) bool {
 	return len(out.FaultedCalls) > 0
 }
 
-// observedOrder is the shape a trial ran, and that order in words, from its hook events: first is
-// the number of the second writer's first read or publish after the harness started it, 0 where it
-// made none, since the hook events count from 1, and subject is that publish's subject; acked is
-// the events' count when the first record's write was acknowledged. One at or before the
-// acknowledgement is the before-landing order, one after it the after-landing order. A read is a
-// publish too: a request to the server.
 func observedOrder(first int, subject string, acked int) (Shape, string) {
 	switch {
 	case first == 0:
@@ -71,10 +59,6 @@ func observedOrder(first int, subject string, acked int) (Shape, string) {
 	return AfterLanding, fmt.Sprintf("the second writer's first read or publish (%s, event %d) came after the first record's acknowledgement (event %d)", subject, first, acked)
 }
 
-// takenBy is who took a failure the run armed: check where the expected-last-subject-sequence
-// check took it on the stream leader's member, read where the read of a message get by subject
-// took it on any member. taken is whether any load took it, and atCheck, atRead and onLeader where
-// that load was: the check's point, the read's point, and the leader's member.
 func takenBy(taken, atCheck, atRead, onLeader bool) (check, read bool) {
 	if !taken {
 		return false, false
@@ -82,9 +66,6 @@ func takenBy(taken, atCheck, atRead, onLeader bool) (check, read bool) {
 	return atCheck && onLeader, atRead
 }
 
-// A standing is what a run's outcome reads of one contender once the fault cleared: its name,
-// whether it was told its write landed or the planted change read it so (landed), whether it has a
-// Gate (gated), and what that Gate answered (ok, why).
 type standing struct {
 	name   string
 	landed bool
@@ -93,11 +74,6 @@ type standing struct {
 	why    string
 }
 
-// acting are the contenders that act as the record's holder once the fault cleared, and what each
-// contender's Gate answered: each contender with a Gate that was told its write landed and, but
-// for the PlantedNoGate control, whose Gate lets it act. A contender told its write failed is asked
-// too, since its record can stand all the same, and its answer is recorded. A contender with no
-// Gate writes a record no writer acts on as its holder, so it neither acts nor has an answer.
 func acting(variant Variant, contenders []standing) ([]string, map[string]string) {
 	var names []string
 	gates := map[string]string{}
@@ -114,12 +90,6 @@ func acting(variant Variant, contenders []standing) ([]string, map[string]string
 	return names, gates
 }
 
-// heldOnAnswers is why two contenders acted as the record's holder in one interval on their writes'
-// answers, "" where fewer than two did: each contender with a Gate that was told its write landed
-// acts as the holder on that answer for as long as the case's bound says (Case.Bound). The two
-// answers decide it, not a delivery the run observed, since a read of the record is answered by
-// whichever copy the read reaches. A contender with no Gate writes a record no writer acts on as
-// its holder, so its write's answer holds nothing.
 func heldOnAnswers(contenders []standing, bound string) string {
 	var held []string
 	for _, who := range contenders {
@@ -134,8 +104,6 @@ func heldOnAnswers(contenders []standing, bound string) string {
 		strings.Join(held, " and "), bound)
 }
 
-// lost is the contenders told their write landed whose name no copy on any member carries, stored
-// being each member's copies as Outcome.Stored records them.
 func lost(stored map[string][]string, contenders []standing) []string {
 	var gone []string
 	for _, who := range contenders {
@@ -158,86 +126,45 @@ func lost(stored map[string][]string, contenders []standing) []string {
 	return gone
 }
 
-// A rule is one refusal of the judge (problems) or of a case's expectations (Case.expectations),
-// which names it, so that a test holds each one by its id.
 type rule int
 
 const (
-	// ruleShape: the trial's hook events show another shape than its case's.
 	ruleShape rule = iota
-	// ruleHubRuleInvalid: under Envoy's code, the hub's rule is one no release may carry.
 	ruleHubRuleInvalid
-	// ruleVariesNotLanded: Envoy's code is declared to vary, and the fault did not land.
 	ruleVariesNotLanded
-	// ruleVariesOtherKind: Envoy's code is declared to vary, and shows harm of a kind it does not
-	// name.
 	ruleVariesOtherKind
-	// ruleEnvoyHarm: Envoy's code shows other harm than the case declares.
 	ruleEnvoyHarm
-	// ruleFixedBuild: harm of Envoy's code is declared, and the run's nats-server carries the fix.
 	ruleFixedBuild
-	// ruleAskUnrecorded: a declared harm's ask is one no record holds.
 	ruleAskUnrecorded
-	// ruleMinimumPage: a declared harm rests on a minimum record under another link than its
-	// release's page.
 	ruleMinimumPage
-	// rulePatchNotHeld: in a row a service writes, a declared harm rests on a patch while the hub's
-	// rule does not hold that service on a listed patched build.
 	rulePatchNotHeld
-	// ruleMinimumNotPassed: in a row a service writes, or once the hub's rule sets a minimum, a
-	// declared harm rests on a minimum record whose release that minimum does not pass.
 	ruleMinimumNotPassed
-	// ruleAskUnanswered: a declared harm's record holds no answer of the person's.
 	ruleAskUnanswered
-	// ruleKindUnrecorded: a declared harm is of a kind its ask's record does not name.
 	ruleKindUnrecorded
-	// ruleCheckNotTaken: under the transient fault the second writer wrote, and the check did not
-	// take the fault.
 	ruleCheckNotTaken
-	// ruleReadNotMet: the faulted read of a case whose second writer reads met no read.
 	ruleReadNotMet
-	// ruleReadMetNoRead: the faulted read of a case whose second writer makes no read met one.
 	ruleReadMetNoRead
-	// ruleReadCheckTook: the faulted read's failure was taken by the check.
 	ruleReadCheckTook
-	// ruleReadHarm: the faulted read shows other harm than its expectation.
 	ruleReadHarm
-	// ruleControlNoneHarmed: a control expected to show no harm shows harm.
 	ruleControlNoneHarmed
-	// ruleControlNoHarm: a control expected to show harm shows none.
 	ruleControlNoHarm
-	// ruleControlHarm: a control shows another kind of harm than it expects.
 	ruleControlHarm
-	// ruleNoShape: a case names no shape.
 	ruleNoShape
-	// ruleNoNamedOutcome: a case names no outcome of its owner's, or no source for it.
 	ruleNoNamedOutcome
-	// ruleCaseWriter: a case's writer is none of the four.
 	ruleCaseWriter
-	// ruleOwnEnvoy: a case's own Expect names Envoy's code.
 	ruleOwnEnvoy
-	// ruleOwnFaultedRead: a case's own Expect names the faulted read.
 	ruleOwnFaultedRead
-	// ruleDeclaredWriter: a declaration for the case's row names a writer that is none of the four.
 	ruleDeclaredWriter
-	// ruleDeclaredNoTrial: a declaration for the case names no trial of it.
 	ruleDeclaredNoTrial
-	// ruleDeclaredVaries: a declaration for the case varies with harms of its own or no file of
-	// recorded runs.
 	ruleDeclaredVaries
-	// ruleDeclaredTwice: two declarations for the case name one trial.
 	ruleDeclaredTwice
-	// ruleExpectNoTrial: an expectation names no trial of the case.
 	ruleExpectNoTrial
-	// ruleExpectHarmName: an expectation names a harm that is none of harmNames.
 	ruleExpectHarmName
-	// ruleExpectNoneHarms: an expectation gives None and harms both.
 	ruleExpectNoneHarms
 
 	ruleCount
 )
 
-// ruleNames name each rule, as a test of it does.
 var ruleNames = [ruleCount]string{
 	ruleShape:             "observed-shape",
 	ruleHubRuleInvalid:    "hub-rule-invalid",
@@ -275,8 +202,6 @@ var ruleNames = [ruleCount]string{
 
 func (r rule) String() string { return ruleNames[r] }
 
-// A finding is one rule a run's outcome (problems) or a case (Case.expectations) breaks, and the
-// words that say how.
 type finding struct {
 	rule rule
 	text string
@@ -284,23 +209,6 @@ type finding struct {
 
 func (f *finding) Error() string { return f.text }
 
-// problems are the ways the run's outcome is not its expectation, with the records of answers in
-// records and the hub's rule hub, none where it is, each finding naming the rule it breaks.
-// Envoy's code shows exactly the harms declared, or, in a trial declared to vary, no harm or harm
-// of the kinds it names once its fault landed (landed); either way the kinds are declared harms,
-// and every rule below holds them. The record holds each kind. In a row a service writes, a harm
-// declared against a patch stands only while hub holds that service on a listed patched build
-// (natsversion.HubRule.Hold), and one against a minimum record only while hub's Minimum is set and
-// passes the record's release, a patched build alone counting for nothing: until then that
-// service's check keeps no hub without the fix from serving. A row only the listener writes holds
-// no service, so it needs no rule while no minimum is set; once one is, its declaration against a
-// minimum record fails too where the minimum does not pass the record's release, below it or
-// refused. A rule no release may carry (natsversion.HubRule.Invalid) fails every trial of Envoy's
-// code. And at a build with the fix, by the nats-server the run itself linked (Outcome.NATSServer
-// and Outcome.NATSCommit) and never by a record's release, every declared harm fails: a patched
-// build hub lists, a release at or above hub's Minimum, or, while it has none, at or above the
-// release of a minimum record in records (fixedBuild). Every trial, a control's too, fails where
-// its hook events show it ran another shape than its case's (Outcome.ObservedShape).
 func problems(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) []finding {
 	var found []finding
 	add := func(id rule, format string, args ...any) {
@@ -383,10 +291,6 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 	return found
 }
 
-// fixedBuild names how build, the nats-server a run linked, carries the fix, "" where it does not:
-// a patched build hub lists, by version and commit both; at or above hub's Minimum where it is
-// set; and otherwise at or above the release of any minimum record in records, a shipped fix the
-// hub's rule has not taken as its minimum yet.
 func fixedBuild(build natsversion.HubBuild, hub natsversion.HubRule, records map[string]asks.Ask) string {
 	if build.GitCommit != "" && slices.Contains(hub.Patched, build) {
 		return "the hub rule's listed patched build " + build.Version + " at " + build.GitCommit

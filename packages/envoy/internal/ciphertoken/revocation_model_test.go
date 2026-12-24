@@ -1,8 +1,3 @@
-// revocation_model_test.go checks revocation.qnt, a bounded
-// Quint simulation of the revocation bound, run through modelreplay's pinned Quint and replayed
-// against the actual verifier. It is bounded simulation over fixed seeds and bounds, not
-// exhaustive verification: it checks every state of the traces the runs export, and nothing it
-// did not sample.
 package ciphertoken_test
 
 //ci:reads packages/envoy/internal/ciphertoken/revocation.qnt TestTheRevocationModelHoldsItsBound and TestAModelCountingFromTheAnswerBreaksTheBound pass it to Quint to generate ITF traces
@@ -39,21 +34,6 @@ var (
 	breaksBound = modelreplay.RunOptions{Main: revocationModel, Module: "countFromAnswer", Seed: "0x7125", Traces: 48, Samples: 48, Steps: 40}
 )
 
-// TestTheRevocationModelHoldsItsBound: every state of every trace of the model of the holders
-// as built keeps the bound, checked here on the state itself: no holder admits the revoked token
-// more than 10 s after the revocation's commit, the airlock admits no request of the revoked grant
-// after it, and an introspection sent after the commit is answered not live. Each state's seconds
-// of Dispatch's and the listener's verifier are replayed against an actual ciphertoken.Verifier,
-// whose elapsed clock is the holder's clock (SetElapsed): the stub broker answers as the model's
-// broker does in that second, and the transport holds each answer until the second it arrives in
-// the model. The verifier's decisions must be the model's: a request admitted at an answer's
-// arrival or from the cache, refused not live or ran out, and an introspection sent exactly where
-// the model sends one. The traces must keep an answer that was on its way across the commit and
-// admit a request on it after the commit, and must commit a revocation after the reconciler
-// stopped, so the bound is checked where it is tightest and where no sweep helps.
-//
-// Control: count validity from the answer's arrival in ciphertoken's known, and the verifier keeps
-// an answer past the second the model sends again, so the replay fails naming the second.
 func TestTheRevocationModelHoldsItsBound(t *testing.T) {
 	t.Parallel()
 	opts := holdsBound
@@ -82,18 +62,6 @@ func TestTheRevocationModelHoldsItsBound(t *testing.T) {
 	seen.require(t)
 }
 
-// TestAModelCountingFromTheAnswerBreaksTheBound: the mutant whose holders count an answer's
-// validity from its arrival breaks the bound in a trace of its run. The test requires a concrete
-// witness, a state in which Dispatch's or the listener's verifier admits the revoked token more
-// than 10 s after the commit, and fails when no trace holds one: a run that finds no late
-// admission proves nothing, whatever the simulator's exit code. The witness's trace is then
-// replayed for its holder against the actual verifier. The two must first disagree where the
-// mutant admits from its cache an answer past its send plus its validity, at or before the
-// witness, and the actual verifier must refuse the request the mutant admitted late.
-//
-// Control: have revocation.qnt's commit drop every answer on its way, and no answer written
-// before the commit arrives after it, so no trace admits late and the test fails for want of a
-// witness.
 func TestAModelCountingFromTheAnswerBreaksTheBound(t *testing.T) {
 	t.Parallel()
 	opts := breaksBound

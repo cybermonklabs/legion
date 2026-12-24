@@ -258,31 +258,6 @@ func gapAway(t *testing.T, control *listenertest.Control, publisher *bus.Client,
 	}
 }
 
-// G1 to G6 run on one listener of the observation build and one NATS server, each case with a
-// session of its own, in two waves that share the stream. Each session completes two messages,
-// so its consumer's floor is above 0, then its heartbeats stop and its record lapses out of the
-// short-lived bucket while the listener runs: the relay ends (session_gone) and the consumer
-// stays. The messages then owed are stored among messages on another subject.
-//
-// The first wave is G1, G2, G4 and G6, laid out so:
-//
-//	G1 a1, G2 b1, G6 f1, f2 | G1 a2, G2 b2, G4 d1, d2, d3
-//	purged up to P          | kept, but G4's d2, deleted alone
-//
-// G4 deletes d2 and comes back first, while the stream still holds its resume point. A purge up
-// to P then stores every consumer's floor at the stream's first sequence less 1, and G1, G2 and
-// G6 come back.
-//
-// The second wave, G3 and G5, registers only after that purge, so no purge reaches its sessions
-// or the messages they complete. Once their records lapse, c1 and e1 are stored, then c2 and e2.
-// DeleteMsg removes every sequence from the stream's first through e1, their completed messages
-// among them, fewer than 50 beyond the floor each consumer reports (so the server's own
-// correction of a floor 50 behind does not apply), which leaves each floor below the stream's
-// first sequence less 1; then G3 and G5 come back.
-//
-// Each case records its answer's delivery.gap, its first frame's Envoy-Gap and the gap count's
-// growth apart; then one presence cycle runs on the controlled clock, and no removed message
-// counts a stream_removed expiry.
 func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)

@@ -50,8 +50,6 @@ func MissingPreparation[S any](task string, steps []S, merges bool, needs int, s
 	return Refusal{}
 }
 
-// PreparationRefusals checks all tasks when changed is nil. A later version checks the tasks
-// named by changed (sorted by id) and a task that takes the issue's merge from previousMerge.
 func PreparationRefusals(p Plan, changed []string, previousMerge string) []Refusal {
 	var found reasons
 	merging := Merging(p.Tasks)

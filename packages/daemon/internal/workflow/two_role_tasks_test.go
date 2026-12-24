@@ -123,11 +123,6 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	}
 }
 
-// When c is stopped at its review and a finishes, the issue is held from reviewing. A version
-// changing c's text clears the hold and starts only c, at its implementer's step. The
-// implementer's pass starts c's reviewer; d still waits for c.
-// The fault it catches is a held issue that a change of its stopped task leaves held (its
-// control: afterVersion ending no stop of a held issue, so c stays stopped and the issue held).
 func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -239,13 +234,6 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	}
 }
 
-// A later version restarts a stopped task only when its needs are done. Task a runs, b and d
-// are stopped at their test and review respectively, and d needs a. The new texts of b and d
-// restart b's implementer; that implementer's pass starts b's tester. Task d waits at no act
-// with its pass raised and its stop's reason gone. Neither step of d starts, and c, which
-// needs a, b and d, waits to merge. The issue stands in implementing while a runs.
-// The fault it catches is a task that starts again before its needs are done (its control:
-// needsDone answering true for every task, which would also start d).
 func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -304,15 +292,6 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
-// (`implementer:gi tester:g`, needing a), k (`implementer:ki tester:k`, needing a) and z
-// (`implementer:z tester:zt`, needing g and k, the task that merges), version 2 adds f
-// (`implementer:f tester:f`, needing g, which z now needs in place of g and k), adds a reviewer
-// to g and removes k. Task z's own tester attests it, so changing z's needs is not a change of
-// a task no step attests (plan.UnattestedSince). Legion takes the version: f and g wait, g
-// with its three steps, and k is gone, never started.
-// Version 3 changes the steps of the running a and is refused with the one reason that names a.
-// At step 2, a's reviewer passes, leaving a done. Task g starts, completes implementation and
-// passes its test, starting its new reviewer. Task k's tester never starts.
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

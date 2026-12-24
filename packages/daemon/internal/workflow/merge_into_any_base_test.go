@@ -48,19 +48,6 @@ func mergedInto(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, intake.F
 	return pool, apply
 }
 
-// The merge of the own pull request of the task that merges is the task's merge, whatever base it
-// merged into: the merge is judged by the pull request alone, its number, its state and its head
-// (merged). So the merge of a's own #42 into another issue's branch, with an open pull request on
-// it or with none, a child's into its parent's branch, the branch of an issue the record does not
-// hold, a join branch of another issue or of the issue itself, and a branch of no Legion name each
-// does what the control, the same merge into main of a root or of a child, does: #42 is recorded
-// as the task's own merge (record.PullRequest.MergedAsOwn), the issue's merge snapshot names #42 at
-// its merge commit, and the issue leaves merging for where the control takes it. The daemon
-// does not close b's #45 or c's #46 or send a destination notice. A subsequent external close
-// of #45 is recorded without asking the branch to be read again or notifying the architect.
-//
-// The fault it catches is a merge judged by the branch it went into: a merge into another issue's
-// branch or a join branch that writes no snapshot, moves no phase, and tells the architect.
 func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 	t.Parallel()
 	controls := map[bool]record.Issue{}

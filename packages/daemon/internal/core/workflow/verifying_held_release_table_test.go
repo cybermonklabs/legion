@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// When no task is verifying, settle restores the attestation wait even if the owner has stopped
-// the task. It must not start the stopped task. After the owner releases the stop, the next settle
-// starts the task at its saved step. The running control gets the same start in one settle.
 func TestAStoppedTaskTheVerifyingHeldGetsItsAttestationWaitBack(t *testing.T) {
 	t.Parallel()
 	starts := func(effects []Effect) bool {

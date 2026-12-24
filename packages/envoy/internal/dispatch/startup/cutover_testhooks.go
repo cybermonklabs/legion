@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// CutoverTestHooks reports whether this build can hold a cutover before it commits.
 const CutoverTestHooks = true
 
 func announcementTimeout(dir string) time.Duration {

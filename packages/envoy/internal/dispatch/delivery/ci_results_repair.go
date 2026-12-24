@@ -19,82 +19,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// CIResultsRetention is how far back the listing of the runs of the two CI-results workflows from
-// its watermark reaches at most, the watermark's floor (readRunsOf): the 7 days each job of
-// ci-results.yaml keeps its report artifact after it uploads it, past which a read of a run no
-// attempt re-ran finds no report to record.
 const CIResultsRetention = 7 * 24 * time.Hour
 
-// CIResultsRerunLimit is how long after a run's creation GitHub lets it be re-run: "You can re-run
-// a workflow run, all failed jobs in a workflow run, or specific jobs in a workflow run up to 30
-// days after its initial run" (GitHub's Re-running workflows and jobs). The listing filters runs
-// by their creation time, which a re-run keeps, and the re-run uploads a fresh report, kept
-// CIResultsRetention from that upload, so a run re-run on its eighth day has a report to record
-// that no listing of CIResultsRetention lists: a sweep lists it (CIResultsSweepReach).
 const CIResultsRerunLimit = 30 * 24 * time.Hour
 
-// CIResultsRunTimeLimit is the longest one attempt of a run can last: GitHub's Actions limits give
-// a workflow run's run time as "35 days / workflow run. If a workflow run reaches this limit, the
-// workflow run is cancelled. This period includes execution duration, and time spent on waiting
-// and approval." They do not say whether a re-run attempt starts that period again, so the sweep
-// takes the worst case: an attempt ends, and its jobs upload their reports, up to this long after
-// it starts, a re-run started on the last day of its run's CIResultsRerunLimit among them
-// (CIResultsSweepReach).
 const CIResultsRunTimeLimit = 35 * 24 * time.Hour
 
-// CIResultsSweepReach is how far back a sweep lists those runs (readRunsOf): the longest a run can
-// hold a fresh report after its creation. A re-run starts up to CIResultsRerunLimit after the
-// run's creation and ends up to CIResultsRunTimeLimit after it starts, and each of its jobs'
-// reports is kept CIResultsRetention after its upload, so a run can hold a report to record until
-// 72 days after its creation, which only a sweep lists where the attempt's workflow_run event was
-// lost. A sweep of CIResultsRerunLimit alone would never list a re-run that started just before
-// that limit and completed after it, and would lose one it saw running once its resume position
-// fell behind that limit.
 const CIResultsSweepReach = CIResultsRerunLimit + CIResultsRunTimeLimit + CIResultsRetention
 
-// CIResultsRecentReach is how far back past one loop period before a process's first repair pass
-// its recent window opens, the runs a process lists ahead of any of its sweep's older windows
-// (CIResultsRepair.recentSince and recentUntil, readRecentRuns). A restart, or the delivery
-// reconcile's lease moving to another process, can lose the workflow_run event of a run, and the
-// new process's first listing is a sweep of CIResultsSweepReach, oldest window first, whose newest
-// windows the repair's share of a pass (CIResultsShare) and CIResultsReadsPerPass can leave for
-// much later passes. An hour is longer than one ReconcileInterval, the longest the process before
-// goes between two of its own listings, and than the half hour ci-results.yaml lets a push run's
-// jobs run, so a push run that completes around a restart is one created within it; and an hour of
-// runs is a few pages of the listing.
 const CIResultsRecentReach = time.Hour
 
-// CIResultsReadsPerPass is the most CI-results runs one pass reads from GitHub (readRun): a read is
-// several requests, so the first pass after a restart, which sweeps CIResultsSweepReach of runs no
-// read may be recorded of, would spend the App's shared budget on them alone. A run whose read is
-// recorded costs no request and is not counted. The runs the cap leaves are the next pass's: the
-// watermark, and a sweep's resume position, stop at the first of them (readRunsOf).
 const CIResultsReadsPerPass = 100
 
-// CIResultsSweepInterval is how often a listing sweeps, starting at CIResultsSweepReach ago rather
-// than at its watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later
-// attempt of a run created before the watermark, whose workflow_run event was lost, is listed only
-// by such a sweep, for as long as the attempt's report can be fresh. A process's first listing of
-// each workflow of each repository is one, and the interval runs from the pass in which a sweep
-// finished its range.
 const CIResultsSweepInterval = 24 * time.Hour
 
-// CIResultsQueueLimit is how long a listing lets an attempt of a CI-results run stay queued before
-// it asks GitHub whether the attempt has any job (abandonedRun): a margin this code chooses, since
-// GitHub documents no time within which it gives a queued run its jobs, and no queue limit for a
-// job on its own hosted runners, which the CI-results workflows run on. The one queue limit its
-// Actions limits give is a self-hosted runner's job's: "A job can be in the queue for 24 hours
-// before it is automatically cancelled". An attempt still queued with no job a day after it
-// started is one GitHub left so, possibly for good, and as a run not completed it would hold the
-// watermark and every sweep's position at its creation until it fell out of CIResultsSweepReach.
-// A younger attempt can still get its jobs, and holds the listing.
 const CIResultsQueueLimit = 24 * time.Hour
 
-// CIResultsRequestPace is the pause a pass leaves between two requests to GitHub
-// (CIResultsRepair.Pace): two a second, the pace the webhook redelivery sweep's own requests keep.
-// GitHub budgets the App, not a process, and asks a poller to send its requests one after another;
-// a fixed pause rather than one spread over the pass's share leaves the runs a pass did not reach
-// to the passes after it rather than reading faster.
 const CIResultsRequestPace = 500 * time.Millisecond
 
 const ciResultsRunsPerWindow = 10
@@ -106,26 +46,6 @@ var (
 	errRunsCapped = errors.New("the CI-results repair pass read as many CI-results runs as one pass reads")
 )
 
-// CIResultsRepair reads each CI-results run whose workflow_run event Dispatch missed, so its
-// results are recorded as the event's read would have recorded them (CIResults.Read). The delivery
-// reconcile runs one pass of it in each of its own passes, under its lease, before it reads the
-// delivery settings, so it runs whether or not delivery is configured (Reconcile.WithCIResults).
-//
-// For each repository a project defaults to, a pass lists the runs of the two CI-results workflows
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
-// which a process's first pass sets at CIResultsRetention ago and each listing moves on past the
-// runs it finished, or once each CIResultsSweepInterval from CIResultsSweepReach ago: the 30 days
-// GitHub lets a run be re-run, the 35 a re-run can then last and the 7 its report is kept. A later
-// pass goes on with a sweep from where it stopped. A run GitHub has held queued for more than a day
-// with no job (CIResultsQueueLimit, abandonedRun) counts as finished, so it holds neither the
-// watermark nor a sweep. The pass reads each completed run whose latest attempt no read is
-// recorded of with CIResults, at most CIResultsReadsPerPass of them. Ahead of any sweep, a
-// process's first listing of each workflow lists the runs of its recent window (recentSince and
-// recentUntil, readRecentRuns), and moves neither a watermark nor a sweep's position. Once an hour
-// a pass also names each repository a project defaults to that the App is missing from (checkApp).
-//
-// Its collaborators are fields its caller sets, so a test passes its own; NewCIResultsRepair sets
-// a deployment's. Only the delivery reconcile's pass runs it, one pass at a time.
 type CIResultsRepair struct {
 	Pool      *store.Pool
 	GitHub    *githubapp.Client
@@ -142,10 +62,6 @@ type CIResultsRepair struct {
 	recentSince, recentUntil time.Time
 }
 
-// NewCIResultsRepair is the repair a deployment runs: it reads GitHub with github, the App client
-// whose calls obey the shared rate limits, reads those limits and records through pool, reads each
-// run with a reader of CI-results runs on the same client and pool (NewCIResults), logs to
-// slog.Default and leaves CIResultsRequestPace between two requests.
 func NewCIResultsRepair(pool *store.Pool, github *githubapp.Client) *CIResultsRepair {
 	return &CIResultsRepair{
 		Pool:      pool,

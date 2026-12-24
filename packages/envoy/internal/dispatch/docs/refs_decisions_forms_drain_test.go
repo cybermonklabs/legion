@@ -253,12 +253,10 @@ func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t, refs.RefsDecisionsFormsSeedOwed)
 }
 
-// queues lists the duty's drains in pass order for the cross-queue tests.
 func (d *formsDuty) queues() []*formsDrain {
 	return append(append([]*formsDrain{}, d.drains...), d.one.live, d.one.bootstrap)
 }
 
-// bootstrapDrainOf is the one drain of drains over queue, which must be a one-shot drain.
 func bootstrapDrainOf(t *testing.T, drains []*formsDrain, queue refs.OwedQueue) *formsDrain {
 	t.Helper()
 	var found *formsDrain
@@ -276,9 +274,6 @@ func bootstrapDrainOf(t *testing.T, drains []*formsDrain, queue refs.OwedQueue) 
 	return found
 }
 
-// requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty is
-// TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty for the bootstrap queue queue, which
-// only its seed migration writes, run through the duty's own drains (newFormsDuty).
 func requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t *testing.T, queue refs.OwedQueue) {
 	t.Helper()
 	database, service := blockIndexService(t)

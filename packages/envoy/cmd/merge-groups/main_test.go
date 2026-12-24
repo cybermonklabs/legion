@@ -163,8 +163,6 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 	}
 }
 
-// The default branch took a squash with the tree of the commit the base went on from: the command
-// plans over a bridge, and names it in the plan and in the summary.
 func TestTheCommandBridgesAMainWhoseTreeTheBaseHolds(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -212,9 +210,6 @@ func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	}
 }
 
-// A rerun on round 1's chain head takes the chain's links as landed layers. #3 and #4 merged that
-// chain head and changed its files again, so their squashes onto the default branch, which merge
-// over main, would conflict: both wait for the chain to land.
 func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

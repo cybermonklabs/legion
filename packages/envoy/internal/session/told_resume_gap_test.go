@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// An entry is JSON in the session bucket, so its told resume point (SessionEntry.ToldResumeGap)
-// is written with its stream and sequence and read back whole (encodeSessionEntry, DecodeEntry),
-// and an entry that records none writes no told_resume_gap key at all. A listener of a build
-// that does not know the field reads the entry as it reads every other, and keeps the key among
-// those it does not know (store.DecodeKeeping, store.EncodeKeeping), so its heartbeat hands the
-// point on to this build's next registration.
 func TestAToldResumePointSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_told_encoded"
@@ -60,11 +54,6 @@ func TestAToldResumePointSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T) {
 	}
 }
 
-// A write of a session's entry that records no told resume point keeps the one the entry it
-// replaces carries (PutWithin), so a heartbeat, which tells no gap from a point already told, keeps
-// the record of it; a registration that records a point of its own replaces it. Control: with
-// PutWithin's merge writing the entry's told point as given, the heartbeat drops the point and the
-// row fails.
 func TestAnEntryWriteKeepsTheToldResumePointOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -100,12 +89,6 @@ func TestAnEntryWriteKeepsTheToldResumePointOfTheEntryItReplaces(t *testing.T) {
 	}
 }
 
-// A write that sets the told resume point writes its entry's point as it is where the entry it
-// replaces still records the point its caller recorded, and an entry that records none then clears
-// the stored one (PutSettingTold): a registration whose answer did not tell the point its earlier
-// write recorded sets back the point that write replaced. Where another write since recorded
-// another point, or none, the write keeps the stored one. Control: with the merge ignoring the
-// recorded point, the two writes over another write's point, or none, set theirs and the row fails.
 func TestAWriteThatSetsTheToldResumePointWritesItsEntrysPoint(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)

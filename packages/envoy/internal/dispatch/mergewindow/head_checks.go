@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// RequiredHeadChecks puts the ruleset's whole-CI gate first. The window's checks are excluded to
-// avoid circular readiness. Merge-bot stays: the rules that judge a head's checks
-// (requiredChecksRefusal, FirstUnsuccessfulCheck) take it only from an App other than the bot's
-// own (otherAppsMergeBot).
 func RequiredHeadChecks(rules []string) []string {
 	checks := make([]string, 0, len(rules))
 	for _, verdict := range []string{contracts.CIOKJob, contracts.CIJob} {
@@ -28,10 +24,6 @@ func RequiredHeadChecks(rules []string) []string {
 	return checks
 }
 
-// IsMergeOutputRun is whether a run of name by app is an outcome of the merge window or the merge
-// bot, under pins, the Apps the rules take name from alone: the window's check by either name, and
-// merge-bot from any App but one other than the bot's own (MergeBotApp) that pins name, as
-// otherAppsMergeBot keeps them. A run of merge-bot from such an App is an input of readiness.
 func IsMergeOutputRun(name string, app int64, pins []int64) bool {
 	if name == checknames.MergeBotCheck {
 		return app == MergeBotApp || !slices.Contains(pins, app)
@@ -39,27 +31,16 @@ func IsMergeOutputRun(name string, app int64, pins []int64) bool {
 	return IsMergeOutputCheck(name)
 }
 
-// IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
-// Treating these outputs as inputs to the readiness decision would make that decision circular.
 func IsMergeOutputCheck(name string) bool {
 	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
 }
 
-// MergeBotApp is the GitHub App Dispatch posts merge-bot from, legion-implementer: the cutover's
-// ruleset takes merge-bot from this App alone (its integration_id).
 const MergeBotApp int64 = 5341240
 
 func otherAppsMergeBot(pins []int64) []int64 {
 	return slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == MergeBotApp })
 }
 
-// FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
-// head. Each App named in BranchRules.CheckApps must have a run of the check that concluded
-// success and that the view does not group failed. An unpinned check succeeds
-// by SuccessfulChecks, which holds strict successes only, so a running, skipped, neutral or
-// cancelled check, and one with no recorded conclusion, is unsuccessful. Merge-bot counts only by
-// the runs of the Apps other than the bot's own that the rules take it from (otherAppsMergeBot).
-// The window in stage and land mode and the bot's readiness judge head checks by this one rule.
 func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][]int64) (string, bool) {
 	for _, name := range required {
 		pins := apps[name]

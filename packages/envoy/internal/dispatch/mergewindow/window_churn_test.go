@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A pass sends each request to the conflict worker with its own deadline, the moment it stops
-// waiting on the evaluator's clock, and keeps no error answer: the pull request whose question the
-// worker answered with the deadline's error is Not judged, and the next pass asks that question
-// again, and it alone.
 func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -96,12 +92,6 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	}
 }
 
-// A pass sends no request the worker cannot work on: the worker answers a request that reaches it
-// less than conflicts.DeadlineMargin before its deadline at once, with the deadline's error for
-// every question, so such a request would only mark its questions sent and move the next pass's
-// cursor past them unasked. The worker here answers the first request once the evaluator's clock
-// is 3 s before the pass's deadline: the pass, with 14 requests' worth of questions, sends no
-// request after the four already in flight.
 func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -152,19 +142,6 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	}
 }
 
-// TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall is the merge window's pass of
-// cybermonklabs/legion at 2026-12-22T23:13:42Z, which ended at its 5-minute deadline with
-// answered=0 and admissions=[]: 1,026 open pull requests (read at 23:45Z), two of them members of a
-// group the merge bot merges, about which every subject asks, and 16,281 conflict questions at
-// each base. While passes run, the base moves 11 times, 9 to 25 s apart on the wall clock, as it
-// moved from 23:12:36Z to 23:14:37Z, and a request at each new base reaches the real conflict
-// worker, which reads the origin over http, as the forward-merge request did at 23:13:46Z. The
-// first lazy fetch of each base's contents, the one the step-2 merge of that base with a member in
-// flight starts, which every subject's question about that member shares, the origin holds and
-// answers nothing to. Each pass must end by itself within a bound of the wall clock, with answers,
-// and admit the top-ranked ready pull request, and every subject must be judged in one of any two
-// passes in a row. With no stall bound and no deadline, the first pass waits on the held fetch to
-// its deadline and admits none.
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

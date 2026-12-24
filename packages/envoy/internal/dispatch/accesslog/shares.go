@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// ShareMessage is the message of the line Run logs, once a minute, for each caller that held more
-// than a tenth of the database time the process charged in the minute that ended.
 const ShareMessage = "dispatch: caller share"
 
-// CallerDatabaseSeconds is the counter of the database time charged to the callers of a server's
-// requests, one series for each caller kind (caller_kind) and none for a caller's key.
 const CallerDatabaseSeconds = "envoy_dispatch_caller_database_seconds_total"
 
 const callerDatabaseSecondsHelp = "Database time of the server's requests, each request's db_ms, charged to its caller's kind: person, session, token or address"
@@ -60,20 +56,6 @@ func (c callerFacts) chargeKey(address string) (chargeKind, string) {
 	}
 }
 
-// Shares is one server's ledger of the database time its requests spend, charged to each request's
-// caller when its access line is written (recorder.write): the time is the line's own db_ms, added
-// to the counter of the caller's kind (CallerDatabaseSeconds) and to the caller's time in the UTC
-// minute the line is written in, on the ledger's clock. Once a minute Run logs a line for each
-// caller that held more than a tenth of the minute that ended. It shows a caller's share and
-// refuses no request for it, and a charge sends no statement.
-//
-// It holds the current minute and the one before, no more, and a minute's map from caller to time
-// only until Run reports the minute, so its size is at most the callers of two minutes, at most
-// one entry for each request, and it needs no cap of its own. A charge allocates nothing for a
-// caller already charged in its minute. Each server builds its own (cmd/dispatch, on the
-// process's registry and clock.Real()), so the tests of a package whose servers run beside each
-// other keep their own. A nil *Shares charges nothing and runs no loop, for a server a test
-// builds that reads no charge.
 type Shares struct {
 	clock    clock.Clock
 	seconds  [chargeKinds]*metrics.SecondsSeries
@@ -96,8 +78,6 @@ type heldMinute struct {
 	reported bool
 }
 
-// NewShares is a ledger whose counter registry serves, with each kind's series at 0 from the first
-// scrape, and whose minutes clk reads; a nil clk is clock.Real().
 func NewShares(registry *metrics.Registry, clk clock.Clock) *Shares {
 	s := &Shares{clock: cmp.Or[clock.Clock](clk, clock.Real())}
 	counter := registry.NewSecondsCounter(CallerDatabaseSeconds, callerDatabaseSecondsHelp)
@@ -107,10 +87,6 @@ func NewShares(registry *metrics.Registry, clk clock.Clock) *Shares {
 	return s
 }
 
-// OnChargeForTest hands observe each charge the ledger makes from now on, a charge of 0 ms
-// included, with its kind, key and time, for a test that holds every line a server writes to its
-// charge where the line's db_ms alone, often 0, cannot show it. observe runs under the ledger's
-// lock, so it must not call the ledger.
 func (s *Shares) OnChargeForTest(observe func(kind, key string, milliseconds int64)) {
 	s.mu.Lock()
 	s.observe = observe
@@ -157,14 +133,6 @@ func (s *Shares) minuteLocked(start time.Time) *heldMinute {
 	return held
 }
 
-// Run logs the share lines of each minute once it has ended, until ctx ends. It arms its clock for
-// each UTC minute boundary rather than on a ticker's grid, which starts where the ticker first read
-// the clock. At a boundary it logs, at INFO, one line for each caller whose time is more than a
-// tenth of the minute that ended, strictly, largest first, then drops every minute but the current
-// one and the one before. A minute with no charge logs nothing. A boundary that passed while the
-// process could not run (a clock that jumped several minutes) logs each held minute that has
-// ended, oldest first, once, and then drops it. Once ctx ends it logs nothing more: the counter
-// holds the time of the minute it did not report.
 func (s *Shares) Run(ctx context.Context) {
 	if s == nil {
 		return

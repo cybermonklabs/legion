@@ -7,13 +7,8 @@ import (
 	"time"
 )
 
-// ErrOmitted: the envelope carries the marker of a body too large for one message
-// (github_body_omitted), which names the delivery's object and no fact of it. Its reader reads that
-// object from GitHub once, and builds no fact from the marker.
 var ErrOmitted = errors.New("the envelope carries the marker of an omitted body")
 
-// PullRequestEvent is a pull_request delivery's body as its readers take it: the action, the heads
-// a synchronize moved between (Before, After), a dequeue's reason, and the whole pull request.
 type PullRequestEvent struct {
 	Action, Before, After, Reason string
 	Number                        int64
@@ -24,10 +19,6 @@ type PullRequestEvent struct {
 	PullRequest PullRequest `json:"pull_request"`
 }
 
-// PullRequest is the pull request a pull_request body carries whole. GitHub sends the whole object
-// with each delivery, so a field it answers null is null now. Additions, Deletions and ChangedFiles
-// are GitHub's counts of the change against its merge base, nil where the body holds none, as a
-// review's does. Stack is the GitHub stack the pull request is a layer of, nil for none.
 type PullRequest struct {
 	Number         int64
 	Title, Body    string
@@ -63,8 +54,6 @@ type PullRequest struct {
 	}
 }
 
-// PullRequestOf is b's pull_request body decoded. It answers ErrOmitted for a marker, and an error
-// for a body of another event or one that does not decode.
 func PullRequestOf(b Body) (PullRequestEvent, error) {
 	var event PullRequestEvent
 	return event, decodeKind(b, "pull_request", &event)

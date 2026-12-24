@@ -14,46 +14,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// storedBeforeTheRelease puts the one source seed's cursor back at the start of every kind, as the
-// migration leaves it on a database whose texts were stored before the release: a tick of this
-// build's duty, which the fixture runs to index its texts, has seeded and finished it.
 const storedBeforeTheRelease = `update refs_one_source_seed_cursor set after_id = null, done_at = null`
 
-// oneSourceOwedRows is every row of the one source rule's live queue as "kind id", with its
-// enqueued_at.
 func oneSourceOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_one_source_owed")
 }
 
-// oneSourceSeedOwedRows is oneSourceOwedRows of the rule's bootstrap queue.
 func oneSourceSeedOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_one_source_seed_owed")
 }
 
-// oneSourceStored is text stored before the one source rule, holding the edges the rule before
-// wrote for it: the document of oneSourceMarkdown, the ask its block holds, a comment that writes
-// CORE-3 bare in a code span and the address of CORE-4 in a fenced block, and a comment that writes
-// CORE-4 bare in prose and no code at all.
 type oneSourceStored struct {
 	database                   *store.Store
 	service                    *Service
 	notes, ask, comment, plain string
 }
 
-// texts is the stored texts' ids, with message, a message the release before writes during the
-// roll.
 func (stored oneSourceStored) texts(message string) oneSourceTexts {
 	return oneSourceTexts{notes: stored.notes, ask: stored.ask, comment: stored.comment, plain: stored.plain, message: message}
 }
 
-// storeTextByTheRuleBefore writes oneSourceStored's texts and their edges as they stand once the
-// release before has indexed them and settled every queue: this build's own edges, which its
-// tick over the rows the writes owe writes, and beside them each row the rule before writes and
-// this rule does not. The ask's own edge to CORE-2 and its question part's, the document's edge
-// to CORE-3 and its paragraph's, and the comment's edge to CORE-3 and its block's. Those inserts
-// owe no queue, as nothing owes a text an index for its edges alone.
 func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -122,8 +104,6 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	return stored
 }
 
-// requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
-// named here rather than read from newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	for _, queue := range []string{
@@ -136,8 +116,6 @@ func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-// issueBacklinks is how many backlinks a reader counts on each of keys (refs.BacklinkCounts), as
-// the issue read counts them.
 func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[string]int {
 	t.Helper()
 	counts, err := refs.BacklinkCounts(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, "issue", keys, nil)
@@ -147,12 +125,6 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 	return counts
 }
 
-// writeMessageByTheRuleBefore writes a message as the release before writes it during the roll and
-// answers its id: its insert owes the forms queue; its index writes the edge of the key it writes
-// bare in a code span and its block's edge, as that release's index reads the whole grammar with
-// no code rule (refs.IndexItem over mentions.Mentions, which refs.Reader.Mentions reads less
-// text.Indexed); and its settle clears every queue that release knows, which the relay of the
-// forms queue's delete owes the one source queue.
 func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 	t.Helper()
 	database, ctx := stored.database, context.Background()
@@ -197,24 +169,6 @@ func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 	return message
 }
 
-// Edges stored by the rule before converge to the one source rule with no command run (INFRA-7366
-// R2): the forms duty's seed owes the bootstrap queue the text stored before the release, in
-// batches by primary key (seedOneSource), the relay owes the live queue a message the release
-// before writes and settles during the roll, and one tick of the forms duty indexes each again.
-// After it every source holds the one source rule's edges and no other (oneSourceEdges.head): the
-// key a block ask's question cites has one edge and one backlink, from the document; the key
-// written bare in a code span has no edge, and no block edge, in the document, the comment or the
-// message; the address written in a fenced block keeps its edges; the comment with no code marker
-// was owed nothing and keeps its edge; and every queue is empty. In the first row the seed runs to
-// its end before the message is written, so the message is owed by the relay alone; in the last
-// the tick seeds by itself, the message among the texts it reads.
-//
-// The controls take one way of converging away. Without the seed, its cursor marked finished, the
-// text stored before the release is owed nothing and keeps every edge of the rule before, while the
-// relayed message converges. Without the relay, as a database that never ran its migration, the
-// message keeps its code key's edge and its block's, while the seeded text converges. Without the
-// one source drain - the tick's other drains run, and the one source step does not - the seed and
-// the relay have owed every text, and every edge of the rule before stays.
 func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -255,7 +209,6 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				}
 			}
 
-			// A message the release before writes during the roll, after the seed.
 			message := writeMessageByTheRuleBefore(t, stored)
 			relayed := oneSourceOwedRows(t, database)
 			if _, owed := relayed["message "+message]; owed != row.relay || len(relayed) > 1 {
@@ -284,7 +237,6 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("after the drain the keys are cited by\n%v\nwant\n%v", got, wantEdges)
 			}
 			counts := issueBacklinks(t, database, "CORE-2", "CORE-3", "CORE-4")
-			// The document's block alone once the ask converged; the ask's part beside it before.
 			wantCORE2 := 2
 			if row.seed && row.drain {
 				wantCORE2 = 1
@@ -308,13 +260,6 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 	}
 }
 
-// Edges stored by the rule before converge to the one source rule through rebuild-refs too, with
-// no drain of this change's queues: refs.RebuildAll re-reads every source's own edges by this
-// build's rule and owes every document, comment, message and ask a block index, and the block-index
-// reconciliation (ReconcileBlockIndex) rewrites each one's block edges. After both every source
-// holds the one source rule's edges and no other (oneSourceEdges.head), the message written by
-// the release before during the roll among them. The control runs the block-index drain without
-// the rebuild: nothing is owed, and every edge of the rule before stays.
 func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -360,8 +305,6 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 	}
 }
 
-// Nothing writes the one source rule's bootstrap queue after its seed, so the duty stops reading it
-// once a pass finds it empty, as it does the Decisions page's (TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty).
 func TestTheFormsDutyStopsReadingTheOneSourceBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	t.Parallel()
 	requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t, refs.RefsOneSourceSeedOwed)

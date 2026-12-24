@@ -1,16 +1,3 @@
-// Command dispatch-write-counts-test checks the write counts of embeddings against a real
-// envoy-dispatch process, and writes the overlays of the wrong builds that check must reject.
-//
-// Cases mode makes one scratch database for each case it runs, on the loopback PostgreSQL 18 server
-// that DATABASE_URL names (with pgvector, and pg_textsearch preloaded; its login creates databases
-// and extensions), starts the envoy-dispatch binary --binary names on it, which migrates it at
-// boot, and drives the case through SQL, reading only the database. Each case writes its verdict,
-// with every predicate it failed, to <output>/<case>/verdict.json and prints it; a case whose step
-// failed for any other cause, a build, a boot, an SQL error or a server that exited before the
-// driver stopped it, records that error, which is never taken for a rejected wrong build. A case's
-// database is dropped when it passes and kept when it fails. Mutants mode writes each wrong build's
-// changed sources and its go build -overlay file under <output>. scripts/e2e/write-counts.sh runs
-// both modes in a builds Job.
 package main
 
 import (
@@ -44,9 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// allCases are the cases of the check, in the order cases mode reports them. Case c also runs (d)
-// on its row, whose predicates are named d/…. Cases i and g start their servers themselves; every
-// other case runs on one server that has installed the triggers.
 var allCases = []string{"i", "triggers", "a", "b", "c", "e", "f", "g"}
 
 type options struct {
@@ -115,8 +99,6 @@ func run(ctx context.Context, args []string) int {
 		return 1
 	}
 
-	// Each case runs on a database and a server of its own, all at once: case c waits for an hour
-	// boundary, which the others need not wait behind, and no case's writes reach another's reads.
 	verdicts := make([]verdict, len(cases))
 	var wg sync.WaitGroup
 	var adminMu sync.Mutex
@@ -140,8 +122,6 @@ func run(ctx context.Context, args []string) int {
 	return 0
 }
 
-// connectAdmin checks that DATABASE_URL names a loopback PostgreSQL 18 server and connects to its
-// postgres database, which makes and drops each case's database.
 func connectAdmin(ctx context.Context) (url.URL, *pgx.Conn, int) {
 	raw := os.Getenv("DATABASE_URL")
 	server, err := url.Parse(raw)
@@ -185,8 +165,6 @@ func connectAdmin(ctx context.Context) (url.URL, *pgx.Conn, int) {
 	return *server, admin, 0
 }
 
-// verdict is one case's outcome. Failures are the behavioral predicates it failed; Error is a
-// step that failed for any other cause, which makes the case fail with no predicate.
 type verdict struct {
 	Case     string    `json:"case"`
 	Pass     bool      `json:"pass"`
@@ -194,14 +172,11 @@ type verdict struct {
 	Error    string    `json:"error,omitempty"`
 }
 
-// finding is one failed predicate and what the case read.
 type finding struct {
 	Predicate string `json:"predicate"`
 	Detail    string `json:"detail"`
 }
 
-// driveCase makes the case's database, starts the server on it, runs the case, and writes and
-// prints its verdict.
 func driveCase(ctx context.Context, o options, server url.URL, admin *pgx.Conn, adminMu *sync.Mutex, which string) verdict {
 	dir := filepath.Join(o.output, which)
 	end := stage(which)
@@ -286,23 +261,16 @@ func driveCaseOn(ctx context.Context, o options, server url.URL, admin *pgx.Conn
 	return c.failures, nil
 }
 
-// serverReadiness bounds a server's boot to its /healthz 200 where nothing is meant to hold it up.
 const serverReadiness = 10 * time.Minute
 
-// triggersInstallBound bounds the wait for a server's line that the write counts' triggers are in
-// place: the maintenance pass makes its first attempt a minute after the boot, and one a minute
-// after, so three minutes leave two attempts to spare.
 const triggersInstallBound = 3 * time.Minute
 
-// The lines of the server's install attempts (api's installWriteCountsTriggers) a case waits for.
 const (
 	triggersInPlaceLine = "the write counts' triggers are on embeddings"
 	triggersHeldLine    = "that the write counts' triggers wait for"
 	triggersFailedLine  = "installing the write counts' triggers on embeddings failed"
 )
 
-// waitForLine waits, at most bound, until the server's log holds line, and fails where the server
-// exits first.
 func waitForLine(ctx context.Context, process serverProcess, line string, bound time.Duration) error {
 	return await(ctx, fmt.Sprintf("the line %q in %s", line, process.logPath), bound, func() (bool, error) {
 		logged, err := os.ReadFile(process.logPath)
@@ -319,19 +287,14 @@ func waitForLine(ctx context.Context, process serverProcess, line string, bound 
 	})
 }
 
-// serverProcess is one envoy-dispatch process the run started (supervise), and its log.
 type serverProcess struct {
 	stop    func() error
 	exited  func() bool
 	logPath string
 }
 
-// errNotServing is a server that did not answer /healthz 200 within its bound, or exited first.
 var errNotServing = errors.New("the server did not serve")
 
-// signingKey is the one cookie signing key every server of the run is given, 32 random bytes in
-// hex: servers sharing a database refuse to start beside a live process that signs with another
-// key, and case i boots two at once. It is never printed.
 var signingKey = func() string {
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
@@ -340,7 +303,6 @@ var signingKey = func() string {
 	return hex.EncodeToString(key)
 }()
 
-// supervised is a started process, its exit once done is closed, and how it is stopped.
 type supervised struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
@@ -349,7 +311,6 @@ type supervised struct {
 	stopped error
 }
 
-// supervise waits for cmd, started, in the background, and closes done once it has exited.
 func supervise(cmd *exec.Cmd, onExit func()) *supervised {
 	s := &supervised{cmd: cmd, done: make(chan struct{})}
 	go func() {
@@ -360,13 +321,6 @@ func supervise(cmd *exec.Cmd, onExit func()) *supervised {
 	return s
 }
 
-// stop sends the process SIGTERM, waits a minute and then kills it, once. It answers nil only
-// where the process was still running and SIGTERM ended it, by the signal or with exit status 0:
-// a process that exited before stop asked it to, or exited any other way, answers an error, since
-// a case that ran beside a server that died proved nothing of it. SIGTERM reaches a process that
-// has exited and not yet been waited for, so the exit is read after the signal too; where the wait
-// reaped it between the check of done and the signal, the signal finds no process
-// (os.ErrProcessDone), and stop answers its exit as one before the stop.
 func (s *supervised) stop() error {
 	s.once.Do(func() {
 		exitedBefore := func() {
@@ -399,8 +353,6 @@ func (s *supervised) stop() error {
 	return s.stopped
 }
 
-// endedBySIGTERM answers nil for the exit of a process that SIGTERM ended: killed by the signal,
-// or exited 0. Any other exit answers an error that names it.
 func endedBySIGTERM(exit error) error {
 	if exit == nil {
 		return nil
@@ -414,11 +366,6 @@ func endedBySIGTERM(exit error) error {
 	return fmt.Errorf("the server exited %v when the driver stopped it, not by SIGTERM", exit)
 }
 
-// start runs binary on dsn with the environment of a scratch server and nothing of this process's
-// own but PATH and TMPDIR, its files under dir/label, and waits, at most bound, for it to listen
-// and answer /healthz 200. Its port comes from scripts/e2e/lib/held-port.py, which holds it open
-// until the server takes it. A server that does not serve within bound, or exits first, is stopped
-// and answered with errNotServing.
 func start(ctx context.Context, binary, root, dsn, dir, label string, bound time.Duration) (_ serverProcess, err error) {
 	end := stage(filepath.Base(dir) + "/" + label + "-readiness")
 	defer func() { end(err == nil) }()
@@ -508,10 +455,8 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 	return process, nil
 }
 
-// errNotWithin is await's bound running out.
 var errNotWithin = errors.New("not within its bound")
 
-// await asks ready every 200 ms until it answers true or an error, or until bound or ctx ends.
 func await(ctx context.Context, what string, bound time.Duration, ready func() (bool, error)) error {
 	deadline := time.Now().Add(bound)
 	for {
@@ -533,8 +478,6 @@ func await(ctx context.Context, what string, bound time.Duration, ready func() (
 	}
 }
 
-// writeJSON writes value as indented JSON with a final newline to path, mode 0600 in a 0700
-// directory, and answers its compact encoding for a progress line.
 func writeJSON(path string, value any) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -554,15 +497,11 @@ func writeJSON(path string, value any) ([]byte, error) {
 	return compact, nil
 }
 
-// stdoutMu orders the progress lines of the cases that run at once; stdoutErr is the first write
-// of one that failed, and a run that lost a line does not pass.
 var (
 	stdoutMu  sync.Mutex
 	stdoutErr error
 )
 
-// say prints one progress line. A line names a stage, a record or a verdict, never a connection
-// string, an environment or a command line.
 func say(format string, args ...any) {
 	stdoutMu.Lock()
 	defer stdoutMu.Unlock()
@@ -571,8 +510,6 @@ func say(format string, args ...any) {
 	}
 }
 
-// stage prints a labelled begin line and returns the function that prints its end line, with the
-// elapsed seconds and whether it succeeded.
 func stage(label string) func(bool) {
 	started := time.Now()
 	say("stage=%s begin at=%s", label, started.UTC().Format(time.RFC3339))

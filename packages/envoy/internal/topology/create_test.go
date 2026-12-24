@@ -67,7 +67,6 @@ func (f *createOnlyFixture) makesMissingStore(t *testing.T) {
 }
 
 func (f *createOnlyFixture) reportsDifferences(t *testing.T) {
-	// Run before the parallel cases so the wildcard subscriptions see only this case's requests.
 	conn, row := f.connect(t)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

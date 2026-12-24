@@ -147,13 +147,6 @@ func allSent(k pacingKind) bool {
 	return d >= -2 && d <= 2
 }
 
-// TestPacingJudgesARateDropOnTime: a generator on time that sends every arrival 12 ms after its
-// time carries the 10x second's last arrivals into the 1x second after the drop. Counted in the
-// second each was sent, that carry-over set most seeds aside (the reviewer measured 241 of 400 at
-// 12 ms). Counted in its scheduled second, as an arrival at most lateTolerance late is, every
-// second of the window sends exactly what it scheduled, the drop second included, so no seed is
-// set aside: at 600 requests a second dropping to 60, and at 400 event writes a second dropping to
-// 40.
 func TestPacingJudgesARateDropOnTime(t *testing.T) {
 	sched, start, winStart, winEnd, _ := rateDrop(t)
 	late := func(at time.Time) time.Time { return at.Add(12 * time.Millisecond) }
