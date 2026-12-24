@@ -245,28 +245,29 @@ WHERE repository = {repository:String} AND kind = 'pr' AND number IN {numbers:Ar
 GROUP BY number`;
 
 // GitHub's push deliveries say a branch moved from one revision to another, and when it was
-// pushed, so in order they give the branch's states exactly; workflow runs only follow pushes and
-// can be created late for an older one. A delivery stored twice is read once. One without a push
-// time is placed at its receipt, whose order can differ from the pushes', so it is `untimed`.
+// pushed. Every delivery the store received by the cutoff is read, one row per delivery id,
+// whatever the comparison window: a window chooses runs, never evidence. The read starts at the
+// baseline so it stays bounded; a state that started before then is unknown. One without a push
+// time is placed at its receipt and marked `untimed`.
 const branchPushesSql = `/* change-effect: branch-pushes */
 SELECT branch, before, after, toUnixTimestamp64Milli(coalesce(pushed, received)) AS at_ms,
-    isNull(pushed) AS untimed
+    isNull(pushed) AS untimed, id
 FROM (
-    SELECT substring(JSONExtractString(payload, 'ref'), 12) AS branch,
-        JSONExtractString(payload, 'before') AS before,
-        JSONExtractString(payload, 'after') AS after,
-        parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'pushed_at'), 3, 'UTC') AS pushed,
+    SELECT delivery_id AS id,
+        substring(any(JSONExtractString(payload, 'ref')), 12) AS branch,
+        any(JSONExtractString(payload, 'before')) AS before,
+        any(JSONExtractString(payload, 'after')) AS after,
+        any(parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'pushed_at'), 3, 'UTC')) AS pushed,
         min(received_at) AS received
     FROM events.github_deliveries_public
     WHERE repository = {repository:String} AND kind = 'push'
         AND JSONExtractString(payload, 'ref') IN {refs:Array(String)}
         AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
-        AND received_at < fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC')
         AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
         AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
-    GROUP BY branch, before, after, pushed
+    GROUP BY delivery_id
 )
-ORDER BY branch, at_ms, received`;
+ORDER BY branch, at_ms, received, id`;
 
 const nonnegative = z
   .union([z.int().nonnegative(), z.string().regex(/^\d+$/).transform(Number)])
@@ -337,6 +338,7 @@ const branchPushRow = z
     after: z.string(),
     at_ms: nonnegative,
     untimed: flag.optional(),
+    id: z.string().optional(),
   })
   .transform(({ at_ms, ...push }) => ({ ...push, at: at_ms }));
 const captureRow = z.object({
@@ -498,87 +500,124 @@ export type BranchPush = {
   after: string;
   at: number;
   untimed?: boolean;
+  id?: string;
 };
-/** A branch's states, oldest first: when each was seen, and how many of the states before index
- * i did not hold the change (lacking or unknown), so a run is judged by two binary searches. */
-export type BranchHistory = { at: number[]; unheld: number[] };
+/** The times a branch is known to have held the change: sorted, disjoint, closed ranges in
+ * milliseconds, `from[i]` to `to[i]`. */
+export type BranchHistory = { from: number[]; to: number[] };
 
-/** What each branch is known to have held: the merge record says the base the change landed on
- * held it from the merge, and each push says the branch was at its `after` revision from the
- * push; a revision the mirror cannot place leaves the branch's state unknown. A push whose
- * `before` is not the branch's previous `after` shows a push the store did not capture, so the
- * state is unknown from the previous push on. A push without a push time could have come any
- * time after the branch's previous state, so the state is unknown from that state on. Pushes at
- * the same moment keep their given order. */
+const open = Number.MAX_SAFE_INTEGER;
+type Range = { from: number; to: number };
+
+/** Sorts closed ranges and merges those that overlap or touch. */
+function union(ranges: readonly Range[]) {
+  const merged: Range[] = [];
+  for (const range of ranges.toSorted((a, b) => a.from - b.from)) {
+    const last = merged.at(-1);
+    if (last && range.from <= last.to + 1) last.to = Math.max(last.to, range.to);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
+
+/** What each branch is known to have held. Each state is an interval: it starts at a delivery's
+ * push time with that delivery's `after` revision, or at the merge time with the merged revision
+ * on the branch the change merged into. An interval is known only when evidence closes it: the
+ * next delivery for the branch moves it from that revision, or, for the last one, the mirror's
+ * tip for the branch, fetched by the cutoff, is that revision. A delivery without a push time
+ * leaves its interval and the one before it unknown. Deliveries before `since`, where the read
+ * starts, are left out, so a state that started before then is unknown. Deliveries at the same
+ * moment keep their given order. */
 export function branchStates(
   change: ChangePoint,
   pushes: readonly BranchPush[],
-  view: MirrorView | null
+  view: MirrorView | null,
+  { since, cutoff }: { since: number; cutoff: number }
 ): Map<string, BranchHistory> {
-  type Seen = { at: number; holds: boolean; push?: BranchPush };
-  const seen = new Map<string, Seen[]>();
-  const all: [string, Seen][] = [
-    ...(change.landed ? [[change.landed, { at: change.at, holds: true }] as [string, Seen]] : []),
-    ...pushes.map((push): [string, Seen] => [
-      push.branch,
-      {
-        at: push.at,
-        holds: !push.untimed && placeHead(push.after, change, view) === "contains",
-        push,
-      },
-    ]),
-  ];
-  for (const [branch, state] of all) {
-    const list = seen.get(branch) ?? [];
-    list.push(state);
-    seen.set(branch, list);
+  type State = { at: number; revision: string; push?: BranchPush };
+  const byBranch = new Map<string, State[]>();
+  const add = (branch: string, state: State) => {
+    const states = byBranch.get(branch) ?? [];
+    states.push(state);
+    byBranch.set(branch, states);
+  };
+  if (change.landed) add(change.landed, { at: change.at, revision: change.revision });
+  for (const push of pushes) {
+    if (push.at >= since) add(push.branch, { at: push.at, revision: push.after, push });
   }
+  const tips = view?.tips;
+  const fetched = view?.fetchedAt ?? null;
   const histories = new Map<string, BranchHistory>();
-  for (const [branch, list] of seen) {
-    const states: { at: number; holds: boolean }[] = [];
-    let lastPush: BranchPush | undefined;
-    let lastAt: number | undefined;
-    for (const state of list.toSorted((a, b) => a.at - b.at)) {
+  for (const [branch, states] of byBranch) {
+    const ordered = states.toSorted((a, b) => a.at - b.at);
+    const held: Range[] = [];
+    const unheld: Range[] = [];
+    let following: State | undefined;
+    let closer: BranchPush | undefined;
+    let closedAt = open;
+    for (let index = ordered.length - 1; index >= 0; index--) {
+      const state = ordered[index];
+      if (!state) continue;
+      const byTip =
+        !closer &&
+        tips?.get(branch) === state.revision &&
+        fetched !== null &&
+        fetched >= state.at &&
+        fetched <= cutoff;
+      const closed =
+        !state.push?.untimed &&
+        (closer ? !closer.untimed && closer.before === state.revision : byTip);
+      // A closed interval runs to its closing evidence; one that no evidence closes is unknown
+      // up to the next state that starts an interval.
+      const range = closed
+        ? { from: state.at, to: closer ? closedAt : (fetched ?? open) }
+        : { from: state.at, to: following?.at ?? open };
+      if (closed && placeHead(state.revision, change, view) === "contains") held.push(range);
+      else unheld.push(range);
+      following = state;
       if (state.push) {
-        if (lastPush && lastPush.after !== state.push.before)
-          states.push({ at: lastPush.at, holds: false });
-        if (state.push.untimed && lastAt !== undefined) states.push({ at: lastAt, holds: false });
-        lastPush = state.push;
+        closer = state.push;
+        closedAt = state.at;
       }
-      states.push({ at: state.at, holds: state.holds });
-      lastAt = state.at;
     }
-    const history: BranchHistory = { at: [], unheld: [0] };
-    for (const { at, holds } of states.toSorted((a, b) => a.at - b.at)) {
-      history.at.push(at);
-      history.unheld.push((history.unheld.at(-1) ?? 0) + (holds ? 0 : 1));
+    const history: BranchHistory = { from: [], to: [] };
+    const against = union(unheld);
+    let at = 0;
+    for (const range of union(held)) {
+      let from = range.from;
+      while (at < against.length && (against[at]?.to ?? 0) < from) at++;
+      for (let bad = at; bad < against.length; bad++) {
+        const cut = against[bad];
+        if (!cut || cut.from > range.to) break;
+        if (cut.from > from) {
+          history.from.push(from);
+          history.to.push(cut.from - 1);
+        }
+        from = Math.max(from, cut.to + 1);
+      }
+      if (from <= range.to) {
+        history.from.push(from);
+        history.to.push(range.to);
+      }
     }
     histories.set(branch, history);
   }
   return histories;
 }
 
-/** The index of the first time in ascending `times` that is after `limit`. */
-function firstAfter(times: readonly number[], limit: number) {
-  let low = 0;
-  let high = times.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if ((times[middle] ?? 0) > limit) high = middle;
-    else low = middle + 1;
-  }
-  return low;
-}
-
-/** Whether the branch held the change in the state settled a margin before `created`, in every
- * other state at that moment, and in every state after it up to `created`. */
+/** Whether the branch is known to have held the change from a margin before `created` to
+ * `created`: one binary search for the last known range that starts by then. */
 export function heldThrough(history: BranchHistory | undefined, created: number) {
   if (!history) return false;
-  const settled = firstAfter(history.at, created - mergeRefMarginMs) - 1;
-  if (settled < 0) return false;
-  const from = firstAfter(history.at, (history.at[settled] ?? 0) - 1);
-  const to = firstAfter(history.at, created);
-  return (history.unheld[to] ?? 0) === (history.unheld[from] ?? 0);
+  const start = created - mergeRefMarginMs;
+  let low = 0;
+  let high = history.from.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((history.from[middle] ?? 0) > start) high = middle;
+    else low = middle + 1;
+  }
+  return low > 0 && (history.to[low - 1] ?? -1) >= created;
 }
 
 export function classifyAttempt(
@@ -712,13 +751,21 @@ async function readCohorts(
   const pushes = refs.length
     ? await rows(store, branchPushesSql, { ...params, refs }, branchPushRow, signal)
     : [];
-  const view = mirror(input.repository, change.revision, [
-    ...new Set([
-      ...[...before, ...compared].map((attempt) => attempt.head),
-      ...pushes.map((push) => push.after),
-    ]),
-  ]);
-  const states = branchStates(change, pushes, view);
+  const view = mirror(
+    input.repository,
+    change.revision,
+    [
+      ...new Set([
+        ...[...before, ...compared].map((attempt) => attempt.head),
+        ...pushes.map((push) => push.after),
+      ]),
+    ],
+    branches
+  );
+  const states = branchStates(change, pushes, view, {
+    since: Date.parse(input.baseline.from),
+    cutoff: Date.parse(input.cutoff),
+  });
   coverage.push(mirrorCoverage(input.repository, view));
   const workflowIds = new Set(records.flatMap((row) => row.workflow_ids));
   const markers = records.some((row) => row.cohort === "unplaced");

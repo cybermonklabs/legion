@@ -189,9 +189,11 @@ test(
         },
       ],
       "pull-bases": [{ number: "7", bases: ["main"] }],
-      // No merge record dates main, so the push of the change revision to main does.
+      // No merge record dates main, so the push of the change revision to main does; the next
+      // push, which moves main on from it, closes that state.
       "branch-pushes": [
         { branch: "main", before: repo.second, after: repo.merged, at_ms: at(5_000) },
+        { branch: "main", before: repo.merged, after: repo.second, at_ms: at(2 * hour) },
       ],
     };
     const queries: string[] = [];

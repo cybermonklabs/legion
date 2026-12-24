@@ -131,8 +131,18 @@ test(
       signal
     );
     expect(refs.stdout).toBe("");
-    const view = mirrorReader(model.db)("example/project", repo.second, [repo.pull]);
+    const view = mirrorReader(model.db)(
+      "example/project",
+      repo.second,
+      [repo.pull],
+      ["main", "repush", "gone"]
+    );
     expect(view?.heads.get(repo.pull)?.contained).toBe(2);
+    // The refresh stores each branch's tip at the fetch; a read gets the asked branches only.
+    expect([...(view?.tips ?? [])].toSorted()).toEqual([
+      ["main", repo.merged],
+      ["repush", await repo.run("rev-parse", "repush")],
+    ]);
     model.close();
   },
   gitRowGuardMs
@@ -467,8 +477,17 @@ test(
       lacks: 0,
       unknown: 20,
     });
-    // Control: six minutes after main took it, the same runs tested it.
-    expect(await measure(96 * minute, [lacking, mainReceipt], afterArrival)).toEqual({
+    // Without evidence that closes main's state after it took the change, the runs stay unknown:
+    // the mirror's tip was fetched after the cutoff.
+    expect((await measure(96 * minute, [lacking, mainReceipt], afterArrival)).containment).toEqual({
+      contains: 0,
+      lacks: 0,
+      unknown: 20,
+    });
+    // Control: a later push that moves main on from that revision closes it, and six minutes
+    // after main took the change the same runs tested it.
+    const onward = { branch: "main", before: mainTip, after: repo.second, at_ms: at(200 * minute) };
+    expect(await measure(96 * minute, [lacking, mainReceipt, onward], afterArrival)).toEqual({
       containment: { contains: 20, lacks: 0, unknown: 0 },
       verdict: "met",
     });

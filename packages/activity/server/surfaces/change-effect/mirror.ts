@@ -33,6 +33,8 @@ export type MirrorSnapshot = {
   /** Changes off the default branch's first-parent history that the mirror holds, checked
    * against every head it holds. */
   targets: string[];
+  /** Each branch's tip at the fetch. */
+  tips?: { branch: string; tip: string }[];
 };
 
 const sha = /^[0-9a-f]{40}$/;
@@ -246,6 +248,20 @@ async function refreshWithin(
     bits.set(commit, own);
   }
   const tip = chain.at(-1) ?? null;
+  const tips = (
+    await must(
+      git,
+      [...at, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"],
+      signal
+    )
+  )
+    .split("\n")
+    .flatMap((line) => {
+      const [commit = "", ref = ""] = line.split(" ");
+      return sha.test(commit) && ref.startsWith("refs/heads/")
+        ? [{ branch: ref.slice("refs/heads/".length), tip: commit }]
+        : [];
+    });
   const results: HeadAncestry[] = wanted.map((head) => {
     const owned = bits.get(head);
     return {
@@ -268,5 +284,6 @@ async function refreshWithin(
     fetchedAt,
     heads: results,
     targets: offChain,
+    tips,
   };
 }

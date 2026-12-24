@@ -39,6 +39,16 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    // Each branch's tip at the latest successful fetch, which closes a branch's last known state.
+    id: "change_effect.003",
+    sql: `
+      CREATE TABLE IF NOT EXISTS change_effect_tips (
+        repository TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL,
+        PRIMARY KEY (repository, branch)
+      ) STRICT;
+    `,
+  },
 ];
 
 /** Heads of runs, and revisions branches were pushed to, received in this span before now get
@@ -226,6 +236,9 @@ export function writeMirror(db: Database, result: Mirrored) {
   db.query("DELETE FROM change_effect_chain WHERE repository = ?").run(repository);
   const link = db.query("INSERT INTO change_effect_chain VALUES (?, ?, ?)");
   for (const [index, commit] of chain.entries()) link.run(repository, commit, index + 1);
+  db.query("DELETE FROM change_effect_tips WHERE repository = ?").run(repository);
+  const tip = db.query("INSERT OR REPLACE INTO change_effect_tips VALUES (?, ?, ?)");
+  for (const row of result.snapshot.tips ?? []) tip.run(repository, row.branch, row.tip);
   // Whether one commit contains another never changes, so an answer found once is kept, with the
   // history it was found against, when a later refresh cannot reach the head any more. `seen`
   // names the last refresh that held the head.
@@ -283,12 +296,15 @@ export type MirrorView = {
   /** The latest refresh checked the change, off the default branch, against every head. */
   changeChecked: boolean;
   heads: Map<string, HeadView>;
+  /** The asked branches' tips at the latest successful fetch, at `fetchedAt`. */
+  tips?: ReadonlyMap<string, string>;
 };
 
 export type MirrorReader = (
   repository: string,
   change: string,
-  heads: readonly string[]
+  heads: readonly string[],
+  branches?: readonly string[]
 ) => MirrorView | null;
 
 // The refresh publishes from another process, so one request reads its statements in one
@@ -296,15 +312,16 @@ export type MirrorReader = (
 // heads. db.query caches each statement, so preparing at the call keeps a model without these
 // tables usable until a request asks for them.
 export function mirrorReader(db: Database): MirrorReader {
-  return (repository, change, heads) =>
-    db.transaction(() => readMirror(db, repository, change, heads))();
+  return (repository, change, heads, branches = []) =>
+    db.transaction(() => readMirror(db, repository, change, heads, branches))();
 }
 
 function readMirror(
   db: Database,
   repository: string,
   change: string,
-  heads: readonly string[]
+  heads: readonly string[],
+  branches: readonly string[]
 ): MirrorView | null {
   const found = db
     .query<
@@ -352,6 +369,12 @@ function readMirror(
          WHERE h.repository = ?1 AND h.head IN (SELECT value FROM json_each(?3))`
     )
     .all(repository, change, JSON.stringify([...new Set(heads)]));
+  const tips = db
+    .query<{ branch: string; tip: string }, [string, string]>(
+      `SELECT branch, tip FROM change_effect_tips
+       WHERE repository = ?1 AND branch IN (SELECT value FROM json_each(?2))`
+    )
+    .all(repository, JSON.stringify([...new Set(branches)]));
   return {
     branch: found.branch,
     length: found.length,
@@ -372,5 +395,6 @@ function readMirror(
         },
       ])
     ),
+    tips: new Map(tips.map((row) => [row.branch, row.tip])),
   };
 }

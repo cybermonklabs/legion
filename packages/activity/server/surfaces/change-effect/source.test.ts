@@ -381,8 +381,17 @@ test("a pull request run tests its base, so its creation time can place it", () 
     otherRevision,
     "c".repeat(40),
   ]);
-  const states = branchStates(change, [], mirror);
-  expect([...states]).toEqual([["main", { at: [changeMs], unheld: [0, 0] }]]);
+  const minute = 60_000;
+  const window = { since: 0, cutoff: changeMs + 24 * 60 * minute };
+  // A push at ten hours moves main on from the merged revision, which closes the merge's state.
+  const closeMerge = {
+    branch: "main",
+    before: revision,
+    after: "1".repeat(40),
+    at: changeMs + 600 * minute,
+  };
+  const states = branchStates(change, [closeMerge], mirror, window);
+  expect([...states]).toEqual([["main", { from: [changeMs], to: [changeMs + 600 * minute - 1] }]]);
   const classify = (
     attempt: Parameters<typeof classifyAttempt>[0],
     event: string,
@@ -394,7 +403,17 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(place(otherRevision, later, [30])).toBe("contains");
   expect(place("c".repeat(40), later, [30])).toBe("contains");
   expect(place(otherRevision, later - 1, [30])).toBe("unknown");
-  const minute = 60_000;
+  // The merge's state needs closing evidence too: without the push after it, nothing places.
+  expect(
+    classifyAttempt(
+      { head: otherRevision, created: later, pulls: [30] },
+      "pull_request",
+      change,
+      mirror,
+      bases,
+      branchStates(change, [], mirror, window)
+    )
+  ).toBe("unknown");
   expect(place(otherRevision, changeMs + 4 * minute, [30])).not.toBe("contains");
   expect(place(otherRevision, changeMs + 6 * minute, [30])).toBe("contains");
   // A re-run keeps its run's creation time, so a run created before the merge stays placed by
@@ -412,8 +431,8 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(place(otherRevision, later, [30, 31])).toBe("unknown");
   expect(place(otherRevision, later, [30, 30])).toBe("contains");
   // Pushes on main after the merge: one of a revision without the change (a reset), one the
-  // mirror cannot place, and one that holds the change again. A run counts only when the state
-  // settled five minutes before it, and every state after that up to the run, hold the change.
+  // mirror cannot place, and one that holds the change again. A run counts only when known states
+  // that hold the change cover the five minutes before it.
   const holding = "f".repeat(40);
   const unplaced = "c".repeat(40);
   const resetMirror = view({ [unrelatedRevision]: 9, [holding]: 10, [otherRevision]: 9 }, [
@@ -421,17 +440,22 @@ test("a pull request run tests its base, so its creation time can place it", () 
     holding,
     otherRevision,
   ]);
-  // Each push moves main on from the one before it, the first from the merge.
+  // Each push moves main on from the one before it, the first from the merge, and a last push at
+  // ten hours closes the last listed one.
   const pushes = (...rows: [string, number][]) =>
     branchStates(
       change,
-      rows.map(([after, offset], index) => ({
-        branch: "main",
-        before: rows[index - 1]?.[0] ?? revision,
-        after,
-        at: changeMs + offset * minute,
-      })),
-      resetMirror
+      [
+        ...rows.map(([after, offset], index) => ({
+          branch: "main",
+          before: rows[index - 1]?.[0] ?? revision,
+          after,
+          at: changeMs + offset * minute,
+        })),
+        { ...closeMerge, before: rows.at(-1)?.[0] ?? revision },
+      ],
+      resetMirror,
+      window
     );
   const runAt = (states: ReturnType<typeof branchStates>, offset: number) =>
     classifyAttempt(
@@ -443,8 +467,8 @@ test("a pull request run tests its base, so its creation time can place it", () 
       states
     );
   const reset = pushes([unrelatedRevision, 30], [unplaced, 40], [holding, 60]);
-  // 29: settled on the merge; 33: the reset at 30 is inside the margin; 36: settled on the reset;
-  // 50 and 64: settled on the unplaced push; 66: settled on the push that holds it again.
+  // 29: on the merge; 33: the reset at 30 is inside the margin; 36: on the reset; 50 and 64: on
+  // the unplaced push; 66: on the push that holds it again.
   expect([29, 33, 36, 50, 64, 66].map((offset) => runAt(reset, offset))).toEqual([
     "contains",
     "unknown",
@@ -455,10 +479,23 @@ test("a pull request run tests its base, so its creation time can place it", () 
   ]);
   // A push the mirror cannot place leaves main's state unknown, even after the merge held it.
   expect(runAt(pushes([unplaced, 40]), 50)).toBe("unknown");
-  // Two pushes at the same moment: one lacking the change wins, in either order.
+  // Two pushes at the same moment, in the order their revisions prove: the state after them
+  // decides.
   expect(runAt(pushes([holding, 10], [unrelatedRevision, 10]), 60)).toBe("unknown");
-  expect(runAt(pushes([unrelatedRevision, 10], [holding, 10]), 60)).toBe("unknown");
+  expect(runAt(pushes([unrelatedRevision, 10], [holding, 10]), 60)).toBe("contains");
   expect(runAt(pushes([holding, 10], [holding, 10]), 60)).toBe("contains");
+  // Deliveries at one moment in an order their revisions contradict leave the state unknown.
+  const contradicted = branchStates(
+    change,
+    [
+      { branch: "main", before: holding, after: unrelatedRevision, at: changeMs + 10 * minute },
+      { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
+      { ...closeMerge, before: unrelatedRevision },
+    ],
+    resetMirror,
+    window
+  );
+  expect(runAt(contradicted, 60)).toBe("unknown");
   // A push whose `before` is not the previous push's `after` shows a push the store missed, so
   // main's state is unknown from the previous push until the next one.
   const gap = branchStates(
@@ -466,8 +503,10 @@ test("a pull request run tests its base, so its creation time can place it", () 
     [
       { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
       { branch: "main", before: unrelatedRevision, after: holding, at: changeMs + 60 * minute },
+      { ...closeMerge, before: holding },
     ],
-    resetMirror
+    resetMirror,
+    window
   );
   expect([30, 66].map((offset) => runAt(gap, offset))).toEqual(["unknown", "contains"]);
   // The same gap among another branch's pushes, in any order, is still seen.
@@ -480,12 +519,14 @@ test("a pull request run tests its base, so its creation time can place it", () 
   const interleaved = branchStates(
     change,
     [
+      { ...closeMerge, before: holding },
       { branch: "main", before: unrelatedRevision, after: holding, at: changeMs + 60 * minute },
       other(20),
       { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
       other(40),
     ],
-    resetMirror
+    resetMirror,
+    window
   );
   expect([30, 66].map((offset) => runAt(interleaved, offset))).toEqual(["unknown", "contains"]);
   // A push back received at 20 minutes without a push time could have come any time after the
@@ -496,10 +537,10 @@ test("a pull request run tests its base, so its creation time can place it", () 
     after: unrelatedRevision,
     at: changeMs + 20 * minute,
   };
-  expect(runAt(branchStates(change, [{ ...back, untimed: true }], resetMirror), 10)).toBe(
+  expect(runAt(branchStates(change, [{ ...back, untimed: true }], resetMirror, window), 10)).toBe(
     "unknown"
   );
-  expect(runAt(branchStates(change, [back], resetMirror), 10)).toBe("contains");
+  expect(runAt(branchStates(change, [back], resetMirror, window), 10)).toBe("contains");
   expect(place(otherRevision, later, [])).toBe("unknown");
   expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");
@@ -522,6 +563,95 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(classify({ head: otherRevision, created: null, pulls: [] }, "push", stale)).toBe(
     "unknown"
   );
+});
+
+test("a base's state is known only where evidence closes it", () => {
+  const minute = 60_000;
+  const change: ChangePoint = {
+    revision,
+    branch: "main",
+    at: changeMs,
+    number: 24,
+    landed: "main",
+  };
+  const holding = "f".repeat(40);
+  const mirror = view({ [unrelatedRevision]: 9, [holding]: 10, [otherRevision]: 9 }, [
+    unrelatedRevision,
+    holding,
+    otherRevision,
+  ]);
+  const window = { since: 0, cutoff: changeMs + 24 * 60 * minute };
+  const runAt = (states: ReturnType<typeof branchStates>, offset: number) =>
+    classifyAttempt(
+      { head: otherRevision, created: changeMs + offset * minute, pulls: [30] },
+      "pull_request",
+      change,
+      mirror,
+      new Map([[30, ["main"]]]),
+      states
+    );
+  // A gap across the merge: after it the store missed a reset, and the next push starts from a
+  // revision without the change, so nothing closes the merge's state.
+  const crossing = branchStates(
+    change,
+    [{ branch: "main", before: earlier, after: holding, at: changeMs + 20 * minute }],
+    mirror,
+    window
+  );
+  expect(runAt(crossing, 10)).toBe("unknown");
+  // A delivery without a push time is unknown for its own interval too, even when the next push
+  // moves the branch on from its revision.
+  const untimed = branchStates(
+    change,
+    [
+      {
+        branch: "main",
+        before: revision,
+        after: holding,
+        at: changeMs + 20 * minute,
+        untimed: true,
+      },
+      { branch: "main", before: holding, after: "1".repeat(40), at: changeMs + 600 * minute },
+    ],
+    mirror,
+    window
+  );
+  expect(runAt(untimed, 60)).toBe("unknown");
+  // The last state is closed only by the mirror's tip for the branch, fetched by the cutoff; it
+  // is known up to the fetch.
+  const lastPush = [
+    { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
+  ];
+  const tipped = (tip: string, fetched: number, cutoff = window.cutoff) =>
+    branchStates(
+      change,
+      lastPush,
+      { ...mirror, fetchedAt: changeMs + fetched * minute, tips: new Map([["main", tip]]) },
+      { since: 0, cutoff }
+    );
+  expect(runAt(branchStates(change, lastPush, mirror, window), 30)).toBe("unknown");
+  expect([30, 62].map((offset) => runAt(tipped(holding, 60), offset))).toEqual([
+    "contains",
+    "unknown",
+  ]);
+  expect(runAt(tipped(unrelatedRevision, 60), 30)).toBe("unknown");
+  expect(runAt(tipped(holding, 60, changeMs + 50 * minute), 30)).toBe("unknown");
+  // A push before the read starts is left out: the merge's state then has no closing push.
+  const early = [
+    ...lastPush,
+    { branch: "main", before: holding, after: "1".repeat(40), at: changeMs + 600 * minute },
+  ];
+  expect(
+    [0, 20].map((start) =>
+      runAt(
+        branchStates(change, early, mirror, {
+          since: changeMs + start * minute,
+          cutoff: window.cutoff,
+        }),
+        30
+      )
+    )
+  ).toEqual(["contains", "unknown"]);
 });
 
 test("pushes on the base the change merged into are read too, so a reset there is seen", async () => {
@@ -555,16 +685,25 @@ test("pushes on the base the change merged into are read too, so a reset there i
     );
     return evidence.containment;
   };
-  // #24 merged into main at 00:00; main is pushed back to `earlier`, without the change, at 00:30.
+  // #24 merged into main at 00:00. A push at 02:00 moves main on from the merged revision, which
+  // closes the merge's state; without it nothing does. A push back to `earlier`, without the
+  // change, at 00:30 ends it early.
+  const closing = (before: string) => ({
+    branch: "main",
+    before,
+    after: otherRevision,
+    at_ms: String(changeMs + 120 * minute),
+  });
   const reset = {
     branch: "main",
     before: revision,
     after: earlier,
     at_ms: String(changeMs + 30 * minute),
   };
-  expect(await placed([])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
-  expect(await placed([reset])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
-  expect(branchesAsked).toEqual([["refs/heads/main"], ["refs/heads/main"]]);
+  expect(await placed([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(await placed([closing(revision)])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
+  expect(await placed([reset, closing(earlier)])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(branchesAsked).toEqual([["refs/heads/main"], ["refs/heads/main"], ["refs/heads/main"]]);
 });
 
 test("without a merge record, a pull request run's base is dated only by a push receipt", async () => {
@@ -597,9 +736,16 @@ test("without a merge record, a pull request run's base is dated only by a push 
     after: revision,
     at_ms: String(changeMs + offset * minute),
   });
+  const closing = {
+    branch: "main",
+    before: revision,
+    after: otherRevision,
+    at_ms: String(changeMs + 120 * minute),
+  };
   expect(await placed([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
-  expect(await placed([receipt(58)])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
-  expect(await placed([receipt(55)])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
+  expect(await placed([receipt(55)])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(await placed([receipt(58), closing])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(await placed([receipt(55), closing])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
 });
 
 test("an attempt or marker the store cannot place leaves the population unknown", async () => {
