@@ -887,7 +887,6 @@
 //packages/envoy/internal/dispatch/config:config_test	medium	moderate	-
 //packages/envoy/internal/dispatch/dashboard:dashboard_test	medium	moderate	-
 //packages/envoy/internal/dispatch/deliveryaudit:deliveryaudit_test	medium	moderate	-
-//packages/envoy/internal/dispatch/deliveryrank:deliveryrank_test	medium	moderate	-
 //packages/envoy/internal/dispatch/docs:docs_edit_rebuild_refusal_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_edit_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_conditional_placement_test	medium	moderate	120
