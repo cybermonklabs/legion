@@ -50,6 +50,8 @@ type Config struct {
 	Now         func() time.Time
 	Clock       clock.Clock
 	TimingScale clock.DurationScale
+	// AskTimeout overrides the default wait for a test that exercises a later deadline.
+	AskTimeout time.Duration
 }
 
 type Gate struct {
@@ -74,7 +76,7 @@ func New(cfg Config) *Gate {
 		log:         cfg.Log,
 		now:         cfg.Now,
 		clock:       cfg.Clock,
-		askTimeout:  cfg.TimingScale.Duration(askTimeout),
+		askTimeout:  cfg.AskTimeout,
 		readReserve: cfg.TimingScale.Duration(readReserve),
 		warned:      map[string]time.Time{},
 	}
@@ -86,6 +88,9 @@ func New(cfg Config) *Gate {
 	}
 	if g.clock == nil {
 		g.clock = clock.Real()
+	}
+	if g.askTimeout <= 0 {
+		g.askTimeout = cfg.TimingScale.Duration(askTimeout)
 	}
 	if cfg.Metrics != nil {
 		g.unchecked = cfg.Metrics.NewCounter("broker_hold_unchecked_total",
