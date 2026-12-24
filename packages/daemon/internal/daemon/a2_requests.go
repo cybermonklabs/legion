@@ -12,12 +12,16 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var requestClaimEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+const engineCancelGrace = 10 * time.Second
 
 func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engineevent.WorkSessionRequestedEngine) error {
 	if fact.Project != w.dispatchProject || fact.Mode != "a2" {
@@ -35,10 +39,9 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 	if err != nil {
 		return err
 	}
-	var attempt record.SessionAttempt
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, fact.IssueKey)
-		if err != nil || !found || issue.Mode != "a2" || issue.Status == "" || record.OutOfWorkflow(issue.Status) ||
+		if err != nil || !found || issue.Mode != "a2" || !record.EngineIssueIsWorking(issue.Status) ||
 			issue.RunEpoch != fact.RunEpoch || issue.ModeEpoch != fact.ModeEpoch {
 			return err
 		}
@@ -48,72 +51,184 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 		if fact.Payload.AgentKey != nil {
 			a.AgentKey = *fact.Payload.AgentKey
 		}
-		attempt, _, err = record.WantSessionAttempt(ctx, tx, a)
+		_, _, err = record.WantSessionAttempt(ctx, tx, a)
 		return err
-	}); err != nil {
-		return err
+	})
+	if err == nil {
+		w.signalEngineWait()
 	}
-	if attempt.State == record.SessionWanted && attempt.ReceiptAt == nil {
-		select {
-		case w.engineStartChanged <- struct{}{}:
-		default:
-		}
-	}
-	return nil
+	return err
 }
 
-func (w *workflowRuntime) runEngineRequestedStarts(ctx context.Context) {
-	for ctx.Err() == nil {
-		var timer *time.Timer
-		var retry <-chan time.Time
-		if err := w.startEngineRequests(ctx); err != nil {
-			w.log.Error("could not start a requested engine session", "error", err)
-			timer = time.NewTimer(time.Second)
-			retry = timer.C
-		}
-		select {
-		case <-ctx.Done():
-		case <-w.engineStartChanged:
-		case <-retry:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-	}
-}
-
-func (w *workflowRuntime) startEngineRequests(ctx context.Context) error {
-	var attempts []record.EngineRequestedStart
+func (w *workflowRuntime) settleEngineStarts(ctx context.Context) error {
+	var pending []record.SessionAttempt
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		attempts, err = record.PendingEngineRequestedStarts(ctx, tx, w.dispatchProject)
+		pending, err = record.ReadyEngineStarts(ctx, tx, w.dispatchProject)
 		return err
-	}); err != nil {
+	}); err != nil || len(pending) == 0 {
 		return err
 	}
 	project, err := claim.ProjectToken(w.dispatchProject)
 	if err != nil {
 		return err
 	}
-	var failed error
-	for _, attempt := range attempts {
-		if err := w.startEngineRequest(ctx, project, attempt); err != nil {
-			failed = errors.Join(failed, fmt.Errorf("start engine attempt %s: %w", attempt.ID, err))
-		}
+	var result error
+	for _, attempt := range pending {
+		result = errors.Join(result, w.startEngineRequest(ctx, project, attempt))
 	}
-	return failed
+	return result
 }
 
-func (w *workflowRuntime) startEngineRequest(ctx context.Context, project string, attempt record.EngineRequestedStart) error {
-	token := claim.Token(attempt.Claim)
-	machine, release, _, err := w.outbox.supervisor.Create(ctx, supervise.Claim{Token: token, Project: project,
-		Tree: attempt.Issue, Issue: attempt.Issue, Role: claim.Role(attempt.Role), State: supervise.StateQueued}, "")
+func (w *workflowRuntime) startEngineRequest(ctx context.Context, project string, attempt record.SessionAttempt) error {
+	sup := w.outbox.supervisor
+	start := supervise.Claim{Token: claim.Token(attempt.Claim), Project: project, Tree: attempt.Issue,
+		Issue: attempt.Issue, Role: claim.Role(attempt.Role), State: supervise.StateQueued}
+	cause := attempt.Cause
+	if attempt.AgentKey != "" && cause != record.SessionKeyLost {
+		var prior record.SessionAttempt
+		var found bool
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			prior, found, err = record.PriorKeyedSession(ctx, tx, attempt)
+			return err
+		}); err != nil {
+			return err
+		}
+		if found {
+			held, known, err := sup.deps.Store.ReadClaim(ctx, claim.Token(prior.Claim))
+			if err != nil {
+				return err
+			}
+			switch {
+			case known && attempt.Claim == prior.Claim && held.Session == prior.SessionID:
+				start = held
+			case known && prior.Role == attempt.Role && held.Session == prior.SessionID &&
+				(held.State == supervise.StateRetired || held.State == supervise.StateFailed):
+				start = held
+			default:
+				cause = record.SessionKeyLost
+			}
+		}
+	}
+	if start.Token != claim.Token(attempt.Claim) || cause != attempt.Cause {
+		var routed bool
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			routed, err = record.RouteEngineStart(ctx, tx, attempt.ID, string(start.Token), cause)
+			return err
+		}); err != nil || !routed {
+			return err
+		}
+	}
+	machine, release, _, err := sup.Create(ctx, start, "")
 	if err != nil {
 		return err
 	}
-	defer release()
-	if machine.View().State != supervise.StateQueued {
+	var event supervise.Event
+	switch machine.View().State {
+	case supervise.StateQueued:
+		event = supervise.RequestSpawn{Claim: start.Token}
+	case supervise.StateRetired, supervise.StateFailed:
+		event = supervise.RequestRetry{Claim: start.Token}
+	default:
+		release()
 		return nil
 	}
-	return machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
+	launched, done := machine.HandleStart(pg.Worker(sup.ctx, pg.ClassFacts), event)
+	select {
+	case err := <-done:
+		release()
+		return err
+	case <-launched:
+		go func() {
+			defer release()
+			if err := <-done; err != nil && sup.ctx.Err() == nil {
+				w.log.Warn("engine session launch ended with an error", "attempt", attempt.ID, "error", err)
+			}
+		}()
+		return nil
+	}
+}
+
+func (w *workflowRuntime) settleEngineCompletions(ctx context.Context) error {
+	var pending []record.SessionAttempt
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pending, err = record.PendingEngineCompletions(ctx, tx, w.dispatchProject)
+		return err
+	}); err != nil {
+		return err
+	}
+	var result error
+	for _, attempt := range pending {
+		result = errors.Join(result, w.completeEngineRequest(ctx, attempt))
+	}
+	return result
+}
+
+func (w *workflowRuntime) completeEngineRequest(ctx context.Context, a record.SessionAttempt) error {
+	token := claim.Token(a.Claim)
+	machine, release, found, err := w.outbox.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return err
+	}
+	if found {
+		defer release()
+		if err := machine.Handle(ctx, supervise.EngineWorkDone{
+			Claim: token, Generation: a.LaunchGeneration, Session: a.SessionID,
+		}); err != nil {
+			return err
+		}
+		if machine.View().State != supervise.StateRetired {
+			return nil
+		}
+	}
+	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
+		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "voluntary")
+}
+
+func scheduleEngineCancellation(ctx context.Context, tx pgx.Tx, event intake.EngineEvent, requestID, committedAt string, grace time.Duration) error {
+	if event.Mode != "a2" {
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, committedAt)
+	if err != nil {
+		return fmt.Errorf("decode cancellation committed_at: %w", err)
+	}
+	return record.ScheduleEngineCancellation(ctx, tx, event.IssueKey, requestID, event.RunEpoch, event.ModeEpoch, at.Add(grace))
+}
+
+func (w *workflowRuntime) settleEngineCancellations(ctx context.Context) (*time.Time, error) {
+	var pending []record.SessionAttempt
+	var deadline *time.Time
+	now := w.clockNow()
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pending, deadline, err = record.PendingEngineCancellations(ctx, tx, w.dispatchProject, now)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	var result error
+	for _, a := range pending {
+		result = errors.Join(result, w.cancelEngineSession(ctx, a))
+	}
+	return deadline, result
+}
+
+func (w *workflowRuntime) cancelEngineSession(ctx context.Context, a record.SessionAttempt) error {
+	token := claim.Token(a.Claim)
+	machine, release, found, err := w.outbox.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return err
+	}
+	if found {
+		defer release()
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+			return err
+		}
+	}
+	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
+		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "cancelled")
 }

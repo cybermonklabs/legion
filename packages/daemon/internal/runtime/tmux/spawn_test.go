@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestTreeName(t *testing.T) {
@@ -431,9 +432,13 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	spec := testSpec()
 	spec.Env, spec.Secrets = nil, nil
 	spec.IssueTrailer = spec.Issue
-	spec.Session = runtime.SessionStart{Mode: "a2", RequestID: "request", AttemptID: "attempt", RunEpoch: 1, ModeEpoch: 1}
+	spec.Session = runtime.SessionStart{
+		Mode: "a2", Role: "reviewer", RequestID: "request", AttemptID: "attempt", RunEpoch: 1, ModeEpoch: 1,
+		ReviewRoundID: "f2475550-bfd9-4c92-a8e6-de899967c20a",
+	}
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
+		Checkout: workspace.Copy{TargetRef: "refs/legion/target/fixture"},
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
@@ -441,6 +446,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
 	}
 	owned := maps.Clone(runtimeOwned)
+	delete(owned, runtime.ArchitectKindVariable)
 	maps.Copy(owned, composed)
 	told := map[string]bool{}
 	pairs := panePairs(spec, in, secretFiles("/state", spec))
@@ -465,6 +471,19 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	}
 	if ownedNames["PUBLIC_LEAK_CHECK"] {
 		t.Error("PUBLIC_LEAK_CHECK is in ownedNames, so a spec that points its pane at another copy of the check is refused")
+	}
+}
+
+func TestArchitectPaneUsesResolvedKind(t *testing.T) {
+	t.Parallel()
+	spec := testSpec()
+	spec.Role = claim.RoleArchitect
+	spec.Session.Mode = "a2"
+	spec.Tree = spec.Issue
+	spec.ResolvedArchitectKind = "child"
+	pairs := panePairs(spec, PaneInputs{}, nil)
+	if !slices.Contains(pairs, "LEGION_ARCHITECT_KIND=child") || slices.Contains(pairs, "LEGION_ARCHITECT_KIND=root") {
+		t.Fatalf("pane pairs = %v; want child as resolved by Dispatch", pairs)
 	}
 }
 

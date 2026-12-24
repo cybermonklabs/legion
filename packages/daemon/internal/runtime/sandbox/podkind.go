@@ -246,6 +246,7 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
 		"--credential-helper", workspace.GitHubCredentialHelper,
 	}
+	command = l.checkout.ProvisionArgs(command)
 	mounts := []corev1.VolumeMount{
 		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
 		{Name: tempVolume, MountPath: initTempDir},
@@ -261,7 +262,7 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		mounts = append(mounts, vwsMount(corev1.MountPropagationHostToContainer))
 		sidecar = []corev1.Container{r.vwsSidecar(l)}
 	}
-	return append(sidecar, corev1.Container{
+	init := corev1.Container{
 		Name:            initContainer,
 		Image:           r.image,
 		Command:         command,
@@ -270,7 +271,11 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		VolumeMounts:    mounts,
 		Resources:       resources,
 		SecurityContext: restrictedContainer(),
-	})
+	}
+	if l.checkout.Ref != "" {
+		init.TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
+	}
+	return append(sidecar, init)
 }
 
 func (r *Runtime) vwsSidecar(l launch) corev1.Container {
@@ -504,11 +509,16 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
 	}
+	var architect []corev1.EnvVar
+	if kind := l.spec.ArchitectKind(); kind != "" {
+		architect = []corev1.EnvVar{{Name: runtime.ArchitectKindVariable, Value: kind}}
+	}
 	return slices.Concat(
 		[]corev1.EnvVar{
 			{Name: "LEGION_TREE", Value: l.spec.Tree},
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
+		architect,
 		trailer,
 		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,

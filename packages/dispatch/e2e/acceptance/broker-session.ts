@@ -21,7 +21,13 @@ function publicHalf(jwk: JsonWebKey): JsonWebKey {
   return { crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y };
 }
 
-async function mint(keyFile: string, session: string, person: string, project: string) {
+async function mint(
+  keyFile: string,
+  session: string,
+  person: string,
+  project: string,
+  scope: "person" | "named" = "person"
+) {
   const { privateKey } = await crypto.subtle.generateKey(curve, true, ["sign", "verify"]);
   const key = await crypto.subtle.exportKey("jwk", privateKey);
   writeFileSync(keyFile, JSON.stringify(key), { mode: 0o600 });
@@ -31,7 +37,7 @@ async function mint(keyFile: string, session: string, person: string, project: s
     exp: Math.floor(Date.now() / 1000) + 3600,
     jkt: await sha256(JSON.stringify(publicHalf(key))),
     person,
-    project_scope: "person",
+    project_scope: scope,
     projects: [project],
     session,
   });
@@ -84,13 +90,13 @@ async function send(
 }
 
 const [command, ...args] = process.argv.slice(2);
-if (command === "mint" && args.length === 4) {
-  await mint(args[0], args[1], args[2], args[3]);
+if ((command === "mint" || command === "mint-named") && args.length === 4) {
+  await mint(args[0], args[1], args[2], args[3], command === "mint-named" ? "named" : "person");
 } else if (command === "send" && (args.length === 5 || args.length === 6)) {
   await send(args[0], args[1], args[2], args[3], args[4], args[5]);
 } else {
   process.stderr.write(
-    "usage: broker-session.ts mint KEY SESSION PERSON PROJECT\n" +
+    "usage: broker-session.ts {mint|mint-named} KEY SESSION PERSON PROJECT\n" +
       "       broker-session.ts send KEY TOKEN METHOD URL OUT [JSON]\n"
   );
   process.exit(2);

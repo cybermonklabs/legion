@@ -1183,6 +1183,12 @@ func withoutDeliveryRank(state State) (State, bool) {
 	return state, moved
 }
 
+func withoutSlotReservations(state State) (State, bool) {
+	moved := state.Admission.Reservations != nil
+	state.Admission.Reservations = nil
+	return state, moved
+}
+
 func withLegacyRootRank(issue Issue) Issue {
 	if line := issue.WaitingLine; line != nil && line.LegacyRootRank != "" {
 		view := *line

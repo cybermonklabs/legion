@@ -682,6 +682,7 @@ type Machine struct {
 	held                  *RequestSuspend
 	heldLaunch            bool
 	staleRelaunch         *string
+	engineCompletion      EngineWorkDone
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string
@@ -2059,6 +2060,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = errors.Join(err, m.stopPrevious(starting))
 			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
 		}
+		if errors.Is(err, runtime.ErrCheckoutMismatch) && m.deps.RecordEngineEnd != nil {
+			return errors.Join(err, m.failCheckout(ctx, err.Error()))
+		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
@@ -2892,6 +2896,12 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 	return m.failWithEngineCause(ctx, cause, why, "")
 }
 
+func (m *Machine) failCheckout(ctx context.Context, detail string) error {
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(detail), m.deps.Clock.Now()
+	m.chargeLaunch(runtime.OutcomeLaunchFailed)
+	return m.failWithEngineCause(ctx, CauseLaunchRefused, detail, "checkout_mismatch")
+}
+
 func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, why, engineCause string) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
@@ -2946,7 +2956,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	return nil
 }
 
-func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+func (m *Machine) retire(ctx context.Context, cause string, released bool, kind ClaimEndKind) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -2967,10 +2977,6 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	var eventErr error
 	if m.deps.RecordClaimEnd != nil {
-		kind := ClaimEndExited
-		if released {
-			kind = ClaimEndStopped
-		}
 		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), kind)
 	}
 	return errors.Join(eventErr, m.answerAskFirstAfterDrop(ctx))
@@ -3013,6 +3019,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.engineCompletion = EngineWorkDone{}
 	m.busyTurn = false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
@@ -3078,6 +3085,9 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 	case runtime.Gone, runtime.NotRecordedProcess:
 		m.compactionLostProcess()
 		m.disarm(TimerTurn)
+		if observation.CheckoutMismatch && m.claim.State == StateLaunching && m.deps.RecordEngineEnd != nil {
+			return m.failCheckout(ctx, observation.Detail)
+		}
 		if observation.Displaced {
 			return m.displaced(ctx, observation)
 		}
@@ -3743,6 +3753,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestDeliver:
 		return ev.Claim
 	case RequestExit:
+		return ev.Claim
+	case EngineWorkDone:
 		return ev.Claim
 	case RequestTurnOutcome:
 		return ev.Claim

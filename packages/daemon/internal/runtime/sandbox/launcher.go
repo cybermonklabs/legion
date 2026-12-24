@@ -37,9 +37,14 @@ type LeakCheckReader interface {
 
 func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 
+type launcherSlot struct {
+	token  claim.Token
+	podUID string
+}
+
 type launchers struct {
 	mu       sync.Mutex
-	sessions map[claim.Token]*launcherSession
+	sessions map[launcherSlot]*launcherSession
 
 	leakCheckSetting leakguard.Setting
 	leakCheck        LeakCheckReader
@@ -76,7 +81,7 @@ type launcherSession struct {
 
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
-	return &launchers{sessions: map[claim.Token]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
+	return &launchers{sessions: map[launcherSlot]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
 		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 }
 
@@ -86,8 +91,9 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
 		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
-	old := d.sessions[token]
-	d.sessions[token] = s
+	slot := launcherSlot{token, s.podUID}
+	old := d.sessions[slot]
+	d.sessions[slot] = s
 	d.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -186,16 +192,21 @@ func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
 func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.sessions[token] == session {
-		delete(d.sessions, token)
+	slot := launcherSlot{token, session.podUID}
+	if d.sessions[slot] == session {
+		delete(d.sessions, slot)
 	}
 }
 
-func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
+func (d *launchers) lookup(token claim.Token, podUID string) *launcherSession {
 	d.mu.Lock()
-	session := d.sessions[token]
-	d.mu.Unlock()
-	if session == nil || session.podUID != podUID {
+	defer d.mu.Unlock()
+	return d.sessions[launcherSlot{token, podUID}]
+}
+
+func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {
+	session := d.lookup(token, podUID)
+	if session == nil {
 		return shimwire.LauncherState{}, false
 	}
 	session.mu.Lock()
@@ -212,10 +223,8 @@ func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherSt
 }
 
 func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
-	d.mu.Lock()
-	session := d.sessions[token]
-	d.mu.Unlock()
-	if session == nil || session.podUID != podUID {
+	session := d.lookup(token, podUID)
+	if session == nil {
 		return false
 	}
 	session.mu.Lock()
@@ -345,10 +354,8 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 
 func (d *launchers) await(ctx context.Context, token claim.Token, podUID string) (*launcherSession, error) {
 	for {
-		d.mu.Lock()
-		session := d.sessions[token]
-		d.mu.Unlock()
-		if session != nil && session.podUID == podUID {
+		session := d.lookup(token, podUID)
+		if session != nil {
 			select {
 			case <-session.ready:
 				session.mu.Lock()
@@ -414,10 +421,7 @@ func (d *launchers) requestSession(ctx context.Context, session *launcherSession
 		if !ok {
 			return nil, nil, errors.New("launcher connection closed before its answer")
 		}
-		d.mu.Lock()
-		current := d.sessions[session.token]
-		d.mu.Unlock()
-		if current != session {
+		if d.lookup(session.token, session.podUID) != session {
 			return nil, nil, errors.New("launcher process changed before its answer was confirmed")
 		}
 		return answer, session, nil
@@ -440,10 +444,7 @@ func (d *launchers) writeFrame(ctx context.Context, session *launcherSession, fr
 }
 
 func (d *launchers) current(session *launcherSession) bool {
-	d.mu.Lock()
-	current := d.sessions[session.token]
-	d.mu.Unlock()
-	if current != session || session.podUID == "" {
+	if session.podUID == "" || d.lookup(session.token, session.podUID) != session {
 		return false
 	}
 	session.mu.Lock()

@@ -1,0 +1,5 @@
+kind: Changed
+body: The Dispatch command suggests returning paused work to Todo rather than moving it straight to In progress, and no longer suggests a direct status write as part of claiming work.
+time: 2026-12-24T00:16:43.503657344Z
+custom:
+    Issue: INFRA-3570

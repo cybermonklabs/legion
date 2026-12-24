@@ -151,8 +151,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
-	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
+	boot.ParentStatusRuleProjects, err = projectSettingList(env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
+	boot.BlockerPolicyKeys, err = projectSettingList(env, blockerMergeEndsWaitProjectsSetting)
+	problems.invalid(blockerMergeEndsWaitProjectsSetting, err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool
@@ -435,13 +437,8 @@ func specRootsSetting(env settingValues) string {
 	return strings.TrimSpace(env.get("DISPATCH_SPEC_ROOTS"))
 }
 
-// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: project keys separated by
-// commas, each trimmed, a key named twice once. A blank value names no project, which is the rule
-// off. An item that is no project key, an empty one among them, refuses startup. Startup reads no
-// database here: the boot refuses a key that no project has once it can read them
-// (api.NewParentStatusRule).
-func parentStatusRuleProjects(env settingValues) ([]string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_PARENT_STATUS_RULE_PROJECTS"))
+func projectSettingList(env settingValues, name string) ([]string, error) {
+	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return nil, nil
 	}
@@ -449,8 +446,8 @@ func parentStatusRuleProjects(env settingValues) ([]string, error) {
 	for item := range strings.SplitSeq(raw, ",") {
 		key := strings.TrimSpace(item)
 		if !projectKeyPattern.MatchString(key) {
-			return nil, fmt.Errorf("invalid DISPATCH_PARENT_STATUS_RULE_PROJECTS %q (expected project keys separated by commas): %q is not a project key: %s",
-				raw, key, contracts.ProjectKeyRule)
+			return nil, fmt.Errorf("invalid %s %q (expected project keys separated by commas): %q is not a project key: %s",
+				name, raw, key, contracts.ProjectKeyRule)
 		}
 		if !slices.Contains(projects, key) {
 			projects = append(projects, key)

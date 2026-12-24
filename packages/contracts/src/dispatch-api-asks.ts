@@ -229,6 +229,9 @@ export const AskAnsweredEventPayloadSchema = z
   .strictObject({
     ...askEventPayloadFields,
     previous_answer: AskAnswerSchema.optional(),
+    ask_id: z.uuid().optional(),
+    asker_session: z.string().optional(),
+    obligation_id: z.uuid().optional(),
     named_targets: z.array(z.string()).optional(),
   })
   .readonly();

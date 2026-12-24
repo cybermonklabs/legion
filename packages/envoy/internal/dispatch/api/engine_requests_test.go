@@ -10,7 +10,6 @@ import (
 )
 
 func newWorkLedgerRig(t *testing.T) (*brokerTokenRig, *brokerCaller, string, int64) {
-	t.Helper()
 	return newWorkLedgerRigOn(t, testServerOptions{})
 }
 

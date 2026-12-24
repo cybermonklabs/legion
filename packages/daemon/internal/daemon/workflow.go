@@ -54,7 +54,6 @@ type workflowRuntime struct {
 	engineEvents                                                       engineEventReader
 	engineFeed                                                         jetstream.Consumer
 	engineWaitChanged                                                  chan struct{}
-	engineStartChanged                                                 chan struct{}
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                                      *startFailureQueue
 	alerts                                                             *alertline.Route

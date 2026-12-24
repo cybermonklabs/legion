@@ -26,7 +26,7 @@ func TestE1OverlayDoesNotChangeTheRoleOrModel(t *testing.T) {
 		return "---\ntype: [ignored]\nmodel: [ignored]\n---\nrole text", nil
 	}}
 	spec := runtime.SpawnSpec{Role: claim.RoleMerger, Model: "deployment-default", Session: runtime.SessionStart{Mode: "a2", RuntimeHandle: "handle"}}
-	work := Work{Checkout: &engineevent.EngineCheckout{Base: new("main")}}
+	work := Work{EngineRuntimeHandle: engineevent.EngineRuntimeHandle{Checkout: &engineevent.EngineCheckout{Base: new("main")}}}
 	if err := prepare.Compose(t.Context(), &spec, work); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestOverlayReadErrorReachesTheLaunch(t *testing.T) {
 		return "", outage
 	}}
 	spec := runtime.SpawnSpec{Role: claim.RoleImplementer, Session: runtime.SessionStart{Mode: "a2", RuntimeHandle: "handle"}}
-	work := Work{Checkout: &engineevent.EngineCheckout{Base: new("main")}}
+	work := Work{EngineRuntimeHandle: engineevent.EngineRuntimeHandle{Checkout: &engineevent.EngineCheckout{Base: new("main")}}}
 	if err := prepare.Compose(t.Context(), &spec, work); !errors.Is(err, outage) {
 		t.Fatalf("Compose returned %v; want the original fetch error", err)
 	}

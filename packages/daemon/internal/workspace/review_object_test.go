@@ -27,19 +27,7 @@ type reviewFixture struct {
 
 func newReviewFixture(t *testing.T) *reviewFixture {
 	t.Helper()
-	root := t.TempDir()
-	ws, err := Location(root, ghrepo.MustParse("example/review"), "LEGION-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(ws.Clone, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f := &reviewFixture{t: t, root: root, ws: ws, git: fixturegit.CompiledGit(t), fixture: fixturegit.Isolated(t, root)}
-	init := fixturegit.InitWorkTree("", "main")
-	init[0] = f.git
-	f.fixture.Run(ws.Clone, init...)
-	return f
+	return newReviewFixtureIn(t, "sha1")
 }
 
 func (f *reviewFixture) commit(message string, files map[string]string) string {
@@ -132,7 +120,7 @@ func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +143,7 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), "sha1")
 	if err != nil {
 		t.Fatal(err)
 	}

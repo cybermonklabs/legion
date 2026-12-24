@@ -678,9 +678,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				inflight = append(inflight, c)
 				return
 			}
-			routed.Payload = string(payload)
-			routed.PayloadSummary = ""
-			routed.SourceSession = ""
+			routed = contracts.Envelope{
+				EventID: routed.EventID, Source: routed.Source, SourceEventID: routed.SourceEventID,
+				DedupeKey: routed.DedupeKey, IssuedAt: routed.IssuedAt, TraceID: routed.TraceID,
+				Payload: string(payload),
+			}
 		}
 		routed.Topic = send.dest.subject
 		if send.dest.dedupeKey != "" {

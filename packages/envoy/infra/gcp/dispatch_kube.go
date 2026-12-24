@@ -684,6 +684,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.parentStatusRuleProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE_PROJECTS", strings.Join(s.parentStatusRuleProjects, ",")))
 	}
+	if len(s.blockerMergeEndsWaitProjects) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS", strings.Join(s.blockerMergeEndsWaitProjects, ",")))
+	}
 	if s.migrateStep {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MIGRATE_STEP", "on"))
 	}

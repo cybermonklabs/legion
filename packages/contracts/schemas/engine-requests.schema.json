@@ -58,6 +58,7 @@
         "run_epoch",
         "mode_epoch",
         "expected_revision",
+        "eligibility_revision",
         "authority_epoch",
         "slot_reservation_id",
         "experiment"
@@ -67,6 +68,7 @@
         "run_epoch": { "type": "integer", "minimum": 0 },
         "mode_epoch": { "type": "integer", "minimum": 0 },
         "expected_revision": { "type": "integer", "minimum": 0 },
+        "eligibility_revision": { "type": "integer", "minimum": 0 },
         "authority_epoch": { "type": "null" },
         "slot_reservation_id": { "$ref": "engine-events.schema.json#/$defs/RecordKey" },
         "experiment": {
@@ -164,10 +166,20 @@
         },
         "obligation": {
           "anyOf": [{ "$ref": "#/$defs/EngineSessionFactObligation" }, { "type": "null" }]
+        },
+        "experiment": {
+          "anyOf": [{ "$ref": "#/$defs/EngineAdmissionExperiment" }, { "type": "null" }]
         }
       },
       "oneOf": [
         { "properties": { "state": { "const": "starting" }, "cause": { "const": "starting" } } },
+        {
+          "properties": {
+            "state": { "const": "starting" },
+            "cause": { "const": "keyed_session_lost" },
+            "request_id_of_session": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+          }
+        },
         {
           "properties": {
             "state": { "const": "running" },
@@ -366,6 +378,7 @@
         "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "kind": { "const": "session_request" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "task_issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
         "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
         "work_label": { "type": "string" },
@@ -396,6 +409,16 @@
         "kind": { "const": "session_cancel" },
         "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "EngineHandoverAcknowledgeAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "kind", "parent_issue"],
+      "properties": {
+        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "kind": { "const": "handover_acknowledge" },
+        "parent_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" }
       }
     },
     "EngineCloseAction": {
@@ -450,13 +473,24 @@
         "reason": { "type": "string" }
       }
     },
+    "EngineIssueStopAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "kind"],
+      "properties": {
+        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "kind": { "const": "stop" }
+      }
+    },
     "EngineDecisionAction": {
       "oneOf": [
         { "$ref": "#/$defs/EngineSessionRequestAction" },
         { "$ref": "#/$defs/EngineSessionCancelAction" },
+        { "$ref": "#/$defs/EngineHandoverAcknowledgeAction" },
         { "$ref": "#/$defs/EngineCloseAction" },
         { "$ref": "#/$defs/EnginePlanSelectAction" },
-        { "$ref": "#/$defs/EngineTaskTerminalAction" }
+        { "$ref": "#/$defs/EngineTaskTerminalAction" },
+        { "$ref": "#/$defs/EngineIssueStopAction" }
       ]
     },
     "EngineObligationDeferral": {

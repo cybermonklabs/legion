@@ -29,6 +29,7 @@ type bootConfig struct {
 	Admins                     []string
 	AccessAccounts             []api.ServiceSubject
 	ParentStatusRuleProjects   []string
+	BlockerPolicyKeys          []string
 	NewIssueLabel              string
 	NewIssueSession            string
 	SpecRoots                  string

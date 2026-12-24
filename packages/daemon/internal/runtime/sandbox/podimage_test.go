@@ -4,10 +4,13 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var podImageNames = map[runtime.PodImage]string{
@@ -167,32 +170,42 @@ func TestTheImageReadAnswersThreeWays(t *testing.T) {
 	}
 }
 
-func TestWorkerImageReferenceIsTheRunningPodImage(t *testing.T) {
+func TestWorkerImageReferenceIsTheImageOfTheLocatorsPod(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(workerSpec(t))
-	var reader runtime.WorkerImageReader = g.r
-	name := loc.Sandbox.Name
-	g.update(g.pod(name), func(p *corev1.Pod) {
-		for i := range p.Spec.Containers {
-			if p.Spec.Containers[i].Name == runtime.IssuePodContainer {
-				p.Spec.Containers[i].Image = nextImage
-			}
-		}
-	})
-	g.eventually("the worker image to change", func() bool {
-		p := g.r.storedPod(name)
-		for _, c := range p.Spec.Containers {
-			if c.Name == runtime.IssuePodContainer {
-				return c.Image == nextImage
-			}
-		}
-		return false
-	})
-	if image, ok := reader.WorkerImageReference(testTree); !ok || image != nextImage {
-		t.Fatalf("worker image = %q, %v; want running image %q", image, ok, nextImage)
+	planner, err := configure(testOptions())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if image, ok := reader.WorkerImageReference("NO-SUCH-1"); ok || image != "" {
-		t.Fatalf("missing pod image = %q, %v; want no image", image, ok)
+	l, err := planner.prepareCheckout(rootSpec(t), workspace.Checkout{}, "review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := planner.sandboxManifest(l)
+	s.UID, s.CreationTimestamp = "uid-sandbox-keyed", metav1.NewTime(rigNow)
+	s.Spec.PodTemplate, s.Spec.OperatingMode = planner.podTemplate(l), modeRunning
+	u, err := encodeSandbox(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := podObject(l.name, "uid-pod-keyed", string(s.UID), s.Spec.PodTemplate.Metadata.Labels, runningStatus())
+	pod.Spec.Containers = []corev1.Container{{Name: runtime.IssuePodContainer, Image: nextImage}}
+	g := newRig(t, []k8sruntime.Object{u, pod})
+	shared := g.spawn(workerSpec(t))
+	g.eventually("the keyed session's pod", func() bool { return g.r.storedPod(l.name) != nil })
+	keyed := g.r.locatorForPod(l, "uid-pod-keyed")
+	if keyed.Sandbox.Name == shared.Sandbox.Name {
+		t.Fatalf("the keyed session shares the issue's pod %s", shared.Sandbox.Name)
+	}
+	var reader runtime.WorkerImageReader = g.r
+	if image, ok := reader.WorkerImageReference(keyed); !ok || image != nextImage {
+		t.Fatalf("the keyed session's worker image = %q, %v; want its own pod's %q", image, ok, nextImage)
+	}
+	if image, ok := reader.WorkerImageReference(shared); !ok || image == nextImage {
+		t.Fatalf("the shared session's worker image = %q, %v; want the issue pod's own image", image, ok)
+	}
+	replaced := keyed
+	replaced.Sandbox.PodUID = "a-pod-that-is-gone"
+	if image, ok := reader.WorkerImageReference(replaced); ok || image != "" {
+		t.Fatalf("a replaced pod's worker image = %q, %v; want no image", image, ok)
 	}
 }

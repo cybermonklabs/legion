@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -49,6 +51,7 @@ func tokenOf(ctx context.Context, token func(context.Context) (string, error)) f
 
 type paneActs interface {
 	workspaceActs
+	ProvisionSession(context.Context, workspace.Request, workspace.Checkout, func(context.Context) (string, error), paneuser.Lines) (workspace.Copy, error)
 	ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries, log *slog.Logger) error
 	SharedClones(stateDir string, passed paneuser.Entries) ([]workspace.Workspace, error)
 }
@@ -92,6 +95,20 @@ func (a ownActs) Provision(ctx context.Context, request workspace.Request, token
 	defer relay.End()
 	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(request.StateDir)), relay.Line
 	return workspace.Provision(ctx, a.runner(), request)
+}
+
+func (a ownActs) ProvisionSession(ctx context.Context, req workspace.Request, target workspace.Checkout, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Copy, error) {
+	located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)
+	if err != nil {
+		return workspace.Copy{}, err
+	}
+	if err := ensureLayout(located, paneuser.Modes{}); err != nil {
+		return workspace.Copy{}, err
+	}
+	relay := paneuser.NewRelay(log)
+	defer relay.End()
+	req.Source, req.Log = workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(req.StateDir)), relay.Line
+	return (workspace.Runtime{Runner: a.runner(), Request: req}).Provision(ctx, target)
 }
 
 func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
@@ -172,6 +189,42 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 		return workspace.Workspace{}, err
 	}
 	return located, nil
+}
+
+func (a paneUserActs) ProvisionSession(ctx context.Context, req workspace.Request, target workspace.Checkout, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Copy, error) {
+	located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)
+	if err != nil {
+		return workspace.Copy{}, err
+	}
+	if err := ensureLayout(located, a.pane.Modes()); err != nil {
+		return workspace.Copy{}, err
+	}
+	located.DefaultBranch = req.DefaultBranch
+	located = workspace.CopyLocation(located, target.CopyKey)
+	ca, err := paneGitCA(req.Origin)
+	if err != nil {
+		return workspace.Copy{}, err
+	}
+	c := paneuser.SessionCheckout(target)
+	asked := paneuser.WorkspaceRequest{
+		Act: paneuser.ActProvision, Tools: a.tools,
+		StateDir: req.StateDir, Repo: req.Repo.String(), Issue: req.Issue,
+		DefaultBranch: req.DefaultBranch, CredentialHelper: req.CredentialHelper,
+		CredentialDir: a.credentialDir(req.StateDir), GitBase: req.Origin.Base, GitCA: ca, Checkout: &c,
+	}
+	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, PaneAnswers{
+		Store: req.StoreLock, Slot: req.CheckoutSlot, Token: token, Log: log, Located: WorkspaceAt(located),
+	})
+	if err != nil {
+		if line.CheckoutMismatch {
+			err = fmt.Errorf("%w: %v", runtime.ErrCheckoutMismatch, err)
+		}
+		return workspace.Copy{}, err
+	}
+	if line.Checkout == nil || line.Workspace != WorkspaceAt(located) {
+		return workspace.Copy{}, errors.New("the workspace helper did not return the requested checkout")
+	}
+	return workspace.Copy{Workspace: located, Head: line.Checkout.Head, Base: line.Checkout.Base, TargetRef: target.TargetRef()}, nil
 }
 
 func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {

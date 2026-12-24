@@ -1,0 +1,4 @@
+kind: Added
+body: Inspect an A2 architect's start with `legion runtime resolve --issue KEY --architect`. The runtime reads the current open obligations, delivery set, and sub-owner requests from Dispatch.
+custom:
+  Issue: INFRA-3570

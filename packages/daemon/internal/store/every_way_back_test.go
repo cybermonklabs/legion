@@ -75,3 +75,92 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 		t.Fatalf("roll-forward read %v, want the preserved verdict with no invented identity", got)
 	}
 }
+
+func TestWaitSignalsWayBackPreservesTheSharedProjection(t *testing.T) {
+	t.Parallel()
+	const reactions = 20261223130606
+	const evidence = 20261223134742
+	const order = 20261223194052
+	const hasTable = `select (to_regclass('public.engine_wait_signals') is not null)::text`
+	const hasOrder = `select count(*)::text from information_schema.columns
+		where table_schema='public' and table_name='engine_wait_signals' and column_name='applied_order'`
+	const signalOrder = `select applied_order::text from engine_wait_signals where project = 'ACME' and issue_key = 'ACME-1'`
+	for _, tc := range []struct {
+		name          string
+		through, omit int
+	}{
+		{"both", order, 0},
+		{"evidence alone", evidence, reactions},
+		{"request reactions alone", order, evidence},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := emptyStore(t)
+			all, err := migrations.All()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var selected []migrations.Migration
+			for _, migration := range all {
+				if migration.Version <= tc.through && migration.Version != tc.omit {
+					selected = append(selected, migration)
+				}
+			}
+			migrate := func() {
+				t.Helper()
+				if _, err := st.pool.pg.Migrate(t.Context(), selected); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect := func(query, want string) {
+				t.Helper()
+				if got := rowsAsText(t, st, query); !slices.Equal(got, []string{want}) {
+					t.Fatalf("query %q returned %v, want [%s]", query, got, want)
+				}
+			}
+			migrate()
+			expect(hasTable, "true")
+			if tc.omit != 0 && timesRecorded(t, st, tc.omit) != 0 {
+				t.Fatalf("excluded migration %d is recorded", tc.omit)
+			}
+			if tc.omit != reactions {
+				execAll(t, st, `insert into engine_wait_signals
+					(project,issue_key,event_type,match_id,run_epoch,mode_epoch,event_seq,applied_order)
+					values ('ACME','ACME-1','ask.answered','ask-1',1,1,1,31)`)
+			}
+			conn := openWayBackConn(t, st)
+			if tc.omit != evidence {
+				block, err := migrations.WayBack(evidence)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.run(t, block, ""); err != nil {
+					t.Fatal(err)
+				}
+				if got := timesRecorded(t, st, evidence); got != 0 {
+					t.Fatalf("evidence migration is still recorded after rollback: %d", got)
+				}
+			} else {
+				for _, version := range []int{reactions, order} {
+					if _, err := migrations.WayBack(version); !errors.Is(err, migrations.ErrNoWayBack) {
+						t.Fatalf("way back of migration %d: %v, want no way back", version, err)
+					}
+				}
+				runTheWaysBack(t, conn, reactions-1, order, "ACME")
+			}
+			if tc.omit == reactions {
+				expect(hasTable, "false")
+				migrate()
+				expect(hasTable, "true")
+				return
+			}
+			migrate()
+			for _, version := range []int{reactions, order} {
+				if got := timesRecorded(t, st, version); got != 1 {
+					t.Fatalf("migration %d after rollback and reapply: recorded %d times, want once", version, got)
+				}
+			}
+			expect(hasOrder, "1")
+			expect(signalOrder, "31")
+		})
+	}
+}

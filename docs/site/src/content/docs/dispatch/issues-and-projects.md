@@ -92,6 +92,11 @@ Removing the `legion` label from any issue also needs a person or the project's 
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
+By default, a Legion issue with a blocker waits for that blocker to close.
+For a project listed in `DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS`, its issue can also start
+once every pull request in the blocker's current repository delivery set has merged into a
+protected branch. A cancelled child that has not delivered still blocks.
+
 Before the page closes an issue with an open child, it asks Dispatch what the close would do,
 even in a project that does not enforce the rule. If the close needs no confirmation, the page
 saves it even if you leave before Dispatch answers. When an open issue blocks the close, the

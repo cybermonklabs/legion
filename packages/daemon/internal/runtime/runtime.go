@@ -207,7 +207,7 @@ type PlanSlotsDrift interface {
 }
 
 type WorkerImageReader interface {
-	WorkerImageReference(issue string) (image string, found bool)
+	WorkerImageReference(loc Locator) (image string, found bool)
 }
 
 type IssuePodReviewCommits interface {
@@ -559,6 +559,21 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+
+	ResolvedArchitectKind string
+}
+
+func (s SpawnSpec) ArchitectKind() string {
+	if s.Role != claim.RoleArchitect {
+		return ""
+	}
+	if s.ResolvedArchitectKind != "" || s.Session.Mode == "a2" {
+		return s.ResolvedArchitectKind
+	}
+	if claim.IsTreeRoot(s.Issue, s.Tree) {
+		return "root"
+	}
+	return "child"
 }
 
 type PhaseCommits struct {
@@ -710,16 +725,17 @@ type DeathCause struct {
 }
 
 type Observation struct {
-	Locator     Locator
-	Kind        ObservationKind
-	At          time.Time
-	Detail      string
-	Displaced   bool
-	AfterTurn   bool
-	OutOfMemory bool
-	EndReading  PodEndReading
-	Cause       DeathCause
-	PodEnd      string
+	Locator          Locator
+	Kind             ObservationKind
+	At               time.Time
+	Detail           string
+	CheckoutMismatch bool
+	Displaced        bool
+	AfterTurn        bool
+	OutOfMemory      bool
+	EndReading       PodEndReading
+	Cause            DeathCause
+	PodEnd           string
 }
 
 const PodEndRunes = 400
