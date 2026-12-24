@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const deliveryRetiredReconcileProgressVersion = 20261223225026
+const deliveryRetiredReconcileProgressVersion = 20261223225046
 
 // The progress of the merged-pull-request search, the deploy-run listing and the deploy backfills
 // goes, and the progress of the pull-request checks listing and its backfill stays.

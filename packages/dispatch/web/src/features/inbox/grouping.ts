@@ -1,10 +1,14 @@
-import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
-
-import type { InboxThreadType } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
-import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
-import { NO_FILTER_VALUE } from "../refs/routes";
+import {
+  INBOX_TYPE_VALUES,
+  type InboxDimension,
+  type InboxFilterType,
+  type InboxGroupBy,
+  type InboxSort,
+  inboxFilterType,
+  NO_FILTER_VALUE,
+} from "../refs/routes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
   answeredWaitingOn,
@@ -51,7 +55,7 @@ export function dimensionValue(
     return rowUrgency(row) ?? NO_FILTER_VALUE;
   }
   if (dimension === "type") {
-    return rowType(row);
+    return inboxFilterType(rowType(row));
   }
   if (dimension === "project") {
     return rowProject(row) ?? NO_FILTER_VALUE;
@@ -59,22 +63,11 @@ export function dimensionValue(
   return rowAssignee(row, viewer) ?? UNASSIGNED_FILTER_VALUE;
 }
 
-const TYPE_GROUP_LABELS: Record<InboxThreadType, string> = {
-  agent: "Agent messages",
-  approval: "Approvals",
-  comment: "Comments",
-  decision: "Decisions",
-  message: "Messages",
-  question: "Questions",
-};
-
-export const TYPE_LABELS: Record<InboxThreadType, string> = {
-  agent: "Agent message",
+export const TYPE_LABELS: Record<InboxFilterType, string> = {
   approval: "Approval",
-  comment: "Comment",
   decision: "Decision",
-  message: "Message",
   question: "Question",
+  reply: "Threads",
 };
 
 export function dimensionValueLabel(dimension: InboxDimension, value: string): string {
@@ -105,7 +98,7 @@ function valueRank(dimension: InboxDimension, value: string): number {
     const ascending = (ASK_URGENCIES_ASCENDING as readonly string[]).indexOf(value);
     return ascending < 0 ? -1 : ASK_URGENCIES_ASCENDING.length - 1 - ascending;
   }
-  if (dimension === "type") return (INBOX_THREAD_TYPES as readonly string[]).indexOf(value);
+  if (dimension === "type") return (INBOX_TYPE_VALUES as readonly string[]).indexOf(value);
   return 0;
 }
 
@@ -145,7 +138,7 @@ function bandLabel(
 ): string | undefined {
   if (by === "none") return undefined;
   if (by === "waiting-on") return titles[key as InboxSection] ?? key;
-  if (by === "type") return TYPE_GROUP_LABELS[key as keyof typeof TYPE_GROUP_LABELS];
+  if (by === "type" && key !== "reply") return `${dimensionValueLabel(by, key)}s`;
   return dimensionValueLabel(by, key);
 }
 

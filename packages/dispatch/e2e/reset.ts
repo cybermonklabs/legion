@@ -40,10 +40,21 @@ const tables = [
   "ci_event_parked",
   "ci_event_gaps",
   "ci_event_held",
+  "ci_check_suites",
+  "ci_workflow_runs",
+  "ci_workflow_jobs",
+  "ci_commit_statuses",
+  "ci_check_maps",
+  "ci_lane_controls",
+  "ci_receipt_debts",
+  "ci_loss_recovery",
+  "ci_loss_interior_scan",
+  "pull_request_event_window_checks",
   "check_states_owed",
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
+  "podview_metric_cache",
   "user_agent_pin",
   "user_agent_read",
   "user_agent_reply_read",
@@ -149,19 +160,25 @@ const tables = [
   "pull_request_window_files",
   "merge_window_merge_groups",
   "merge_window_base_force_pushes",
+  "merge_window_base_moves_owed",
   "merge_window_file_bootstrap_budget",
   "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",
+  "merge_window_event_gaps",
+  "merge_window_event_positions",
+  "merge_window_event_stream",
   "merge_window_events",
   "merge_window_file_failures",
+  "merge_window_label_writes",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
   "merge_window_reconcile_attempts",
+  "merge_window_repairs",
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
@@ -239,9 +256,18 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "podview_metric_refreshes",
+    set: "attempted_at = '-infinity', held_until = '-infinity'",
+  },
+];
 
-const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
+function scopedTables(): string {
+  const store = storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ");
+  return `(ARRAY[${store}]::regclass[] || ${recordedTables(rewrites.map((entry) => entry.table))})`;
+}
 
 const rowLocked = ["meaning_vectors"];
 
@@ -281,7 +307,7 @@ const kept: Readonly<Record<string, string>> = {
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
-    "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+    "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
   ci_event_positions:
     "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
   ci_event_projections:
@@ -291,6 +317,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
+  search_items_bm25_terms_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -420,7 +447,7 @@ async function resetDatabaseOnce(): Promise<void> {
         -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
         -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
         -- (rowLocked, above this function, says why).
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        locked := targets || ${scopedTables()};
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -531,8 +558,11 @@ ${storeDeletes
   .join("\n")}
 ${rewrites
   .map(
-    (entry) =>
-      `        UPDATE ${entry.table} SET ${entry.set};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+    (entry) => `        IF to_regclass(${sqlLiteral(entry.table)}) = ANY (locked) THEN
+          UPDATE ${entry.table} SET ${entry.set};
+          RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};
+          phase_start := clock_timestamp();
+        END IF;`
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
@@ -616,8 +646,7 @@ export async function tablesTheResetMisses(): Promise<string[]> {
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
-            AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${emptiedParents} || ${keptTables})::oid[])
+            AND c.oid <> ALL ((${scopedTables()} || ${emptiedParents} || ${keptTables})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
                 AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})

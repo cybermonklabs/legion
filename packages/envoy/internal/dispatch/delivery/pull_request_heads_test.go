@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
@@ -1504,6 +1502,32 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 	}
 }
 
+func TestFreshPullRequestHeadDoesNotReadAForksCommitsWhenItsTitleNamesAnIssue(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedGadgetsIssue(t, ctx, pool, 25)
+	fake := newFakeGitHub(t)
+	const number = 527
+	fake.handle("GET /repos/acme/gadgets/pulls/527", func(w http.ResponseWriter, _ *http.Request) {
+		payload := gadgetsPullPayload(number, issue+": the work", strings.Repeat("a", 40))
+		payload["head"].(map[string]any)["repo"] = map[string]any{"full_name": "octocat/gadgets"}
+		mustEncode(t, w, payload)
+	})
+	var commitReads atomic.Int32
+	fake.handle("GET /repos/acme/gadgets/pulls/527/commits", func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		mustEncode(t, w, []any{})
+	})
+
+	head, ok, err := NewAttributor().FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, time.Now())
+	if err != nil || !ok || !head.FromFork() || head.IssueKey != nil {
+		t.Fatalf("fresh fork: answered = %v, from fork = %v, issue = %q, error = %v", ok, head.FromFork(), creditedTo(head.IssueKey), err)
+	}
+	if got := commitReads.Load(); got != 0 {
+		t.Errorf("fork commit-list requests = %d, want 0", got)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	t.Parallel()
@@ -2220,39 +2244,8 @@ func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailureNoRedeliveryMendsIsNot(t 
 	}
 }
 
-func TestABranchGitHubCannotAnswerForIsNotAskedAgainAtOnce(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const gone = "integration/138"
-	var compares atomic.Int64
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
-		compares.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-	})
-	client := fake.newTestClient()
-	branches := &Branches{}
-	asked := time.Now()
-
-	for _, at := range []time.Time{asked, asked.Add(BranchCommitStaleAfter / 2)} {
-		if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", gone, mergeCommit, at, nil); answer != BranchUnseen {
-			t.Fatalf("a commit of a branch GitHub cannot answer for = %v, want %v", answer, BranchUnseen)
-		}
-	}
-	if got := compares.Load(); got != 1 {
-		t.Fatalf("compare reads within BranchCommitStaleAfter = %d, want 1", got)
-	}
-
-	later := asked.Add(BranchCommitStaleAfter + time.Minute)
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", gone, mergeCommit, later, nil); answer != BranchUnseen {
-		t.Fatalf("a commit of that branch once the hold is stale = %v, want %v", answer, BranchUnseen)
-	}
-	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads once the hold is stale = %d, want 2", got)
-	}
-}
-
+// A transient compare failure is BranchUnknown, not a membership answer. The next read can
+// ask GitHub again for the same commit.
 func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2279,10 +2272,11 @@ func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 		t.Fatalf("the same commit a second later, GitHub answering = %v, want %v", answer, BranchDoesNotCarry)
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads = %d, want 2: a failure of GitHub's holds the pair for no time at all", got)
+		t.Fatalf("compare reads = %d, want 2: the second read retries the failed compare", got)
 	}
 }
 
+// A cancelled compare is BranchUnknown. A later caller can still get a membership answer.
 func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2311,10 +2305,12 @@ func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 		t.Fatalf("the same pair for a caller that stayed = %v, want %v", answer, BranchCarries)
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads GitHub answered = %d, want 2: the cancelled read never reached it and held nothing", got)
+		t.Fatalf("compare reads GitHub answered = %d, want 2: the cancelled read never reached it", got)
 	}
 }
 
+// A refused compare on the default branch answers BranchUnseen without affecting comparisons
+// of other commits on that branch.
 func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2338,10 +2334,13 @@ func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 		}
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads of the default branch = %d, want one for each commit: the pair is never held", got)
+		t.Fatalf("compare reads of the default branch = %d, want one for each commit", got)
 	}
 }
 
+// A refused compare answers BranchUnseen whether the caller passes the default branch's name
+// or asks delivery to resolve it. An explicitly named branch can be compared before or after
+// the default branch is resolved.
 // If this test fails because it is brittle, delete it.
 func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 	t.Parallel()
@@ -2367,20 +2366,20 @@ func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 		t.Fatalf("another commit of that branch, asked for as the default branch = %v, want %v", answer, BranchUnseen)
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads = %d, want one for each commit: a refusal under the default branch's own name holds nothing", got)
-	}
-	if got := len(branches.compares); got != 0 {
-		t.Fatalf("hold entries once the default branch's name is resolved = %d, want none: the entry the cold cache left is deleted as the name is recognised", got)
+		t.Fatalf("compare reads = %d, want one for each commit", got)
 	}
 
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", landedCommit, asked, nil); answer != BranchUnseen {
 		t.Fatalf("a third commit under the name, the default branch resolved by now = %v, want %v", answer, BranchUnseen)
 	}
 	if got := compares.Load(); got != 3 {
-		t.Fatalf("compare reads once the default branch is resolved = %d, want one for each commit: the branch is held under neither of its names", got)
+		t.Fatalf("compare reads once the default branch is resolved = %d, want one for each commit", got)
 	}
 }
 
+// Passing the known default branch's name still refreshes stale repository metadata. Once
+// the App loses access, delivery can only answer from stored membership; it makes no compare
+// calls while that repository read is fresh.
 func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2432,88 +2431,6 @@ func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 		if answer != BranchUnknown {
 			t.Fatalf("commit %d of a lost repository, named against its own default branch = %v, want %v", commit, answer, BranchUnknown)
 		}
-	}
-}
-
-func TestALateRefusalDoesNotHoldAPairAnAnswerOvertook(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const branch = "integration/138"
-	var compares atomic.Int64
-	arrived, released := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(released) })
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
-		if compares.Add(1) == 1 {
-			close(arrived)
-			<-released
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		mustEncode(t, w, map[string]any{"status": "behind"})
-	})
-	client := fake.newTestClient()
-	branches := &Branches{}
-	asked := time.Now()
-
-	refused := make(chan BranchAnswer, 1)
-	answered := make(chan struct{})
-	go func() {
-		defer close(answered)
-		refused <- branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, unaskedCommit, asked, nil)
-	}()
-	t.Cleanup(func() {
-		testwait.Receive(t, "the refused read's ApplyCommitOnBranch to return once the row's cleanup released its compare", answered)
-	})
-	t.Cleanup(release)
-	testwait.Receive(t, "the refused read's compare to reach GitHub", arrived)
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, landedCommit, asked.Add(time.Second), nil); answer != BranchCarries {
-		t.Fatalf("a commit the branch carries, read while the refusal is in flight = %v, want %v", answer, BranchCarries)
-	}
-	release()
-	if answer := testwait.Receive(t, "the refused read's ApplyCommitOnBranch to answer once its compare was released", refused); answer != BranchUnseen {
-		t.Fatalf("the read GitHub refused = %v, want %v", answer, BranchUnseen)
-	}
-
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, asked.Add(2*time.Second), nil); answer != BranchCarries {
-		t.Fatalf("a third commit of a pair GitHub answered = %v, want %v: the late refusal held nothing", answer, BranchCarries)
-	}
-	if got := compares.Load(); got != 3 {
-		t.Fatalf("compare reads = %d, want 3: the pair was asked about again rather than held", got)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
-	t.Parallel()
-	branches := &Branches{}
-	pair := repoBranch{repo: "acme/widgets", branch: "integration/138"}
-	asked := time.Now()
-
-	branches.markUnseen(nil, pair, asked)
-	if !branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter/2)) {
-		t.Fatal("a pair held half the span ago reads unheld, want held")
-	}
-	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
-		t.Fatal("a pair held past the span reads held, want unheld")
-	}
-	if got := len(branches.compares); got != 0 {
-		t.Fatalf("entries after reading a hold nothing stands for = %d, want none", got)
-	}
-
-	branches.markSeen(nil, pair, asked)
-	if branches.unseenHeld(nil, pair, asked.Add(time.Minute)) {
-		t.Fatal("a pair GitHub answered reads held, want unheld")
-	}
-	if got := len(branches.compares); got != 1 {
-		t.Fatalf("entries after reading a pair answered a minute ago = %d, want the answer kept", got)
-	}
-	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
-		t.Fatal("a pair answered past the span reads held, want unheld")
-	}
-	if got := len(branches.compares); got != 0 {
-		t.Fatalf("entries after reading a pair whose answer is older than the span = %d, want none", got)
 	}
 }
 
