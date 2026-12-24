@@ -6,12 +6,11 @@ Its mark-write tests read the answers here, which a real API server gave, not an
 [`scripts/e2e/sandbox-patch-answers-kind.sh`](../../../../../../../scripts/e2e/sandbox-patch-answers-kind.sh) captures them on a throwaway kind cluster of a GitHub-hosted runner:
 
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=sandbox-patch-answers-kind
-gh run download <run> -R cybermonklabs/legion     # the evidence directory: these files, versions.txt and the transcript
+bash scripts/e2e/sandbox-patch-answers-kind.sh
 ```
 
-The cluster runs kind v0.33.0 on its node image `kindest/node:v1.37.0` (the copy `.github/ci-images.yaml` makes by digest) with Agent Sandbox v1.0.3;
-the run's `versions.txt` names the kind, the kubelet, the API server and the Agent Sandbox controller it ran.
+The proof runs kind v0.33.0 with its digest-pinned `kindest/node:v1.37.0` image and Agent Sandbox v1.0.3.
+The run's `versions.txt` records the versions it used.
 
 Captured by run: https://github.com/cybermonklabs/legion/actions/runs/47306419164 (kind v0.33.0, kubelet and API server v1.37.0, Agent Sandbox v1.0.3), at commit 7385965352e162d4d73464ad7cfe37fe9254fc95.
 
