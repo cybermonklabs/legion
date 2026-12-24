@@ -1117,7 +1117,12 @@ function searchGivenDispatch(
   name: string,
   postgres: string,
   given: string,
-  { fail = false, dump = pgDump(copyBlock("public.issues", "1\tablate-head")), runs = RUNS } = {}
+  {
+    fail = false,
+    silent = false,
+    dump = pgDump(copyBlock("public.issues", "1\tablate-head")),
+    runs = RUNS,
+  } = {}
 ) {
   const work = path.join(works.dispatch, name);
   const run = runIn(work, { "dispatch.json": JSON.stringify({ postgres, database }) }, runs);
@@ -1130,6 +1135,7 @@ function searchGivenDispatch(
     path.join(bin, /^postgres(?:ql)?:\/\//.test(postgres) ? "pg_dump" : "docker"),
     `#!/bin/sh
 printf '%s\\n' "\${PGPASSWORD-<unset>}" "\${SKILL_SCENARIOS_POSTGRES_URL-<unset>}" "$@" > "$DUMP_RECORD"
+if [ "$DUMP_SILENT" = 1 ]; then exec sleep 600; fi
 cat "$DUMP_FILE"
 if [ "$DUMP_FAIL" = 1 ]; then
   printf 'pg_dump: connection refused synthetic-dump-error-value\\n' >&2
@@ -1150,6 +1156,8 @@ fi
         DUMP_RECORD: record,
         DUMP_FILE: dumpFile,
         DUMP_FAIL: fail ? "1" : "0",
+        DUMP_SILENT: silent ? "1" : "0",
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: silent ? "1" : undefined,
       },
     }
   );
@@ -1236,6 +1244,17 @@ test.each([
   },
   185_000
 );
+
+// Without its bound the dump below waits on the daemon past the row's own limit.
+test("a Docker Dispatch dump the daemon never answers is UNKNOWN at its bound", () => {
+  const { code, out } = searchGivenDispatch("silent-Docker", "synthetic-postgres", "", {
+    silent: true,
+  });
+  expect({
+    code,
+    unknown: out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:")),
+  }).toEqual({ code: 3, unknown: [`UNKNOWN dispatch: pg_dump of ${database} failed`] });
+});
 
 test.each(["table", "sequence"] as const)(
   "Dispatch ignores a protected plain-word case in pg_dump %s framing",

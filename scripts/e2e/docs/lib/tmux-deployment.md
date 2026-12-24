@@ -23,8 +23,8 @@ Each item below names a function, then what it does.
 - `start_postgres`, `start_nats`, `stop_rig_services`
 
   the rig's Postgres and NATS, docker containers where the run chose Docker (`rig_backend`, which `choose_rig_backend` in [`lib/rig-services.sh`](./rig-services.md#librig-servicessh) sets once), and otherwise a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run;
-  `stop_rig_services` removes the containers only where the run chose Docker, and stops each host service the run started;
-  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database on whichever started
+  `stop_rig_services` removes the containers only where the run chose Docker, and names them on stderr when docker does not confirm their removal, and stops each host service the run started;
+  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database on whichever started, through `rig_psql`
 
 - `resolve_omp`
 

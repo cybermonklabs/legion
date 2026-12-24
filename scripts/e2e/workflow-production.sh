@@ -353,14 +353,7 @@ project_issues() {
   dispatch_get "issues?project=$project&limit=200" |
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
-scratch_psql() {
-  local -a args=(-X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted")
-  if rig_on_docker; then
-    rig_docker exec -i "$pg_container" psql "${args[@]}" -U legion -d "$1"
-  else
-    psql "${args[@]}" "$pg_url/$1?sslmode=disable"
-  fi
-}
+scratch_psql() { rig_psql -i "$1" -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted"; }
 
 subset_receipts() {
   scratch_psql dispatch <<'SQL'

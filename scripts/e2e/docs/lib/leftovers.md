@@ -16,6 +16,7 @@ each container is named `<prefix>-<role>-<pid>`, and every process of the run ho
 The check fails, through the caller's `fail`, naming each container and process whose driver is no longer alive and the command that removes it (`docker rm -f -v <name>`, `kill <pid>`).
 It lists containers only where the run chose Docker (`rig_backend`, which the caller sets with [`choose_rig_backend`](./rig-services.md#librig-servicessh) first): a host with no Docker daemon, such as a Legion issue pod or a team session with only the docker client, has no container to leave.
 Each `docker` call is bounded by `rig_docker_wait`; a `docker ps` that fails or does not end within it is reported through `fail` with 2, not taken for an empty list, and so is a caller that chose no backend.
+So is a listed container whose `docker inspect` fails or does not end, since whether an earlier run left it is then unread; one that docker says no longer exists is skipped, as it went between the listing and its inspect.
 A driver counts as alive only while its pid is a live, non-zombie process that started no later than the container or process it would own, since pids are reused.
 Only processes in the caller's own pid namespace are read, since a pid means nothing across namespaces (an agent box's run is its own).
 What a live run started is left alone, so two lanes may run at once.

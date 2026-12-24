@@ -36,17 +36,24 @@ start_postgres() {
   rig_postgres="legion-testpg's cluster in $testpg_dir as ${deployment_tag//-/_}"
 }
 
+# The NATS container logs that it is ready on stderr; matched in a variable, since a grep -q that
+# closes the pipe early would fail docker logs under pipefail.
+rig_nats_ready() {
+  local logs
+  logs=$(rig_docker logs "$nats_container" 2>&1) && [[ $logs == *'Server is ready'* ]]
+}
+
 start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
   if rig_on_docker; then
     # shellcheck source-path=SCRIPTDIR source=nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
-    timeout --foreground -s KILL "$rig_service_wait" docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null ||
+    rig_docker --within "$rig_service_wait" run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null ||
       fail "docker could not start $nats_container within $rig_service_wait s"
     port_nats=$(rig_docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-    until_true "$rig_service_wait" "NATS to be ready" sh -c "timeout --foreground -s KILL $rig_docker_wait docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+    until_true "$rig_service_wait" "NATS to be ready" rig_nats_ready
     rig_nats="container $nats_container ($nats_image)"
     return 0
   fi
@@ -65,7 +72,9 @@ start_nats() {
 
 stop_rig_services() {
   if [ "$rig_backend" = docker ]; then
-    rig_docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
+    rig_docker rm -f -v "$pg_container" "$nats_container" >/dev/null ||
+      printf 'docker did not confirm that %s and %s are gone, so they may be left: docker rm -f -v %s %s\n' \
+        "$pg_container" "$nats_container" "$pg_container" "$nats_container" >&2
   fi
   if [ -n "$testpg_dir" ]; then
     LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||

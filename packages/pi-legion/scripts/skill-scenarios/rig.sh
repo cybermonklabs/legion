@@ -257,7 +257,9 @@
 # Postgres and the NATS are two containers the batch starts and removes, or, when
 # SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL are both set, the two servers those
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
-# docker. The two Optional entries below say what each given server must be: the Postgres on this
+# docker. With either URL unset, the batch starts its containers only where a Docker daemon answers
+# within SKILL_SCENARIOS_DOCKER_TIMEOUT, and refuses before any container where none does. The two
+# Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own on this machine's loopback, which the batch provisions
 # with every bucket a listener copies before its listener starts (fixturebuckets). Each run gets
 # a Dispatch of its own (own_dispatch): a database named after the run's directory (run_<id>) in
@@ -324,14 +326,18 @@
 #                             and each seed.ts process wait for their fact; given, it holds for the
 #                             whole run, its owner-cases sessions included, in place of the one
 #                             run_deadline sets
-#   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp or judge-image may wait on
-#                             the daemon (default 300): the image's inspect, each pull, and the
-#                             judge's container around its omp, whose run is bounded at this plus
-#                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
-#                             at once with a refusal that names the call, with no further call and
-#                             no further pull (cmd_judge_omp, cmd_judge_image). judge-omp's first
-#                             call, `docker version`, asks whether a daemon answers: one that does
-#                             not answer within this bound leaves the judge to Bubblewrap
+#   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp, judge-image or a batch's
+#                             own Postgres and NATS containers may wait on the daemon (default
+#                             300): the image's inspect, each pull, the judge's container around
+#                             its omp, whose run is bounded at this plus SKILL_SCENARIOS_TIMEOUT,
+#                             and each call that starts, reads or removes a batch's containers
+#                             (services_docker); a judge's or a pull's call past it ends the judge,
+#                             or the pull, at once with a refusal that names the call, with no
+#                             further call and no further pull (cmd_judge_omp, cmd_judge_image).
+#                             The first call of judge-omp and of services_up, `docker version`,
+#                             asks whether a daemon answers: one that does not answer within this
+#                             bound leaves the judge to Bubblewrap and refuses a batch with no
+#                             given services
 #   SKILL_SCENARIOS_JUDGE_BWRAP  absolute path to the Bubblewrap executable; use it even when
 #                             a Docker daemon answers
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
@@ -714,7 +720,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' broker_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
-S='' envoy_port='' dispatch_port='' broker_port='' pg_socket='' pg_url='' nats_url=''
+S='' envoy_port='' dispatch_port='' broker_port='' pg_socket='' pg_url='' nats_url='' batch_containers=''
 run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl standin-script.json)
 
 run_logs_dir() {
@@ -1686,6 +1692,21 @@ claim_rig_nats_host() {
   fi
 }
 
+# The batch's own containers' calls: each ends at SKILL_SCENARIOS_DOCKER_TIMEOUT, and says so when
+# that bound ends it.
+services_docker() {
+  local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} late='' code=0
+  bounded_call "$docker_timeout" --foreground docker "$@" || code=$?
+  [ -z "$late" ] || echo "skill-scenarios: docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)" >&2
+  return "$code"
+}
+
+# shellcheck disable=SC2329 # until_true in services_up runs it
+container_nats_ready() {
+  local logs
+  logs=$(services_docker logs "$tag-nats" 2>&1) && [[ $logs == *'Server is ready'* ]]
+}
+
 services_up() {
   local owner=()
   evidence=$S
@@ -1734,11 +1755,17 @@ services_up() {
       fail "SKILL_SCENARIOS_PARALLEL is $parallel, so this batch needs $needs connections to $(safe_url "$pg_url"), which admits $admits: set SKILL_SCENARIOS_PARALLEL to $fits or lower"
     postgres=$(safe_url "$pg_url")
   else
+    local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
+    [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
+      fail "SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+    docker_daemon "$docker_timeout" ||
+      fail "no Docker daemon answers within $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) to run the batch's Postgres and NATS: run the batch where one answers, or give it both SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL"
     connections_needed
     rm -f -- "$services_postgres"
     [ -z "${SKILL_SCENARIOS_OWNER:-}" ] || owner=(--label "owner=$SKILL_SCENARIOS_OWNER")
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
-    docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
+    batch_containers=1
+    services_docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
@@ -1746,10 +1773,10 @@ services_up() {
     . "$root/scripts/e2e/lib/nats-image.sh"
     claim_rig_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
-    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
-    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
-    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" sh -c "docker logs '$tag-nats' 2>&1 | grep -q 'Server is ready'"
-    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
+    services_docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
+    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" services_docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
+    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" container_nats_ready
+    nats_port=$(services_docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
     [ -n "$nats_port" ] || fail "NATS logged no client port on $nats_host; see docker logs $tag-nats"
     nats_url=nats://$nats_host:$nats_port nats_at=$nats_host:$nats_port
     postgres=$pg_socket
@@ -1767,7 +1794,10 @@ services_up() {
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
   stop_tree "${listener_pid:-}"
-  given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
+  if [ -n "$batch_containers" ]; then
+    services_docker rm -fv "$tag-nats" "$tag-pg" >/dev/null ||
+      echo "skill-scenarios: docker did not confirm that $tag-nats and $tag-pg are gone, so they may be left: docker rm -fv $tag-nats $tag-pg" >&2
+  fi
   release_nats_host
   [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
   rm -f "$services_env" "$services_postgres" "$S/up"
@@ -1786,9 +1816,9 @@ own_dispatch() {
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     postgres=$(safe_url "$postgres")
   else
-    postgres=$(docker inspect -f '{{.Id}}' "$tag-pg") || true
+    postgres=$(services_docker inspect -f '{{.Id}}' "$tag-pg") || true
     [ -n "$postgres" ] || fail "no Postgres container $tag-pg for the run's Dispatch"
-    docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
+    services_docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database failed; see $R/fixture.log"
     url="postgres:///$database?${pg_url#*\?}"
   fi
@@ -1806,7 +1836,7 @@ own_dispatch() {
     fi
     pg_sql "${pg_url}${separator}dbname=$database" "$event_sql"
   else
-    docker exec "$tag-pg" psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -qc "$event_sql"
+    services_docker exec "$tag-pg" psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -qc "$event_sql"
   fi >>"$R/fixture.log" 2>&1 || fail "could not set the events ID sequence in $database; see $R/fixture.log"
   jq -n --arg postgres "$postgres" --arg database "$database" --argjson port "$dispatch_port" \
     '{postgres:$postgres, database:$database, port:$port, url:("http://127.0.0.1:" + ($port|tostring))}' >"$R/dispatch.json"
@@ -1822,7 +1852,7 @@ batch_pg_url() {
     pg_url=$(<"$services_postgres")
     return
   fi
-  socket=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
+  socket=$(services_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
   [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the batch's runs"
   pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
 }
