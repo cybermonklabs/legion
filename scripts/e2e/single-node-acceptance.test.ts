@@ -91,8 +91,8 @@ run_architect_a2`,
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   const markdown = result.stdout.toString();
   const paragraph = /^:::check\{[^\n]*when="after_merge"\}\n([\s\S]*?)\n:::$/m.exec(markdown);
-  expect(paragraph, markdown).not.toBeNull();
-  const canonical = markdown.replace(paragraph![1], paragraph![1].replaceAll("\n", " "));
+  if (!paragraph) throw new Error(`No after-merge check in:\n${markdown}`);
+  const canonical = markdown.replace(paragraph[1], paragraph[1].replaceAll("\n", " "));
   const withSoftBreak = canonical.replace(" Reading the file", "\nReading the file");
   expect(withSoftBreak).not.toBe(canonical);
   const calls: [string, boolean][] = [];
@@ -102,7 +102,10 @@ run_architect_a2`,
       return Promise.resolve(canonical);
     },
   } as DispatchClient;
-  for (const [content, kind] of [[markdown, "kept"], [withSoftBreak, "refused"]] as const) {
+  for (const [content, kind] of [
+    [markdown, "kept"],
+    [withSoftBreak, "refused"],
+  ] as const) {
     const check = artifactTextCheck({
       tool: "dispatch_artifact",
       name: "verification.md",
@@ -110,11 +113,16 @@ run_architect_a2`,
       bytes: undefined,
       force: false,
       textClient: () => client,
-      fileClient: () => { throw new Error("the runner uploads inline text"); },
+      fileClient: () => {
+        throw new Error("the runner uploads inline text");
+      },
     });
     expect((await check?.())?.kind).toBe(kind);
   }
-  expect(calls).toEqual([[markdown, true], [withSoftBreak, true]]);
+  expect(calls).toEqual([
+    [markdown, true],
+    [withSoftBreak, true],
+  ]);
 });
 
 test("the fixture gives the merger a runnable check-release wait deadline", () => {
@@ -125,10 +133,13 @@ test("the fixture gives the merger a runnable check-release wait deadline", () =
   });
   expect(rendered.exitCode, rendered.stderr.toString()).toBe(0);
   const instructions = readFileSync(join(work, "instructions.md"), "utf8");
-  const deadline = /If the file is absent, call `declare_wait` with `waiting_on: "rig after-merge check"` and `wake_at`[^\n]*\(`date -u -d '([^']+)' (\+%FT%TZ)`\)[^\n]*End your turn/.exec(instructions);
-  expect(deadline, instructions).not.toBeNull();
+  const deadline =
+    /If the file is absent, call `declare_wait` with `waiting_on: "rig after-merge check"` and `wake_at`[^\n]*\(`date -u -d '([^']+)' (\+%FT%TZ)`\)[^\n]*End your turn/.exec(
+      instructions
+    );
+  if (!deadline) throw new Error(`No timed merger wait in:\n${instructions}`);
   const beforeDate = Date.now();
-  const deadlineCommand = Bun.spawnSync(["date", "-u", "-d", deadline![1], deadline![2]]);
+  const deadlineCommand = Bun.spawnSync(["date", "-u", "-d", deadline[1], deadline[2]]);
   const afterDate = Date.now();
   expect(deadlineCommand.exitCode, deadlineCommand.stderr.toString()).toBe(0);
   const wakeAt = Date.parse(deadlineCommand.stdout.toString().trim());
@@ -154,17 +165,26 @@ test("the check-release gate holds without an open short wait that has not reach
     [[{ ...wait, waiting_on: "merge permission" }], 1],
     [[wait], 0],
   ] as const) {
-    const result = Bun.spawnSync(["bash", "-c", `set -euo pipefail
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        `set -euo pipefail
 . "$source"
 architect_a2_waits() {
   [[ "$1" == merger ]] && printf '%s\\n' "$rows" >"$run_dir/merger-waits.json"
 }
-architect_a2_merger_wait_open`], {
-      env: { ...process.env, source, rows: JSON.stringify(rows), run_dir: runDir },
-    });
+architect_a2_merger_wait_open`,
+      ],
+      {
+        env: { ...process.env, source, rows: JSON.stringify(rows), run_dir: runDir },
+      }
+    );
     expect(result.exitCode, result.stderr.toString()).toBe(status);
   }
-  expect(JSON.parse(readFileSync(join(runDir, "merger-wait-before-release.json"), "utf8"))).toEqual(wait);
+  expect(JSON.parse(readFileSync(join(runDir, "merger-wait-before-release.json"), "utf8"))).toEqual(
+    wait
+  );
 });
 
 const overlayID = "11111111-1111-4111-8111-111111111111";
@@ -292,8 +312,13 @@ function runToImplementerRelease(
       custodian: "architect-session",
       session_facts: [{ role: "architect", state: "running", session_id: "architect-session" }],
       session_requests: [
-        { role: "implementer", state: "open", runtime_handle: "handle", request_id: request,
-          current_attempt: "implementer-attempt" },
+        {
+          role: "implementer",
+          state: "open",
+          runtime_handle: "handle",
+          request_id: request,
+          current_attempt: "implementer-attempt",
+        },
       ],
       decisions: [
         { decision_id: decision },
@@ -318,7 +343,9 @@ esac
     `level=INFO msg="dispatch: request" method=${method} route=/api/v2/issues/{key}/work-record/decisions path=/api/v2/issues/${issue}/work-record/decisions status=${status}\n`;
   writeFileSync(
     join(evidence, "logs", "dispatch.log"),
-    log("OTHER-1", "POST", 200) + log("RIG-1", "GET", 200) + log("RIG-1", "POST", 409) +
+    log("OTHER-1", "POST", 200) +
+      log("RIG-1", "GET", 200) +
+      log("RIG-1", "POST", 409) +
       log("RIG-1", "POST", 200).repeat(successfulPosts)
   );
   const source = join(import.meta.dir, "lib/architect-a2.sh");
@@ -349,8 +376,18 @@ until_true() {
 }
 run_architect_a2`,
     ],
-    { env: { ...process.env, source, work, evidence, kit, run_dir: runDir, overlayMarker,
-      root: join(import.meta.dir, "../..") } }
+    {
+      env: {
+        ...process.env,
+        source,
+        work,
+        evidence,
+        kit,
+        run_dir: runDir,
+        overlayMarker,
+        root: join(import.meta.dir, "../.."),
+      },
+    }
   );
 }
 
@@ -361,9 +398,14 @@ function runtimeDiagnostic(base: string, roleText = "", brief = "e1-implementer-
 
 test("the A2 runtime probe refuses the marker on the requested non-default checkout base", () => {
   const runDir = mkdtempSync(join(dir, "a2-resolve-overlay-"));
-  const diagnostic = runtimeDiagnostic("legion/RIG-1.overlay", `Include ${overlayMarker} in the report summary.`);
+  const diagnostic = runtimeDiagnostic(
+    "legion/RIG-1.overlay",
+    `Include ${overlayMarker} in the report summary.`
+  );
   const result = runToImplementerRelease(runDir, diagnostic, 2);
-  expect(result.stderr.toString()).toContain("resolved prompt included the non-default role overlay");
+  expect(result.stderr.toString()).toContain(
+    "resolved prompt included the non-default role overlay"
+  );
   expect(result.exitCode).not.toBe(0);
 });
 
@@ -377,14 +419,18 @@ test("the A2 runtime probe refuses a checkout that did not exercise the non-defa
   const runDir = mkdtempSync(join(dir, "a2-resolve-main-"));
   const diagnostic = runtimeDiagnostic("main", `Include ${overlayMarker} in the report summary.`);
   const result = runToImplementerRelease(runDir, diagnostic, 2);
-  expect(result.stderr.toString()).toContain("resolved handle did not name the fixture overlay base");
+  expect(result.stderr.toString()).toContain(
+    "resolved handle did not name the fixture overlay base"
+  );
   expect(result.exitCode).not.toBe(0);
 });
 
 test("the A2 decision replay rejects copied answers with only one successful Dispatch POST", () => {
   const runDir = mkdtempSync(join(dir, "a2-replay-copy-"));
   const result = runToImplementerRelease(runDir, runtimeDiagnostic("legion/RIG-1.overlay"), 1);
-  expect(result.stderr.toString()).toContain("expected two successful Dispatch POSTs for the first decision");
+  expect(result.stderr.toString()).toContain(
+    "expected two successful Dispatch POSTs for the first decision"
+  );
   expect(result.exitCode).not.toBe(0);
   expect(() => readFileSync(join(runDir, "work", "architect-a2-implementer-release"))).toThrow();
 });
@@ -394,7 +440,9 @@ test("the A2 decision replay rejects two POSTs that committed two different deci
   const result = runToImplementerRelease(runDir, runtimeDiagnostic("legion/RIG-1.overlay"), 2, {
     otherDecision: true,
   });
-  expect(result.stderr.toString()).toContain("the first decision did not replay its sole recorded implementer request");
+  expect(result.stderr.toString()).toContain(
+    "the first decision did not replay its sole recorded implementer request"
+  );
   expect(result.exitCode).not.toBe(0);
 });
 
@@ -403,29 +451,31 @@ test.each([
   ["warning for another issue", "OTHER-1", true, false],
   ["running receipt recorded by a retry", "RIG-1", false, false],
   ["registration timeout without a running-post warning", "", true, false],
-] as const)("the A2 startup hold distinguishes %s", (_name, warningIssue, missingReceipt, namesReceipt) => {
-  const runDir = mkdtempSync(join(dir, "a2-receipt-"));
-  const attempt = "44444444-4444-4444-8444-444444444444";
-  mkdirSync(join(runDir, "logs"));
-  writeFileSync(
-    join(runDir, "logs", "daemon.log"),
-    JSON.stringify({
-      level: "WARN",
-      msg: warningIssue ? "could not record engine running receipt" : "registration timed out",
-      issue: warningIssue || "RIG-1",
-      attempt,
-    }) + "\n"
-  );
-  const rigUntilTrue = scriptFunctions(join(import.meta.dir, "lib/rig.sh"))("until_true").replace(
-    /^until_true\(/,
-    "rig_until_true("
-  );
-  const source = join(import.meta.dir, "lib/architect-a2.sh");
-  const result = Bun.spawnSync(
-    [
-      "bash",
-      "-c",
-      `set -euo pipefail
+] as const)(
+  "the A2 startup hold distinguishes %s",
+  (_name, warningIssue, missingReceipt, namesReceipt) => {
+    const runDir = mkdtempSync(join(dir, "a2-receipt-"));
+    const attempt = "44444444-4444-4444-8444-444444444444";
+    mkdirSync(join(runDir, "logs"));
+    writeFileSync(
+      join(runDir, "logs", "daemon.log"),
+      `${JSON.stringify({
+        level: "WARN",
+        msg: warningIssue ? "could not record engine running receipt" : "registration timed out",
+        issue: warningIssue || "RIG-1",
+        attempt,
+      })}\n`
+    );
+    const rigUntilTrue = scriptFunctions(join(import.meta.dir, "lib/rig.sh"))("until_true").replace(
+      /^until_true\(/,
+      "rig_until_true("
+    );
+    const source = join(import.meta.dir, "lib/architect-a2.sh");
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        `set -euo pipefail
 . "$source"
 ${rigUntilTrue}
 until_true() { shift; rig_until_true 0 "$@"; }
@@ -445,29 +495,32 @@ runner() { [[ "$1" == start || "$1" == watch ]]; }
 note() { :; }
 fail() { printf '%s\\n' "$*" >&2; exit 1; }
 run_architect_a2`,
-    ],
-    {
-      env: {
-        ...process.env,
-        source,
-        work: runDir,
-        evidence: runDir,
-        run_dir: runDir,
-        overlayMarker,
-        fixture_unreceipted: JSON.stringify(missingReceipt ? [attempt] : []),
-        root: join(import.meta.dir, "../.."),
-      },
+      ],
+      {
+        env: {
+          ...process.env,
+          source,
+          work: runDir,
+          evidence: runDir,
+          run_dir: runDir,
+          overlayMarker,
+          fixture_unreceipted: JSON.stringify(missingReceipt ? [attempt] : []),
+          root: join(import.meta.dir, "../.."),
+        },
+      }
+    );
+    expect(result.exitCode).not.toBe(0);
+    if (namesReceipt) {
+      expect(result.stderr.toString()).toContain(
+        `could not record engine running receipt for attempt ${attempt}`
+      );
+      expect(result.stderr.toString()).not.toContain("timed out");
+    } else {
+      expect(result.stderr.toString()).toContain("timed out");
+      expect(result.stderr.toString()).not.toContain("could not record engine running receipt");
     }
-  );
-  expect(result.exitCode).not.toBe(0);
-  if (namesReceipt) {
-    expect(result.stderr.toString()).toContain(`could not record engine running receipt for attempt ${attempt}`);
-    expect(result.stderr.toString()).not.toContain("timed out");
-  } else {
-    expect(result.stderr.toString()).toContain("timed out");
-    expect(result.stderr.toString()).not.toContain("could not record engine running receipt");
   }
-});
+);
 
 test("the A2 check gate needs the architect-only refusal after the protected merge", () => {
   const runDir = mkdtempSync(join(dir, "a2-close-"));

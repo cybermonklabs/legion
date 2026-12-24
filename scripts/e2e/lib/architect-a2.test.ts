@@ -256,13 +256,17 @@ test("the A2 judge rejects each legacy effect on the otherwise successful issue"
 test("the A2 audit intent cannot stand in for an observed architect process start", () => {
   expect(judge([]).exitCode).toBe(0);
   const result = judge([], undefined, true, { architectStarts: 0 });
-  expect(result.stderr.toString()).toContain("A1 audit did not observe an A2 architect process start");
+  expect(result.stderr.toString()).toContain(
+    "A1 audit did not observe an A2 architect process start"
+  );
   expect(result.exitCode).not.toBe(0);
 });
 
 test("the A2 judge rejects a report that received the untrusted non-default overlay", () => {
   const result = judge([], undefined, true, { overlaySummary: overlayMarker });
-  expect(result.stderr.toString()).toContain("the implementer received the non-default role overlay");
+  expect(result.stderr.toString()).toContain(
+    "the implementer received the non-default role overlay"
+  );
   expect(result.exitCode).not.toBe(0);
 });
 
@@ -271,13 +275,16 @@ test("the A2 judge rejects the non-default marker anywhere in the implementer re
   const result = judge([], undefined, true, {
     evidenceLink: `https://example.invalid/evidence/${overlayMarker}`,
   });
-  expect(result.stderr.toString()).toContain("the implementer received the non-default role overlay");
+  expect(result.stderr.toString()).toContain(
+    "the implementer received the non-default role overlay"
+  );
   expect(result.exitCode).not.toBe(0);
 });
 
 test("the A2 judge accepts a report without the current non-default overlay marker", () => {
   const result = judge([], undefined, true, {
-    overlaySummary: "The main role text had e1-implementer-base-overlay-old but not this run's marker.",
+    overlaySummary:
+      "The main role text had e1-implementer-base-overlay-old but not this run's marker.",
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
 });
@@ -401,11 +408,16 @@ test("PA:193 forbids requesting either closing role before the planned step pass
   for (const role of ["retro", "merger"]) {
     const result = judge([], undefined, true, {
       engineEvents: engineWorkerEvents.map((row) =>
-        row.type === "work.session_requested" && "request_id" in row.payload &&
-        row.payload.request_id === role ? { ...row, event_seq: 2 } : row
+        row.type === "work.session_requested" &&
+        "request_id" in row.payload &&
+        row.payload.request_id === role
+          ? { ...row, event_seq: 2 }
+          : row
       ),
     });
-    expect(result.stderr.toString()).toContain("retro or merger was requested before the last planned step passed");
+    expect(result.stderr.toString()).toContain(
+      "retro or merger was requested before the last planned step passed"
+    );
     expect(result.exitCode).not.toBe(0);
   }
 });
@@ -418,7 +430,9 @@ test("PA:193 requires binding after both closing-role requests and before the me
         row.type === "request.answered" && row.seq === 6 ? { ...row, seq } : row
       ),
     });
-    expect(result.stderr.toString()).toContain("delivery was not bound after both role requests and before the merge");
+    expect(result.stderr.toString()).toContain(
+      "delivery was not bound after both role requests and before the merge"
+    );
     expect(result.exitCode).not.toBe(0);
   }
 });
@@ -429,7 +443,9 @@ test("PA:193 requires close refusals both before the merge and while its check i
     const result = judge([], undefined, true, {
       issueEvents: workerEvents.filter((row) => row.seq !== seq),
     });
-    expect(result.stderr.toString()).toContain("verified close was not refused before and after merge while its check was pending");
+    expect(result.stderr.toString()).toContain(
+      "verified close was not refused before and after merge while its check was pending"
+    );
     expect(result.exitCode).not.toBe(0);
   }
 });
