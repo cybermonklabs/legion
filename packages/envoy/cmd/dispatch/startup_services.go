@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -172,6 +173,7 @@ func (startup *startupState) configureRuntime() {
 		Listen:         startup.listen,
 		Horizon:        startup.horizon,
 		GitHubLimits:   ratelimit.New(database.Pool, startup.githubLanes),
+		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps

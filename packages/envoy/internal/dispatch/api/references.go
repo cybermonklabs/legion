@@ -37,12 +37,13 @@ func (s *server) queueAskParts(
 	ctx context.Context,
 	ledger *docs.Ledger,
 	ask model.Ask,
+	indexed refs.AskText,
 	document *refs.PendingDocument,
 	at time.Time,
 	questionReconciled bool,
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, error) {
-	return ledger.QueueAskParts(ctx, ask, s.deps.Origins, document, at, questionReconciled, beside)
+	return ledger.QueueAskParts(ctx, ask, indexed, s.deps.Origins, document, at, questionReconciled, beside)
 }
 
 const referencesSinceWait = time.Second

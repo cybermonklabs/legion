@@ -360,7 +360,7 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 		reworded := side.ask
 		reworded.Options = []model.AskOption{{Label: "Monday", Description: "Ship on Monday morning."}, {Label: "Tuesday"}}
 		reader := refs.NewReader(ctx, batch, side.ask.Author, "ask", side.ask.ID, testOrigins)
-		if indexings[index], err = refs.PlanAskParts(held, reader, reworded, time.Now()); err != nil {
+		if indexings[index], err = refs.PlanAskParts(held, reader, reworded, refs.AskIndexedText(reworded, false), time.Now()); err != nil {
 			t.Fatalf("plan the reworded parts of ask %s: %v", side.ask.ID, err)
 		}
 	}
