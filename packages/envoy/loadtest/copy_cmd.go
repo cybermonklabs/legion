@@ -180,6 +180,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if err != nil {
 		return nil, err
 	}
+	if err := saveOwedQueues(ctx, database.Pool, progress, scrubbed); err != nil {
+		return nil, err
+	}
 	if !scrubbed {
 		scrubbedProjects, ids, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
 		if err != nil {

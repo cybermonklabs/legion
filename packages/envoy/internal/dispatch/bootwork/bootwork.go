@@ -2,9 +2,10 @@
 // queue or debt the server still owes on its database, by name. Two callers wait on it before
 // they measure a database: the HNSW freeze proof's barrier (hnswfreeze/freezetest's Warm) and the
 // load test's seed-finish (loadtest/seedfinish.go). Its inventory test reads each call of
-// cmd/dispatch that reaches the API's fill loops, each leased fill the API runs and each fill,
-// queue or debt table the migrations make, and fails by name on one that no Work reads and no
-// reason leaves out.
+// cmd/dispatch's boot that writes the database or reaches the API's fill loops, each leased fill
+// the API runs and each fill, queue or debt table the migrations make, and fails by name on one
+// that no Work reads and no reason leaves out, and by file and line on a function value it cannot
+// follow to the functions it may hold.
 //
 // It sits above store because three of the waits are the reference graph's own reads of what it
 // owes (refs: the block index and the windows of documents and items), which store cannot import.

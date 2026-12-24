@@ -7,7 +7,12 @@ const (
 	copyRuleGlobal    copyRuleKind = "global"
 	copyRuleCache     copyRuleKind = "cache"
 	copyRuleOmit      copyRuleKind = "omit"
+	copyRuleOwed      copyRuleKind = "owed"
 )
+
+const copyOwedWhy = "; an owed queue: the copy saves its rows before its first write (saveOwedQueues) and, once multiplied, holds exactly those " +
+	"rows and one for each replica of each source, by the replica's id, and none of the rows its own scrub and replica writes owe through the triggers " +
+	"(restoreOwedQueues), so the copy owes production's backlog at the multiple"
 
 type copyTableRule struct {
 	Table             copyRuleKind
@@ -327,8 +332,10 @@ var copyRules = map[string]copyTableRule{
 	"refs_one_source_seed_cursor": {
 		Table: copyRuleGlobal,
 		Why: "the one source seed's cursor (migration 20261224033130): four rows, one a kind, which only that migration inserts and the forms duty's " +
-			"seed moves (refs.SeedOneSourceBatch); kept as the clone holds them, so the seed stands where production's stood, since an emptied " +
-			"cursor leaves the seed no kind to read",
+			"seed moves (refs.SeedOneSourceBatch); kept as the clone holds them, since an emptied cursor leaves the seed no kind to read, but for the " +
+			"after_id of a kind not finished, which the numbers step clears: a replica's id does not sort beside its source's, so the cursor cannot say " +
+			"which replicas it has passed; read again from its start, the kind owes again, for the sources the seed had read, the rows " +
+			"refs_one_source_seed_owed still holds, since that queue's drain begins only once the seed is finished (docs.Service.oneSourcePass)",
 	},
 	"suggestion_outcome_cursor": {
 		Table: copyRuleGlobal,
@@ -358,8 +365,8 @@ var copyRules = map[string]copyTableRule{
 		Why:   "credentials: production agent tokens are not carried into a load-test copy",
 	},
 	"block_grammar_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of block-grammar re-reads; the copy carries every block row, so nothing is owed, and the copy's own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed a re-read under the block grammar, which every write of a block id owes through its trigger and the block index reconciliation drains" + copyOwedWhy,
 	},
 	"block_index_event_cursors": {
 		Table: copyRuleOmit,
@@ -564,12 +571,12 @@ var copyRules = map[string]copyTableRule{
 		Why:   "rate-limit state: the reference-excerpt retry backoff",
 	},
 	"refs_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of reference-form re-reads; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed an index under the reference forms, which every write of a text and every delete of its edges owes through the triggers, and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_grammar_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of reference-grammar re-reads; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts and ask scopes owed a re-index under the reference grammar, which every write of a text owes through the triggers and the block index reconciliation drains" + copyOwedWhy,
 	},
 	"request_key_steps": {
 		Table: copyRuleOmit,
@@ -2100,33 +2107,40 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the merge-group cancel's queue of merge-group events to act on, with their claims; the copy acts on none of production's",
 	},
 	"refs_decisions_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the decisions' reference forms; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed the decisions' reference forms, which the relay on refs_forms_owed's delete and the block edges' inserts owe, and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_decisions_forms_seed_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the decisions' reference forms to seed; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts stored before the decisions' reference forms that owe them, which only their seed migration writes (20261126040600) and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_result_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the results' reference forms; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed the check results' reference forms, which the relay on refs_forms_owed's delete owes and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_store_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the stored texts' reference forms; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed the stored texts' reference forms, which the relay on refs_forms_owed's delete owes and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_one_source_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the one source rule's reference forms; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why: "the one source rule's live queue (migration 20261224033128): each text an older build indexed and settled, which the relay on refs_forms_owed's delete " +
+			"owes this build's index (migration 20261224033129)" + copyOwedWhy,
 	},
 	"refs_one_source_seed_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the one source rule's reference forms to seed; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why: "the one source seed's queue (migration 20261224033128): each text stored before the one source rule whose edges the rule moves, which only the forms " +
+			"duty's seed writes (refs.SeedOneSourceBatch) and its drain takes only once the seed is finished (docs.Service.oneSourcePass); the seed reads no " +
+			"source behind its cursor again (refs_one_source_seed_cursor)" + copyOwedWhy,
 	},
 	"file_text": {
 		Table: copyRuleOmit,
-		Why: "the extracted text of each uploaded file's bytes (migration 20261224024523), private text of the file's project; the copy carries none, " +
-			"and a version the copy writes owes its row again through the trigger, which the extractor fills from the file store",
+		Why: "the text of each uploaded file's latest version and the extractor's queue of the versions owed it (migration 20261224024523), private text " +
+			"of the file's project; no reader of this build reads the text: an upload writes it in its own transaction, the extractor fills a pending row " +
+			"from the file store, and a file made a document deletes its row (api/artifacts.go, store/file_text.go). The copy carries none, and its " +
+			"truncate after the replicas' inserts drops the pending rows the trigger made for them (migration 20261224024627), so the copy owes the " +
+			"extractor nothing, as production owes it nothing once its backfill of the files stored before the trigger is done; the run's uploads " +
+			"write their own text",
 	},
 	"push_subscriptions": {
 		Table: copyRuleOmit,
@@ -2134,11 +2148,14 @@ var copyRules = map[string]copyTableRule{
 	},
 	"push_waits": {
 		Table: copyRuleOmit,
-		Why:   "the push sender's record of the asks each person waits on, which it reconciles from the asks again; the copy runs no sender, since it sets no DISPATCH_PUSH_VAPID_KEY_FILE",
+		Why: "the push sender's record of the asks each subscribed person waits on, which each of its passes reconciles from the asks for the logins " +
+			"push_subscriptions holds (push.Sender.reconcile); the sender runs on the copy, which sets the run's own DISPATCH_PUSH_VAPID_KEY, and the copy " +
+			"omits push_subscriptions, so it finds no login and holds no wait",
 	},
 	"push_deliveries": {
 		Table: copyRuleOmit,
-		Why:   "the push notifications owed each subscribed browser; the copy keeps no subscription and runs no sender",
+		Why: "the push notifications owed each subscribed browser, which the sender owes only for a push_subscriptions row (push.Sender.reconcile); the " +
+			"copy omits push_subscriptions, so it owes no delivery",
 	},
 	"search_text_versions_spec": {
 		Table: copyRuleOmit,

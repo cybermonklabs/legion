@@ -162,8 +162,8 @@ got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix star
   fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
 grep -qx 'pr-subscribers-pw' "$fake/runner-stops" || fail "replay-mix did not stop loadgen pr-subscribers: $(cat "$fake/runner-stops" 2>/dev/null)"
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
-[[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,pr_subscribers,phase,webhooks,attribution "* ]] ||
-  fail "the window's run does not declare each harness part, including the phase, webhook sender and, on a seed's copy, the attribution pass: $got"
+[[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,pr_subscribers,phase,webhooks,attribution "* ]] ||
+  fail "the window's run does not declare each harness part, including the CI lane, the phase, webhook sender and, on a seed's copy, the attribution pass: $got"
 [[ $got != *-phase-copies* ]] || fail "the window's run sends copies of each write: $got"
 for want in webhooks-phase-pw webhooks-pw; do
   grep -qE "^$want github-webhook-secret 600 700 $hook\$" "$fake/runner-credentials" ||

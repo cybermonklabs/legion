@@ -474,19 +474,6 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Seven
-// connections dial through it - the delivery hub's and the event stream relay's listeners, each
-// held only while something subscribes to them, the events outbox's listener, the commit stamps'
-// listener (events.LiveDelivery, on dispatch_event_commits) and their sender (cmd/dispatch's
-// commitStampSender), the process's shared listener hub (pglisten.Hub, on which the document rooms'
-// room sync and cmd/dispatch's woken background loops are registered, one connection for all of
-// their channels) and the document rooms' NOTIFY sender - and an eighth, the test hooks'
-// (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never sets. Each
-// connection is hijacked as soon as it is opened, so it leaves with its caller and the pool holds
-// none between dials: what one bounds is dials in flight, not connections held. A caller
-// redialling while another dials waits that dial out, which is what a loop that dials and then
-// waits for notifications for the life of the process can afford, and what a sender's first send
-// after a failure can afford too.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the

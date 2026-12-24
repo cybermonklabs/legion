@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/natsconn"
 )
@@ -56,6 +55,7 @@ type backgroundLoop struct {
 	Class      string            `json:"class,omitempty"`
 	How        string            `json:"how"`
 	Unmeasured string            `json:"unmeasured,omitempty"`
+	Inactive   string            `json:"inactive,omitempty"`
 	Parts      []backgroundCount `json:"parts,omitempty"`
 }
 
@@ -109,8 +109,9 @@ type backgroundLoopDef struct {
 	tables         []string
 	count          string
 	parts          []backgroundCountDef
-	consumers      []string
+	consumers      []backgroundConsumer
 	keys           *backgroundKeys
+	lane           *backgroundLane
 	class          backgroundClass
 	why            string
 	raise          func(ctx context.Context, tx pgx.Tx, extra int64) (raised int64, how string, err error)
@@ -120,6 +121,22 @@ type backgroundLoopDef struct {
 	uncounted      string
 	unmeasuredWhen string
 	unmeasuredWhy  string
+}
+
+type backgroundConsumer struct {
+	stream, durable string
+}
+
+type backgroundLane struct {
+	serving bool
+	why     string
+}
+
+func (def backgroundLoopDef) inactive(serving bool) string {
+	if def.lane == nil || def.lane.serving == serving {
+		return ""
+	}
+	return def.lane.why
 }
 
 type backgroundKeys struct {
@@ -153,10 +170,11 @@ func runBackground(args []string) error {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-copy <copy.json>] [-embed-pending <n>] [-url <dispatch> -token-file <path> [-api-pods <n>]] [-before <file> -held <file> -phase-record <phase.json>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Counts the owed work of each background loop R20 covers, from the copy's database and NATS, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured","parts":[{"name","owed","unit"}]}],`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured","inactive","parts":[{"name","owed","unit"}]}],`)
 		_, _ = fmt.Fprintln(fs.Output(), `"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise","prewindow":{"duration","last_write",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"pods":[{"pod","deployment","gone_at","seconds_after_last_write"}]}}. A multi-input loop records each part separately.`)
-		_, _ = fmt.Fprintln(fs.Output(), "Its owed count is their sum, in input debts, not distinct recomputations. With -phase start,")
+		_, _ = fmt.Fprintln(fs.Output(), "Its owed count is their sum, in input debts, not distinct recomputations. A loop that runs in one CI lane mode alone")
+		_, _ = fmt.Fprintln(fs.Output(), "(ci_lane_serving) is, in the other, written inactive with why, owing 0, and neither drained nor judged. With -phase start,")
 		_, _ = fmt.Fprintln(fs.Output(), "-before, -held and -phase-record it first raises each re-mark loop by M × max(B, R) − R, by marking done work owed")
 		_, _ = fmt.Fprintln(fs.Output(), "again (the check states settler's: each issue no mark names that a trigger of check_states_owed can mark, by issue")
 		_, _ = fmt.Fprintln(fs.Output(), "key), and stops naming a loop whose done work is too little, first logging what that loop's count counted where")
@@ -315,8 +333,12 @@ func runBackground(args []string) error {
 		return drainErr
 	}
 	for _, l := range file.Loops {
-		if l.Unmeasured != "" {
+		switch {
+		case l.Unmeasured != "":
 			lg.Printf("%s: unmeasured: %s", l.Loop, l.Unmeasured)
+			continue
+		case l.Inactive != "":
+			lg.Printf("%s: inactive: %s", l.Loop, l.Inactive)
 			continue
 		}
 		lg.Printf("%s: %d %s owed (%s)", l.Loop, l.Owed, l.Unit, l.How)
@@ -383,6 +405,10 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if err != nil {
 		return backgroundFile{}, err
 	}
+	serving, err := ciLaneServes(ctx, conn)
+	if err != nil {
+		return backgroundFile{}, err
+	}
 	file := backgroundFile{Phase: phase, Multiple: multiple, At: now().UTC(), Out: backgroundOutLoops, EmbeddingAtRaise: atRaise}
 	if missing[queue] == "" {
 		var err error
@@ -395,6 +421,9 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		switch {
 		case missing[i] != "":
 			loop.How = missing[i]
+		case def.inactive(serving) != "":
+			loop.Inactive = def.inactive(serving)
+			loop.How = "inactive: " + loop.Inactive
 		case def.count != "":
 			var unmeasured bool
 			if def.unmeasuredWhen != "" {
@@ -426,7 +455,7 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 				loop.Owed, loop.How = n, loop.How+"; "+where
 			}
 		}
-		if def.uncounted != "" {
+		if def.uncounted != "" && loop.Inactive == "" {
 			loop.How += "; the count leaves out " + def.uncounted
 		}
 		file.Loops = append(file.Loops, loop)
@@ -497,27 +526,37 @@ func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def background
 		}
 		return owed, fmt.Sprintf("%s of bucket %s; %s", what, def.keys.bucket, limits), nil
 	}
-	limits, err := streamLimits(read, js, bus.Stream)
-	if errors.Is(err, nats.ErrStreamNotFound) {
-		return 0, "the copy's NATS holds no stream " + bus.Stream + ", so no intake has bound a consumer", nil
-	}
-	if err != nil {
-		return 0, "", err
-	}
-	var parts []string
-	for _, durable := range def.consumers {
-		info, err := js.ConsumerInfo(bus.Stream, durable, nats.Context(read))
+	var parts, limits []string
+	streams := map[string]bool{}
+	for _, c := range def.consumers {
+		held, known := streams[c.stream]
+		if !known {
+			limit, err := streamLimits(read, js, c.stream)
+			switch {
+			case errors.Is(err, nats.ErrStreamNotFound):
+				limits = append(limits, "the copy's NATS holds no stream "+c.stream+", so no intake has bound a consumer of it")
+			case err != nil:
+				return 0, "", err
+			default:
+				limits, held = append(limits, limit), true
+			}
+			streams[c.stream] = held
+		}
+		if !held {
+			continue
+		}
+		info, err := js.ConsumerInfo(c.stream, c.durable, nats.Context(read))
 		if errors.Is(err, nats.ErrConsumerNotFound) {
-			parts = append(parts, fmt.Sprintf("the copy's NATS holds no consumer %s of %s, so no intake has bound it", durable, bus.Stream))
+			parts = append(parts, fmt.Sprintf("the copy's NATS holds no consumer %s of %s, so no intake has bound it", c.durable, c.stream))
 			continue
 		}
 		if err != nil {
-			return 0, "", fmt.Errorf("consumer %s of %s: %w", durable, bus.Stream, err)
+			return 0, "", fmt.Errorf("consumer %s of %s: %w", c.durable, c.stream, err)
 		}
 		owed += int64(info.NumPending) + int64(info.NumAckPending)
-		parts = append(parts, fmt.Sprintf("consumer %s: %d undelivered and %d unacknowledged", durable, info.NumPending, info.NumAckPending))
+		parts = append(parts, fmt.Sprintf("consumer %s of %s: %d undelivered and %d unacknowledged", c.durable, c.stream, info.NumPending, info.NumAckPending))
 	}
-	return owed, strings.Join(parts, "; ") + "; " + limits, nil
+	return owed, strings.Join(append(parts, limits...), "; "), nil
 }
 
 func countKeys(ctx context.Context, kv nats.KeyValue, filter string, owes func(key string, value []byte, now time.Time) bool, now time.Time) (int64, error) {

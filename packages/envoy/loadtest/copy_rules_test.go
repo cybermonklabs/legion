@@ -13,10 +13,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -194,6 +197,14 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		case copyRuleOmit:
 			if strings.TrimSpace(rule.Why) == "" {
 				failures = append(failures, fmt.Sprintf("omit table %q has empty Why", table))
+			}
+		case copyRuleOwed:
+			var names []string
+			for _, c := range cols {
+				names = append(names, c.Name)
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(names)), []string{"enqueued_at", "id", "kind"}) {
+				failures = append(failures, fmt.Sprintf("owed table %q holds columns %v, and the copy saves and writes back an owed queue's kind, id and enqueued_at alone", table, names))
 			}
 		default:
 			failures = append(failures, fmt.Sprintf("table %q has unknown rule kind %q", table, rule.Table))
@@ -567,6 +578,227 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 		t.Fatalf("FillPriorityMembers after copy: %v", err)
 	}
 	requireBootWorkSettled(t, ctx, database.Pool, "priority_members_fill")
+}
+
+// TestTheCopyLeavesTheOneSourceWorkOwed copies, at multiple 2, a source whose one source seed
+// committed its owed texts and moved its cursor before the forms duty drained them, with a text of
+// the live queue owed as well. Each queue's row stays owed, beside one for its source's replica, by
+// the replica's id, and names a comment the copy holds. With the seed finished, its cursor stays
+// finished. With the seed stopped inside the comments, at the id of the replica of a comment past
+// the cursor, the comment kind's cursor goes back to its start, so the seed run to its end on the
+// copy owes that replica, which a cursor kept as the clone held it skips, and owes what a seed of the
+// whole copy owes.
+func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
+	t.Parallel()
+	const late = "ffffffff-ffff-4fff-bfff-fffffffffffe"
+	for _, finished := range []bool{true, false} {
+		t.Run(map[bool]string{true: "seed finished", false: "seed inside the comments"}[finished], func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := context.Background()
+			writeSmallCopySource(t, database, "OSRC", 2)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatalf("%s: %v", sql, err)
+				}
+			}
+			replicaID := func(id string) string {
+				t.Helper()
+				var replica string
+				if err := database.Pool.QueryRow(ctx, `select md5($1::uuid::text || ':' || 1)::uuid::text`, id).Scan(&replica); err != nil {
+					t.Fatal(err)
+				}
+				return replica
+			}
+			owed := func(table string) []string {
+				t.Helper()
+				rows, err := database.Pool.Query(ctx, `select kind || ' ' || id::text from `+quoteIdent(table)+` order by 1`)
+				if err != nil {
+					t.Fatalf("read %s: %v", table, err)
+				}
+				out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read %s: %v", table, err)
+				}
+				return out
+			}
+			withReplicas := func(rows []string) []string {
+				t.Helper()
+				out := slices.Clone(rows)
+				for _, row := range rows {
+					kind, id, _ := strings.Cut(row, " ")
+					out = append(out, kind+" "+replicaID(id))
+				}
+				slices.Sort(out)
+				return out
+			}
+			seed := func() {
+				t.Helper()
+				for {
+					batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
+					if err != nil {
+						t.Fatalf("a batch of the one source seed: %v", err)
+					}
+					if batch.Done {
+						return
+					}
+				}
+			}
+			exec(`insert into comments (id, issue_key, author, body) values ($1, 'OSRC-1', '{"kind":"user","id":"alice"}', 'Run `+"`OSRC-2`"+` again.')`, late)
+			exec(`insert into comments (issue_key, author, body) values ('OSRC-2', '{"kind":"user","id":"alice"}', 'See ` + "`OSRC-1`" + ` first.')`)
+			seed()
+			source := owed("refs_one_source_seed_owed")
+			if len(source) != 2 || !slices.Contains(source, "comment "+late) {
+				t.Fatalf("the source's seed owes %v, want the two comments that write a key in code, %s among them", source, late)
+			}
+			exec(`insert into refs_one_source_owed (kind, id) select 'comment', min(id::text)::uuid from comments where issue_key = 'OSRC-1' and id <> $1`, late)
+			live := owed("refs_one_source_owed")
+			behind := replicaID(late)
+			if !finished {
+				if behind >= late {
+					t.Fatalf("the replica of %s is %s, which does not sort behind it", late, behind)
+				}
+				exec(`update refs_one_source_seed_cursor set after_id = case when kind = 'comment' then $1::uuid end, done_at = null where kind <> 'ask'`, behind)
+				exec(`delete from refs_one_source_seed_owed where (kind = 'comment' and id > $1::uuid) or kind in ('message', 'artifact')`, behind)
+				source = owed("refs_one_source_seed_owed")
+			}
+
+			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+				Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+			}); err != nil {
+				t.Fatalf("copyDatabase: %v", err)
+			}
+			for _, table := range []string{"refs_one_source_owed", "refs_one_source_seed_owed"} {
+				var gone int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)+` o where not exists (select 1 from comments c where c.id = o.id)`).Scan(&gone); err != nil || gone != 0 {
+					t.Errorf("%s holds %d rows that name no comment of the copy (%v), want none", table, gone, err)
+				}
+			}
+			if got, want := owed("refs_one_source_owed"), withReplicas(live); !slices.Equal(got, want) {
+				t.Errorf("the copy's live one source queue holds %v, want the clone's rows and their replicas' %v", got, want)
+			}
+			if finished {
+				if got, want := owed("refs_one_source_seed_owed"), withReplicas(source); !slices.Equal(got, want) {
+					t.Errorf("the copy's seed queue holds %v, want the clone's rows and their replicas' %v", got, want)
+				}
+				var left int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from refs_one_source_seed_cursor where done_at is null`).Scan(&left); err != nil || left != 0 {
+					t.Errorf("the copy's seed cursor holds %d kinds not finished (%v), want the clone's finished seed", left, err)
+				}
+				return
+			}
+			if got, want := owed("refs_one_source_seed_owed"), withReplicas(source); !slices.Equal(got, want) {
+				t.Errorf("the copy's seed queue holds %v, want the clone's rows and their replicas' %v", got, want)
+			}
+			var after string
+			if err := database.Pool.QueryRow(ctx, `select coalesce(after_id::text, '') from refs_one_source_seed_cursor where kind = 'comment'`).Scan(&after); err != nil || after != "" {
+				t.Errorf("the copy's seed cursor stands at comment %q (%v), want the start of the unfinished kind", after, err)
+			}
+			seed()
+			finishedOnTheCopy := owed("refs_one_source_seed_owed")
+			if !slices.Contains(finishedOnTheCopy, "comment "+behind) {
+				t.Errorf("the seed finished on the copy owes %v, without %s, the replica of %s behind the clone's cursor", finishedOnTheCopy, behind, late)
+			}
+			exec(`truncate refs_one_source_seed_owed`)
+			exec(`update refs_one_source_seed_cursor set after_id = null, done_at = null`)
+			seed()
+			if whole := owed("refs_one_source_seed_owed"); !slices.Equal(finishedOnTheCopy, whole) {
+				t.Errorf("the seed finished on the copy owes %v, and a seed of the whole copy %v", finishedOnTheCopy, whole)
+			}
+		})
+	}
+}
+
+// TestTheCopyOwesEachOwedQueueAtTheMultiple copies, at multiple 2, a snapshot in which every owed
+// queue holds one row, a comment of a public project, beside a private project whose comment the
+// scrub rewrites. Each queue of the copy holds exactly the snapshot's row and the row of its
+// source's replica, by the replica's id: none of the rows the scrub's rewrite and the replicas'
+// inserts owe through the triggers.
+func TestTheCopyOwesEachOwedQueueAtTheMultiple(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "OWED", 2)
+	writeSmallCopySource(t, database, "OWEDP", 1)
+	queues := copyOwedTables()
+	if len(queues) != 9 {
+		t.Fatalf("copyRules names %d owed queues, %v, want the 9 the copy owes production's backlog of", len(queues), queues)
+	}
+	var owedComment, privateComment string
+	if err := database.Pool.QueryRow(ctx, `select (select id::text from comments where issue_key = 'OWED-1'), (select id::text from comments where issue_key = 'OWEDP-1')`).Scan(&owedComment, &privateComment); err != nil {
+		t.Fatal(err)
+	}
+	for _, queue := range queues {
+		if _, err := database.Pool.Exec(ctx, `truncate `+quoteIdent(queue)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into `+quoteIdent(queue)+` (kind, id) values ('comment', $1)`, owedComment); err != nil {
+			t.Fatalf("plant a row of %s: %v", queue, err)
+		}
+	}
+	var replica string
+	if err := database.Pool.QueryRow(ctx, `select md5($1::uuid::text || ':' || 1)::uuid::text`, owedComment).Scan(&replica); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{"OWEDP"}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	var scrubbed bool
+	if err := database.Pool.QueryRow(ctx, `select body <> 'A comment on the copied issue.' from comments where id = $1`, privateComment).Scan(&scrubbed); err != nil || !scrubbed {
+		t.Fatalf("the private project's comment %s is not rewritten by the scrub (%v), so the copy's scrub owed nothing", privateComment, err)
+	}
+	want := slices.Sorted(slices.Values([]string{"comment " + owedComment, "comment " + replica}))
+	for _, queue := range queues {
+		rows, err := database.Pool.Query(ctx, `select kind || ' ' || id::text from `+quoteIdent(queue)+` order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the copy's %s holds %v, want the snapshot's row and its replica's, %v", queue, got, want)
+		}
+	}
+}
+
+// TestTheCopySavesItsOwedQueuesOnce: the save of the owed queues is a step of the copy's progress,
+// so a second run of it after a restart keeps the rows the first saved and saves no row written
+// since; and a copy whose scrub ran before the save refuses, since the scrub's own rows can no
+// longer be told from the snapshot's.
+func TestTheCopySavesItsOwedQueuesOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`truncate refs_forms_owed`)
+	exec(`insert into refs_forms_owed (kind, id) values ('comment', gen_random_uuid())`)
+	progress := copyProgress{pool: database.Pool, copyID: "owed-once"}
+	if err := progress.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveOwedQueues(ctx, database.Pool, copyProgress{pool: database.Pool, copyID: "owed-after-scrub"}, true); err == nil {
+		t.Error("the save after a scrub answered no error, want a refusal")
+	}
+	for range 2 {
+		if err := saveOwedQueues(ctx, database.Pool, progress, false); err != nil {
+			t.Fatalf("save the owed queues: %v", err)
+		}
+		exec(`insert into refs_forms_owed (kind, id) values ('comment', gen_random_uuid())`)
+	}
+	var saved int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from `+copyOwedSchema+`.refs_forms_owed`).Scan(&saved); err != nil || saved != 1 {
+		t.Errorf("the owed queues saved twice hold %d rows of refs_forms_owed (%v), want the 1 the first save read", saved, err)
+	}
 }
 
 func searchItemsByKind(t *testing.T, ctx context.Context, pool *store.Pool) map[string]int64 {

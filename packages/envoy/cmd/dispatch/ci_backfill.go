@@ -55,7 +55,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	}
 	pace, err := newBackfillPace(env, clk, window, out)
 	if err != nil {
-		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
+		_, _ = fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 2
 	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))

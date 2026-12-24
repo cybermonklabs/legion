@@ -40,6 +40,7 @@ go_library(
         "catalog_price.go",
         "cgroup.go",
         "cgrouptables.go",
+        "cilane_read.go",
         "cloudsqlcpu.go",
         "codepaths.go",
         "copy.go",
@@ -456,6 +457,7 @@ go_test(
         "testdata/**",
         "cluster/manifests/*",
     ]) + [
+        "cluster/cilane.sh",  # keep
         "cluster/cluster.sh",  # keep
         "cluster/prewindow.sh",  # keep
         "cluster/standins.sh",  # keep
@@ -1029,6 +1031,7 @@ go_test(
 # gazelle:exclude background_phase_test.go
 # gazelle:exclude background_test.go
 # gazelle:exclude background_workflow_test.go
+# gazelle:exclude cilane_read_test.go
 # gazelle:exclude fleet_peers_test.go
 # gazelle:exclude locksampler_test.go
 # gazelle:exclude mix_credentials_mint_test.go
@@ -1045,6 +1048,7 @@ go_test(
         "background_phase_test.go",
         "background_test.go",
         "background_workflow_test.go",
+        "cilane_read_test.go",
         "copy_test_target_test.go",
         "credential_file_test.go",
         "fleet_peers_test.go",
@@ -1156,6 +1160,7 @@ go_test(
     ],
     data = glob(["cluster/manifests/*"]) + [
         "broker-calls-2026-11-30.json",
+        "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/prewindow.sh",
         "cluster/standins.sh",
@@ -1457,7 +1462,7 @@ tool_harness_test(
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts=run",
-    shard_count = 31,
+    shard_count = 35,
     tags = ["x86_64"],
     tools = [
         "helm",
@@ -1855,6 +1860,7 @@ go_test(
 # keep
 exports_files(
     [
+        "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/prewindow.sh",
         "cluster/standins.sh",

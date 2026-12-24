@@ -20,7 +20,7 @@ type headCI struct {
 }
 
 func (f *Fake) headCI(repository, sha string) headCI {
-	seed := sha256.Sum256([]byte(sha))
+	seed := sha256.Sum256([]byte(repository + "@" + sha))
 	ci := headCI{
 		repository: repository, sha: sha, suite: int64(binary.BigEndian.Uint64(seed[:8]) >> 24),
 		made: time.Unix(f.ciMade.Load(), 0).UTC(),

@@ -20,6 +20,7 @@ go_test(
         "main_test.go",
         "owed_test.go",
     ],
+    data = ["//packages/envoy:go_tree"],
     embed = [":bootwork"],
     services = ["postgres"],  # keep
     deps = [

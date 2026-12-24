@@ -42,6 +42,10 @@ func prewindowMeasures(bg reportBackground) []measure {
 		if def.class != classReMark && def.class != classPhase {
 			continue
 		}
+		baseOff, startOff := inactiveOf(base, def.name), inactiveOf(bg.Start, def.name)
+		if baseOff != "" && startOff != "" {
+			continue
+		}
 		baseID := fmt.Sprintf(measurePrewindowBaseFormat, def.name)
 		startID, startLimit, startCompare := fmt.Sprintf(measurePrewindowDeviationFormat, def.name), prewindowStartBand, compareAtMost
 		if def.lowerOnly != "" {
@@ -52,6 +56,12 @@ func prewindowMeasures(bg reportBackground) []measure {
 		baseWhy, startWhy := sameT, sameT
 		switch {
 		case baseWhy != "":
+		case baseOff != "":
+			baseWhy = "the base holds " + def.name + " inactive in its CI lane mode (" + baseOff + "), and this run's start holds it active, so the base is not the same phase"
+			startWhy = baseWhy
+		case startOff != "":
+			baseWhy = "this run's start holds " + def.name + " inactive in its CI lane mode (" + startOff + "), and the base holds it active, so the base is not the same phase"
+			startWhy = baseWhy
 		case !baseHeld:
 			baseWhy = "the base holds no count of " + def.name
 			startWhy = baseWhy
@@ -111,6 +121,13 @@ func latestStop(pods []reportPrewindowPod) *reportPrewindowPod {
 		}
 	}
 	return latest
+}
+
+func inactiveOf(f *backgroundFile, loop string) string {
+	if l := loopOf(f, loop); l != nil {
+		return l.Inactive
+	}
+	return ""
 }
 
 func prewindowMeasure(id string, value, limit float64, compare measureComparison, unit, unmeasured, reason string) measure {

@@ -123,6 +123,7 @@ var Anchors = []Anchor{
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func readParentApprovalBasis("},
 	{"G24", "envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) PlanParentReview("},
 	{"G25", "envoy/loadtest/copy_rules.go", "\"artifact_reviews\": {"},
+	{"G25", "envoy/loadtest/copy_multiply.go", "{\"artifact_reviews\"},"},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
 	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
 }

@@ -226,7 +226,6 @@ func busStreamMeasure(r busStreamReading) measure {
 }
 
 type ciLaneRecord struct {
-	Unread    string          `json:"unread,omitempty"`
 	Copied    *ciLaneControl  `json:"copied"`
 	Switched  bool            `json:"switched"`
 	Why       string          `json:"why,omitempty"`
@@ -252,6 +251,10 @@ type ciLaneBackfill struct {
 	Spacing            string    `json:"spacing"`
 	FakeCoreLimit      int64     `json:"fake_core_limit"`
 	FakeCoreLimitAfter int64     `json:"fake_core_limit_after"`
+	Commit             string    `json:"commit"`
+	Image              string    `json:"image"`
+	Pod                string    `json:"pod"`
+	MeasuredCommit     string    `json:"measured_commit"`
 }
 
 type ciLaneWindow struct {
@@ -265,9 +268,6 @@ func readStepCILane(step string) (*ciLaneRecord, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	if r.Unread != "" {
-		return &r, nil
-	}
 	switch {
 	case r.Window == nil || r.Window.At.IsZero():
 		return nil, fmt.Errorf("%s holds no read of the lane as the window opened", ciLaneFile)
@@ -277,16 +277,24 @@ func readStepCILane(step string) (*ciLaneRecord, error) {
 		return nil, fmt.Errorf("%s says the run switched the lane and holds no reason, activation or backfill with its start and end", ciLaneFile)
 	case r.Switched && (r.Backfill.Spacing == "" || r.Backfill.FakeCoreLimit <= 0 || r.Backfill.FakeCoreLimitAfter <= 0):
 		return nil, fmt.Errorf("%s says the run switched the lane and holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it", ciLaneFile)
+	case r.Switched && (r.Backfill.Commit == "" || r.Backfill.Image == "" || r.Backfill.Pod == "" || r.Backfill.MeasuredCommit == ""):
+		return nil, fmt.Errorf("%s says the run switched the lane and names no commit, image or pod of the backfill's envoy-dispatch, or no commit of the measured build", ciLaneFile)
 	}
 	return &r, nil
 }
 
 func ciLaneMeasure(r ciLaneRecord) measure {
-	if r.Unread != "" {
-		return measure{ID: measureCILaneMode, State: measureUnmeasured, Reason: "the run did not read the copy's CI lane: " + r.Unread}
-	}
 	m := measure{ID: measureCILaneMode, State: measurePass}
 	mode := fmt.Sprintf("%s at the window (%s)", r.Window.Mode, r.Window.At.UTC().Format(time.RFC3339))
+	chose := "legacy"
+	if r.Switched {
+		chose = "serving"
+	}
+	if r.Window.Mode != chose {
+		m.State, m.Gated = measureFail, true
+		m.Reason = fmt.Sprintf("%s, and the run's setup left the lane %s (switched %t): the window measured another mode than the run set up", mode, chose, r.Switched)
+		return m
+	}
 	switch {
 	case r.Switched:
 		b := r.Backfill
@@ -294,13 +302,17 @@ func ciLaneMeasure(r ciLaneRecord) measure {
 		if r.Suspended != nil {
 			suspended = fmt.Sprintf("suspended the copy's activation at generation %d, ", *r.Suspended)
 		}
+		build := fmt.Sprintf("the measured build's own envoy-dispatch (commit %s, image %s) in its pod %s", b.Commit, b.Image, b.Pod)
+		if b.Commit != b.MeasuredCommit {
+			build = fmt.Sprintf("envoy-dispatch of commit %s (image %s) in a pod of its own, %s, beside the measured build of commit %s", b.Commit, b.Image, b.Pod, b.MeasuredCommit)
+		}
 		written := float64(b.HeadsWritten)
 		m.Value, m.Unit = &written, unitCount
-		m.Reason = fmt.Sprintf("%s; the run switched it (%s): %sactivated generation %d, ran the full backfill from %s to %s (%s, counted in %s), "+
+		m.Reason = fmt.Sprintf("%s; the run switched it (%s): %sactivated generation %d, ran the full backfill from %s to %s (%s, counted in %s) with %s, "+
 			"each installation's calls at least %s apart against the GitHub fake's core rate limit of %d (%d again after it), "+
 			"which wrote %d heads of the %d it listed (%d objects published), and served it",
 			mode, r.Why, suspended, *r.Activated, b.StartedAt.UTC().Format(time.RFC3339), b.EndedAt.UTC().Format(time.RFC3339),
-			b.EndedAt.Sub(b.StartedAt), measureRunReadyToStart, b.Spacing, b.FakeCoreLimit, b.FakeCoreLimitAfter,
+			b.EndedAt.Sub(b.StartedAt), measureRunReadyToStart, build, b.Spacing, b.FakeCoreLimit, b.FakeCoreLimitAfter,
 			b.HeadsWritten, b.HeadsListed, b.ObjectsPublished)
 	case r.Copied == nil:
 		m.Reason = mode + "; the run did not switch it: the build holds no CI lane (no ci_lane_serving), so its results routes read GitHub"

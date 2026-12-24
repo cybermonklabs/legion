@@ -22,9 +22,16 @@
 # other versions. Each id must have exactly one row; a row whose entry is in neither document is
 # refused.
 #
-# Each row: `answer` and `evidence` are not empty; a rejected answer (its `answer` or
-# `parent_answer` begins "reject") must carry `rejected_by`, a `dispatch://<KEY>/comment/<uuid>`
-# link. Each holder names the version the row read as the last part of its link, `@v<n>`; a holder
+# Each row: `answer` and `evidence` are not empty, and neither holds the word PENDING (a row that
+# waits for a run is not answered; its fault is `pending: ` and the first 80 characters of its
+# evidence); a rejected answer (its `answer` or `parent_answer` begins "reject") must carry
+# `rejected_by`, a `dispatch://<KEY>/comment/<uuid>` link. Each Go test name the evidence holds
+# (`Test`, an upper-case letter, then letters, digits and `_`) must be declared, as `func <Name>(`,
+# by a `_test.go` file of the working copy of the current directory's git repository that git does
+# not ignore, so run it at the head; a name that no such file declares is the fault
+# `evidence names <Name>, which no test of the tree declares`. The repository is read once, by
+# `git grep --untracked` from its root, and only when a row names a test.
+# Each holder names the version the row read as the last part of its link, `@v<n>`; a holder
 # with no version is wrong. A holder has one of two forms:
 #   dispatch://<KEY>/spec#b-<block>@v<n>
 #     Version n of KEY's spec (`dispatch doc-read --issue <KEY> --artifact spec --version <n>`)
@@ -38,8 +45,10 @@
 #
 # It prints one line per id (`<id>: ok` or `<id>: <what is wrong>`), then any extra-row line, then
 # `answers-check: <n> ids, <m> wrong`. It exits 0 only when nothing is wrong, 1 when a row is
-# wrong, and 2 on a usage error or a failed read (which it names). It reads Dispatch only through
-# the `dispatch` command, writes nothing, and puts nothing a credential holds on a command line.
+# wrong, and 2 on a usage error or a failed read (which it names), such as a run outside a git
+# repository when a row names a test. It reads Dispatch only through the `dispatch` command and the
+# repository only through `git grep`, writes nothing, and puts nothing a credential holds on a
+# command line.
 set -uo pipefail
 
 prog=answers-check
@@ -219,18 +228,54 @@ check_holder() {
   REASON="holder $holder is of no known form"
 }
 
+# ---- the tree's Go tests --------------------------------------------------------------------
+
+declare -A tree_test=()
+tree_read=false
+
+# read_tree_tests: fill tree_test with the name of each `func Test<X>(` of a `_test.go` file of the
+# working copy of the current directory's repository that git does not ignore, once. The read is
+# at the top level, so a failed one (as outside a repository) exits 2.
+read_tree_tests() {
+  "$tree_read" && return 0
+  local out line rc=0
+  out=$(git grep --untracked --no-color --no-line-number --no-column -h \
+    -oE '^func[[:space:]]+Test[A-Z][A-Za-z0-9_]*[[:space:]]*\(' -- ':(top)*_test.go' 2>&1) || rc=$?
+  [ "$rc" -le 1 ] || die_read "git grep for the Go tests of the repository at $PWD failed: $out"
+  while IFS= read -r line; do
+    [[ $line =~ ^func[[:space:]]+(Test[A-Z][A-Za-z0-9_]*) ]] && tree_test[${BASH_REMATCH[1]}]=1
+  done <<<"$out"
+  tree_read=true
+}
+
 # ---- per-id checks --------------------------------------------------------------------------
 
 # row_problems ID: append the faults of the single row of ID to the global problems array (none
 # means the row is good).
 row_problems() {
-  local idx=${row_index[$1]} answer evidence parent rejected_by holder
+  local idx=${row_index[$1]} answer evidence parent rejected_by holder name flat rest
+  local pending_re='(^|[^A-Za-z0-9_])PENDING([^A-Za-z0-9_]|$)'
+  local test_re='(^|[^A-Za-z0-9_])(Test[A-Z][A-Za-z0-9_]*)(.*)$'
+  local -A named=()
   answer=$(jq -r ".[$idx].answer // \"\"" <<<"$table_json")
   evidence=$(jq -r ".[$idx].evidence // \"\"" <<<"$table_json")
   parent=$(jq -r ".[$idx].parent_answer // \"\"" <<<"$table_json")
   rejected_by=$(jq -r ".[$idx].rejected_by // \"\"" <<<"$table_json")
+  if [[ $answer$'\n'$evidence =~ $pending_re ]]; then
+    flat=${evidence//$'\n'/ }
+    problems+=("pending: ${flat:0:80}")
+  fi
   [ -n "${answer//[[:space:]]/}" ] || problems+=("answer is empty")
   [ -n "${evidence//[[:space:]]/}" ] || problems+=("evidence is empty")
+  rest=$evidence
+  while [[ $rest =~ $test_re ]]; do
+    name=${BASH_REMATCH[2]}
+    rest=${BASH_REMATCH[3]}
+    [ -z "${named[$name]+set}" ] || continue
+    named[$name]=1
+    read_tree_tests
+    [ -n "${tree_test[$name]+set}" ] || problems+=("evidence names $name, which no test of the tree declares")
+  done
   case ${answer,,}$'\n'${parent,,} in
     reject* | *$'\n'reject*)
       if [ -z "${rejected_by//[[:space:]]/}" ]; then

@@ -342,7 +342,8 @@
 #                 --mix-hour day|peak|HH --duration D [--warmup 30s] [--probe both|one]
 #                 [--hot-set-relations FILE] [--graph-bound KIND>N|KIND>=N]...
 #                 [--schedule FILE [--schedule-start-minute N]]
-#                 [--merges-per-day N [--merge-views N]] [--ci-lane serve]
+#                 [--merges-per-day N [--merge-views N]]
+#                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
 #                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
 #                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
@@ -360,10 +361,10 @@
 #       unchanged. Before any resource is made it checks the schedule's schema, 60 counts,
 #       60 factors and positive total, refuses a missing or malformed file, a start minute without
 #       a schedule, a window past the hour's end, --mix-hour day or a numeric hour unlike the
-#       schedule's, and has the run's loadgen refuse what loadgen run would: schedule-check (an
-#       incomplete file, counts, factors or busiest minute that disagree, an hour outside the
-#       mix's day), then replay-plan -source mix on the copy's copy.json (also a --mix-hour peak
-#       whose busiest hour is not the schedule's). It applies the headless Service dispatch-pods
+#       schedule's, and has the run's loadgen refuse what loadgen run would, once: replay-plan
+#       -source mix on the copy's copy.json (an incomplete file, counts, factors or busiest minute
+#       that disagree, an hour outside the mix's day, a --mix-hour peak whose busiest hour is not
+#       the schedule's). It applies the headless Service dispatch-pods
 #       so the sampler reaches each
 #       Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
 #       carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
@@ -519,40 +520,54 @@
 #       the run names the attribution part (-step-parts). That pass runs only on a copy with
 #       delivery settings and a GitHub App, so a run on a seed with no --merges-per-day or on a copy
 #       with no --github-fake is refused before anything is made.
-#       The CI lane: after the copy is up and before anything of the window, every run reads the
-#       copy's CI lane in its Postgres pod: the view ci_lane_serving, the latest row of
-#       ci_lane_controls (which the copy keeps as production holds it) and whether ci_check_runs
-#       holds a row (the copy keeps none of production's CI record). With --ci-lane serve (it needs
-#       --github-fake and the copy's Postgres pod, and is refused otherwise before anything is made),
-#       or where the copy serves the lane as restored, the run switches the lane as an operator
-#       switches production (docs/site/src/content/docs/dispatch/server/ci-lane.md), each command
-#       envoy-dispatch of the build in a Dispatch pod: ci-lane suspend where the latest control is
-#       an activation; the copy's listener rolled to ENVOY_GITHUB_CI_COPIES=on, so it copies each CI
-#       delivery onto GitHub's lane as a serving production listener does; ci-lane activate at the
-#       next generation, id loadtest-<run>-<step>-activate, with the evidence record the docs say
-#       to gather, read from Service listener's EndpointSlices and each replica's start line
+#       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
+#       reads the copy's CI lane: the view ci_lane_serving, the latest row of ci_lane_controls (which
+#       the copy keeps as production holds it) and whether ci_check_runs holds a row (the copy keeps
+#       none of production's CI record), in its Postgres pod, or, on a database outside the pod,
+#       through loadgen ci-lane in the runner behind the copy target guard, a refusal of which stops
+#       the run before load. With --ci-lane serve (it needs --github-fake and the copy's Postgres
+#       pod, and is refused otherwise before anything is made), or where the copy serves the lane as
+#       restored (outside the pod, where the run cannot switch it, that stops the run before load),
+#       the run switches the lane as an operator switches production
+#       (docs/site/src/content/docs/dispatch/server/ci-lane.md), each command envoy-dispatch of the
+#       build in a Dispatch pod: ci-lane suspend where the latest control is an activation;
+#       fixturebuckets -ci-evidence makes the streams ENVOY_CI_COPIES and ENVOY_CI_RECEIPTS with
+#       their consumers on the copy's NATS, each stream's byte limit a hub pod's whole claim; the
+#       copy's listener rolled to ENVOY_GITHUB_CI_COPIES=on, so it copies each CI delivery onto
+#       GitHub's lane as a serving production listener does; ci-lane activate at the next
+#       generation, id loadtest-<run>-<step>-activate, with the evidence record the docs say to
+#       gather, read from Service listener's EndpointSlices and each replica's start line
 #       (ENVOY_GITHUB_CI_COPIES=on), refused before activation where a replica does not copy or
-#       terminates; a wait until the database's
-#       clock is 10 minutes past the activation, the full ci-backfill (--steady-hour <owner>=0 for
-#       each owner of the copy's open and merged heads, its reads answered by the GitHub fake, run in
-#       the background in that pod and read every 30 s for up to 24 hours, its log
-#       <step>/ci-backfill.log; the fake first stamps every head's check suites, check runs and
-#       workflow runs as made then (POST /_githubfake/ci-made) and answers a core rate limit of
-#       CI_BACKFILL_FAKE_CORE, 250000, from before the backfill to its end (PUT and DELETE
-#       /_githubfake/limits, the latter back to production's 15000, also where the backfill fails),
-#       and that one command runs with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING
-#       of CI_BACKFILL_SPACING, 50ms, so each installation's calls go 50 ms apart in place of
-#       production's 1 s: a ten-times copy's ~50,000 heads of ~4 calls each take ~2.8 h, not ~55 h,
-#       and 72,000 calls an hour stay under the backfill's 40% share of 250000 even with the copy's
-#       loops spending production's whole 15000 beside it; its time counts in
-#       run.ready_to_start_hours); the listener rolled to ENVOY_CI_VERIFY=off, as a serving listener
-#       runs (the listener's suite-completeness guard and its listener-ci-repairs reader are its
-#       build's own, and run wherever it takes GitHub's webhooks); then ci-lane serve --generation N.
-#       It goes on only where
+#       terminates; a wait until the database's clock is 10 minutes past the activation, the full
+#       ci-backfill (--steady-hour <owner>=0 for each owner of the copy's open and merged heads, its
+#       reads answered by the GitHub fake, run in the background and read every 30 s for up to
+#       24 hours, its log <step>/ci-backfill.log; the fake first stamps every head's check suites,
+#       check runs and workflow runs as made then (POST /_githubfake/ci-made) and answers a core
+#       rate limit of CI_BACKFILL_FAKE_CORE, 250000, from before the backfill to its end (PUT and
+#       DELETE /_githubfake/limits, the latter back to production's 15000, also where the backfill
+#       fails), and that one command runs with DISPATCH_TEST_HOOKS=1 and
+#       DISPATCH_TEST_CI_BACKFILL_SPACING of CI_BACKFILL_SPACING, 50ms, so each installation's calls
+#       go 50 ms apart in place of production's 1 s: a ten-times copy's ~50,000 heads of ~4 calls
+#       each take ~2.8 h, not ~55 h, and 72,000 calls an hour stay under the backfill's 40% share of
+#       250000 even with the copy's loops spending production's whole 15000 beside it; its time
+#       counts in run.ready_to_start_hours); the listener rolled to ENVOY_CI_VERIFY=off, as a
+#       serving listener runs (the listener's suite-completeness guard and its listener-ci-repairs
+#       reader are its build's own, and run wherever it takes GitHub's webhooks); then ci-lane serve
+#       --generation N. The backfill runs in the Dispatch pod where the measured build's
+#       ci_backfill_pace.go reads DISPATCH_TEST_CI_BACKFILL_SPACING; where it does not (run 1 runs
+#       main's build), --ci-lane serve is refused before anything is made unless
+#       --ci-backfill-commit names the head, whose envoy-dispatch then runs the backfill in a pod of
+#       its own, ci-backfill, made from the Dispatch pod's settings with the head's image
+#       (--ci-backfill-image in-cluster) and deleted after it. Before anything is made the run checks
+#       in the checkout's git store that the head changes none of the measured build's migrations
+#       and that its diff on ci_backfill.go, ci_backfill_pace.go, ci-backfill-job.jq and
+#       ci_backfill_spacing_test.go is the spacing hook alone (CI_BACKFILL_HOOK, each file's diff
+#       digest), and stops before load naming the file otherwise; in-cluster, which has no git,
+#       run-job makes that check and --ci-backfill-check carries its record. It goes on only where
 #       ci_lane_serving then reads true and ci_check_runs holds a row; a command that fails, or
-#       another read, stops the run before load, naming the step. A copy that serves the lane with
-#       no ci_check_runs row as the window would open stops the run before load, naming that gap.
-#       On a database outside the pod the run reads none of it and switches nothing.
+#       another read, stops the run before load, naming the step. As the window would open, a lane in
+#       another mode than the setup left it, or that serves with no ci_check_runs row, stops the
+#       run before load.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -665,7 +680,8 @@
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE]
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                  [--background-multiple M --phase-duration T --embed-pending N [--background-base FILE --phase-pending P]]
-#                  [--ci-lane serve] [replay-mix fault, rollout, fleet or rollback flags]
+#                  [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
+#                  [replay-mix fault, rollout, fleet or rollback flags]
 #       The ten-times run as one Job: up, restore (on the copy's Postgres pod, the default, or, with
 #       the dump's flags, into a database outside the pod that holds none yet, which up opens
 #       nothing on, as with --db-empty), copy (or start --reuse-copy, on a database outside the pod),
@@ -1275,6 +1291,10 @@
 #       Each file flag keeps its ConfigMap key and mounts at /etc/loadtest-run-job/<key>/<basename>
 #       (<key> is the flag, or flag-N for its Nth repeat), which replaces the caller's path in the
 #       Job's args.
+#       With --ci-lane serve and --dispatch-commit, run-job makes the CI lane's check of
+#       --ci-backfill-commit against that build in the checkout (or, with no
+#       --ci-backfill-commit, that the build takes the spacing hook), prints no Job where it
+#       refuses, and carries its record as --ci-backfill-check ci-backfill-check/ci-backfill-check.json.
 #       The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
@@ -1596,11 +1616,12 @@
 # control as restored, {generation, op, serving}, null for a build with no ci_lane_serving),
 # switched and why, suspended and activated (the generations the run recorded), backfill
 # ({started_at, ended_at, heads_listed, heads_written, objects_published, last_line, spacing,
-# fake_core_limit, fake_core_limit_after, fake_ci_made_at}, heads_written being the heads it read,
-# spacing the one its log names, else 1s, and the fake's limits the ones it answered) and window
-# ({at, mode: legacy|serving, check_runs}), or unread on a
-# database outside the pod, which the report's ci_lane.mode line gives; ci-backfill.log, a
-# switch's backfill log, kept on the worker;
+# fake_core_limit, fake_core_limit_after, fake_ci_made_at, commit, image, pod, measured_commit[,
+# check]}, heads_written being the heads it read, spacing the one its log names, else 1s, the
+# fake's limits the ones it answered, commit, image and pod the build and pod that ran it, and
+# check the head's check against the measured build) and window ({at, mode: legacy|serving,
+# check_runs}), which the report's ci_lane.mode line gives; ci-backfill.log, a switch's backfill
+# log, kept on the worker;
 # stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion and
 # file_store, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
@@ -1765,6 +1786,8 @@ source "$here/../common.sh"
 source "$here/standins.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/prewindow.sh disable=SC1091 # followed under shellcheck -x
 source "$here/prewindow.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/cilane.sh disable=SC1091 # followed under shellcheck -x
+source "$here/cilane.sh"
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-} in
@@ -1977,15 +2000,6 @@ SHAPE_PAST_60="" SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0 SHAPE_PAST_60_
 SHAPE_PAST_60_ENDED="" SHAPE_PAST_60_AT="" SHAPE_PAST_60_WRC=null REPLAY_WINDOW_END_FILE=""
 SHAPE_PAUSE_SKIP_WHY="the measured step replayed nothing (void or late), so the run hosts no recall check"
 SHAPE_PAUSE_MAX_SECONDS=0 SHAPE_PAUSE=null SHAPE_PAUSE_POLL_SECONDS=10 SHAPE_HUB_CLAIM=null SHAPE_SCHEDULE=null
-CI_LANE_FILE=ci-lane.json
-CI_LANE_DISPATCH=/usr/local/bin/envoy-dispatch
-CI_LANE_CONTROL_SECONDS=300
-CI_BACKFILL_SECONDS=86400
-CI_BACKFILL_POLL_SECONDS=30
-CI_BACKFILL_SPACING=50ms
-CI_BACKFILL_FAKE_CORE=250000
-CI_LANE_JSON=null CI_LANE_BACKFILL=null
-CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS=""
 declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 REPLAY_POD_WATCH_PID="" REPLAY_POD_PARSE_PID=""
 MANIFEST_OVERRIDES=()
@@ -3489,9 +3503,10 @@ nats_purge() {
 kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed"; }
 
 nats_provision() {
-  local log=$RUN_DIR/logs/nats-provision.log pf port="" deadline rc=0
+  local log=$RUN_DIR/logs/$1.log what=$2 pf port="" deadline rc=0
+  shift 2
   copy_is_ours "the copy's NATS" ||
-    die "refusing to create the KV buckets of the copy's NATS in $NS: the lock does not give this run that NATS (above)"
+    die "refusing to create $what in the copy's NATS in $NS: the lock does not give this run that NATS (above)"
   [ -x "$FIXTUREBUCKETS" ] || die "no fixturebuckets at $FIXTUREBUCKETS; cluster.sh up builds it"
   : >"$log"
   timeout 300 kubectl -n "$NS" port-forward "svc/${P}nats" :4222 >"$log" 2>&1 &
@@ -3508,15 +3523,15 @@ nats_provision() {
     fi
     sleep 0.5
   done
-  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 "$@" >>"$log" 2>&1 || rc=$?
   kill "$pf" 2>/dev/null || true
   wait "$pf" 2>/dev/null || true
-  ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
-  note "the copy's NATS holds the buckets a listener copies, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+  ((rc == 0)) || die "fixturebuckets could not create $what in the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
+  note "the copy's NATS holds $what, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
 start_copy() {
-  nats_provision
+  nats_provision nats-provision "the KV buckets a listener copies"
   scale_to "${P}listener" 1
   wait_notification_stream
   bus_allow_batched
@@ -6180,7 +6195,7 @@ replay_prepare_run() {
 
   t0=$EPOCHREALTIME
   nats_purge
-  nats_provision
+  nats_provision nats-provision "the KV buckets a listener copies"
   scale_to "${P}listener" 1
   wait_notification_stream
   bus_allow_batched
@@ -6529,7 +6544,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute warmup probe hot-set-relations fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute warmup probe hot-set-relations fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -7161,11 +7176,7 @@ replay_mix_check_opts() {
     [ -n "${OPT[merges-per-day]:-}" ] || die "$cmd: --merge-views belongs to --merges-per-day: the views open while the merges are published"
     valid count "${OPT[merge-views]}" || die "$cmd: --merge-views '${OPT[merge-views]}' is not a whole number above 0"
   fi
-  if [ -n "${OPT[ci-lane]+set}" ]; then
-    [ "${OPT[ci-lane]}" = serve ] || die "$cmd: --ci-lane '${OPT[ci-lane]}' is not serve, the run's switch of the copy's CI lane to serving"
-    [ "${OPT[database]:-incluster}" = incluster ] ||
-      die "$cmd: --ci-lane serve reads the copy's CI lane in its Postgres pod, and --database ${OPT[database]} is a database outside the pod"
-  fi
+  ci_lane_check_opts "$cmd"
   prewindow_check_opts "$cmd"
   stub_embed_check_opts "$cmd"
   named_day_check "$cmd" "$mix" embed-sample webhook-rates
@@ -7291,7 +7302,7 @@ cmd_replay_mix() {
   replay_mix_validate_arms
   use_run
   require_own_issuer
-  replay_mix_schedule_check replay-mix "$LOADGEN"
+  ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
   trap replay_deleted_watch_cancel EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
@@ -7913,242 +7924,6 @@ replay_images_json() {
     note "replay-mix $name: loadgen fleet-peers failed; the report carries no fleet section"
 }
 
-ci_lane_read() {
-  local name=$1 has line
-  has=$(psql_at dispatch "select to_regclass('public.ci_lane_serving') is not null") ||
-    die "replay-mix $name: the CI lane: reading whether the copy holds the view ci_lane_serving failed in its Postgres pod"
-  if [ "$has" != t ]; then
-    CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS=""
-    return 0
-  fi
-  line=$(psql_at dispatch "select s.serving, coalesce(c.generation, 0), coalesce(c.op, 'none'), exists (select from ci_check_runs) from ci_lane_serving s left join lateral (select generation, op from ci_lane_controls order by generation desc limit 1) c on true") ||
-    die "replay-mix $name: the CI lane: reading ci_lane_serving, the latest row of ci_lane_controls and whether ci_check_runs holds a row failed in the copy's Postgres pod"
-  IFS='|' read -r CI_LANE_SERVING CI_LANE_GENERATION CI_LANE_OP CI_LANE_CHECK_RUNS <<<"$line"
-  [[ $CI_LANE_SERVING =~ ^[tf]$ && $CI_LANE_GENERATION =~ ^[0-9]+$ && $CI_LANE_OP =~ ^(activate|suspend|none)$ && $CI_LANE_CHECK_RUNS =~ ^[tf]$ ]] ||
-    die "replay-mix $name: the CI lane: the copy's Postgres pod answered '$line', not serving|generation|op|check runs"
-}
-
-ci_lane_empty() {
-  die "replay-mix $1: the copy serves the CI lane (ci_lane_serving true) and ci_check_runs holds no row $2, so its results routes would read an empty CI record; the run stops before load"
-}
-
-ci_lane_dispatch() {
-  local pod=$1 seconds=$2
-  shift 2
-  copy_exec "$pod" envoy-dispatch "the Dispatch pod $pod" -i -t "$seconds" "$CI_LANE_DISPATCH" "$@"
-}
-
-ci_lane_control() {
-  local name=$1 pod=$2 op=$3 gen=$4 id=$5 evidence=${6:-} args out rc
-  args=(ci-lane "$op" --generation "$gen" --id "$id")
-  [ -z "$evidence" ] || args+=(--evidence -)
-  out=$(ci_lane_dispatch "$pod" "$CI_LANE_CONTROL_SECONDS" "${args[@]}" <<<"$evidence" 2>&1) || {
-    rc=$?
-    die "replay-mix $name: the CI lane's step stopped the run before load: envoy-dispatch ${args[*]} exited $rc: $(tr '\n' ' ' <<<"$out")"
-  }
-  note "replay-mix $name: the CI lane: $out"
-}
-
-ci_lane_fake() {
-  local name=$1 pod=$2 method=$3 path=$4 body=${5:-} args out rc
-  args=(curl -fsS --max-time 30 -X "$method")
-  [ -z "$body" ] || args+=(-H 'Content-Type: application/json' --data "$body")
-  out=$(copy_exec "$pod" envoy-dispatch "the Dispatch pod $pod" "${args[@]}" "http://github-fake.$NS.svc:9022$path" </dev/null 2>&1) || {
-    rc=$?
-    die "replay-mix $name: the CI lane's step stopped the run before load: $method $path of the GitHub fake, sent from $pod, failed ($rc): $(tr '\n' ' ' <<<"$out")"
-  }
-  printf '%s\n' "$out"
-}
-
-ci_lane_backfill() {
-  local name=$1 pod=$2 dir=$3 base=/home/envoy/ci-backfill-$1 args=() owner got="" deadline rc ended line stop="" answer made up back spacing
-  shift 3
-  for owner in "$@"; do args+=(--steady-hour "$owner=0"); done
-  answer=$(ci_lane_fake "$name" "$pod" POST /_githubfake/ci-made) || exit 1
-  made=$(jq -er '.made_at | select(type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))' <<<"$answer" 2>/dev/null) ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: POST /_githubfake/ci-made of the GitHub fake answered '$answer', which names no made_at"
-  answer=$(ci_lane_fake "$name" "$pod" PUT /_githubfake/limits "{\"core\":$CI_BACKFILL_FAKE_CORE}") || exit 1
-  up=$(jq -e --argjson c "$CI_BACKFILL_FAKE_CORE" '.core | select(. == $c)' <<<"$answer" 2>/dev/null) ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: PUT /_githubfake/limits {\"core\":$CI_BACKFILL_FAKE_CORE} of the GitHub fake answered '$answer', not that core limit"
-  note "replay-mix $name: the CI lane: the GitHub fake stamps every head's check suites, check runs and workflow runs as made at $made, and answers a core rate limit of $up until the backfill ends"
-  note "replay-mix $name: the CI lane: envoy-dispatch ci-backfill ${args[*]} in $pod with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING=$CI_BACKFILL_SPACING, its reads answered by the GitHub fake: each installation's reading is 0, since only the copy's own loops spend the fake's budget, its calls go $CI_BACKFILL_SPACING apart, and the backfill still waits while the fake's remaining count is at or under 60% of its limit"
-  # shellcheck disable=SC2016 # expanded by the Dispatch container's sh
-  if ! copy_exec "$pod" envoy-dispatch "the Dispatch pod $pod" sh -c 'b=$1; shift; rm -f "$b.rc"; ( "$@" >"$b.log" 2>&1; printf "%s %s\n" "$?" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$b.rc" ) </dev/null >/dev/null 2>&1 & echo "$!" >"$b.pid"' \
-    sh "$base" env DISPATCH_TEST_HOOKS=1 "DISPATCH_TEST_CI_BACKFILL_SPACING=$CI_BACKFILL_SPACING" "$CI_LANE_DISPATCH" ci-backfill "${args[@]}" </dev/null >/dev/null; then
-    stop="envoy-dispatch ci-backfill was not started in $pod"
-  else
-    deadline=$(($(now) + CI_BACKFILL_SECONDS))
-    while :; do
-      # shellcheck disable=SC2016 # expanded by the Dispatch container's sh
-      if got=$(kube_read exec "$pod" -c envoy-dispatch -- sh -c 'cat "$1.rc" 2>/dev/null || { kill -0 "$(cat "$1.pid")" 2>/dev/null && echo running; }' sh "$base" 2>/dev/null); then
-        case $got in
-          running) ;;
-          [0-9]*) break ;;
-          *)
-            stop="envoy-dispatch ci-backfill's process in $pod is gone and left no exit status"
-            break
-            ;;
-        esac
-      else
-        note "replay-mix $name: the CI lane: reading the backfill's exit status in $pod failed; it reads again in $CI_BACKFILL_POLL_SECONDS s"
-      fi
-      if (($(now) >= deadline)); then
-        stop="envoy-dispatch ci-backfill did not end within $CI_BACKFILL_SECONDS s"
-        break
-      fi
-      sleep "$CI_BACKFILL_POLL_SECONDS"
-    done
-  fi
-  answer=$(ci_lane_fake "$name" "$pod" DELETE /_githubfake/limits) || exit 1
-  back=$(jq -e '.core | select(type == "number")' <<<"$answer" 2>/dev/null) ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: DELETE /_githubfake/limits of the GitHub fake answered '$answer', which names no core limit"
-  note "replay-mix $name: the CI lane: the GitHub fake answers production's core rate limit of $back again"
-  [ -z "$stop" ] || die "replay-mix $name: the CI lane's step stopped the run before load: $stop"
-  read -r rc ended <<<"$got"
-  kube_read exec "$pod" -c envoy-dispatch -- cat "$base.log" >"$dir/ci-backfill.log" 2>/dev/null ||
-    note "replay-mix $name: the CI lane: reading the backfill's log $base.log from $pod failed"
-  ((rc == 0)) ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: envoy-dispatch ci-backfill exited $rc: $(tail -n 5 "$dir/ci-backfill.log" 2>/dev/null | tr '\n' ' ')"
-  line=$(grep '^ci-backfill: started ' "$dir/ci-backfill.log" 2>/dev/null | tail -n 1) || line=""
-  [[ $line =~ ^ci-backfill:\ started\ ([^,]+),\ last\ call\ [^,]+,\ ([0-9]+)\ heads\ listed,\ ([0-9]+)\ heads\ read,.*\ ([0-9]+)\ objects\ published, ]] ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: envoy-dispatch ci-backfill exited 0 and its log holds no last line (ci-backfill: started ...)"
-  spacing=$(grep -m 1 "^ci-backfill: DISPATCH_TEST_CI_BACKFILL_SPACING: each installation's calls go at least [^ ]* apart" "$dir/ci-backfill.log") || spacing=""
-  spacing=${spacing#*at least }
-  spacing=${spacing%% apart*}
-  if [ -z "$spacing" ]; then
-    spacing=1s
-    note "replay-mix $name: the CI lane: the backfill's log names no spacing, so the build's ci-backfill reads no DISPATCH_TEST_CI_BACKFILL_SPACING and kept 1 s between each installation's calls"
-  fi
-  CI_LANE_BACKFILL=$(jq -nc --arg s "${BASH_REMATCH[1]}" --arg e "$ended" --argjson l "${BASH_REMATCH[2]}" --argjson n "${BASH_REMATCH[3]}" \
-    --argjson m "${BASH_REMATCH[4]}" --arg line "$line" --arg sp "$spacing" --argjson up "$up" --argjson back "$back" --arg made "$made" \
-    '{started_at: $s, ended_at: $e, heads_listed: $l, heads_written: $n, objects_published: $m, last_line: $line,
-      spacing: $sp, fake_core_limit: $up, fake_core_limit_after: $back, fake_ci_made_at: $made}')
-  note "replay-mix $name: the CI lane: $line"
-}
-
-ci_lane_setup() {
-  local name=$1 dir=$2 why="" pod text owners=() gen suspended=null evidence pause copied
-  CI_LANE_JSON=null CI_LANE_BACKFILL=null
-  if [ "$(state '.database // "incluster"')" != incluster ]; then
-    CI_LANE_JSON=$(jq -nc --arg u "run $RUN's database is outside the pod, where cluster.sh reads no table" '{unread: $u}')
-    note "replay-mix $name: the CI lane: run $RUN's database is outside the pod, where cluster.sh reads no table, so the run reads not whether the copy serves the CI lane and switches nothing"
-    return 0
-  fi
-  ci_lane_read "$name"
-  if [ -z "$CI_LANE_SERVING" ]; then
-    [ -z "${OPT[ci-lane]:-}" ] ||
-      die "replay-mix $name: --ci-lane serve: the copy holds no view ci_lane_serving, so its build has no CI lane to serve; the run stops before load"
-    CI_LANE_JSON='{"copied":null,"switched":false}'
-    note "replay-mix $name: the CI lane: the copy's build holds no view ci_lane_serving, so its results routes read GitHub, here the GitHub fake"
-    return 0
-  fi
-  copied=$(jq -nc --argjson g "$CI_LANE_GENERATION" --arg o "$CI_LANE_OP" --arg s "$CI_LANE_SERVING" '{generation: $g, op: $o, serving: ($s == "t")}')
-  if [ "$CI_LANE_SERVING" = t ]; then
-    why="the copy serves the CI lane as restored, from its latest control, generation $CI_LANE_GENERATION"
-    note "replay-mix $name: the CI lane: $why; the run records its own activation, backfill and serve all the same, so it serves from a record its own backfill wrote"
-  fi
-  [ -z "${OPT[ci-lane]:-}" ] || why="--ci-lane serve${why:+, and $why}"
-  if [ -z "$why" ]; then
-    CI_LANE_JSON=$(jq -nc --argjson c "$copied" '{copied: $c, switched: false}')
-    note "replay-mix $name: the CI lane: the copy does not serve it (its latest control as restored: generation $CI_LANE_GENERATION, $CI_LANE_OP), and the run does not switch it, so its results routes read GitHub, here the GitHub fake"
-    return 0
-  fi
-  [ -n "$(state '.github_fake // empty | .latency')" ] ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: $why, and its full backfill reads GitHub, and run $RUN names no --github-fake to answer it"
-  pod=$(find_pod dispatch) && [ -n "$pod" ] ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: no running Dispatch pod to run envoy-dispatch ci-lane in"
-  text=$(psql_at dispatch "select coalesce(string_agg(distinct lower(split_part(repo, '/', 1)), ' '), '') from pull_request_heads where state in ('open', 'merged')") ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: reading the owners of the copy's open and merged pull request heads failed"
-  read -r -a owners <<<"$text"
-  ((${#owners[@]} > 0)) ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: the copy holds no open or merged pull request head, so a full backfill lists none and ci-lane serve has no backfill to serve from"
-  note "replay-mix $name: the CI lane: switching it to serving ($why): ci-lane activate, the full ci-backfill and ci-lane serve, each envoy-dispatch of the build in $pod"
-  gen=$((CI_LANE_GENERATION + 1))
-  if [ "$CI_LANE_OP" = activate ]; then
-    note "replay-mix $name: the CI lane: the copy's latest control, generation $CI_LANE_GENERATION, is an activation, and an activation follows only a suspension: ci-lane suspend --generation $gen first"
-    ci_lane_control "$name" "$pod" suspend "$gen" "loadtest-$RUN-$name-suspend"
-    suspended=$gen
-    gen=$((gen + 1))
-  fi
-  ci_lane_listener "$name" ENVOY_GITHUB_CI_COPIES=on
-  evidence=$(ci_lane_evidence "$name") || exit 1
-  ci_lane_control "$name" "$pod" activate "$gen" "loadtest-$RUN-$name-activate" "$evidence"
-  pause=$(psql_at dispatch "select greatest(0, ceil(extract(epoch from recorded_at + interval '10 minutes' - clock_timestamp()))::int + 1) from ci_lane_controls where generation = $gen and op = 'activate'") &&
-    [[ $pause =~ ^[0-9]+$ ]] ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: reading activation $gen's time from ci_lane_controls failed (read '${pause:-}')"
-  note "replay-mix $name: the CI lane: waiting $pause s, until the database's clock is 10 minutes past activation $gen, before which ci-backfill refuses to start"
-  ((pause == 0)) || sleep "$pause"
-  ci_lane_backfill "$name" "$pod" "$dir" "${owners[@]}"
-  ci_lane_listener "$name" ENVOY_CI_VERIFY=off
-  ci_lane_control_serve "$name" "$pod" "$gen"
-  ci_lane_read "$name"
-  [ "$CI_LANE_SERVING" = t ] ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: ci_lane_serving reads '${CI_LANE_SERVING:-absent}' after envoy-dispatch ci-lane serve --generation $gen"
-  [ "$CI_LANE_CHECK_RUNS" = t ] || ci_lane_empty "$name" "after its backfill"
-  CI_LANE_JSON=$(jq -nc --argjson c "$copied" --arg why "$why" --argjson s "$suspended" --argjson a "$gen" --argjson b "$CI_LANE_BACKFILL" --argjson e "$evidence" \
-    '{copied: $c, switched: true, why: $why} + (if $s == null then {} else {suspended: $s} end)
-      + {activated: $a, evidence: $e, listener: {ENVOY_GITHUB_CI_COPIES: "on", ENVOY_CI_VERIFY: "off"}, backfill: $b}')
-  note "replay-mix $name: the CI lane: ci_lane_serving reads true; the copy serves activation $gen's record, which its own backfill wrote"
-}
-
-ci_lane_listener() {
-  local name=$1 setting=$2
-  copy_is_ours "deployment listener" ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: the lock does not give this run deployment listener to set $setting on"
-  kube set env deployment/listener "$setting" >/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: kubectl could not set $setting on deployment listener"
-  kube_for 960 rollout status deployment/listener --timeout=900s >/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: deployment listener did not finish rolling to $setting within 900 s"
-  note "replay-mix $name: the CI lane: the copy's listener rolled to $setting"
-}
-
-ci_lane_evidence() {
-  local name=$1 slices pod copying="" evidence
-  slices=$(kube_read get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=listener -o json) ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: reading Service listener's EndpointSlices failed"
-  for pod in $(jq -r '[.items[].endpoints[]? | .targetRef.name // empty] | unique[]' <<<"$slices"); do
-    ! kube_read logs "$pod" -c envoy-listener --limit-bytes=4194304 2>/dev/null |
-      grep -qF 'ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole' || copying+="$pod "
-  done
-  evidence=$(jq -c --arg at "$(utc_now)" --arg receiver "Service listener of the load test's own copy, run $RUN" --arg ns "namespace $NS" --arg copying "$copying" '
-    ($copying | split(" ") | map(select(. != ""))) as $c
-    | ([.items[].endpoints[]? | select(.targetRef.name != null)
-        | {id: .targetRef.name, ready: (.conditions.ready != false), terminating: (.conditions.terminating == true)}] | unique_by(.id)) as $e
-    | {observed_at: $at, receivers: [{name: $receiver, platform: $ns, endpoints: [$e[] | select(.ready and (.terminating | not)) | .id],
-        replicas: [$e[] | {id, copies: (.id as $i | $c | index($i) != null), terminating}]}]}' <<<"$slices") ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: Service listener's EndpointSlices are not a list kubectl gives"
-  jq -e '.receivers[0] | (.endpoints | length > 0) and (.replicas | length > 0) and all(.replicas[]; .copies and (.terminating | not))' <<<"$evidence" >/dev/null ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: Service listener's replicas are not each copying CI deliveries and live (their start lines lack ENVOY_GITHUB_CI_COPIES=on, or one is terminating), so no true evidence record exists: $evidence"
-  printf '%s\n' "$evidence"
-}
-
-ci_lane_control_serve() {
-  local name=$1 pod=$2 gen=$3 out rc
-  out=$(ci_lane_dispatch "$pod" "$CI_LANE_CONTROL_SECONDS" ci-lane serve --generation "$gen" </dev/null 2>&1) || {
-    rc=$?
-    die "replay-mix $name: the CI lane's step stopped the run before load: envoy-dispatch ci-lane serve --generation $gen exited $rc: $(tr '\n' ' ' <<<"$out")"
-  }
-  note "replay-mix $name: the CI lane: $out"
-}
-
-ci_lane_window() {
-  local name=$1 dir=$2 mode=legacy runs=null
-  if [ "$(jq -r 'has("unread")' <<<"$CI_LANE_JSON")" != true ]; then
-    ci_lane_read "$name"
-    if [ "$CI_LANE_SERVING" = t ]; then
-      [ "$CI_LANE_CHECK_RUNS" = t ] || ci_lane_empty "$name" "as its window would open"
-      mode=serving runs=true
-    elif [ -n "$CI_LANE_SERVING" ]; then
-      runs=false
-      [ "$CI_LANE_CHECK_RUNS" != t ] || runs=true
-    fi
-    CI_LANE_JSON=$(jq -c --arg at "$(utc_now)" --arg m "$mode" --argjson r "$runs" '. + {window: {at: $at, mode: $m, check_runs: $r}}' <<<"$CI_LANE_JSON")
-    note "replay-mix $name: the CI lane is $mode as the window opens"
-  fi
-  printf '%s\n' "$CI_LANE_JSON" >"$dir/$CI_LANE_FILE" || die "replay-mix $name: writing $dir/$CI_LANE_FILE failed"
-  runner_put "$dir/$CI_LANE_FILE" "/work/steps/$name/$CI_LANE_FILE"
-}
-
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
@@ -8188,12 +7963,7 @@ replay_mix_run() {
   if [ "$copy_source" = seed ] && { [ -z "${OPT[merges-per-day]:-}" ] || [ -z "$(state '.github_fake // empty | .latency')" ]; }; then
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
-  if [ -n "${OPT[ci-lane]:-}" ]; then
-    [ "$(state '.database // "incluster"')" = incluster ] ||
-      die "replay-mix: --ci-lane serve reads the copy's CI lane in its Postgres pod, and run $RUN's database is outside the pod; nothing was started"
-    [ -n "$(state '.github_fake // empty | .latency')" ] ||
-      die "replay-mix: --ci-lane serve runs the full CI backfill, whose reads the GitHub fake answers, and run $RUN names no --github-fake; nothing was started"
-  fi
+  ci_lane_run_check
   if [ -n "${OPT[schedule]:-}" ]; then
     local copy_record=$RUN_DIR/tmp/replay-mix-$name-copy.json
     kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$copy_record" ||
@@ -8627,6 +8397,13 @@ all_exit() {
   exit "$rc"
 }
 
+runjob_staging() {
+  [ -z "$RUNJOB_SAMPLE_SCRATCH" ] || return 0
+  caller_exit_trap=$(trap -p EXIT)
+  RUNJOB_SAMPLE_SCRATCH=$(umask 077 && mktemp -d) || die "run-job: making the staging directory failed"
+  trap 'rm -rf -- "$RUNJOB_SAMPLE_SCRATCH"' EXIT
+}
+
 cmd_run_job() {
   local -a outer=() inner=()
   local a seen=0
@@ -8671,10 +8448,8 @@ cmd_run_job() {
         ((size <= 1048576)) ||
           die "run-job: ${inner[i]} '$f' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's ConfigMap"
         if [[ $flag == *-sample ]]; then
-          if [ -z "$RUNJOB_SAMPLE_SCRATCH" ]; then
-            caller_exit_trap=$(trap -p EXIT)
-            RUNJOB_SAMPLE_SCRATCH=$(umask 077 && mktemp -d) || die "run-job: making sample staging directory failed"
-            trap 'rm -rf -- "$RUNJOB_SAMPLE_SCRATCH"' EXIT
+          if [ -z "$sample_loadgen" ]; then
+            runjob_staging
             sample_loadgen=${LOADTEST_CLUSTER_LOADGEN:-}
             [ -z "$IN_CLUSTER" ] || sample_loadgen=${sample_loadgen:-$INCLUSTER_LOADGEN}
             sample_loadgen=${sample_loadgen:-loadgen}
@@ -8701,6 +8476,19 @@ cmd_run_job() {
         ;;
     esac
   done
+  ci_lane_runjob "${inner[@]}"
+  if [ -n "$RUNJOB_CI_CHECK" ]; then
+    runjob_staging
+    f=$RUNJOB_SAMPLE_SCRATCH/ci-backfill-check.json path=ci-backfill-check/ci-backfill-check.json
+    printf '%s\n' "$RUNJOB_CI_CHECK" >"$f" || die "run-job: writing the CI backfill's check record failed; no manifest was printed"
+    size=$(wc -c <"$f") || die "run-job: reading the CI backfill's check record failed"
+    found_flags+=(ci-backfill-check)
+    found_files+=("$f")
+    found_paths+=("$path")
+    sizes+="${sizes:+, }the CI backfill's check record $size bytes"
+    total=$((total + size))
+    rewritten+=(--ci-backfill-check "$mountdir/$path")
+  fi
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
   local args_json file_items='[]'
@@ -8922,6 +8710,7 @@ cmd_tenfold() {
   [ -n "$seed" ] && [ -z "${OPT[background-multiple]:-}" ] || load=true
   webhook_rates_needed tenfold "${OPT[github-fake]:-}" "$load" "the run"
   replay_mix_validate_arms
+  ci_lane_builds_check tenfold "${OPT[dispatch-commit]:-}"
   OPT[database]=$database
   hub_claim_inputs
   hub_claim_size

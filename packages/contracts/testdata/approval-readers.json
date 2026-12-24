@@ -341,8 +341,11 @@
     },
     {
       "id": "G25",
-      "reads": "the load test's copy of a dump of production (loadgen copy): its copy rule for artifact_reviews replicates the table's rows at the copy's multiple with new ids (copyRuleReplicate) and scrubs the rows of the private projects' documents (PrivateScrubWhere); it decodes no review into a shape and writes back the columns it read",
-      "anchors": [["envoy/loadtest/copy_rules.go", "\"artifact_reviews\": {"]],
+      "reads": "the load test's copy of a dump of production (loadgen copy): its copy rule for artifact_reviews replicates the table's rows at the copy's multiple with new ids (copyRuleReplicate) and scrubs the rows of the private projects' documents (PrivateScrubWhere), and its multiply writes check_state_serials after artifact_reviews (copyWrittenAfter); it decodes no review into a shape and writes back the columns it read",
+      "anchors": [
+        ["envoy/loadtest/copy_rules.go", "\"artifact_reviews\": {"],
+        ["envoy/loadtest/copy_multiply.go", "{\"artifact_reviews\"},"]
+      ],
       "mode": "go typed",
       "held": [
         ["envoy/loadtest/copy_rules_test.go", "TestEveryTableOfTheSchemaHasACopyRule"],

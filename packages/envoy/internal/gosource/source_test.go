@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -318,5 +319,102 @@ func Loop(ctx context.Context, pass func(context.Context)) {
 	}
 	if calls, err := program.Calls("boot", writes, []string{"example.test/app/internal/loops.Gone"}); err == nil {
 		t.Errorf("a target the program does not declare returned %v without an error", calls)
+	}
+}
+
+func TestProgramCallsFollowFunctionValuesAndRefuseOnesTheyCannotFollow(t *testing.T) {
+	t.Parallel()
+	server := `package main
+
+import (
+	"context"
+
+	"example.test/app/internal/runner"
+	"example.test/app/internal/store"
+)
+
+var fill = store.Fill
+
+var passes = map[string]func(context.Context){}
+
+func boot(s *store.Store) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	repair := store.Repair
+	repair(ctx, s)
+	prune := s.Prune
+	runner.Every(ctx, prune)
+	start := func(ctx context.Context) { s.Prune(ctx) }
+	go start(ctx)
+	fill(ctx, s)
+	count := s.Count
+	count(ctx)
+}
+
+func refuse(ctx context.Context) {
+	pass := passes["titles"]
+	pass(ctx)
+}
+`
+	root := writeSources(t, map[string]string{
+		"cmd/server/main.go": server,
+		"internal/store/store.go": `package store
+
+import "context"
+
+type conn interface {
+	Exec(ctx context.Context, sql string, args ...any) error
+}
+
+type Store struct{ pgx conn }
+
+func Repair(ctx context.Context, s *Store) { s.pgx.Exec(ctx, "update titles set id = 1") }
+func Fill(ctx context.Context, s *Store)   { s.pgx.Exec(ctx, "insert into titles values (1)") }
+func (s *Store) Prune(ctx context.Context) { s.pgx.Exec(ctx, "delete from titles") }
+func (s *Store) Count(ctx context.Context) { s.pgx.Exec(ctx, "select count(*) from titles") }
+`,
+		"internal/runner/runner.go": `package runner
+
+import "context"
+
+func Every(ctx context.Context, pass func(context.Context)) { pass(ctx) }
+`,
+	})
+	program, err := LoadProgram(root, "example.test/app", filepath.Join(root, "cmd/server"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := Statements{
+		Slots: map[string]int{"Exec": 1},
+		Judge: func(text string) bool {
+			return strings.Contains(text, "insert") || strings.Contains(text, "update") || strings.Contains(text, "delete")
+		},
+	}
+	calls, err := program.Calls("boot", writes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, call := range calls {
+		kind := "in line"
+		if call.Started {
+			kind = "started"
+		}
+		found = append(found, call.Key+" ("+kind+")")
+	}
+	slices.Sort(found)
+	want := []string{
+		"boot: fill (in line)",
+		"boot: repair (in line)",
+		"boot: runner.Every (in line)",
+		"boot: s.Prune (started)",
+	}
+	if !slices.Equal(found, want) {
+		t.Errorf("Calls found %q, want %q", found, want)
+	}
+	line := strings.Count(server[:strings.Index(server, "\tpass(ctx)")], "\n") + 1
+	at := "cmd/server/main.go:" + strconv.Itoa(line) + ": refuse: pass "
+	if calls, err := program.Calls("refuse", writes, nil); err == nil || !strings.Contains(err.Error(), at) {
+		t.Errorf("a call of a function value read from a map returned %v and the error %v, want an error naming %q", calls, err, at)
 	}
 }

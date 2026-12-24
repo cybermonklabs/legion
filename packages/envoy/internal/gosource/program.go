@@ -1,6 +1,7 @@
 package gosource
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -481,23 +482,89 @@ func (p *Program) fieldTargets(pkg *programPackage, call *ast.CallExpr) []ast.No
 }
 
 func (p *Program) valueTargets(pkg *programPackage, expr ast.Expr) []ast.Node {
+	targets, _ := p.funcValue(pkg, expr, map[*types.Var]bool{})
+	return targets
+}
+
+func (p *Program) funcValue(pkg *programPackage, expr ast.Expr, seen map[*types.Var]bool) ([]ast.Node, bool) {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.FuncLit:
-		return []ast.Node{e}
-	case *ast.CallExpr:
-		if decl := p.staticDecl(pkg, e); decl != nil {
-			return []ast.Node{decl}
-		}
-		return nil
+		return []ast.Node{e}, true
 	case *ast.UnaryExpr:
-		return p.valueTargets(pkg, e.X)
-	}
-	if id := calledIdent(expr); id != nil {
-		if f, ok := pkg.info.Uses[id].(*types.Func); ok {
-			return p.funcTargets(f)
+		return p.funcValue(pkg, e.X, seen)
+	case *ast.CallExpr:
+		if pkg.info.Types[e.Fun].IsType() {
+			if len(e.Args) != 1 {
+				return nil, false
+			}
+			return p.funcValue(pkg, e.Args[0], seen)
+		}
+		if id := calledIdent(e.Fun); id != nil {
+			switch f := pkg.info.Uses[id].(type) {
+			case *types.Func:
+				return p.funcTargets(f), true
+			case nil, *types.Builtin:
+				return nil, true
+			}
+		}
+	case *ast.Ident:
+		return p.namedValue(pkg, e, seen)
+	case *ast.SelectorExpr:
+		if selection := pkg.info.Selections[e]; selection != nil && selection.Kind() == types.FieldVal {
+			field := selection.Obj().(*types.Var).Origin()
+			return p.storedValues(p.fields[field], field, seen)
+		}
+		return p.namedValue(pkg, e.Sel, seen)
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		if f, ok := pkg.info.Uses[calledIdent(e)].(*types.Func); ok {
+			return p.funcTargets(f), true
 		}
 	}
-	return nil
+	return nil, false
+}
+
+func (p *Program) namedValue(pkg *programPackage, id *ast.Ident, seen map[*types.Var]bool) ([]ast.Node, bool) {
+	switch obj := pkg.info.Uses[id].(type) {
+	case *types.Func:
+		return p.funcTargets(obj), true
+	case *types.Var:
+		return p.storedValues(p.assigned[obj], obj, seen)
+	case nil, *types.Nil:
+		return nil, true
+	}
+	return nil, false
+}
+
+func (p *Program) storedValues(values []programValue, v *types.Var, seen map[*types.Var]bool) ([]ast.Node, bool) {
+	if seen[v] {
+		return nil, true
+	}
+	seen[v] = true
+	var targets []ast.Node
+	resolved := true
+	for _, value := range values {
+		found, ok := p.funcValue(value.pkg, value.expr, seen)
+		targets = append(targets, found...)
+		resolved = resolved && ok
+	}
+	return targets, resolved
+}
+
+func (p *Program) callsValue(pkg *programPackage, fun ast.Expr) bool {
+	switch fun := fun.(type) {
+	case *ast.Ident:
+		_, ok := pkg.info.Uses[fun].(*types.Var)
+		return ok
+	case *ast.SelectorExpr:
+		_, ok := pkg.info.Uses[fun.Sel].(*types.Var)
+		return ok && pkg.info.Selections[fun] == nil
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		_, ok := pkg.info.Uses[calledIdent(fun)].(*types.Var)
+		return ok
+	case *ast.CallExpr, *ast.TypeAssertExpr:
+		return true
+	}
+	return false
 }
 
 func interfaceMethod(f *types.Func) bool {
@@ -821,6 +888,8 @@ func (p *Program) effect(pkg *programPackage, call *ast.CallExpr, statements Sta
 // started or in line, and answers each call they make that has the effect statements finds or
 // reaches it or one of targets, each an import path, a dot, an optional receiver type and a dot,
 // and a function name: a call of a function outside the package, or a call with the effect itself.
+// A variable called or passed as a function is followed to each function the program assigns it,
+// and Calls fails, naming each by file and line, on a function value it cannot follow so.
 func (p *Program) Calls(entry string, statements Statements, targets []string) ([]Call, error) {
 	var start *ast.FuncDecl
 	for node, pkg := range p.owners {
@@ -850,8 +919,11 @@ func (p *Program) Calls(entry string, statements Statements, targets []string) (
 		}
 		reaches[target] = reach(p.static, map[ast.Node]string{decl: target})
 	}
-	walk := &bootWalk{p: p, leaf: leaf, effects: reach(p.full, leaves), reaches: reaches, visited: map[bootVisit]bool{}, calls: map[string]*Call{}}
+	walk := &bootWalk{p: p, leaf: leaf, effects: reach(p.full, leaves), reaches: reaches, visited: map[bootVisit]bool{}, calls: map[string]*Call{}, unresolved: map[string]bool{}}
 	walk.visit(start, false)
+	if len(walk.unresolved) > 0 {
+		return nil, errors.New(strings.Join(slices.Sorted(maps.Keys(walk.unresolved)), "\n"))
+	}
 	var calls []Call
 	for _, id := range slices.Sorted(maps.Keys(walk.calls)) {
 		calls = append(calls, *walk.calls[id])
@@ -933,12 +1005,13 @@ type bootVisit struct {
 }
 
 type bootWalk struct {
-	p       *Program
-	leaf    func(*programPackage, *ast.CallExpr) bool
-	effects reached
-	reaches map[string]reached
-	visited map[bootVisit]bool
-	calls   map[string]*Call
+	p          *Program
+	leaf       func(*programPackage, *ast.CallExpr) bool
+	effects    reached
+	reaches    map[string]reached
+	visited    map[bootVisit]bool
+	calls      map[string]*Call
+	unresolved map[string]bool
 }
 
 func (w *bootWalk) visit(node ast.Node, started bool) {
@@ -991,13 +1064,27 @@ func (w *bootWalk) operand(pkg *programPackage, label string, expr ast.Expr, sta
 			}
 			return false
 		case *ast.Ident:
-			if f, ok := pkg.info.Uses[x].(*types.Func); ok {
-				values = append(values, w.p.funcTargets(f)...)
+			switch obj := pkg.info.Uses[x].(type) {
+			case *types.Func:
+				values = append(values, w.p.funcTargets(obj)...)
+			case *types.Var:
+				if _, ok := obj.Type().Underlying().(*types.Signature); ok && !obj.IsField() {
+					values = append(values, w.resolve(pkg, label, x)...)
+				}
 			}
 		}
 		return true
 	})
 	return values
+}
+
+func (w *bootWalk) resolve(pkg *programPackage, label string, expr ast.Expr) []ast.Node {
+	targets, ok := w.p.funcValue(pkg, expr, map[*types.Var]bool{})
+	if !ok {
+		w.unresolved[fmt.Sprintf("%s: %s: %s is a function value this reading cannot resolve to the functions it may hold",
+			w.p.position(expr.Pos()), label, types.ExprString(expr))] = true
+	}
+	return targets
 }
 
 func (w *bootWalk) split(nodes []ast.Node) (inside, outside []ast.Node) {
@@ -1017,7 +1104,7 @@ func (w *bootWalk) call(pkg *programPackage, label string, call *ast.CallExpr, s
 			w.walk(pkg, label, lit.Body, true)
 			return
 		}
-		inside, outside := w.split(w.p.valueTargets(pkg, call.Args[0]))
+		inside, outside := w.split(w.resolve(pkg, label, call.Args[0]))
 		for _, node := range inside {
 			w.visit(node, true)
 		}
@@ -1039,6 +1126,9 @@ func (w *bootWalk) call(pkg *programPackage, label string, call *ast.CallExpr, s
 		if f, ok := pkg.info.Uses[id].(*types.Func); ok {
 			targets = append(targets, w.p.funcTargets(f)...)
 		}
+	}
+	if fun := ast.Unparen(call.Fun); w.p.callsValue(pkg, fun) {
+		targets = append(targets, w.resolve(pkg, label, fun)...)
 	}
 	inside, outside := w.split(targets)
 	lexical := len(outside) == 0 && len(inside) > 0

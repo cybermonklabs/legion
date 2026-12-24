@@ -64,7 +64,8 @@ bun_script_test(
 all_files()
 
 # Job test-x86_64: answers-check.sh against a fake dispatch on PATH that the test writes (no
-# Dispatch); both scripts read JSON with the declared jq.
+# Dispatch); both scripts read JSON with the declared jq, and the script reads the fixture git
+# repository the test makes with the declared git.
 # keep
 tool_harness_test(
     name = "answers_check_test",
@@ -73,5 +74,8 @@ tool_harness_test(
     data = ["answers-check.sh"],
     deadline = 60,
     tags = ["x86_64"],
-    tools = ["jq"],
+    tools = [
+        "git",
+        "jq",
+    ],
 )

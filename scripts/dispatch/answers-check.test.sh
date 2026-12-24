@@ -5,7 +5,10 @@
 # issue, artifact and version, and fails (exit 1) for a version it has no fixture for. ACME-1's
 # findings document is answered only at version 3 and its proposals document only at version 2
 # (the --findings-version 2 case alone adds a findings fixture at version 2), so the passing case
-# proves the script reads those versions.
+# proves the script reads those versions. Each case but the one outside a git repository runs in
+# cmd/ of a fixture git repository whose only tests, in pkg/one_test.go, are TestOne and TestTwo,
+# the names the passing rows' evidence holds; cmd/ holds no test, so the passing case proves the
+# script reads the whole repository.
 #
 # It covers one case each: a passing table; a missing id; a doubled id; a row with no evidence; a
 # row naming an absent spec block (#b-r-nonesuch@v3); a rejected row with no rejected_by; the
@@ -14,9 +17,13 @@
 # index); a holder with no version; a spec holder at a version that exists but does not hold the
 # block (v2; the block is in v3); a spec holder at a version newer than the approved one (v4, the
 # approved is v3); an artifact holder (ACME-2's findings-md at v2) that passes inside a passing
-# table; the same entry at a version that does not hold it (v1); --findings-version 2, which reads
-# version 2's different ids; and --findings-version x, a usage error (exit 2). Each case asserts
-# the exit status and the line that names the fault.
+# table; the same entry at a version that does not hold it (v1); a row whose evidence names
+# TestOne/case and TestGone, which only pkg/gone.go, not a test file, declares (the line names
+# TestGone alone); a row whose evidence holds PENDING (the line names the first 80 characters of
+# the evidence) and a row whose answer is PENDING; a row naming a test, run outside any git
+# repository (exit 2); --findings-version 2, which reads version 2's different ids; and
+# --findings-version x, a usage error (exit 2). Each case asserts the exit status and the line
+# that names the fault.
 #
 # Run it with `bash scripts/dispatch/answers-check.test.sh` from the repository root.
 set -uo pipefail
@@ -177,6 +184,30 @@ cat >"$fix/ACME-2.findings-md.v2.txt" <<'EOF'
 Document token: sha256:cafef00e
 EOF
 
+# The repository each case runs in: its tests are TestOne and TestTwo; pkg/gone.go declares
+# TestGone, but it is not a test file. cmd/ holds no test.
+tree=$tmp/tree
+mkdir -p "$tree/pkg" "$tree/cmd"
+cat >"$tree/pkg/one_test.go" <<'EOF'
+package pkg
+
+import "testing"
+
+func TestOne(t *testing.T) {}
+
+func TestTwo(t *testing.T) {}
+EOF
+cat >"$tree/pkg/gone.go" <<'EOF'
+package pkg
+
+import "testing"
+
+func TestGone(t *testing.T) {}
+EOF
+git -C "$tree" init -q
+git -C "$tree" add pkg
+run_dir=$tree/cmd
+
 # The passing rows: one per id, each with an answer, evidence, and (for F-acme-01) a holder the
 # fixtures hold at the version it names. The handoff's body is `{"answers": <these rows>}`.
 pass_rows='[
@@ -228,20 +259,38 @@ jq -c '[.[] | if .entry == "F-acme-02" then .holders = ["dispatch://ACME-2/artif
 # A table that matches ACME-1's findings at version 2 (F-acme-01, F-acme-03) and proposals at v2.
 jq -c '[.[] | if .entry == "F-acme-02" then .entry = "F-acme-03" else . end]' <<<"$pass_rows" >"$fix/findings-v2.json"
 
+# A table whose F-acme-02 evidence names TestOne (with a subtest) and TestGone, which no test declares.
+jq -c --arg ev "go test -run 'TestOne/case|TestGone' ./pkg" \
+  '[.[] | if .entry == "F-acme-02" then .evidence = $ev else . end]' <<<"$pass_rows" >"$fix/gonetest.json"
+
+# A table whose P-acme-01 evidence waits for a run, in 100 characters.
+jq -c --arg ev 'PENDING: the c-series run at the head; this row takes its result when the run ends, which it has not' \
+  '[.[] | if .entry == "P-acme-01" then .evidence = $ev else . end]' <<<"$pass_rows" >"$fix/pending-evidence.json"
+
+# A table whose F-acme-02 answer waits for a run.
+jq -c '[.[] | if .entry == "F-acme-02" then .answer = "PENDING" else . end]' <<<"$pass_rows" >"$fix/pending-answer.json"
+
 export FIX=$fix
 
 # ---- the cases ------------------------------------------------------------------------------
 
-# assert NAME WANT_EXIT WANT_LINE -- <answers-check.sh args>
-assert() {
-  local name=$1 want_exit=$2 want_line=$3; shift 4
+# assert NAME WANT_EXIT WANT_LINE -- <answers-check.sh args>: run the script in $run_dir; it must
+# exit WANT_EXIT and a line of its output must hold WANT_LINE.
+assert() { check_run -qF "$@"; }
+
+# assert_line NAME WANT_EXIT WANT_LINE -- <answers-check.sh args>: as assert, but WANT_LINE must be
+# a whole line of the output.
+assert_line() { check_run -qxF "$@"; }
+
+check_run() {
+  local how=$1 name=$2 want_exit=$3 want_line=$4; shift 5
   local out rc
-  out=$(bash "$script" "$@" 2>&1); rc=$?
+  out=$(cd -- "$run_dir" && bash "$script" "$@" 2>&1); rc=$?
   if [ "$rc" -ne "$want_exit" ]; then
     fail '%s: exit %s, want %s\n%s' "$name" "$rc" "$want_exit" "$out"
     return
   fi
-  if [ -n "$want_line" ] && ! grep -qF -- "$want_line" <<<"$out"; then
+  if [ -n "$want_line" ] && ! grep "$how" -- "$want_line" <<<"$out"; then
     fail '%s: output names no "%s"\n%s' "$name" "$want_line" "$out"
     return
   fi
@@ -286,6 +335,24 @@ assert "an artifact holder at a version that holds the entry passes" 0 "answers-
   -- --issue ACME-1 --table "$fix/artifact.json"
 assert "an artifact holder at a version without the entry is refused" 1 "holder dispatch://ACME-2/artifact/findings-md#F-other-01@v1 names no entry" \
   -- --issue ACME-1 --table "$fix/oldartifact.json"
+
+# Each Go test the evidence names must be declared by a test file of the repository the script runs in.
+assert_line "a row naming a test no test file declares is refused" 1 "F-acme-02: evidence names TestGone, which no test of the tree declares" \
+  -- --issue ACME-1 --table "$fix/gonetest.json"
+export GIT_CEILING_DIRECTORIES=$tmp
+mkdir -p "$tmp/plain"
+run_dir=$tmp/plain
+assert "a row naming a test outside a git repository exits 2, naming the read" 2 "git grep for the Go tests of the repository at $tmp/plain failed" \
+  -- --issue ACME-1 --table "$fix/pass.json"
+run_dir=$tree/cmd
+unset GIT_CEILING_DIRECTORIES
+
+# A row that waits for a run is not answered.
+assert_line "a row whose evidence is PENDING is refused, naming 80 characters of it" 1 \
+  "P-acme-01: pending: PENDING: the c-series run at the head; this row takes its result when the run en" \
+  -- --issue ACME-1 --table "$fix/pending-evidence.json"
+assert_line "a row whose answer is PENDING is refused" 1 "F-acme-02: pending: TestTwo" \
+  -- --issue ACME-1 --table "$fix/pending-answer.json"
 
 # --findings-version reads that version: only version 2 holds F-acme-03. The fixture exists for
 # this case alone, so every other case proves the default read is version 3.
