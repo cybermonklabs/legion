@@ -30,14 +30,14 @@ func TestTheDefaultHooksReturnTheirHandle(t *testing.T) {
 	t.Setenv("ENVOY_STOREAUDIT_SITES", sites)
 	conn := &nats.Conn{}
 	legacy := &legacyContext{}
-	require.Same(t, legacy, siterecord.JetStream(legacy, conn))
+	require.Same(t, legacy, siterecord.JetStream(legacy, conn, nil))
 	streams := &jetStream{}
 	require.Same(t, streams, siterecord.JetStreamNew(streams))
 	given := []nats.JSOpt{nats.ClientTrace{}}
 	traced := siterecord.LegacyTrace(conn, given)
 	require.Len(t, traced, 1)
 	require.Same(t, &given[0], &traced[0])
-	require.Nil(t, siterecord.TypedTrace(conn))
+	require.Nil(t, siterecord.TypedTrace(conn, nil))
 	ctx := context.Background()
 	allocations := testing.AllocsPerRun(10, func() {
 		recorded := siterecord.Raw(ctx, conn, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS")

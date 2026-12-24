@@ -35,8 +35,8 @@ func recorderTransport(conn *nats.Conn) siterecord.Transport {
 	}}
 }
 
-func recorderTypedOptions(conn *nats.Conn) []jetstream.JetStreamOpt {
-	return siterecord.TypedTrace(conn)
+func recorderTypedOptions(conn *nats.Conn, opts []jetstream.JetStreamOpt) []jetstream.JetStreamOpt {
+	return siterecord.TypedTrace(conn, opts)
 }
 
 // recorderReturned drops a raw request that the bus refused before its publish, and otherwise

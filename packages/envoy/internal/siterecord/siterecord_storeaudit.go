@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -24,8 +25,9 @@ const sitesVariable = "ENVOY_STOREAUDIT_SITES"
 // wall clock), its callee where a wrapper scoped the call (a nats.go method by its package, the
 // interface that declares it and its name), its exact subject with the verb and the store the
 // subject names (KV_<bucket> for a bucket; none for the stream names or the stream list), the
-// socket's local and remote endpoints, and the frames of its callers, outward from the callee's
-// own. A terminal line holds only the id and confirmed or dropped, once for each candidate.
+// socket's local and remote endpoints, the frames of its callers, outward from the callee's own,
+// and whether the request waited at the rig's gate (gated). A terminal line holds only the id and
+// confirmed or dropped, once for each candidate.
 type record struct {
 	ID         uint64  `json:"id"`
 	Event      string  `json:"event"`
@@ -39,6 +41,7 @@ type record struct {
 	LocalAddr  string  `json:"local_addr,omitempty"`
 	RemoteAddr string  `json:"remote_addr,omitempty"`
 	Frames     []frame `json:"frames,omitempty"`
+	Gated      bool    `json:"gated,omitempty"`
 }
 
 // frame is one caller: its function's full name, its file as the build names it and the line of
@@ -165,106 +168,125 @@ func goroutine() uint64 {
 	return parsed
 }
 
-func legacyContext(opts []nats.JSOpt) context.Context {
+// legacyCall is the context and the wait a legacy call's own opts give it, which nats.go turns into
+// the call's deadline (getJSContextOpts).
+func legacyCall(opts []nats.JSOpt) (ctx context.Context, wait time.Duration) {
 	for _, opt := range opts {
-		if given, ok := opt.(nats.ContextOpt); ok {
-			return given.Context
+		switch given := opt.(type) {
+		case nats.ContextOpt:
+			ctx = given.Context
+		case nats.MaxWait:
+			wait = time.Duration(given)
 		}
 	}
-	return nil
+	return ctx, wait
 }
 
-// JetStream wraps js so each stream request of its methods is scoped to the call that sent it, but
-// for the listings of KeyValueStoreNames and KeyValueStores, and each bucket handle it opens too.
-func JetStream(js nats.JetStreamContext, conn *nats.Conn) nats.JetStreamContext {
+// handleWait is the wait a legacy handle made with opts gives each call that brings neither a
+// context nor a wait of its own: its MaxWait, else nats.go's default (js.go, defaultRequestWait).
+func handleWait(opts []nats.JSOpt) time.Duration {
+	wait := 5 * time.Second
+	for _, opt := range opts {
+		if given, ok := opt.(nats.MaxWait); ok {
+			wait = time.Duration(given)
+		}
+	}
+	return wait
+}
+
+// JetStream wraps js, the handle opts made, so each stream request of its methods is scoped to the
+// call that sent it, but for the listings of KeyValueStoreNames and KeyValueStores, and each bucket
+// handle it opens too.
+func JetStream(js nats.JetStreamContext, conn *nats.Conn, opts []nats.JSOpt) nats.JetStreamContext {
 	if js == nil {
 		return nil
 	}
-	return recordedContext{JetStreamContext: js, conn: conn}
+	return recordedContext{JetStreamContext: js, conn: conn, wait: handleWait(opts)}
 }
 
 type recordedContext struct {
 	nats.JetStreamContext
 	conn *nats.Conn
+	wait time.Duration
 }
 
 func (j recordedContext) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (info *nats.StreamInfo, err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.AddStream(cfg, opts...)
 }
 
 func (j recordedContext) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (info *nats.StreamInfo, err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.UpdateStream(cfg, opts...)
 }
 
 func (j recordedContext) DeleteStream(name string, opts ...nats.JSOpt) (err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.DeleteStream(name, opts...)
 }
 
 func (j recordedContext) StreamInfo(name string, opts ...nats.JSOpt) (info *nats.StreamInfo, err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.StreamInfo(name, opts...)
 }
 
 func (j recordedContext) PurgeStream(name string, opts ...nats.JSOpt) (err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.PurgeStream(name, opts...)
 }
 
 func (j recordedContext) StreamsInfo(opts ...nats.JSOpt) <-chan *nats.StreamInfo {
-	s, _ := legacyStreams.begin(legacyContext(opts))
+	s, _ := legacyStreams.beginLegacy(opts)
 	detachedScope(s)
-	opts = withLegacyTrace(connectionFor(j.conn), s, opts)
+	opts = withLegacyTrace(connectionFor(j.conn), s, opts, j.wait)
 	return forwardList(s.ctx, j.JetStreamContext.StreamsInfo(opts...), s)
 }
 
 func (j recordedContext) Streams(opts ...nats.JSOpt) <-chan *nats.StreamInfo {
-	s, _ := legacyStreams.begin(legacyContext(opts))
+	s, _ := legacyStreams.beginLegacy(opts)
 	detachedScope(s)
-	opts = withLegacyTrace(connectionFor(j.conn), s, opts)
+	opts = withLegacyTrace(connectionFor(j.conn), s, opts, j.wait)
 	return forwardList(s.ctx, j.JetStreamContext.Streams(opts...), s)
 }
 
 func (j recordedContext) StreamNames(opts ...nats.JSOpt) <-chan string {
-	s, _ := legacyStreams.begin(legacyContext(opts))
+	s, _ := legacyStreams.beginLegacy(opts)
 	detachedScope(s)
-	opts = withLegacyTrace(connectionFor(j.conn), s, opts)
+	opts = withLegacyTrace(connectionFor(j.conn), s, opts, j.wait)
 	return forwardList(s.ctx, j.JetStreamContext.StreamNames(opts...), s)
 }
 
 func (j recordedContext) GetMsg(name string, seq uint64, opts ...nats.JSOpt) (msg *nats.RawStreamMsg, err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.GetMsg(name, seq, opts...)
 }
 
 func (j recordedContext) GetLastMsg(name, subject string, opts ...nats.JSOpt) (msg *nats.RawStreamMsg, err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.GetLastMsg(name, subject, opts...)
 }
 
 func (j recordedContext) DeleteMsg(name string, seq uint64, opts ...nats.JSOpt) (err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.DeleteMsg(name, seq, opts...)
 }
 
 func (j recordedContext) SecureDeleteMsg(name string, seq uint64, opts ...nats.JSOpt) (err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.SecureDeleteMsg(name, seq, opts...)
 }
 
 func (j recordedContext) StreamNameBySubject(subject string, opts ...nats.JSOpt) (name string, err error) {
-	_, end := legacyStreams.begin(legacyContext(opts))
+	_, end := legacyStreams.beginLegacy(opts)
 	defer func() { end(err) }()
 	return j.JetStreamContext.StreamNameBySubject(subject, opts...)
 }

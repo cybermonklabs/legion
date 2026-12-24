@@ -1,14 +1,14 @@
 //go:build !storeaudit
 
 // Package siterecord holds the hook points of the store audit's site recorder: internal/bus passes
-// the options of each legacy JetStream handle it makes through LegacyTrace and adds TypedTrace to
-// each typed one, wraps each handle in JetStream or JetStreamNew, calls Raw at each raw stream
-// request it sends and Denied at each publish refusal, and calls Spawn and Adopt around each
-// goroutine of its own that sends a request for its caller. In a build without the storeaudit tag,
-// production's, each hook does nothing, gives no option and hands its handle or options back as it
-// was given. The storeaudit build (siterecord_storeaudit.go) records each stream request with its
-// callers and confirms that it reached the server, so the audit (internal/storeaudit) tells which
-// site sent it.
+// the options of each legacy JetStream handle it makes through LegacyTrace and JetStream, adds
+// TypedTrace, made from a typed handle's options, to each typed one and wraps it in JetStreamNew,
+// calls Raw at each raw stream request it sends and Denied at each publish refusal, and calls Spawn
+// and Adopt around each goroutine of its own that sends a request for its caller. In a build
+// without the storeaudit tag, production's, each hook does nothing, gives no option and hands its
+// handle or options back as it was given. The storeaudit build (siterecord_storeaudit.go) records
+// each stream request with its callers and confirms that it reached the server, so the audit
+// (internal/storeaudit) tells which site sent it.
 package siterecord
 
 import (
@@ -24,13 +24,15 @@ type Token struct{}
 // Request is a raw stream request the recorder follows (Raw).
 type Request struct{}
 
-func JetStream(js nats.JetStreamContext, _ *nats.Conn) nats.JetStreamContext { return js }
+func JetStream(js nats.JetStreamContext, _ *nats.Conn, _ []nats.JSOpt) nats.JetStreamContext {
+	return js
+}
 
 func JetStreamNew(js jetstream.JetStream) jetstream.JetStream { return js }
 
 func LegacyTrace(_ *nats.Conn, opts []nats.JSOpt) []nats.JSOpt { return opts }
 
-func TypedTrace(*nats.Conn) []jetstream.JetStreamOpt { return nil }
+func TypedTrace(*nats.Conn, []jetstream.JetStreamOpt) []jetstream.JetStreamOpt { return nil }
 
 func Denied(*nats.Conn) {}
 
