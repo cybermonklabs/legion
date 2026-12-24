@@ -59,9 +59,10 @@ In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and 
 npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
 A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
 A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
-`release.yaml`'s production arrivals share one `release-production` concurrency group, which holds one running and one pending run; a newer arrival replaces the pending one.
-To release the commit of a replaced run, rerun it with `gh run rerun <run-id>`, which keeps its source commit.
-A release waits for no CI run: each arrival releases its own `main` commit, unless every publisher already finished that commit.
+Pushes and manual dispatches to `main` share `release-production`. The group holds one running and one pending run; a new arrival replaces the pending one, but never the running one.
+The source job checks the exact `refs/heads/main` spelling before any publisher starts. GitHub matches the concurrency group condition without regard to case, so do not dispatch to a case variant of `main`.
+The newer commit covers earlier changes still present in it. Each publisher selects unreleased changes using its own paths and last release tag.
+Neither a staging CI completion nor a merge-queue CI completion can displace a pending release.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

@@ -135,6 +135,14 @@ def release_targets():
         ],
     )
 
+    tool_harness_test(
+        name = "release_nats_hub_archive_test",
+        size = "small",
+        src = "release-nats-hub-archive.test.py",
+        data = ["//:.github/workflows/release-envoy-infra.yaml"],
+        tools = ["jq", "pyyaml", "tar"],
+    )
+
     go_test(
         name = "release_concurrency_test",
         srcs = [
