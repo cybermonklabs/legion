@@ -138,9 +138,9 @@ var errCrash = errors.New("sim: the process that made this call died")
 
 // database is a migrated harness log and a pool for reading its rows and setting fixture state.
 type database struct {
-	dsn   string
-	log   *sessionlog.PG
-	pool  *pgxpool.Pool
+	dsn  string
+	log  *sessionlog.PG
+	pool *pgxpool.Pool
 }
 
 func openDatabase(t *testing.T, lease time.Duration) *database {
