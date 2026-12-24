@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search",
 	Auth:    authAny,
+	Sight:   sightFiltered,
 	Description: searchDescription(searchDeclaresFour) +
 		" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
@@ -53,19 +54,13 @@ var _ = declareRoute(routeDecl{
 		"INVALID_UPDATED_SINCE, INVALID_KEYWORDS_ONLY, or INVALID_QUERY as applicable. Older pages can still " +
 		"send these filters here. If indexed text would exceed the PostgreSQL search-vector size limit, the " +
 		"keyword index uses the opening part of the text.",
-	Handler:   (*server).search,
-	Successor: deletedFor(http.MethodGet, "/search-results"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
-	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
-	// The snippet tree is in the list for an ask hit alone, whose wording at the cut no record may
-	// give: a past-time search draws every other snippet tree from the headline of the text at the
-	// cut.
+	Handler:      (*server).search,
+	Successor:    deletedFor(http.MethodGet, "/search-results"),
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
+	Shape:        routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
 	AbsentFields: asof.SearchFields(),
 })
 
-// searchTimingDescription states the deployment's bounds: a server the deployment builds sets no
-// cutStatementBound, searchBound or searchCutKeywordBudget, so the zero server's split at a cut,
-// of SearchStatementBound, is the one it searches under.
 func searchTimingDescription() string {
 	meaning, keyword := (&server{}).searchBoundsAtACut()
 	return fmt.Sprintf(

@@ -17,34 +17,25 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// Event wraps an issue's workflow event for the composed step.
 func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 	return composed.WorkflowCoreEvent(issue, event)
 }
 
-// composedCore adapts the owner's composed workflow step. Its project state is locked and stored
-// once per project, not once per issue. step is that composed step (stepWorkflow, or RunnerUnder's
-// under its limits); its output's owed identities are bound (bindOwedIdentities) whatever step
-// produced it.
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
 }
 
-// stepWorkflow is Runner's composed step: the owner's workflow core and obligation table under
-// the default limits. The daemon's own runner (RunnerUnder) steps the same composed.StepWorkflow
-// under the limits it is given, the default ones in production.
 func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
 
 var _ corerun.Core[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
 
-// project is the project of subject, an issue the record holds.
 func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (string, error) {
 	issue, err := c.Core.issue(ctx, tx, subject)
 	if err != nil {
@@ -53,14 +44,9 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 	return issue.Project, nil
 }
 
-// LockComposition takes the project row before the runner locks its subject. A project with no
-// row gets one whose table mints its effects, and so its points, above every point id the runner
-// spent for the project: a point is applied once by its key (point:<project>:<id>), and the
-// runner's spent keys outlive the table (the way back of 20261217084904 drops the table alone), so
-// a table started at 0 would ask points whose keys are already spent, which then fire nothing.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
-	if err := intake.SerializeFacts(ctx, tx); err != nil {
-		return 0, fmt.Errorf("serialize the composed fact: %w", err)
+	if err := treelock.Ensure(ctx, tx); err != nil {
+		return 0, fmt.Errorf("take the project barrier for the composed fact: %w", err)
 	}
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
@@ -71,6 +57,9 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 		return 0, fmt.Errorf("read the project obligation table: %w", err)
 	}
 	if !held {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return 0, err
+		}
 		prefix := "point:" + project + ":"
 		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
 			select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($3) + 1)::bigint), 0)))
@@ -86,8 +75,6 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	return now, nil
 }
 
-// At gives the composed step the event at runner time at, and answers the source time the event
-// carried, which the runner stores beside the runner time (corerun.Core.At).
 func (composedCore) At(event composed.WorkflowEvent, at core.Time) (composed.WorkflowEvent, core.Time) {
 	var source core.Time
 	switch event.Part {
@@ -140,9 +127,6 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
 	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
-		// The start the step owes on the report it applies reads it where the core read it
-		// (appliedRow): the step may clear the row it completes from it (a return to the place the
-		// task stands at), so the record holds no completion of it.
 		var site workflow.ReportSite
 		sited := false
 		for _, issue := range state.Issues {
@@ -156,11 +140,12 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
+	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
+		return composed.WorkflowState{}, nil, err
+	}
 	return next, effects, nil
 }
 
-// SaveAt persists the project table, the issue state, the live projection of each obligation and
-// the cancellation of ended points in the same transaction as the effects.
 func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState) error {
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
@@ -213,9 +198,6 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 				return fmt.Errorf("clear the ended obligation's start failure: %w", err)
 			}
 		}
-		// The ended obligation's points that no lane has claimed go with it. A point a lane is
-		// running is left to that run, which finds the obligation ended (PointEvent) and finishes
-		// its row with nothing done.
 		if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and project = $2 and lease_until is null
 			and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`,
 			string(record.OutboxKindCorePoint), project, Name, old.ID.Kind, old.ID.Subject, old.ID.Episode); err != nil {
@@ -265,9 +247,6 @@ func (c composedCore) Effect(effect composed.WorkflowEffect) corerun.Effect {
 	return corerun.Effect{Kind: string(effect.Part), Auxiliary: true, Carry: true}
 }
 
-// Carry gives a workflow effect to the core's own carrier (Core.Carry), a stop's notice among them,
-// which the outbox publishes as it publishes every notice of the core's; and a table effect to its
-// carrier (carryTable).
 func (c composedCore) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, effect composed.WorkflowEffect) error {
 	switch effect.Part {
 	case composed.PartWorkflow:
@@ -285,8 +264,6 @@ func (c composedCore) Carry(ctx context.Context, tx pgx.Tx, subject string, at c
 	return fmt.Errorf("unknown composed effect part %q", effect.Part)
 }
 
-// startFailureReader is implemented by the store that records lease-fenced
-// failures for a specific generation and owed effect.
 type startFailureReader interface {
 	StartFailure(context.Context, pgx.Tx, string, string, int64, int64) (string, bool, error)
 }
@@ -302,8 +279,6 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if row.Project != project {
 			return fmt.Errorf("point issue %s belongs to %s, not %s", subject, row.Project, project)
 		}
-		// The point is queued whole on the outbox, due at its runner time, on the issue it is a
-		// point of: its lane runs it then (record.CorePoint, corerun.Runner.DeliverPoint).
 		queued, err := record.NewOutboxRow(subject, record.CorePoint{Core: Name, Project: project, ID: int64(effect.ID), Due: int64(effect.At),
 			Obligation: *ref, Point: string(effect.Point)}, time.UnixMilli(int64(effect.At)).UTC())
 		if err != nil {
@@ -314,12 +289,9 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.IssueAlert:
-		// R7's alert point: the obligation still open there goes on its issue as a Dispatch message
-		// and to the deployment's alert route as one alert, both queued in this transaction, and
-		// no agent, the controller included, is told (record.ObligationAlert).
 		text := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point; no agent carries it, "+
 			"and it joins the project's outage item if it is still open at its outage point.", ref.Kind, ref.Subject, ref.Episode)
-		_, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
+		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
 		if err != nil {
 			return fmt.Errorf("read the alert point's start error: %w", err)
 		}
@@ -332,7 +304,7 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		}
 		return c.Core.flow.Enqueue(ctx, tx, subject, alert)
 	case composed.OutageJoin:
-		issue, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
+		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
 		if err != nil {
 			return fmt.Errorf("read the outage's exact start failure: %w", err)
 		}
@@ -341,10 +313,10 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 			lastError = startError
 		}
 		if _, err := tx.Exec(ctx, `insert into core_outage_origins (core, project, item, issue)
-			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, issue); err != nil {
+			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, subject); err != nil {
 			return fmt.Errorf("record the outage's origin: %w", err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
+		return c.Core.flow.Enqueue(ctx, tx, subject, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
 			Effect: int64(effect.ID), Obligation: ref, LastError: lastError})
 	case composed.OutageEnd:
 		var issue string
@@ -359,36 +331,27 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 	return fmt.Errorf("unknown table effect %q while applying %s", effect.Kind, subject)
 }
 
-// startErrorOf is the issue the live obligation ref opened on, its live projection's (written in
-// the apply that opened it, and standing while a point of it applies), and the start error
-// recorded against its owed start at that generation (core_start_errors, which the engine writes
-// when it refuses or fails the step's start), found false where none is recorded or ref is no step
-// obligation.
-func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project string, ref *record.ObligationRef) (string, string, bool, error) {
-	var issue string
+func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project, issue string, ref *record.ObligationRef) (string, bool, error) {
 	var generation int64
-	if err := tx.QueryRow(ctx, `select issue, generation from core_live_obligations
-		where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
-		Name, project, ref.Kind, ref.Subject, ref.Episode).Scan(&issue, &generation); err != nil {
-		return "", "", false, fmt.Errorf("read the obligation's issue and generation: %w", err)
+	if err := tx.QueryRow(ctx, `select generation from core_live_obligations
+		where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6`,
+		Name, project, issue, ref.Kind, ref.Subject, ref.Episode).Scan(&generation); err != nil {
+		return "", false, fmt.Errorf("read the obligation's issue and generation: %w", err)
 	}
 	if ref.Kind != workflow.ObligationStep {
-		return issue, "", false, nil
+		return "", false, nil
 	}
 	reader, ok := c.Core.store.(startFailureReader)
 	if !ok {
-		return "", "", false, fmt.Errorf("store reader is unavailable")
+		return "", false, fmt.Errorf("store reader is unavailable")
 	}
-	text, found, err := reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
-	if err != nil {
-		return "", "", false, err
-	}
-	return issue, text, found, nil
+	return reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
 }
 
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
-	var body []byte
-	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
+	body := []byte("{}")
+	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return composed.WorkflowState{}, err
 	}
 	state, err := decodeProjectState(body)
@@ -398,10 +361,6 @@ func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string
 	return state, nil
 }
 
-// decodeProjectState reads body, a project's saved composed state: its obligation table and no
-// issue state, as SaveAt writes it. A field that state does not hold is refused, not dropped, so a
-// state saved in another shape (the delivery route's Workflow, Delivery, Notices and Publishes)
-// never reads as an empty table.
 func decodeProjectState(body []byte) (composed.WorkflowState, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -415,11 +374,6 @@ func decodeProjectState(body []byte) (composed.WorkflowState, error) {
 	return state, nil
 }
 
-// PointEvent is the event of point p, read under its project's and its issue's locks: the table's
-// point event of p's obligation, carrying p's due time as its source time, the time it fell due,
-// which the runner stores beside the runner time it applies it at. A point whose obligation the
-// project's table holds no more (closed or mooted since the point was asked) answers false: its row
-// finishes with nothing done.
 func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
 	row, err := c.Core.issue(ctx, tx, p.Issue)
 	if err != nil {
@@ -436,12 +390,18 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point
 	if !slices.ContainsFunc(state.Table.Entries, func(entry composed.Entry) bool { return entry.ID == ref }) {
 		return composed.WorkflowEvent{}, false, nil
 	}
+	var owns bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_live_obligations
+		where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6)`,
+		Name, p.Project, p.Issue, ref.Kind, ref.Subject, ref.Episode).Scan(&owns); err != nil {
+		return composed.WorkflowEvent{}, false, fmt.Errorf("read the live obligation's owner: %w", err)
+	}
+	if !owns {
+		return composed.WorkflowEvent{}, false, fmt.Errorf("point issue %s does not own the live obligation %s %s episode %d", p.Issue, ref.Kind, ref.Subject, ref.Episode)
+	}
 	return composed.WorkflowTableEvent(composed.PointEvent(p.Due, ref, composed.Point(p.Point))), true, nil
 }
 
-// PointOf is the point the outbox row of issue carries (record.CorePoint), as the runner delivers
-// it (corerun.Runner.DeliverPoint). A point of another core is refused: this runner applies no
-// event of it.
 func PointOf(issue string, p record.CorePoint) (corerun.Point, error) {
 	if p.Core != Name {
 		return corerun.Point{}, fmt.Errorf("point %d of %s is the %s core's, not the %s core's", p.ID, issue, p.Core, Name)

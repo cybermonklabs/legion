@@ -9,9 +9,6 @@ import (
 	"slices"
 )
 
-// openDocsDefaultMixName is the committed reading the drive holds when -mix is empty: production's
-// peak of open documents of 2026-11-30, which open-docs-day wrote. The binary carries it, so the
-// drive holds it from any working directory.
 const openDocsDefaultMixName = "open-docs-2026-11-30.json"
 
 //go:embed open-docs-2026-11-30.json
@@ -20,12 +17,10 @@ var openDocsDefaultMix []byte
 const (
 	openDocsMixSourceLog             = "Dispatch's access log in Cloud Logging: the `_Default` bucket (30 days), or the deployment's 90-day request-log view"
 	openDocsMixSourceViewAfter30Days = "For a day older than 30 days, pass -view projects/<project>/locations/global/buckets/<bucket>/views/<view>."
-	openDocsMixSourceSizes           = "Dispatch API GET /api/v1/artifacts/{id}: the size of the newest version with created_at <= peak.at (model.VersionSize)."
+	openDocsMixSourceSizes           = "Dispatch API GET /api/v1/artifacts/{id}: the size of the newest version with created_at <= peak.at (versions.SizeOf)."
 	openDocsMixRule                  = "A document is open while at least one document socket (GET /ws/doc/{room}, status=101) to it is open (open = time - elapsed_ms <= t < time), counted once across processes; readings every 15 s from day.from; peak is the highest reading (first on a tie)."
 )
 
-// openDocsMix is the reading file (e.g. open-docs-2026-11-30.json) written by
-// open-docs-day -mix-out and read by open-docs.
 type openDocsMix struct {
 	Day       openDocsSeriesWindow `json:"day"`
 	Rule      string               `json:"rule"`
@@ -37,8 +32,6 @@ type openDocsMix struct {
 	Reading   string               `json:"reading"`
 }
 
-// openDocsMixSource describes the production log, filter and size rule with no project,
-// bucket or view names.
 type openDocsMixSource struct {
 	Log             string `json:"log"`
 	Query           string `json:"query"`
@@ -46,21 +39,17 @@ type openDocsMixSource struct {
 	Sizes           string `json:"sizes"`
 }
 
-// openDocsMixPeak holds the peak count, instant and socket count of the reading.
 type openDocsMixPeak struct {
 	Documents int    `json:"documents"`
 	At        string `json:"at"`
 	Sockets   int    `json:"sockets"`
 }
 
-// openDocsMixRow is one document open at the peak: its stored markdown bytes and socket count.
 type openDocsMixRow struct {
 	Bytes   int64 `json:"bytes"`
 	Sockets int   `json:"sockets"`
 }
 
-// openDocsMixBand is one size or socket band of the reading's distribution tables.
-// Sockets is present only for size bands.
 type openDocsMixBand struct {
 	By        string  `json:"by"`
 	Label     string  `json:"label"`
@@ -71,8 +60,6 @@ type openDocsMixBand struct {
 	Sockets   *int    `json:"sockets,omitempty"`
 }
 
-// openDocsBuildMix builds the reading file from the day window, filter text, peak reading,
-// rows (unsorted or sorted) and reading link.
 func openDocsBuildMix(
 	day openDocsSeriesWindow,
 	query string,
@@ -183,8 +170,6 @@ func openDocsBuildMixBands(rows []openDocsMixRow) []openDocsMixBand {
 	return bands
 }
 
-// openDocsLargestRemainderShares converts counts to percentages rounded to one decimal place
-// by the largest-remainder method so that non-empty totals sum to exactly 100.0.
 func openDocsLargestRemainderShares(counts []int) []float64 {
 	total := 0
 	for _, c := range counts {
@@ -222,7 +207,6 @@ func openDocsLargestRemainderShares(counts []int) []float64 {
 	return shares
 }
 
-// openDocsReadMix reads and validates a reading file written by open-docs-day -mix-out.
 func openDocsReadMix(path string) (openDocsMix, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -231,7 +215,6 @@ func openDocsReadMix(path string) (openDocsMix, error) {
 	return openDocsParseMix(path, b)
 }
 
-// openDocsParseMix decodes and validates a reading file's bytes, naming path in errors.
 func openDocsParseMix(path string, b []byte) (openDocsMix, error) {
 	var mix openDocsMix
 	if err := json.Unmarshal(b, &mix); err != nil {

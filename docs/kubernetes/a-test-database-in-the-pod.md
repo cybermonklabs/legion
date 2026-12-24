@@ -78,8 +78,11 @@ Then:
   The image build's toolchain step checks it in a database made from `template1`, so a script without the grant fails the build.
 
 - The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
-  `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` prepares a transaction and skips on a server that allows none, which is Postgres's default, so with the setting it runs in the pod as it does in CI rather than skipping in the pod alone.
-  One test prepares one transaction at a time, so 10 is room enough.
+  Four tests prepare transactions.
+  `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` skips on a server that allows none, which is Postgres's default, and `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` in the same package fails there.
+  `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `packages/envoy/internal/dispatch/store` skip there.
+  The setting lets all four run in the pod as they do in CI.
+  Each test prepares one transaction at a time, so 10 is room enough.
   A test binary that stops between its `prepare transaction` and its cleanup (a `go test -timeout` panic, a tool timeout, the memory guard) leaves its prepared transaction in the pod's cluster for the pod's life, where CI's server ends with the job.
   That transaction holds one of the ten slots, keeps its database from being dropped (`database "…" is being used by prepared transactions`) and holds back vacuum.
   `select gid, database from pg_prepared_xacts` lists it, and `rollback prepared '<gid>'`, run as the DSN's login connected to that database, removes it.
@@ -122,7 +125,8 @@ Then:
   It refuses a size under `4Gi` too, naming the size it read, as in `runtime.kubernetes.test_postgres_disk is 2Gi, under the 4Gi least size: the launcher resets the test database while its disk has under 2 GiB free, so a smaller disk would be reset at every check`.
   A disk of about 2 GiB never shows 2 GiB free, since the filesystem's metadata and its root reserve are not free to the server, so the check below would reset it at every tick; the least size leaves room above that floor for a fresh cluster and its WAL.
   Where it is set, every issue pod that runs the test database keeps the cluster on a generic ephemeral volume of that size in place of the `testpg` `emptyDir`, mounted at the same path:
-  a `ReadWriteOnce` claim on the class the issue's own disk is claimed on (`storage_class`, or the microVM block's in a microVM pod), made with the pod and deleted with it (`issuePod.mainVolumes`, `podkind.go`), as the issue's own disk is wherever the pod keeps no volume; under `keep_volume` the issue's disk outlives the pod and the test database's does not, so every pod still starts on an empty cluster.
+  a `ReadWriteOnce` claim on the class the issue's own disk is claimed on (`storage_class`, or the microVM block's in a microVM pod), made with the pod and deleted with it (`issuePod.mainVolumes`, `podkind.go`).
+  A kept checkout volume outlives the pod but the test database's disk does not, so every pod still starts on an empty cluster.
   The kubelet's ephemeral-storage limit counts a pod's `emptyDir` volumes, its containers' writable layers and its logs, and not a volume a claim provides ([Local ephemeral storage](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#local-ephemeral-storage), [Generic ephemeral volumes](https://kubernetes.io/docs/concepts/storage/ephemeral-volumes/#generic-ephemeral-volumes)), so a test database that fills its disk can no longer get its pod evicted.
   The daemon then starts the launcher with `--test-postgres-disk` right after `--test-postgres`, which tells it that the free bytes it reads on that disk are the cluster's own, and a launcher given `--test-postgres-disk` without `--test-postgres` refuses to start.
   The controller's pod, which runs no test database, gets neither the volume nor the flag.

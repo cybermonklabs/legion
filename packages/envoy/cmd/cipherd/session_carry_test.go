@@ -1,41 +1,3 @@
-// session_carry_test.go drives the REAL compiled broker on a real Postgres and measures one
-// thing: a session's grant, and its pending request, follow the session to a new box
-// (dispatch://INFRA-1167). A session is a name — the session_id its launcher states at
-// POST /v1/enrollments — and a box is whatever holds the launcher credential that enrols it. The
-// box is replaced far more often than the session it runs: a helper restarts, a machine is
-// rebuilt, a person signs in on a second machine. Today each of those enrols the session again
-// under a new enrollment row, and the grant a person approved stays with the row the first box
-// made: the moved session is refused its own grant (requests.Machine.Values, "this request or
-// grant belongs to another session"), and ending the old box's enrollment revokes that grant and
-// cancels whatever it still had pending (enroll.endEnrollment), so the session asks a person
-// again for a secret that person has already approved.
-//
-// Nothing here is a unit test. The binary is the one cmd/cipherd builds, the schema is a fresh one
-// on the test server, every request crosses a socket, each approval is a person signing in to the
-// broker's own page and pressing Approve, and the row counts are read with a database handle of
-// the test's own.
-//
-// Three shapes of "a new box", each on a session name of its own, because they differ in what the
-// broker can tell them apart by, and the carry has to hold for all three:
-//
-//   - The same machine credential with a new runtime id: a machine's own session restarting on the
-//     same box. The identity key is a file on that box's disk, so the exchange moves the one
-//     credential the machine already holds rather than minting another (google.MachineSubject),
-//     and only the runtime id is new.
-//   - A new machine credential of the same Google account: the box is replaced. A second identity
-//     token of the same fleet account, presented under a key of its own, mints a second launcher
-//     credential, because the key is part of the subject a credential is keyed by.
-//   - A person's second sign-in: the person signs in on a second box, under a second box key, and
-//     holds a credential per box (google.PersonSubject) with one login behind both.
-//
-// What every carry arm asserts is the same: the session, proving the enrollment the new box made,
-// reads the same value from the same grant id, and the broker holds exactly one requests row and
-// one grants row for the session name — the grant moved rather than a second one being asked for.
-// Two arms beside them take the orderings the incident takes: the old box's session ending before
-// the new one enrols, where the grant must still be live for the new enrollment to take, and a
-// request left pending across the move, where the approval has to land on the session as it
-// stands then. The last arm is the rule none of this may weaken: another session name, on either
-// box, is refused that grant.
 package main
 
 import (
@@ -58,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The session names this test's arms move from box to box, one per arm, so no arm's rows are
-// another's: every count below is taken by session name. A name belongs to one principal
-// (exchange.Set), and the principal here is the fleet's Google account for a machine's own
-// session and the person for a sign-in, so each name is claimed once and traded again under the
-// same principal however many boxes hold it.
 const (
 	carryRestartSession = "carry-same-credential"
 	carryRebuildSession = "carry-new-credential"
@@ -73,31 +30,14 @@ const (
 	carryStranger       = "carry-stranger"
 )
 
-// TestASessionsGrantFollowsItToANewBox is the live measurement of the carry: in each of the three
-// shapes a new box takes, a session enrols, asks for the secret a person owns, has that person
-// approve it on the broker's own page, reads the value, and then enrols the same session name on
-// the new box — where it must read the same value from the same grant, with no second request and
-// no second grant. Beside them: the old box's session ending before the new one enrols, a request
-// left pending across the move, and the refusal that must stand, another session name reaching
-// for that grant.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
-	// Three issuers this test controls: the cluster's, GitHub's, and the one standing in for
-	// Google, which the machine grant and the person sign-in both trade tokens of. The cluster's
-	// issuer serves the approval page's provider too, as the approval page's own fixture has one
-	// issuer serve both (approval_page_test.go), which is what lets a person sign in and press
-	// Approve against this broker.
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	github.PublishKey(t, "github-key")
 	googleKey := google.PublishKey(t, "google-key")
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 
-	// productionEnv already names the broker's own sign-in client, its secret file and the
-	// Workspace domain every approver here belongs to, so the issuer is the one setting this
-	// broker needs beyond the exchange's own.
 	broker := startBroker(t, brokerOptions{Env: append(
 		googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds),
 		"BROKER_SIGNIN_ISSUER="+cluster.URL())})
@@ -106,33 +46,21 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 
-	// Each subtest reads and writes through a rig of its own, holding that subtest's t: a
-	// failure a helper reports belongs to the arm that drove it.
 	newRig := func(t *testing.T) carryRig {
 		return carryRig{t: t, ctx: ctx, addr: broker.Addr, base: "http://" + broker.Addr, db: db,
 			google: google, googleKey: googleKey, signIn: cluster}
 	}
 
 	for _, shape := range []struct {
-		name    string
-		session string
-		// The secret the session asks for, what the store holds for it, and the person who
-		// approves it. A machine's own session acts for its fleet's service, so the secret the
-		// fleet's own person owns is the one it must wait for; a person's signed-in session is
-		// that person, so the one it must wait for is another person's.
+		name                    string
+		session                 string
 		secret, value, approver string
-		// boxes answers the box the session enrols on first and the box it moves to, in the
-		// shape's own way, and asserts what makes that shape the shape it is.
-		boxes func(rig carryRig) (box, box)
+		boxes                   func(rig carryRig) (box, box)
 	}{
 		{
 			name: "the same machine credential with a new runtime id", session: carryRestartSession,
 			secret: personSecret, value: personSecretValue, approver: fleetPerson,
 			boxes: func(rig carryRig) (box, box) {
-				// One box, one identity key, two trades: the helper trades again when its process
-				// restarts, reading the same identity key back from the same disk
-				// (helper.LoadOrMakeIdentityKey), so the exchange moves the credential the machine
-				// already holds under the same id.
 				key := proofKey(rig.t)
 				first := rig.machineCredential(key, carryRestartSession)
 				again := rig.machineCredential(key, carryRestartSession)
@@ -146,9 +74,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 			name: "a new machine credential of the same Google account", session: carryRebuildSession,
 			secret: personSecret, value: personSecretValue, approver: fleetPerson,
 			boxes: func(rig carryRig) (box, box) {
-				// The box is replaced: the same fleet account, a key of the new box's own, and so
-				// a launcher credential of its own, since the key is part of the subject a
-				// credential is keyed by (google.MachineSubject).
 				firstKey, secondKey := proofKey(rig.t), proofKey(rig.t)
 				first := rig.machineCredential(firstKey, carryRebuildSession)
 				second := rig.machineCredential(secondKey, carryRebuildSession)
@@ -162,8 +87,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 			name: "a person's second sign-in", session: carrySignInSession,
 			secret: otherPersonSecret, value: otherPersonSecretValue, approver: person,
 			boxes: func(rig carryRig) (box, box) {
-				// One person, two boxes: `agent-secrets login` makes a box key per box, and the
-				// sign-in on each holds a credential of its own, with the one login behind both.
 				firstKey, secondKey := proofKey(rig.t), proofKey(rig.t)
 				first := rig.signInCredential(firstKey, carrySignInSession)
 				second := rig.signInCredential(secondKey, carrySignInSession)
@@ -196,8 +119,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 					grant, held.GrantEnrollment, moved.enrollmentID)
 			}
 
-			// The old box stops last: its helper ends the session it enrolled once the new box is
-			// up. That end must take nothing the session still holds.
 			rig.endSession(first.key, first.credential, old)
 			rig.requireValue(moved, grant, shape.secret, shape.value,
 				"ending the enrollment the session moved off takes nothing from the session: that enrollment holds no grant any more")
@@ -205,10 +126,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	}
 
 	t.Run("the old box's session ends before the new box enrols", func(t *testing.T) {
-		// The ordering the incident takes: the box is gone before its session comes up again
-		// elsewhere, so what the new enrollment adopts is whatever the ended one left. Today the
-		// end revokes the grant, which is why the arm reads the grant's own row before it enrols
-		// anything: a revoked grant is nothing for a new enrollment to take.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryDormantSession)
@@ -232,9 +149,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 
 	t.Run("a request left pending across the move is granted to the moved session", func(t *testing.T) {
-		// The pending half. The person is asked while the session runs on the first box and
-		// answers after it has moved, which is minutes later and a box later: the approval has to
-		// land on the session as it stands then, not on the row that asked.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryPendingSession)
@@ -273,9 +187,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 
 	t.Run("another session name is refused the grant on either box", func(t *testing.T) {
-		// The rule the carry must not weaken, and the one arm here that holds at this head too:
-		// what follows a session is that session's name under one principal, so a second session
-		// of the very same fleet, on the very same box or on the new one, reaches none of it.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryStrangerOwner)
@@ -301,29 +212,10 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 }
 
-// enrollmentTookName is the line the broker logs once an enrollment that took its session name
-// from the account paired with its own has committed.
 const enrollmentTookName = "broker: an enrollment took a session name from the account paired with its own"
 
-// TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant is the carry across
-// BROKER_SESSION_ACCOUNT_PAIRS, on the real binary and with no token exchange at all: a deployment
-// moves a role's pods from podAccount to pairedPodAccount, and the role's next pod enrols under the
-// session name the role's earlier pod enrolled under, holding the grant a person approved there.
-// One service login enrols both accounts' pods, BROKER_SERVICES binding both to its service. Each
-// arm is one broker on a database of its own, since a grant's approval chain names the URL of the
-// broker it was approved at and two brokers here have two. Without the setting, the moved
-// account's enrolment is refused 403 SESSION_HELD and takes nothing. With the pair, it is enrolled
-// and reads the same value from the same grant, the broker holds one grant and one request for the
-// name, both on the moved pod's enrollment, and it logs the take once, naming the name, the account
-// it took the name from, the account that took it and the enrollment. The pair is written moved
-// account first, the other way round from the exchange rows' (token_exchange_test.go), so between
-// them both of a pair's ways are read.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T) {
 	t.Parallel()
-	// One issuer stands in for the cluster's ServiceAccount token issuer and for the approval
-	// page's provider, as approval_page_test.go's fixture has one serve both.
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "pod-key")
 	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -333,14 +225,11 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		loginAccount     = "system:serviceaccount:example-system:example-service-login"
 		oldPod, movedPod = "pod-uid-old", "pod-uid-moved"
 	)
-	// The one secret the role's pod asks for: fleetPerson's own, so it waits for her approval.
 	stored := writeTempFile(t, "memory-secrets.json",
 		[]byte(`{"secrets": [`+fakeSecret("example/agent-secrets/person-secret", fleetPerson, personSecretValue)+`]}`))
 	binary := buildBroker(t)
 	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 
-	// moving is one arm's broker and the state its move starts from: the service's launcher
-	// credential, the old account's pod enrolled under pairedSession, and the grant it holds.
 	type moving struct {
 		broker   *brokerProcess
 		rig      carryRig
@@ -349,9 +238,6 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		old      pod
 		grant    string
 	}
-	// start starts a broker with env on a database of its own and drives it to that state: the
-	// service logs in once, its credential enrols the old account's pod under the name, and that
-	// pod asks for fleetPerson's secret, which she approves on the broker's own page.
 	start := func(t *testing.T, env ...string) moving {
 		t.Helper()
 		databaseURL := storetest.URL(t)
@@ -414,41 +300,26 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 	})
 }
 
-// box is one box as this test drives it: the launcher credential it holds and the key that proves
-// it. A machine's box holds the credential its token exchange minted against its identity key; a
-// person's box holds the one their sign-in minted against the box key `agent-secrets login` made.
 type box struct {
 	key        *ecdsa.PrivateKey
 	credential string
 }
 
-// carryRig is the one running broker this test drives, everything it needs to reach it, and the
-// database handle it counts rows with. Each arm builds one holding its own t.
 type carryRig struct {
-	t    *testing.T
-	ctx  context.Context
-	addr string
-	base string
-	db   *pgx.Conn
-	// The issuer standing in for Google, and the key it signs with: the machine identity tokens
-	// and the person identity tokens the exchange trades are minted here.
+	t         *testing.T
+	ctx       context.Context
+	addr      string
+	base      string
+	db        *pgx.Conn
 	google    *oidctest.Issuer
 	googleKey *oidctest.Key
-	// The approval page's provider, where the person who owns a secret signs in to decide it.
-	signIn *oidctest.Issuer
+	signIn    *oidctest.Issuer
 }
 
-// pods is the podBroker every enrolment, request and release here goes through, the one the
-// machine half of the token exchange uses (token_exchange_test.go). It needs no issuer of its own:
-// nothing here proves a projected pod token, since a session enrols on the launcher credential
-// the exchange minted and nothing else.
 func (r carryRig) pods() podBroker {
 	return podBroker{t: r.t, base: r.base}
 }
 
-// machineCredential trades a machine's own Google identity token, with a DPoP proof of key, for
-// the launcher credential the exchange mints for it: the whole of what a machine does before it
-// enrols anything. The machine is the pinned fleet's, on the instance its entry allows.
 func (r carryRig) machineCredential(key *ecdsa.PrivateKey, session string) string {
 	r.t.Helper()
 	status, body := newLiveBroker(r.addr, key).exchange(r.t, machineForm(
@@ -460,9 +331,6 @@ func (r carryRig) machineCredential(key *ecdsa.PrivateKey, session string) strin
 	return credential
 }
 
-// signInCredential trades the person's own Google identity token, with the machine's as the actor
-// token and a DPoP proof of the box key, for the launcher credential their sign-in holds: what
-// `agent-secrets login` leaves on one box.
 func (r carryRig) signInCredential(key *ecdsa.PrivateKey, session string) string {
 	r.t.Helper()
 	status, body := newLiveBroker(r.addr, key).exchange(r.t, signInForm(
@@ -476,10 +344,6 @@ func (r carryRig) signInCredential(key *ecdsa.PrivateKey, session string) string
 	return credential
 }
 
-// enrol has the launcher credential of b enrol a session of the name sessionID under the runtime
-// id runtimeID, as a helper does at every start: a key of the session's own, and the session name
-// in the enrol body, which is the name a grant follows. podBroker.enrolSession states no session
-// name, and the name is the whole subject here, so this is the enrolment every arm makes.
 func (r carryRig) enrol(launcherKey *ecdsa.PrivateKey, credentialID, runtimeID, sessionID string) pod {
 	r.t.Helper()
 	pods := r.pods()
@@ -505,17 +369,12 @@ func (r carryRig) enrol(launcherKey *ecdsa.PrivateKey, credentialID, runtimeID, 
 	return pod{runtimeID: runtimeID, key: key, enrollmentID: enrolled.EnrollmentID}
 }
 
-// grantOn is the state every arm starts from: a session of the name sessionID enrols on the box b
-// and is granted secret (grantedTo). It answers the session and the grant id it now holds.
 func (r carryRig) grantOn(b box, sessionID, runtimeID, secret, value, approver string) (pod, string) {
 	r.t.Helper()
 	session := r.enrol(b.key, b.credential, runtimeID, sessionID)
 	return session, r.grantedTo(session, sessionID, secret, value, approver)
 }
 
-// grantedTo has session, enrolled under the name sessionID, ask for secret and wait (nobody but
-// approver can answer), has approver approve it on the broker's own page, and has the session read
-// the value back. It answers the grant id the session now holds.
 func (r carryRig) grantedTo(session pod, sessionID, secret, value, approver string) string {
 	r.t.Helper()
 	pods := r.pods()
@@ -534,25 +393,17 @@ func (r carryRig) grantedTo(session pod, sessionID, secret, value, approver stri
 	return held.Grant
 }
 
-// pairedGrant is the state a move across BROKER_SESSION_ACCOUNT_PAIRS starts from: by's
-// credential enrols podAccount's pod runtimeID under pairedSession through pods, and that pod is
-// granted fleetPerson's secret (grantedTo). It answers the pod and the grant id it now holds.
 func (r carryRig) pairedGrant(pods podBroker, by launcher, runtimeID string) (pod, string) {
 	r.t.Helper()
 	old := pods.enroll(by, runtimeID, podAccount, pairedSession)
 	return old, r.grantedTo(old, pairedSession, personSecret, personSecretValue, fleetPerson)
 }
 
-// readValues has p release grantID's values and answers what the broker said, refusal and all: the
-// one call every carry arm turns on.
 func (r carryRig) readValues(p pod, grantID string) (int, []byte) {
 	r.t.Helper()
 	return r.pods().signed(p, "/v1/grants/"+grantID+"/values", nil)
 }
 
-// requireValue fails unless p reads secret=value from grantID, quoting the broker's own answer and
-// saying what that read proves. proves is the sentence the arm is making, so a failure says which
-// of them the broker refused.
 func (r carryRig) requireValue(p pod, grantID, secret, value, proves string) {
 	r.t.Helper()
 	status, answer := r.readValues(p, grantID)
@@ -570,9 +421,6 @@ func (r carryRig) requireValue(p pod, grantID, secret, value, proves string) {
 	}
 }
 
-// endSession ends p's enrollment as the launcher that made it does, DELETE /v1/enrollments/{id}
-// under a launcher proof. It is the step the incident turns on: ending an enrollment is what
-// revokes its grants and cancels its pending requests (enroll.endEnrollment).
 func (r carryRig) endSession(launcherKey *ecdsa.PrivateKey, credentialID string, p pod) {
 	r.t.Helper()
 	path := "/v1/enrollments/" + p.enrollmentID
@@ -600,11 +448,6 @@ func (r carryRig) endSession(launcherKey *ecdsa.PrivateKey, credentialID string,
 	}
 }
 
-// sessionHeld is what the broker holds for one session name, as the test's own handle reads it:
-// how many requests and grants rows hang off the enrollments carrying that name, which enrollment
-// each hangs off, the request states, and whether every grant is still live. Grant and
-// GrantEnrollment are each every row's value joined by commas, which is the one row's value while
-// there is one, so a failure prints what the broker holds rather than one row of it.
 type sessionHeld struct {
 	Requests, Grants  int
 	Grant             string
@@ -614,9 +457,6 @@ type sessionHeld struct {
 	RequestEnrollment string
 }
 
-// heldBySession reads every count and id sessionHeld carries in one statement. Every read is an
-// aggregate, so a session holding two grants or none answers rather than failing the scan: what
-// the broker holds is the arm's to judge.
 const heldBySession = `select
 	(select count(*) from requests r join enrollments e on e.id = r.enrollment_id where e.session_id = $1),
 	(select count(*) from grants g join enrollments e on e.id = g.enrollment_id where e.session_id = $1),
@@ -626,11 +466,6 @@ const heldBySession = `select
 	coalesce((select string_agg(r.state, ',' order by r.created_at) from requests r join enrollments e on e.id = r.enrollment_id where e.session_id = $1), ''),
 	coalesce((select string_agg(r.enrollment_id::text, ',' order by r.created_at) from requests r join enrollments e on e.id = r.enrollment_id where e.session_id = $1), '')`
 
-// held is what the broker holds for the session name, read with the test's own handle on the
-// schema storetest made for this test. The rows are read by session name and never by enrollment,
-// because the name is the thing that is supposed to survive the move: a count taken per
-// enrollment would answer 1 and 1 for a session whose grant was left behind on the box it moved
-// off.
 func (r carryRig) held(session string) sessionHeld {
 	r.t.Helper()
 	var held sessionHeld
@@ -642,10 +477,6 @@ func (r carryRig) held(session string) sessionHeld {
 	return held
 }
 
-// connectToBroker opens a connection of the test's own to a broker's database, closed when t
-// ends. It is a connection outside every broker's pool, which is what a row needs to hold a row
-// lock a broker then waits on: a lock taken through the pool the broker draws on would starve it
-// of a connection rather than block it on the row.
 func connectToBroker(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(context.Background(), databaseURL)
@@ -656,10 +487,6 @@ func connectToBroker(t *testing.T, databaseURL string) *pgx.Conn {
 	return conn
 }
 
-// sessionHolder reads who holds session in the database conn reaches, and whether that hold is
-// the configuration's, which never runs out: the one record of whose a name is
-// (oauth_session_bindings), read past every broker process's own opinion of it. It fails t when
-// nobody holds the name.
 func sessionHolder(t *testing.T, conn *pgx.Conn, session string) (string, bool) {
 	t.Helper()
 	var principal string

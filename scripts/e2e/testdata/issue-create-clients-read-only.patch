@@ -1,22 +1,20 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2315,7 +2315,7 @@
+@@ -2898,7 +2898,7 @@
  	refusesACut := route.RefusesCut || (read && route.Read.AsOf == asOfNoHistory)
  	noPastAnswer := "; " + name + " holds no past answer"
  	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
 -	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 +	createsCredential := route.CreatesCredential
+ 	judge, publisherReads := route.Judge, route.PublisherReads
  	delegationAdmitted := route.policy().admitsDelegation(route.Method)
- 	return func(w http.ResponseWriter, r *http.Request) {
- 		r = s.resolvePersonalToken(r)
-@@ -2348,10 +2348,6 @@
- 			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
+ 	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
+@@ -2938,8 +2938,6 @@
  			return
+ 		case refusesACut && !credential.Cut.IsZero():
+ 			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
+-		case !read || refuseReadOnly:
+-			return apicode.ReadOnlyToken, readOnlyRefusal, true
  		}
--		if !read || refuseReadOnly {
--			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
--			return
--		}
- 		next(w, r)
+ 		return
  	}
- }

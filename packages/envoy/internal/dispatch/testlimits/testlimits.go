@@ -23,9 +23,9 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1055 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
-// of 1255 every CI Postgres service allows (.github/scripts/postgres-service-settings.sh).
+// A server needs 8 x 137 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1119 to run all eight processes without shrinking their pools.
+// Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
 // MaxProcessesAtOnce is raised to what it runs.
@@ -53,25 +53,25 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
 // package's own pool and the harness's reads. Among those reads, each storetest test binary, a
-// copy of itself that a test starts included, holds one connection for its whole run: its
+// copy of itself that a test starts included, holds two connections for its whole run: its
 // template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn). Nothing measures these at run time: PoolBudget reserves them by this constant, and
-// the test connection budget (testdb.TakeSlots) counts them only as each binary's one harness slot.
-// A lane whose Postgres log shows a 53300 refusal that no guard refused first needs more.
+// templateConn), and its owner connection, on which it holds its run's lock (storetest's
+// claimRun); and one more, its sweep connection, until its sweep of the databases that ended runs
+// left ends (storetest's startSweep). Nothing measures these at run time: PoolBudget reserves them
+// by this constant, and the test connection budget (testdb.TakeSlots) counts them only as each
+// binary's one harness slot. A lane whose Postgres log shows a 53300 refusal that no guard refused
+// first needs more.
 const SuiteHeadroom = 20
 
-// ServerConnections is RequiredConnections beside SuiteHeadroom, the test hooks' listeners left
-// out: the size of a pod's test server beyond its superuser reserve
-// (packages/daemon/docker/legion-testpg). It is FullSizeServerConnections less one connection per process,
-// so PoolBudget answers one connection under store.ConnectionsPerTestProcess there.
+// ServerConnections gives the ceiling check a sizing reference for older builds that do not read
+// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
+// FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve
 // (superuser_reserved_connections) at which a test server gets no budget from PoolBudget:
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
-// counted, beside SuiteHeadroom. Every CI Postgres service allows it, with room above it
-// (.github/scripts/postgres-service-settings.sh), and .github/scripts/pg-connection-ceiling.sh
-// checks it.
+// counted, beside SuiteHeadroom. The Bazel PostgreSQL service allows that full budget.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
 
 // MinServerConnections is the fewest connections a test server must allow beyond its superuser
@@ -96,8 +96,7 @@ func PoolBudget(maxConnections, reserved int) (int, error) {
 		"of testlimits.MaxProcessesAtOnce=%d Dispatch processes %d beside the %d the suite opens itself "+
 		"(testlimits.SuiteHeadroom), and one process needs %d with every pool at its smallest (store.MinBudget). "+
 		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
-		"From %d (testlimits.FullSizeServerConnections plus the reserve), as every CI lane's server allows "+
-		"(.github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh checks), "+
+		"From %d (testlimits.FullSizeServerConnections plus the reserve), "+
 		"PoolBudget gives no budget",
 		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, store.MinBudget(),
 		MinServerConnections()+reserved, FullSizeServerConnections+reserved)

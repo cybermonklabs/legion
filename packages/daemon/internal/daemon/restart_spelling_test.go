@@ -24,11 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A live issue whose record keeps a shared clone's spelling of its repository (acme/widgets) is
-// heard after a restart in GitHub's spelling (Acme/Widgets), which Envoy's subjects carry and NATS
-// matches case-sensitively, even when nothing the restarted daemon has read names the repository:
-// the record keeps GitHub's spelling beside its own, so the boot subscribes from the database, not
-// from a read a restart forgets. The workspace keeps the clone's spelling.
 func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -53,7 +48,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main", "zeta/tools": "zeta/tools@main"})
 
-	// The upgrade's boot fills the record from Dispatch and GitHub.
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
 	if _, err := backfillRepositories(ctx, repositoryBackfill{
 		pool: pool, records: records, client: client, project: "LEGION", stateDir: state, acts: ownActs{},
@@ -62,8 +56,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The next boot: the repository state holds zeta/tools alone, and this daemon has read nothing
-	// of GitHub for acme/widgets.
 	restarted := &workflowRuntime{pool: pool, records: records, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: quietLogger()}
 	restarted.repositories.fill(ghrepo.MustParse("zeta/tools"))
@@ -102,7 +94,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		t.Fatalf("open GitHub durable %s: %v", durable, err)
 	}
 
-	// The publish acknowledgement can arrive before JetStream updates the consumer's pending count.
 	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t)))
 	if err != nil {
 		t.Fatalf("fetch %s from %s: %v", subject, durable, err)
@@ -120,11 +111,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	}
 }
 
-// A record written before the record carried GitHub's spelling of its repository is named at boot
-// from one read of GitHub, before GitHub intake subscribes, so it is heard in GitHub's spelling; a
-// repository GitHub cannot read leaves the record as it is, the log naming the issue, and the
-// boot goes on hearing nothing for it, rather than subscribing in a spelling its events are not
-// published under (INFRA-4401 D11).
 func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

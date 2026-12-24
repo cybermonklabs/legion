@@ -7,12 +7,11 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MeaningVectorsPacing bounds the fill's duty cycle and the cluster WAL produced during its work.
 type MeaningVectorsPacing struct {
 	Duty              float64
 	WALBytesPerSecond int64
@@ -32,7 +31,6 @@ func (p MeaningVectorsPacing) pause(elapsed time.Duration, walBytes int64) time.
 	return time.Duration(wait)
 }
 
-// RunMeaningVectorsFill fills old vectors under a lease. A paused or interrupted pass is retried.
 func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing) {
 	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing)
 }

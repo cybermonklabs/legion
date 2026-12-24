@@ -1,10 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// A gcloud call that reaches its deadline kills every process left in gcloud's process group
-// (runGcloud, through the RunChild it is given), a child that holds gcloud's output among them.
-// These tests read /proc to see a stub gcloud's child running while the call runs and gone once
-// the call has ended (gcptest.GcloudChild), so they build where it does: Linux on amd64 or arm64.
-
 package gcp_test
 
 import (
@@ -26,34 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// gcloudHeldDeadline is what these tests make the deadline on each store call and on the gcloud
-// settings read (gcp.Options.GcloudSettingsDeadline): longer than any run, so no timer ends
-// a call. The test ends each call itself, once it has seen the stub gcloud's child running
-// (gcptest.GcloudChild.CallEnds), by firing the call's context as a deadline (firedDeadline), the
-// way a timer's expiry ends it. So the child is always seen before the kill, whatever the machine's
-// load. That the timer itself ends the call at the deadline, naming it, is
-// TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline's and
-// TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline's.
 const gcloudHeldDeadline = time.Hour
 
-// runWaitDelay is the WaitDelay of the runner TestGcloudThatExitsLeavingAChildTakesTheChildWithIt
-// runs gcloud through, which gcptest.Run keeps: how long that runner waits for a gcloud's output
-// once gcloud has exited, so what a call whose gcloud exited, leaving a child that holds the
-// output, may take once released.
 const runWaitDelay = 100 * time.Millisecond
 
-// firedDeadline is a context that ends when the test fires it (fire): Done closes then and Err
-// answers context.DeadlineExceeded, as an expired deadline's context does. A context the code
-// derives from it (context.WithTimeout) ends with it, with the same error, so the code takes the
-// path its own deadline takes: the kill of gcloud's group (the RunChild's cancel) and its "did not
-// answer" error.
 type firedDeadline struct {
 	done chan struct{}
 	once sync.Once
 }
 
-// newFiredDeadline is a firedDeadline that t's end fires, so a test that failed before firing it
-// still lets its call end.
 func newFiredDeadline(t *testing.T) *firedDeadline {
 	d := &firedDeadline{done: make(chan struct{})}
 	t.Cleanup(d.fire)
@@ -74,8 +50,10 @@ func (d *firedDeadline) Err() error {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 func TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.GcloudStubIn(t, t.TempDir(), "wait")
 	deadline := newFiredDeadline(t)
 	expired := &oauth2.Token{AccessToken: "old", TokenType: "Bearer", Expiry: time.Now().Add(-time.Minute)}
@@ -90,8 +68,10 @@ func TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 	child.RequireGone(t)
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 func TestGcloudLoginListAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.GcloudStubIn(t, t.TempDir(), "wait")
 	deadline := newFiredDeadline(t)
 	err := child.CallEnds(t, "`gcloud auth list`", 0, deadline.fire, func() error {
@@ -103,17 +83,10 @@ func TestGcloudLoginListAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 	child.RequireGone(t)
 }
 
-// TestGcloudThatExitsLeavingAChildTakesTheChildWithIt: a gcloud that exits by itself and leaves
-// a child holding its output, which the runner's bounded wait for output (runWaitDelay, set on the
-// row's runner, which gcptest.Run keeps) stops the wait for but does not kill, has that child
-// killed once the runner has waited for gcloud, whatever the call's outcome. The stub exits once
-// the test, having seen the child running, writes its go-ahead file (CallEnds).
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	dir := t.TempDir()
 	goAhead := filepath.Join(dir, "go")
-	// The stub waits for the go-ahead, and gives up when this test's process is gone, so a test
-	// that failed before its release leaves no stub behind.
 	wait := "while [ ! -e " + shellword.Word(goAhead) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.01; done\nexit 0"
 	gcloud, child := gcptest.GcloudStubIn(t, dir, wait)
 	release := func() {
@@ -131,13 +104,8 @@ func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
 	child.RequireGone(t)
 }
 
-// TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild: `gcloud config list`
-// (readGcloudSettings) runs under its own deadline (gcp.Options.GcloudSettingsDeadline), so a gcloud that never answers ends
-// at that deadline as a failed read, and the child that held gcloud's output is gone with it, not
-// left running. The test fires the deadline once it has seen the child running (CallEnds); the
-// timer's own expiry is TestGcloudSettingsReadIsBestEffort's.
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 func TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.GcloudStubIn(t, t.TempDir(), "wait")
 	deadline := newFiredDeadline(t)
 	err := child.CallEnds(t, "`gcloud config list`", 0, deadline.fire, func() error {

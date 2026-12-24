@@ -55,7 +55,6 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/reearth/ygo v1.49.5
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
-	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/swaggest/jsonschema-go v0.3.78
 	github.com/swaggest/openapi-go v0.2.61
@@ -133,7 +132,6 @@ require (
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
 	github.com/ianlancetaylor/demangle v0.0.0-20251118225945-96ee0021ea0f // indirect
-	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
@@ -162,7 +160,6 @@ require (
 	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.2 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect
-	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v0.0.1 // indirect
 	github.com/swaggest/refl v1.4.0 // indirect
@@ -227,6 +224,12 @@ require (
 //   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
 //   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
 //   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
+// - Server.OnPeerSend's hook decides when each message to a peer goes: a message waits until the
+//   channel the hook returns closes, held messages keep their order and only awareness, Pong and
+//   Auth pass them, every close path drops them, and a panic in the hook closes the peer with 4205
+//   (internal/dispatch/docs/send_hold.go). Server.AnswerParkedNotApplied answers 0 a frame whose
+//   apply leaves part of it past the store, and Server.ResyncPeer asks a peer for its state again
+//   (internal/dispatch/docs/parked_resync.go).
 // - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
 //   before the answer was decided is stored, numbered from the document's update log under its
 //   lock; a frame that only parks is answered as one that commits nothing. The update log also
@@ -237,21 +240,12 @@ require (
 // packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
 // builds with no workspace; moving the fork's version changes all four lines: Go refuses a
 // workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
-// workspace; this line holds it for a build with no workspace: the server image
-// (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
-// builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
+// workspace; this line also holds it for release binaries and images built with GOWORK=off.
+// The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
-// The nats-server built at this module's pin, here, with `GOWORK=off go build
-// github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
-// scripts and the load test's stack), the natslive tests of infra/gcp and the command
-// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the version the
-// require above names and the checksums of go.sum, and no list of versions from the module proxy
-// (`go install <package>@<version>` loads the newest release's go.mod, and fails while a release is
-// on the proxy and not yet in the checksum database). This directive keeps go mod tidy from
-// dropping a checksum the command's own imports need beyond the server package's.
 tool github.com/nats-io/nats-server/v2

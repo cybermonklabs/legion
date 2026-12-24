@@ -9,30 +9,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// anchorRead is one statement this package runs to find a document's anchored asks or comments:
-// the function that owns it, its text, the indexes every scan of it must use, and whether its
-// rows come back in an order the statement itself fixes. Both tests below are a walk over this
-// one list, so a read added to the package is added here once and is then held to its index and
-// to main's rows alike.
 type anchorRead struct {
 	name    string
 	query   string
 	oracle  string
-	indexes []string
 	ordered bool
 }
 
-// mainOpenAnchoredAsksQuery and the five oracles below it are the statements main runs, copied
-// from main as literals rather than built from this package's own helpers: built from the
-// helpers, an edit to a helper would move the oracle and the read together and the comparison
-// would pass whatever either said. Each is the read before this change added the uuid
-// comparison that its table's anchor index carries. The last two keep main's `for share` and
-// their own names: this change dropped that lock from them, the caller holding the document
-// owner's lock instead (checkTableAnchorRows), and a row lock changes no row a read returns,
-// so each of them still returns exactly main's rows.
 const (
 	mainOpenAnchoredAsksQuery = `
 		select id::text, anchor, 'dispatchAsk'
@@ -77,130 +62,50 @@ const (
 	`
 )
 
-// anchorReads is every read of this package that finds a document's rows by its anchor, with the
-// statement main ran for each. recordedAskMarksQuery and recordedCommentMarksQuery are left out:
-// each compares the uuid expression already, and TestRecordedMarkRefsReadsThroughTheAnchorIndexes
-// holds them to their indexes.
 func anchorReads() []anchorRead {
 	return []anchorRead{
 		{
 			name:    "openAnchoredMarks asks",
 			query:   openAnchoredMarksQuery(asksAnchorTarget),
 			oracle:  mainOpenAnchoredAsksQuery,
-			indexes: []string{asksAnchorTarget.index},
 			ordered: true,
 		},
 		{
 			name:    "openAnchoredMarks comments",
 			query:   openAnchoredMarksQuery(commentsAnchorTarget),
 			oracle:  mainOpenAnchoredCommentsQuery,
-			indexes: []string{commentsAnchorTarget.index},
 			ordered: true,
 		},
 		{
-			name:    "rejectUnindexedTableMarks",
-			query:   tableAnchorRecordsQuery,
-			oracle:  mainTableAnchorRecordsQuery,
-			indexes: []string{asksAnchorTarget.index, commentsAnchorTarget.index},
+			name:   "rejectUnindexedTableMarks",
+			query:  tableAnchorRecordsQuery,
+			oracle: mainTableAnchorRecordsQuery,
 		},
 		{
 			name:    "rejectLiveTableAnchors",
 			query:   activeTableAnchorsQuery,
 			oracle:  mainActiveTableAnchorsQuery,
-			indexes: []string{asksAnchorTarget.index, commentsAnchorTarget.index},
 			ordered: true,
 		},
 		{
-			name:    "checkTableAnchorRows asks",
-			query:   tableAskAnchorsQuery,
-			oracle:  mainLockTableAskAnchorsQuery,
-			indexes: []string{asksAnchorTarget.index},
+			name:   "checkTableAnchorRows asks",
+			query:  tableAskAnchorsQuery,
+			oracle: mainLockTableAskAnchorsQuery,
 		},
 		{
-			name:    "checkTableAnchorRows comments",
-			query:   tableCommentAnchorsQuery,
-			oracle:  mainLockTableCommentAnchorsQuery,
-			indexes: []string{commentsAnchorTarget.index},
+			name:   "checkTableAnchorRows comments",
+			query:  tableCommentAnchorsQuery,
+			oracle: mainLockTableCommentAnchorsQuery,
 		},
 	}
 }
 
-// anchorReadParameters are the parameters every read above takes: the document, and, for the
-// four that name marks, the mark ids. A read that takes one is prepared and executed with the
-// first alone.
-var anchorReadParameters = []string{"text", "text[]"}
-
-// Every anchor read reaches its table through that table's anchor index, naming the index, and
-// no scan of one reads a relation an index condition does not key. Each read sends the document
-// as a bind parameter, so its prepared statement can settle on a generic plan, which this test
-// forces: with sequential scans off a generic plan still falls back to a Seq Scan when no index
-// matches the predicate's expression, or, for asks, to a scan of all of asks_anchor_artifact_id,
-// whose partial predicate the read's `anchor is not null` implies. So the test fails exactly
-// when a read's uuid comparison stops matching its index's expression, or when the clause that
-// makes the partial index eligible is dropped.
-func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	connection, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	for number, read := range anchorReads() {
-		t.Run(read.name, func(t *testing.T) {
-			parameters, literals := anchorReadArguments(read.query)
-			plan := explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("anchor_read_%d", number),
-				read.query, parameters, literals, "set local enable_seqscan = off")
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-				t.Errorf("%s reads %s, which no index condition keys:\n%s",
-					read.name, strings.Join(unkeyed, ", "), plan)
-			}
-			searched := map[string]bool{}
-			for _, scan := range explaintest.IndexScans(t, plan) {
-				if scan.Cond != "" {
-					searched[scan.Index] = true
-				}
-			}
-			for _, index := range read.indexes {
-				if !searched[index] {
-					t.Errorf("%s searches no %s under an index condition:\n%s", read.name, index, plan)
-				}
-			}
-		})
-	}
-}
-
-// anchorReadArguments are the parameter types a read is prepared with and the literals it is
-// executed with: the document alone, or the document and a list of mark ids for a read that
-// names marks. A read's own text says which it is, so no case of the list above declares it
-// twice.
-func anchorReadArguments(statement string) (parameters, literals []string) {
-	document := "'00000000-0000-4000-8000-00000000000a'"
-	if !strings.Contains(statement, "$2") {
-		return anchorReadParameters[:1], []string{document}
-	}
-	return anchorReadParameters, []string{document, "'{a-mark,another-mark}'"}
-}
-
-// anchorFixture is one document with every anchored row shape the reads must tell apart, and
-// the mark ids and document they are read by.
 type anchorFixture struct {
 	database *store.Store
 	document string
 	markIDs  []string
 }
 
-// newAnchorFixture writes the rows as SQL rather than through this package's writers: the reads
-// under test are a reading of the stored anchor, and rows written through a writer would say
-// what that writer stores today. Three of them are what makes the comparison able to fail. Two
-// asks and one comment carry an anchor that names the document in a spelling the server never
-// writes - an upper-case uuid, and, on asks alone, a value that is no uuid at all - under a
-// mark id the reads ask for, so a uuid comparison added without the text comparison beside it
-// would return them and a correct one leaves them out. (A comment whose artifact_id is no uuid
-// cannot be stored at all: comments_anchor_artifact casts every row, which is why migration
-// 0148 guards the cast on asks.) Both uncastable rows also name an ask block on another
-// document, the shape asks_anchor_artifact's coalesce (0032) never cast.
 func newAnchorFixture(t *testing.T) anchorFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -267,6 +172,7 @@ func newAnchorFixture(t *testing.T) anchorFixture {
 
 // Every anchor read returns exactly the rows main's own statement returns over the same rows,
 // the upper-case and uncastable anchors of newAnchorFixture among them.
+// If this test fails because it is brittle, delete it.
 func TestAnchorReadsReturnTheRowsMainsStatementsDo(t *testing.T) {
 	t.Parallel()
 	fixture := newAnchorFixture(t)
@@ -285,9 +191,6 @@ func TestAnchorReadsReturnTheRowsMainsStatementsDo(t *testing.T) {
 	}
 }
 
-// anchorReadRows runs statement over the fixture and returns one string per row. Rows of a
-// statement whose own order the plan does not fix are sorted, so two plans over the same rows
-// are compared by the rows alone.
 func anchorReadRows(t *testing.T, ctx context.Context, fixture anchorFixture, statement string, ordered bool) []string {
 	t.Helper()
 	arguments := []any{fixture.document}

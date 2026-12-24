@@ -40,7 +40,7 @@ func startSessionCommand(t *testing.T) *sessionCommand {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		fixture.Close() // Also releases a leaked descendant's descriptors on a failing implementation.
+		fixture.Close()
 		select {
 		case <-c.done:
 		case <-time.After(10 * time.Second):
@@ -75,8 +75,6 @@ func TestCommandCancellationStopsItsSessionAcrossProcessGroups(t *testing.T) {
 	target.cancel()
 	awaitSessionCommand(t, target)
 	processtest.WaitExited(t, target.parent)
-	// The descendant outlives its parent with process-group-only cancellation. Keep its readiness
-	// connection open here, so test teardown cannot make that implementation appear to work.
 	processtest.WaitExited(t, target.child)
 	if !processtest.Alive(t, sibling.parent) || !processtest.Alive(t, sibling.child) {
 		t.Fatal("cancelling one adapter stopped another adapter's session")

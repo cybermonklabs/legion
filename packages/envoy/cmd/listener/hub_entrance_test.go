@@ -21,23 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The clustered hub's session listener, as a hub that checks broker tokens runs it, is reached two
-// ways. A tailnet caller comes through the tailnet entry, which forwards its connection to the
-// PROXY port (ENVOY_PROXY_PORT) behind a PROXY header naming the caller's tailnet address. A pod of
-// the cluster comes through the internal load balancer, whose proxies ENVOY_TRUSTED_PROXY_RANGES
-// lists. Here a PROXY header naming a tailnet address stands for the tailnet entry, and the main
-// port's own peer, 127.0.0.1, stands for the load balancer's proxy.
 const (
-	hubEntranceHost   = "envoy-hub.example-tailnet.ts.net"
-	hubEntranceOrigin = "http://" + hubEntranceHost + ":9020"
-	hubEntranceCaller = "100.64.0.21"
-	hubEntranceSecond = "100.64.0.22"
-	// hubEntranceForwarded is the X-Forwarded-For line the load balancer's proxy writes: the pod it
-	// forwards for, then its own address.
+	hubEntranceHost      = "envoy-hub.example-tailnet.ts.net"
+	hubEntranceOrigin    = "http://" + hubEntranceHost + ":9020"
+	hubEntranceCaller    = "100.64.0.21"
+	hubEntranceSecond    = "100.64.0.22"
 	hubEntranceForwarded = "10.8.0.9, 10.127.0.1"
 )
 
-// hubEntranceRoutes is one request to each route registerV1Routes serves.
 var hubEntranceRoutes = []struct{ method, path string }{
 	{http.MethodPost, "/v1/interests/subscribe"},
 	{http.MethodPost, "/v1/interests/unsubscribe"},
@@ -62,26 +53,17 @@ var hubEntranceRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/v1/"},
 }
 
-// hubEntranceCredentials are what a caller that holds no broker token presents: nothing, a token
-// nobody issued, and the shared token a caller holds as its ENVOY_TOKEN, which a listener with no
-// ENVOY_API_TOKEN takes as no credential at all.
 var hubEntranceCredentials = []struct{ name, authorization string }{
 	{"no credential", ""},
 	{"a made-up token", "Bearer not-a-token"},
 	{"the shared token", "Bearer " + listenerTestToken},
 }
 
-// hubEntrance is a hub session listener a test started: its process, and the loopback addresses of
-// its main port and its PROXY port, both bound on every interface.
 type hubEntrance struct {
 	process     *cmdtest.Process
 	main, proxy string
 }
 
-// startHubEntrance starts the listener binary as the hub's session listener, machine machineID, on
-// a NATS server of its own, taking broker tokens from the broker at brokerURL, with env added to its
-// environment, and returns it once /readyz answers 200. Its socket is one on every interface that
-// it inherits, as the hub's pod binds 0.0.0.0.
 func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) *hubEntrance {
 	t.Helper()
 	natsURL := testnats.URL(t)
@@ -92,7 +74,7 @@ func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) 
 	}
 	port := wildcard.Addr().(*net.TCPAddr).Port
 	socket, err := wildcard.(*net.TCPListener).File()
-	_ = wildcard.Close() // The descriptor being passed now holds the socket.
+	_ = wildcard.Close()
 	if err != nil {
 		t.Fatalf("take the listening socket's descriptor: %v", err)
 	}
@@ -134,9 +116,6 @@ func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) 
 	return &hubEntrance{process: process, main: "127.0.0.1:" + strconv.Itoa(port), proxy: "127.0.0.1:" + proxyPort}
 }
 
-// hubEntranceRequest is method to path as a caller of the hub's tailnet name sends it, presenting
-// authorization when it is not empty, from a client that names itself agent, with a JSON body on a
-// write.
 func hubEntranceRequest(t *testing.T, method, path, authorization, agent string) *http.Request {
 	t.Helper()
 	var body io.Reader
@@ -157,8 +136,6 @@ func hubEntranceRequest(t *testing.T, method, path, authorization, agent string)
 	return request
 }
 
-// hubEntranceBrokerRequest is a GET of path presenting token, signed by caller for the hub's
-// ENVOY_PUBLIC_URL as an agent's client signs one.
 func hubEntranceBrokerRequest(t *testing.T, caller *ciphertokentest.Caller, path, token string) *http.Request {
 	t.Helper()
 	signed := caller.Signed(t, http.MethodGet, hubEntranceOrigin+path, token)
@@ -167,23 +144,17 @@ func hubEntranceBrokerRequest(t *testing.T, caller *ciphertokentest.Caller, path
 	return request
 }
 
-// throughTailnet sends request as the tailnet entry forwards a call of the tailnet address caller:
-// to the PROXY port, behind a PROXY header naming that address. It answers the status.
 func (h *hubEntrance) throughTailnet(t *testing.T, caller string, request *http.Request) int {
 	t.Helper()
 	return hubEntranceSend(t, h.proxy, "PROXY TCP4 "+caller+" 100.100.0.1 40021 9021\r\n", request)
 }
 
-// throughInternal sends request as the internal load balancer's proxy forwards a pod's call: to the
-// main port, carrying the X-Forwarded-For line the proxy writes. It answers the status.
 func (h *hubEntrance) throughInternal(t *testing.T, request *http.Request) int {
 	t.Helper()
 	request.Header.Set("X-Forwarded-For", hubEntranceForwarded)
 	return hubEntranceSend(t, h.main, "", request)
 }
 
-// hubEntranceSend writes header, then request, on a connection of its own to address, and answers
-// the status of the response.
 func hubEntranceSend(t *testing.T, address, header string, request *http.Request) int {
 	t.Helper()
 	conn := dialProxyTest(t, address)
@@ -203,7 +174,6 @@ func hubEntranceSend(t *testing.T, address, header string, request *http.Request
 	return response.StatusCode
 }
 
-// metricsOf is the /metrics exposition of the listener at address.
 func metricsOf(t *testing.T, address string) string {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, "http://"+address+"/metrics", nil)
@@ -227,8 +197,6 @@ func metricsOf(t *testing.T, address string) string {
 	return string(exposition)
 }
 
-// counterSum is the sum of every series of the counter name in a /metrics exposition, 0 where it
-// has none.
 func counterSum(t *testing.T, exposition, name string) int64 {
 	t.Helper()
 	var sum int64
@@ -247,14 +215,11 @@ func counterSum(t *testing.T, exposition, name string) int64 {
 	return sum
 }
 
-// requestSeriesOf is envoy_listener_requests_total as the listener at address reports it on
-// /metrics, keyed by its credential and path labels.
 func requestSeriesOf(t *testing.T, address string) map[[2]string]int64 {
 	t.Helper()
 	return parseRequestSeries(t, metricsOf(t, address))
 }
 
-// logRecordsOf is every JSON record of output whose msg is message, in the order written.
 func logRecordsOf(output, message string) []map[string]any {
 	var records []map[string]any
 	for line := range strings.SplitSeq(output, "\n") {
@@ -266,23 +231,8 @@ func logRecordsOf(output, message string) []map[string]any {
 	return records
 }
 
-// refusedWithoutBrokerToken is the line the hub's session listener writes, at most once a minute
-// for each caller address, for a request it refuses 401 for want of a broker token from a peer that
-// is no trusted proxy.
 const refusedWithoutBrokerToken = "listener: request refused without a broker token"
 
-// The hub's session listener with broker settings and no ENVOY_API_ALLOW_UNAUTHENTICATED answers
-// 401 through its tailnet entrance to a caller that presents no broker token, as it answers through
-// the internal load balancer: no credential, a made-up token and the shared token each get 401 from
-// every /v1 route, the session registration among them, through both, and the listener counts none
-// of them admitted. A broker token the broker accepts is served through both, and the boot line says
-// every Host must present a credential. As the internal load balancer's refusals are counted in
-// envoy_listener_proxy_refusals_total, the tailnet entrance's are counted in
-// envoy_listener_direct_refusals_total, and the caller is named in one line for its minute, with
-// what it presented and its User-Agent. The control is the same listener with the flag set, as the
-// hub runs today: through the tailnet entrance every one of those requests is admitted and counted
-// as credential none, and none is counted or logged as refused, while the internal load balancer's
-// path still refuses each.
 func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKeepsItOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -330,8 +280,6 @@ func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKee
 			if status := hub.throughInternal(t, hubEntranceBrokerRequest(t, caller, "/v1/sessions", token)); status != http.StatusOK {
 				t.Errorf("GET /v1/sessions with a broker token the broker accepts through the internal load balancer answered %d, want 200", status)
 			}
-			// The line of a trusted proxy's refusal is written for each request, before its answer:
-			// once this one's is read, every line written before it has been read too.
 			const markerCaller = "10.8.0.99"
 			marker := hubEntranceRequest(t, http.MethodGet, "/v1/sessions", "", "marker/1")
 			marker.Header.Set("X-Forwarded-For", markerCaller+", 10.127.0.1")
@@ -379,10 +327,6 @@ func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKee
 	}
 }
 
-// An open tailnet entrance names each caller it admits with no credential: within one minute it
-// logs one line for each tailnet address, naming the address, the route and the caller's
-// User-Agent, and holds a second call from the first address in that address's count rather than
-// logging it.
 func TestTheOpenTailnetEntranceNamesEachCallerItAdmitsWithNoCredential(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -396,9 +340,6 @@ func TestTheOpenTailnetEntranceNamesEachCallerItAdmitsWithNoCredential(t *testin
 			t.Fatalf("GET /v1/sessions with no credential from %s answered %d, want 200", call.address, status)
 		}
 	}
-	// The listener writes each line before it answers, in the order it answers. So once the line
-	// of a later request for a Host it does not serve is read, every line of the three calls before
-	// it has been read too.
 	const marker = "hub-entrance-marker.example"
 	misdirected := hubEntranceRequest(t, http.MethodGet, "/v1/sessions", "", "marker/1")
 	misdirected.Host = marker

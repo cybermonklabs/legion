@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// Where the caller's answer for the gh of the guard's REST read sets Output (GhReadChild.Output),
-// as cmd/legion's ghGuardRead does to count the read's requests, gh writes its standard error,
-// which the read reads apart from its standard output, through the writer Output answers, in the
-// order gh wrote it, and the guard reads what that writer passed on to the writer the guard handed
-// it: here every line but one the stand-in real gh prints only where the environment the caller
-// answered asks for it, as gh prints GH_DEBUG's lines. gh's standard output, the answer, reaches
-// the guard straight. The end Output answers is called once, once gh has run, with gh's exit
-// status, and the guard answers what it answers for the same gh with no Output and no such line:
-// public for an answer, and GitHub's 404 for a read GitHub answered so.
 func TestAGhReadsOutputTakesTheRESTReadsStandardErrorAndEndsOnceWithItsStatus(t *testing.T) {
 	t.Parallel()
 	const added = "* an invented line the answered environment asks for\n"
@@ -30,18 +21,14 @@ func TestAGhReadsOutputTakesTheRESTReadsStandardErrorAndEndsOnceWithItsStatus(t 
 	for _, tc := range []struct {
 		name, status, body, stderr string
 		exit                       int
-		// want is the read's answer, and fails what its error says where it has one.
-		want  Visibility
-		fails string
+		want                       Visibility
+		fails                      string
 	}{
 		{name: "an answer", status: "HTTP/2.0 200 OK", body: "public\n", want: Public},
 		{name: "a 404", status: "HTTP/2.0 404 Not Found", body: `{"message":"Not Found","status":"404"}`, stderr: "gh: Not Found (HTTP 404)\n", exit: 1,
 			fails: "GitHub answers 404 for " + theRepo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The stand-in prints the status line and the headers on standard output, the added
-			// line on standard error where INVENTED_ADDS asks for it, the body on standard output,
-			// and gh's own line, where there is one, on standard error.
 			real := filepath.Join(t.TempDir(), "real-gh")
 			script := "#!/bin/sh\n" + printsResponse(tc.status, headers, "") +
 				"if [ -n \"${INVENTED_ADDS-}\" ]; then printf '%s' " + shQuote(added) + " >&2; fi\n" +

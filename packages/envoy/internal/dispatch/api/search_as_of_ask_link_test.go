@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen: the href of an ask hit names the ask's
-// typed block only while that block is a node of the reference graph, which is the graph now.
-// At a cut, an ask whose block's document did not change after the cut reads the graph as it
-// stood then, so its href is the one the search at the cut gave; an ask whose block's document
-// changed after the cut has a link no record at the cut gives, so the answer leaves its href out
-// and names it (reason G), and never gives the href the present graph makes. Here the block is
-// deleted after the cut: at the cut the hit linked the block, and the present graph has no node
-// for it.
 func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASAL", "Ask block links", "Context paragraph.")
@@ -31,12 +23,10 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	}
 	settlePendingDocuments(t, w.database, w.served)
 	kept := blockAskID(t, w.handler, w.issue, "kept")
-	// The settlement indexed the block as an open ask of the spec that holds its question.
 	if ask := readBlockAsk(t, w.handler, kept); ask.Question != "Ship the astrolabe?" ||
 		ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != w.spec {
 		t.Fatalf("indexed ask = %#v", ask)
 	}
-	// Alice's inbox holds the ask.
 	testwait.Until(t, `alice's inbox to list ask block "kept" on `+w.spec+` (the inbox's ask blocks)`, func() ([]string, bool) {
 		inbox := dispatchRequest(t, w.handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
@@ -66,7 +56,6 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
 
-	// An open ask's block is not deleted (R5 of INFRA-1520): the question is closed first.
 	if resolved := sessionRequest(t, w.handler, http.MethodPost, "/api/v1/asks/"+kept+"/resolve", map[string]any{
 		"kind": "retracted", "reason": "asked elsewhere", "actor": sessionActor(),
 	}); resolved.Code != http.StatusOK {

@@ -42,7 +42,7 @@ class BootstrapTest(unittest.TestCase):
         tail = base64.b64decode(record.pop("log_tail_b64")).decode().splitlines()
         self.assertEqual(record, {"kind": "error", "message": "Bootstrap failed", "step": "image",
                                   "exit_status": 17})
-        # The last 20 lines, each cut to 200 characters.
+
         self.assertEqual([line.split()[2] for line in tail], [str(n) for n in range(11, 31)])
         self.assertEqual({len(line) for line in tail}, {200})
 
@@ -196,8 +196,8 @@ class ResourcesTest(unittest.TestCase):
             self.assertEqual(sampler.peak, 150 * 1024)
 
 
-# This server adopts a real held-port socket. Its read log lets the test check that
-# queries and seeded item reads only happen while the corresponding server serves.
+
+
 STUB_SERVER = """
 import json
 import os
@@ -747,8 +747,8 @@ class ScriptTest(JobFixture):
                          [(0, "head only\n"), (0, "base contents\n")])
 
     def test_a_script_the_run_stops_still_frames_its_output_with_no_exit_status(self):
-        # cp-gateway-token run B: the token writer ends the run while the reading script runs,
-        # and the script's reads up to that end are the check's evidence.
+
+
         run = self.job()
         build = self.build("main")
         path = self.tool / "reads.py"
@@ -849,6 +849,26 @@ class RoundTripRewriteTest(JobFixture):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
+
+    def test_a_round_trip_dumps_an_optional_table_only_where_the_seed_has_it(self):
+        self.assertIn("artifact_version_forms", job.OPTIONAL_TABLES)
+        for present in (True, False):
+            with self.subTest(present=present):
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+                dumped = []
+
+                def command(args, **_):
+                    dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
+                    return 0, ""
+
+                with (patch.object(run, "psql", return_value="f" if present else "t") as psql,
+                      patch.object(run, "command", side_effect=command),
+                      patch.object(run, "restore"), patch.object(run, "migration_versions")):
+                    run.round_trip({}, [], self.tool / "dispatch-migrate", None)
+                self.assertEqual([call.kwargs for call in psql.call_args_list],
+                                 [{"name": f"public.{table}"} for table in job.TABLES if table in job.OPTIONAL_TABLES])
+                self.assertEqual(dumped, [table for table in job.TABLES if present or table not in job.OPTIONAL_TABLES])
 
 
 class BuildTest(JobFixture):

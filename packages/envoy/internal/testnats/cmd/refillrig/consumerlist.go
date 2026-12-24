@@ -19,29 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The two sets check-session-consumer-list.sh lays the stream's consumers out by: the live set,
-// registered through the listener, whose consumers fill the first page of the list after the
-// listener's own durable; and the stale set, whose consumers stand with no session record behind
-// them, so the listener's sweep reads their sessions gone.
 const (
 	liveSet  = "live"
 	staleSet = "stale"
 )
 
-// The cases check-session-consumer-list.sh runs, each with rules of its own (runListRules) and a
-// judgement of its own (runListJudge).
 const (
 	caseMissingOnly = "missing-only"
 	caseBoundary    = "boundary"
 	caseRefusal     = "refusal"
 )
 
-// standinPosition is the list position boundary replaces with a stand-in: a live session's.
 const standinPosition = 100
 
-// consumerSnapshot is what snapshot writes: the stream's identity, every consumer the stream holds
-// in name order (the server's own list order, nats-server v2.15.1 jsConsumerListRequest) with the
-// floor a delete of it records, and the resume record of every session of the sets.
 type consumerSnapshot struct {
 	Taken           string              `json:"taken"`
 	StreamID        string              `json:"stream_id"`
@@ -57,8 +47,6 @@ type snapshotSet struct {
 	Count int    `json:"count"`
 }
 
-// listedPosition is one consumer at its position in the complete list. AckFloor is bus.AckFloor of
-// its info, the floor a delete of it records (bus.SessionConsumers.Delete).
 type listedPosition struct {
 	Position      int       `json:"position"`
 	Name          string    `json:"name"`
@@ -67,23 +55,12 @@ type listedPosition struct {
 	Created       time.Time `json:"created"`
 }
 
-// resumeObservation is a session's resume record (bus.SessionResumeRecord) as the stream holds it.
 type resumeObservation struct {
 	Session  string `json:"session"`
 	Floor    uint64 `json:"floor"`
 	StreamID string `json:"stream_id"`
 }
 
-// runStale creates the consumer of every session of the sets, straight on the server and exactly
-// as the listener creates one (bus.SessionConsumers.Ensure on the session's agent subject), and
-// writes no session record, so the listener's session registry reads each of those sessions gone
-// and its sweep deletes the consumer once it lists it. It first publishes -pad messages
-// (publishPad), at least as many as the largest set has. Each consumer then starts at a sequence of
-// its own inside the pad, the pad's first sequence plus one plus its index in its set, so each has
-// a floor no other consumer of its set has (bus.AckFloor reads the sequence before the start of a
-// consumer that delivered nothing), and none at the floor a consumer created before the pad was
-// created at. The pad holds every such start: Ensure clamps a start past the sequence after the
-// stream's last to the stream's first sequence.
 func runStale(args []string) error {
 	flags := flag.NewFlagSet("stale", flag.ContinueOnError)
 	url := flags.String("nats", "", "the NATS server's own URL, not the proxy's")
@@ -101,8 +78,6 @@ func runStale(args []string) error {
 			return fmt.Errorf("-pad %d is below set %s's %d consumers: each starts inside the pad", *pad, set.name, set.count)
 		}
 	}
-	// The pad and every create are bounded at 5 minutes together, far past the seconds they take,
-	// so a server that stops answering ends the command rather than holding the script.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	padSubject, padFirst, err := publishPad(ctx, *url, *pad)
@@ -134,9 +109,6 @@ func runStale(args []string) error {
 	return nil
 }
 
-// publishPad publishes count messages on an agent subject no session of the sets has, straight on
-// the server at url, and returns that subject and the stream sequence of the first message. Its
-// connection is closed once it returns.
 func publishPad(ctx context.Context, url string, count int) (string, uint64, error) {
 	conn, js, err := connect(url)
 	if err != nil {
@@ -171,9 +143,6 @@ func publishPad(ctx context.Context, url string, count int) (string, uint64, err
 	return subject, first, nil
 }
 
-// runSnapshot writes a consumerSnapshot of the server at -nats, read straight from it: the complete
-// consumer list through nats.go's jetstream package, so the code under test reads none of it, and
-// each session's resume record through the bus's stored-message read.
 func runSnapshot(args []string) error {
 	flags := flag.NewFlagSet("snapshot", flag.ContinueOnError)
 	url := flags.String("nats", "", "the NATS server's own URL, not the proxy's")
@@ -276,8 +245,6 @@ func readSnapshot(path string) (consumerSnapshot, error) {
 	return snapshot, nil
 }
 
-// setConsumers maps the consumer name of each session of the named sets among the snapshot's sets,
-// or of every set when none is named, to its session id.
 func (s consumerSnapshot) setConsumers(sets ...string) map[string]string {
 	names := map[string]string{}
 	for _, listed := range s.Sets {
@@ -294,7 +261,6 @@ func (s consumerSnapshot) setConsumers(sets ...string) map[string]string {
 	return names
 }
 
-// position returns the consumer the snapshot lists under name.
 func (s consumerSnapshot) position(name string) (listedPosition, bool) {
 	for _, listed := range s.Positions {
 		if listed.Name == name {
@@ -304,7 +270,6 @@ func (s consumerSnapshot) position(name string) (listedPosition, bool) {
 	return listedPosition{}, false
 }
 
-// positionsByName maps each consumer the snapshot lists to its position.
 func (s consumerSnapshot) positionsByName() map[string]listedPosition {
 	byName := make(map[string]listedPosition, len(s.Positions))
 	for _, listed := range s.Positions {
@@ -313,7 +278,6 @@ func (s consumerSnapshot) positionsByName() map[string]listedPosition {
 	return byName
 }
 
-// resumeBySession maps each session the snapshot holds a resume record of to that record.
 func (s consumerSnapshot) resumeBySession() map[string]resumeObservation {
 	bySession := make(map[string]resumeObservation, len(s.Resume))
 	for _, record := range s.Resume {
@@ -322,10 +286,6 @@ func (s consumerSnapshot) resumeBySession() map[string]resumeObservation {
 	return bySession
 }
 
-// preflight names how snapshot's layout differs from the one every case runs on, "" when it does
-// not: position 0 the listener's durable, then the live set's consumers filling the rest of the
-// first page (nats-server v2.15.1's JSApiListLimit, 256 positions), then the stale set's, every one
-// of them a fixed-mode session consumer (bus.SessionConsumerName). A total above 0 is required too.
 func preflight(snapshot consumerSnapshot, total int) string {
 	live, stale := snapshot.setConsumers(liveSet), snapshot.setConsumers(staleSet)
 	if len(live) != natsserver.JSApiListLimit-1 {
@@ -353,21 +313,6 @@ func preflight(snapshot consumerSnapshot, total int) string {
 	return ""
 }
 
-// runListRules checks the before snapshot's layout (preflight) and writes the case's rules for the
-// proxy (listRules), with the consumer the case's sweep must reach and delete (Target) and the
-// offsets a complete read of the list asks (ExpectedOffsets: 0, then each page at the last position
-// of the page of 256 positions before it, as the listener's read asks each page after the first,
-// until a page reaches the total). A layout that differs prints `INVALID <reason>` and exits 4.
-//
-//   - missing-only: positions 256 to 511 reported missing, all of them stale; the target is the
-//     stale consumer at 512, the last position, which only a read that counts the missing names as
-//     positions reaches. It needs the total 513.
-//   - boundary: the live consumer at position 100 replaced by a stand-in, its name reported
-//     missing, and every position after 256 reported missing; the target is the stale consumer at
-//     256, the first position past the first page, which a read that counts the stand-in's empty
-//     name as a position asks past.
-//   - refusal: the first page refused, as a cluster with no meta leader refuses it; the grant
-//     probe's page, past the end of the list, is answered as the server answers it.
 func runListRules(args []string) error {
 	flags := flag.NewFlagSet("listrules", flag.ContinueOnError)
 	snapshotPath := flags.String("snapshot", "", "the case's before snapshot")

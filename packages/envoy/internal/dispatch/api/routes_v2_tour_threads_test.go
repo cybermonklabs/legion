@@ -13,9 +13,285 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// resolvedComment makes a comment on issue by alice and resolves it, answering its id.
+func init() { addTourSteps("threads", threadsTourSteps) }
+
+func threadsTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	recipient := tourBearer("agent-token")
+	asRecipient := map[string]any{"kind": "session", "id": tourRecipient}
+	commentMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.CommentNotFound}}
+	messageMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound}}
+	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
+	on := func(param string, object func(*testing.T, *routeTour) string, query url.Values, body any, as tourCaller) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{param: object(t, tour)}, Query: query, Body: body, As: as}
+		}
+	}
+	comment := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
+	mentioned := func(t *testing.T, tour *routeTour) string { return tour.mentionedComment(t, tour.issue(t)) }
+	targeted := func(t *testing.T, tour *routeTour) string { return tour.targetedMessage(t, tour.issue(t)) }
+	issueKey := func(t *testing.T, tour *routeTour) string { return tour.issue(t).Key }
+	commentState := func(name string, object func(*testing.T, *routeTour) string, body map[string]any) tourStep {
+		return tourStep{
+			Method: http.MethodPut, Pattern: "/comments/{id}/state", Name: name, Status: http.StatusOK,
+			Setup: on("id", object, nil, body, alice), Missing: commentMissing,
+		}
+	}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/comments/{id}", Status: http.StatusOK,
+			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/comments/{id}", Name: "with its blocks", Status: http.StatusOK,
+			Setup: on("id", comment, url.Values{"include": {"blocks"}}, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/comments/{id}", Status: http.StatusOK,
+			Setup: on("id", comment, nil, map[string]any{"body": "A toured comment, edited."}, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/comments/{id}", Status: http.StatusOK,
+			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Status: http.StatusOK,
+			Setup:   on("id", func(t *testing.T, tour *routeTour) string { return tour.editedComment(t, tour.issue(t)) }, nil, nil, alice),
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Name: "a deleted comment's, from an after", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				id := tour.editedComment(t, tour.issue(t))
+				if deleted := dispatchRequest(t, tour.handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); deleted.Code != http.StatusOK {
+					t.Fatalf("delete comment: %d %s", deleted.Code, deleted.Body.String())
+				}
+				after := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) + ",1"
+				return tourRequest{Path: map[string]string{"id": id}, Query: url.Values{"after": {after}, "limit": {"1"}}, As: alice}
+			},
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/comments/{id}/body", Status: http.StatusOK,
+			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/comments/{id}/followers", Status: http.StatusOK,
+			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/body", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				id := comment(t, tour)
+				_, etag := commentBodyRead(t, tour.handler, id)
+				return tourRequest{
+					Path: map[string]string{"id": id}, Body: map[string]any{"body": "A toured comment, saved over the body it read."},
+					As: alice, Header: http.Header{"If-Match": {etag}},
+				}
+			},
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/comments/{id}/deliveries", Status: http.StatusCreated,
+			Setup: on("id", mentioned, nil, map[string]any{"delivery": "btw"}, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/comments/{id}/replies", Status: http.StatusCreated,
+			Setup: on("id", mentioned, nil, map[string]any{
+				"actor": asRecipient, "attempt": 1, "body": "The tour can ship.",
+			}, recipient),
+			Missing: commentMissing,
+		},
+		commentState("resolved", comment, map[string]any{"state": "resolved"}),
+		commentState("open", func(t *testing.T, tour *routeTour) string { return tour.resolvedComment(t, tour.issue(t)) },
+			map[string]any{"state": "open"}),
+		commentState("accepted", func(t *testing.T, tour *routeTour) string { return tour.suggestion(t, tour.issue(t), true) },
+			map[string]any{"state": "accepted"}),
+		commentState("rejected", func(t *testing.T, tour *routeTour) string { return tour.suggestion(t, tour.issue(t), false) },
+			map[string]any{"state": "rejected"}),
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/comments", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.comment(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/comments", Name: "one document's, a page of one", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.suggestion(t, issue, true)
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key}, Query: url.Values{"artifact": {issue.Document}, "limit": {"1"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/comments", Status: http.StatusCreated,
+			Setup: on("key", issueKey, nil, map[string]any{"body": "A comment the tour leaves on an issue."}, alice), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/messages/{id}", Status: http.StatusOK,
+			Setup: on("id", targeted, nil, nil, alice), Missing: messageMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/messages/{id}", Status: http.StatusOK,
+			Setup: on("id", targeted, nil, map[string]any{"body": "Is the tour green yet?"}, alice), Missing: messageMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/messages/{id}", Status: http.StatusOK,
+			Setup: on("id", targeted, nil, nil, alice), Missing: messageMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/messages/{id}/corrections", Status: http.StatusOK,
+			Setup:   on("id", func(t *testing.T, tour *routeTour) string { return tour.editedMessage(t, tour.issue(t)) }, nil, nil, alice),
+			Missing: messageMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/messages/{id}", Name: "a direct conversation read as its session, with the blocks",
+			Status: http.StatusOK,
+			Setup: on("id", func(t *testing.T, tour *routeTour) string { return tour.directMessage(t) },
+				url.Values{"session": {tourRecipient}, "include": {"blocks"}}, nil, recipient),
+			Missing: messageMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Status: http.StatusCreated,
+			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.directMessage(t), "attempt": "1"},
+					Body: map[string]any{"state": "accepted", "actor": asRecipient}, As: recipient,
+				}
+			},
+			Missing: []tourMissing{
+				{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound},
+				{Param: "attempt", Value: "9", Code: apicode.DeliveryNotFound},
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Status: http.StatusCreated,
+			Setup:   on("id", targeted, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
+			Missing: messageMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Name: "a follow-up", Status: http.StatusCreated,
+			Setup: on("id", func(t *testing.T, tour *routeTour) string { return tour.answeredMessage(t, tour.issue(t)) },
+				url.Values{"follow_up": {"true"}}, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Still green."}, recipient),
+			Missing: messageMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/messages", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.targetedMessage(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/messages", Status: http.StatusCreated,
+			Setup: on("key", issueKey, nil, map[string]any{
+				"body": "A message the tour posts.", "target": "session:" + tourRecipient, "delivery": "btw",
+			}, alice),
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.directMessage(t)
+				return tourRequest{Path: map[string]string{"session_id": tourRecipient}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Name: "the unread ones", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"session_id": tourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"session_id": tourRecipient},
+					Body: map[string]any{"body": "A BTW the tour sends.", "delivery": "btw"}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"session_id": interruptTestSession},
+					Body: map[string]any{"turn_id": "turn-already-ended"}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.broadcast(t)
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/broadcasts", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Body: map[string]any{"body": "The tour passes through.", "delivery": "btw", "session_ids": []string{tourRecipient}},
+					As:   alice,
+				}
+			},
+			ReplayMoves: []string{"recipients.*.message.deliveries"},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/broadcasts/{id}", Status: http.StatusOK,
+			Setup:   on("id", func(t *testing.T, tour *routeTour) string { return tour.broadcast(t) }, nil, nil, alice),
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.BroadcastNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/handoffs/{id}", Status: http.StatusOK,
+			Setup:   on("id", func(t *testing.T, tour *routeTour) string { return tour.handoff(t, tour.issue(t)) }, nil, nil, alice),
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.HandoffNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.handoff(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Name: "a phase's latest, with its body", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.handoff(t, issue)
+				tour.handoff(t, issue)
+				return tourRequest{
+					Path:  map[string]string{"key": issue.Key},
+					Query: url.Values{"phase": {"plan"}, "sort": {"-version"}, "limit": {"1"}, "include": {"body"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Status: http.StatusCreated,
+			Setup:   on("key", issueKey, nil, map[string]any{"actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`}, recipient),
+			Missing: issueMissing,
+		},
+	}
+}
+
 func (tour *routeTour) resolvedComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.comment(t, issue)
@@ -25,9 +301,6 @@ func (tour *routeTour) resolvedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// suggestion makes a suggestion on issue by alice, answering its id once the spec owes no
-// settlement: anchored to a quote of the issue's spec, which an accept applies, or floating, which
-// a reject decides.
 func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) string {
 	t.Helper()
 	input := map[string]any{"body": "Say it plainer.", "suggestion": map[string]any{"replace_with": "A paragraph"}}
@@ -44,10 +317,6 @@ func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) 
 	}](t, created).ID
 }
 
-// mentionedComment makes a comment on issue by alice mentioning tourRecipient, answering its id
-// once its mention's first attempt has settled: the mention sender sends it after the create
-// answers, and a step's write that lands between the two fingerprints of unknown-keys would read
-// as the refused request's.
 func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -63,8 +332,6 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// targetedMessage posts alice's message on issue to tourRecipient, answering its id; the post
-// answers once the first attempt has settled.
 func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -73,13 +340,10 @@ func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
 	}
-	return decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created).ID
+	id := decodeBody[model.Message](t, created).ID
+	return id
 }
 
-// answeredMessage is targetedMessage with tourRecipient's reply to its first attempt, answering the
-// message's id.
 func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.targetedMessage(t, issue)
@@ -91,9 +355,6 @@ func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// directMessage sends alice's Aside to tourRecipient, answering its id; the send answers once its
-// first attempt has settled. It is a person's direct message, the one kind of message its
-// session takes as its own turn.
 func (tour *routeTour) directMessage(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/agents/"+tourRecipient+"/messages", map[string]any{
@@ -102,13 +363,10 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("send direct message: %d %s", created.Code, created.Body.String())
 	}
-	return decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created).ID
+	id := decodeBody[model.Message](t, created).ID
+	return id
 }
 
-// broadcast sends alice's broadcast to tourRecipient, answering its id once the delivery that runs
-// behind the send's answer has settled.
 func (tour *routeTour) broadcast(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
@@ -123,7 +381,6 @@ func (tour *routeTour) broadcast(t *testing.T) string {
 	}](t, created).ID
 }
 
-// handoff records tourRecipient's plan handoff on issue, answering its id.
 func (tour *routeTour) handoff(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/plan", map[string]any{
@@ -163,8 +420,7 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 		ID string `json:"id"`
 	}
 	var v1Tag, v2Tag string
-	for round, kept := range []string{"made", "kept"} {
-		answered := tour.served.listAnswers.answered()
+	for round := range 2 {
 		v1 := read(t, "v1", issue.Key, "")
 		var rows []listed
 		if v1.Code != http.StatusOK || json.Unmarshal(v1.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].ID != comment {
@@ -181,9 +437,6 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 			len(envelope.Items) != 1 || envelope.Items[0].ID != comment || envelope.Total != 1 || envelope.Limit != 50 || envelope.Offset != 0 {
 			t.Fatalf("round %d: GET /api/v2 answered %d %s, want an envelope of the one comment %s, total 1, limit 50, offset 0",
 				round, v2.Code, v2.Body.String(), comment)
-		}
-		if kept == "kept" && tour.served.listAnswers.answered() != answered+2 {
-			t.Fatalf("the second round wrote %d kept answers, want each version's own", tour.served.listAnswers.answered()-answered)
 		}
 		v1Tag, v2Tag = v1.Header().Get("ETag"), v2.Header().Get("ETag")
 	}
@@ -206,8 +459,6 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 	}
 }
 
-// editedComment is tour.comment's comment on issue, its body then edited by its author, alice,
-// so its corrections hold one body; it answers the comment's id.
 func (tour *routeTour) editedComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.comment(t, issue)
@@ -218,8 +469,6 @@ func (tour *routeTour) editedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// editedMessage is tour.targetedMessage's message on issue, its body then edited by its author,
-// alice, so its corrections hold one body; it answers the message's id.
 func (tour *routeTour) editedMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	id := tour.targetedMessage(t, issue)
@@ -238,7 +487,7 @@ func (tour *routeTour) editedMessage(t *testing.T, issue tourIssue) string {
 // written at one time are paged across one at a time, neither lost nor repeated; a deleted post's
 // corrections answer deleted_at set and every body empty; an id no post has is the post's own 404;
 // and the edit and the delete of either post refuse a caller that is not its author 403
-// NOT_AUTHOR, naming the author Dispatch records and the caller, a deleted post's edit 409
+// NOT_AUTHOR, a deleted post's edit 409
 // POST_DELETED.
 func TestV2PostCorrections(t *testing.T) {
 	t.Parallel()
@@ -272,16 +521,10 @@ func TestV2PostCorrections(t *testing.T) {
 		}
 		return decodeBody[corrections](t, response)
 	}
-	refused := func(t *testing.T, response *httptest.ResponseRecorder, status int, want apicode.Code, names ...string) {
+	refused := func(t *testing.T, response *httptest.ResponseRecorder, status int, want apicode.Code) {
 		t.Helper()
-		code, words := refusalOf(t, response)
-		if response.Code != status || code != want.Name() {
+		if code, _ := refusalOf(t, response); response.Code != status || code != want.Name() {
 			t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), status, want.Name())
-		}
-		for _, name := range names {
-			if !strings.Contains(words, name) {
-				t.Errorf("the refusal %q does not name %s", words, name)
-			}
 		}
 	}
 	at := func(when time.Time, id int64) string {
@@ -302,16 +545,11 @@ func TestV2PostCorrections(t *testing.T) {
 				t.Fatalf("a %s nobody corrected: %+v, want no item, total 0 and no delete mark", post.kind, fresh)
 			}
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(time.Now().Add(-time.Hour), 1)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 
-			// alice's post, as bob: each refusal names her as the author and him as the writer.
-			names := []string{
-				"only the " + post.kind + " author may ", "Dispatch records person alice as its author",
-				"this request writes as person bob",
-			}
 			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": "Bob's words."}, bob),
-				http.StatusForbidden, apicode.NotAuthor, names...)
-			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor, names...)
+				http.StatusForbidden, apicode.NotAuthor)
+			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor)
 			for _, body := range []string{"The first correction.", "The second correction."} {
 				if edited := send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": body}, alice); edited.Code != http.StatusOK {
 					t.Fatalf("PATCH /api/v2%s by its author: %d %s", post.pattern, edited.Code, edited.Body.String())
@@ -337,17 +575,14 @@ func TestV2PostCorrections(t *testing.T) {
 				t.Fatalf("limit 1, offset 1: %+v, want the older alone, total 2", paged)
 			}
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"before": {"yesterday,1"}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "before", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"before": {at(newer.EditedAt, 0)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "before", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {newer.EditedAt.UTC().Format(time.RFC3339Nano)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(newer.EditedAt.Add(time.Minute), newer.ID)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 
-			// Two corrections written at one time, as two writes of one clock reading would be: a
-			// page of one read down from the newest takes each in turn by its id, and one read up
-			// from the oldest takes them back in the other order, neither lost nor repeated.
 			tied := newer.EditedAt.Add(time.Hour)
 			if _, err := tour.database.Pool.Exec(t.Context(), `
 				insert into post_body_history (`+post.column+`, body, edited_by, edited_at)

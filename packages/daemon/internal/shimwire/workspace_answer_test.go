@@ -7,11 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// The one answer to a workspace read, whichever process read (the Legion reviewer's point 9 on R6
-// of #5285): a long failure is cut to one answer line that keeps its end, where
-// workspace.RunCommand puts the note about a stale git lock; a request that names no id is no
-// answer; a read lists at most MaxWorkspaceWorkCommits
-// commits and counts them all.
 func TestEveryReaderAnswersAWorkspaceReadAlike(t *testing.T) {
 	const note = "A git lock file is stale: remove it."
 	long := "jj failed: " + strings.Repeat("x", 3*MaxAnswerErrorBytes) + " " + note
@@ -46,10 +41,15 @@ func TestEveryReaderAnswersAWorkspaceReadAlike(t *testing.T) {
 	}
 }
 
-// A refusal's reason as a one-line answer carries it holds at most MaxAnswerErrorBytes, the words
-// that name the bytes cut among them, so an answer cut again — the daemon cuts each refusal a
-// pane's shim answers to the same bound — is that answer, and keeps the shim's own count of the
-// bytes it cut. Each cut starts and ends where a character does, so UTF-8 stays valid at both.
+func TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead(t *testing.T) {
+	t.Parallel()
+	for allHeads, want := range map[bool]string{true: ReadScopeAllHeads, false: ReadScopeOrdinary} {
+		if got := ReadScope(allHeads); got != want {
+			t.Errorf("ReadScope(%t) = %q, want %q", allHeads, got, want)
+		}
+	}
+}
+
 func TestACutReasonIsCutNoFurther(t *testing.T) {
 	for _, tc := range []struct{ name, reason string }{
 		{"one byte past the bound", strings.Repeat("a", MaxAnswerErrorBytes+1)},

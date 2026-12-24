@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
-# run.sh <sha> <real|stub> <shard> <shards> [deadline seconds]: run one browser-cover shard (pod.sh
-# says what it runs) in a build Job, keep the pod's log and decode its result document. Exits 0 once
-# the log holds BS-DONE and a result, 2 when it does not or setup failed. The Job is deleted on
-# every exit once it exists. RESULT_DIR (default: the run's own temporary directory) receives
-# result-<stack>-<shard>.json. Required: BS_NAMESPACE, the build namespace the Job runs in;
-# AGENT_INFRA_CATALOG_REPO, the repository ../job/catalog.sh reads the clusters from; and the
-# inputs render.sh requires.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-. "$here/../job/catalog.sh"
+catalog() {
+  local repo=$AGENT_INFRA_CATALOG_REPO ref=${AGENT_INFRA_CATALOG_REF:-main} program=$1 index path body
+  local -a fetch
+  shift
+  if gh auth status > /dev/null 2>&1; then
+    fetch=(sh -c 'gh api "repos/$1/contents/$2?ref=$3" -H "Accept: application/vnd.github.raw"' sh "$repo")
+  else
+    fetch=(agent-secrets GITHUB_READ --target "$repo" --reason "run.sh: read agent-infra's catalog at ref $ref for a Dispatch browser coverage Job" -- sh -c 'printf "Authorization: Bearer %s" "$GITHUB_READ" |
+      curl -fsS -H @- -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$1/contents/$2?ref=$3"' sh "$repo")
+  fi
+  index=$("${fetch[@]}" catalog/index.json "$ref") || return
+  path=$(jq -er --arg p "$program" '.programs[$p].file // error("the catalog index names no program \($p)")' <<< "$index") || return
+  body=$("${fetch[@]}" "$path" "$ref") || return
+  jq "$@" <<< "$body"
+}
 sha=${1:?usage: run.sh <sha> <real|stub> <shard> <shards> [deadline]} stack=${2:?} shard=${3:?} shards=${4:?}
 deadline=${5:-5400}
 NS=${BS_NAMESPACE:-}
 [ -n "$NS" ] || { echo "run.sh: set BS_NAMESPACE to the build namespace the Job runs in" >&2; exit 2; }
 [ -n "${AGENT_INFRA_CATALOG_REPO:-}" ] \
-  || { echo "run.sh: set AGENT_INFRA_CATALOG_REPO to agent-infra's repository (owner/name), which catalog.sh reads the clusters from" >&2; exit 2; }
+  || { echo "run.sh: set AGENT_INFRA_CATALOG_REPO to agent-infra's repository (owner/name), whose catalog names the clusters" >&2; exit 2; }
 queue_seconds=${BS_QUEUE_SECONDS:-1800}
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-cover.XXXXXX")
 results=${RESULT_DIR:-$work}
@@ -140,7 +147,6 @@ if ! grep -q '^BS-DONE' "$log" 2> /dev/null; then
   fi
 fi
 
-# The log without the result's base64 lines, then the result decoded.
 awk '/^BS-RESULT-BEGIN/ {skip = 1; print; next} /^BS-RESULT-END/ {skip = 0} !skip' "$log" 2> /dev/null || true
 echo "== Job $job on ${cluster:-?}: queued $(( admitted - created )) s, ran $(( finished - admitted )) s, log $log"
 grep -q '^BS-SETUP-FAILED' "$log" 2> /dev/null && { note "setup failed in the pod"; exit 2; }

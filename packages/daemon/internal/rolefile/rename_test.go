@@ -13,9 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Where the system refuses the flag that keeps a rename off a taken name, as gVisor's gofer answers
-// EINVAL, the rename still takes only a free name. The last row is a refusal Go reads as
-// errors.ErrUnsupported and that is none of Linux's numbers, as darwin's EOPNOTSUPP is none.
 func TestARenameWhoseFlagIsRefusedTakesOnlyAFreeName(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []struct {
@@ -37,7 +34,6 @@ func TestARenameWhoseFlagIsRefusedTakesOnlyAFreeName(t *testing.T) {
 	}
 }
 
-// Any other error of the first attempt is answered as it is, and the rename is not tried again.
 func TestARenameWhoseFirstAttemptFailsOtherwiseIsNotTriedAgain(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

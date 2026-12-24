@@ -117,31 +117,3 @@ so a second signal neither prints a second verdict nor leaves the answers' direc
 exit kills every job the run started, a list's reader included. A signal sent to the script's own
 process ends the run at once while it reads a list, and once the probe in flight returns while it
 probes; one sent to its process group ends it at once.
-
-## Its tests
-
-`cd packages/dispatch && bun test e2e/__tests__/outside-edge-refusals` runs its three test files,
-with their fixtures in `outside-edge-refusals-fixtures.ts`:
-
-- `outside-edge-refusals.test.ts`, the answers it reads. It holds the check's planted-route control:
-  against a table of the routes an edge serves and sixteen refusal lines (spoofed Hosts, cluster
-  names, paths beside the routed ones), a route planted for exactly one line makes the run fail
-  naming that line and no other, once for each line. A line whose sixth field is `405:broker` is
-  refused on the broker's `405` marked `broker`, and fails naming it on a `404` with no marker, a
-  `405` with another marker or none, a `200`, a `103` marked `broker` before a final answer marked
-  otherwise or not at all, and a final `405` with a second marker. An unmarked `200`, `301`, `302`
-  or `403` is a line reached, and an unmarked `404` with a backend's own body, or with an empty
-  body where the edge's own 404 is empty too, is `UNKNOWN`.
-- `outside-edge-refusals-input.test.ts`, the inputs, tools and shells it refuses before any probe.
-  Its rows that run the script under dash and zsh skip where either is missing; ci.yaml's
-  test-arm64 legs, which run that file in //packages/dispatch:bun_test_harness_cached, install zsh.
-- `outside-edge-refusals-signal.test.ts`, a signal while it reads a list, while it probes, after a
-  line was reached, and during the exit's cleanup.
-
-The rows run it against a stand-in edge on the loopback (`outside-edge-refusals-edge.ts`, served
-for each stand-in from a process of its own, so a row that passes its timeout takes down no other
-row's stand-in), which routes by Host, method and the path as it came on the wire from a table,
-marks each routed answer and answers 404 with no marker otherwise, and through a `curl` of the
-row's own for the HTTPS command line and the answers no stand-in gives. A run that probes is a
-bounded child under the `edgeRun` bound of `e2e/__tests__/bounded-subprocess.ts`, whose header holds
-the reading behind it.

@@ -5,21 +5,9 @@ import (
 	"testing"
 )
 
-// TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString holds, where the socket decodes a
-// frame (decodeSocketClientFrame), the rule that no frame an earlier build subscribed becomes
-// INVALID_FRAME for the `issue` member the legion_issue kind reads
-// (dispatch://INFRA-4869/comment/af35ce01-6eff-48d6-8723-c066c44550b0). An events view and a
-// pipeline view whose issue is a string, a number or an object subscribe as the same view with
-// none, each answered its first frame (the feed's events_start, the snapshot), and a legion_issue
-// view, the one kind that reads the member, refuses an issue that is not a string, INVALID_FRAME
-// in its own words rather than the decode's. Every frame is the JSON text a page sends, so what
-// the test holds is the decode of that text, whatever Go type the struct gives the member; and
-// each is sent on a socket of its own, so no frame of one view's answer stands in front of the
-// next view's first.
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	// A pipeline view is answered a snapshot only where delivery is configured.
 	seedHubSettings(t, rig.database)
 	subscribe := func(t *testing.T, sub, view string) *socketClient {
 		t.Helper()

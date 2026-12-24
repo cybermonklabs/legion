@@ -1,15 +1,5 @@
 //go:build e2e
 
-// The size driver's browser page (plan_task_size_live_test.go): the one connection to a
-// document's room that c-size-document's step "a Yjs update, as a page built at 6cece6d2631c sends
-// it" needs, and nothing more. It speaks the Hocuspocus framing Dispatch's room serves (the docs
-// service's HocuspocusFraming) as the envoy module's docspeer.Peer does: its message kinds,
-// DialContext and the frames it writes, SendAuthToken, and its reader. It does not import
-// docspeer: that is an internal package of the envoy module, which this module cannot import, and
-// its reader drops the frame this step waits for, the SyncStatus (kind 8) the room answers an
-// update with once its persistence has stored it (the docs service's AnswerOnceStored; the frame
-// is msgSyncStatus in github.com/cybermonklabs/ygo's provider/websocket, written by
-// sendSyncStatus). A change of the room's protocol changes docspeer and this file together.
 package daemon
 
 import (
@@ -28,25 +18,15 @@ import (
 	"golang.org/x/net/websocket"
 )
 
-// sizePageSchema is the block schema version a page built at 6cece6d2631c presents, as its
-// schema_version and its token, and the version it creates up to, its schema_creatable: its
-// manifest's version is 16, and size, since 16, is creatable there (the parameters and the token
-// of the provider in packages/proof-editor/src/transport.ts at that commit).
 const sizePageSchema = 16
 
-// sizePageWithin bounds the page's connection, from its dial to the room's answer to its update.
 const sizePageWithin = 30 * time.Second
 
-// sizeRoomFragment is the Y.XmlFragment the room keeps a document's tree in, and sizeRoomBlockID
-// the element attribute that holds a block's id: the docs package's fragmentName and pmdoc's
-// BlockIDAttr.
 const (
 	sizeRoomFragment = "prosemirror"
 	sizeRoomBlockID  = "blockId"
 )
 
-// The Hocuspocus message kinds the page writes and reads, the outer kind after the document's
-// name, and the sub-kinds of an auth message: the page's token and the room's two answers to it.
 const (
 	hocuspocusSync       = 0
 	hocuspocusAuth       = 2
@@ -57,27 +37,14 @@ const (
 	hocuspocusAuthenticated    = 2
 )
 
-// sizePageAnswer is what the page saw: the scope the room granted its token, task's size before
-// the update (nil for none) and each frame the room sent, in order, as a note names it.
 type sizePageAnswer struct {
 	Scope  string
 	Before any
 	Frames []string
 }
 
-// sizePageOrigin tags the page's own transaction, so the update observer takes that update alone.
-// It is not zero sized: two pointers to zero-sized values may be equal.
 type sizePageOrigin struct{ _ byte }
 
-// sizePageSetsSize is a page built at 6cece6d2631c setting the size of the plan task task of the
-// document artifact to minutes, as its editor sends it: it dials the document's room at Dispatch's
-// base as person, named in X-Dispatch-User, with the page's schema_version and schema_creatable,
-// sends its token and a sync step 1, and applies the room's answer. It then sets the task
-// element's size to minutes, as the number lib0 writes for a JavaScript integer, in one
-// transaction, and sends that update. It sends no answer to the room's own sync step 1, so the
-// room's first SyncStatus answers that update. It fails the test, naming every frame it saw,
-// unless the room grants the token read-write, the document holds one plan_task element of that
-// id, and the room answers the update 1, applied and stored, within sizePageWithin.
 func sizePageSetsSize(t *testing.T, base, artifact, person, task string, minutes int64) sizePageAnswer {
 	t.Helper()
 	var answer sizePageAnswer
@@ -122,8 +89,6 @@ func sizePageSetsSize(t *testing.T, base, artifact, person, task string, minutes
 		}
 	}
 	doc := crdt.New()
-	// receive reads the room's next frame, applies a sync frame's update to doc, and answers its
-	// kind with the frame's decoder at the frame's body, the sync message's kind for a sync frame.
 	receive := func(what string) (uint64, int, *encoding.Decoder) {
 		t.Helper()
 		var message []byte
@@ -160,8 +125,6 @@ func sizePageSetsSize(t *testing.T, base, artifact, person, task string, minutes
 		encoder.WriteVarString(schema)
 	})
 	send("a sync step 1", hocuspocusSync, func(encoder *encoding.Encoder) { encoder.WriteRaw(ygsync.EncodeSyncStep1(doc)) })
-	// The room answers the sync step 1 with its document cut into updates and ended by a sync step
-	// 2, and the token with its scope, in either order.
 	for synced := false; !synced || answer.Scope == ""; {
 		kind, step, decoder := receive("the room's document and its answer to the token")
 		switch kind {

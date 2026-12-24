@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-// TestSameLineComparesTheFieldsTheLineReads: two blocks build the same line where neither is
-// recorded, or both are and their Waiting and each Blocked entry's Issue and BlockedBy agree, in
-// order, whatever their cap, P0 holders, active slots and live trees; a move of any field the
-// line reads, or a block recorded beside none, builds another. Each case is asked both ways round.
-//
-// Every field of Admission is classified by reflection, as one the line reads or one it does not
-// read, and moved alone: SameLine must answer another line for a move of a field the line reads,
-// and the same line for a move of one it does not. A field the daemon's block gains, as it gained
-// `p0Holders`, fails here until it is named on one side.
 func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 	t.Parallel()
 	capOf := func(slots int) *int { return &slots }
@@ -60,9 +51,8 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 		}
 	}
 
-	// The fields NewWaitingLine reads, which SameLine compares, and the fields it does not read.
 	reads := map[string]bool{"Waiting": true, "Blocked": true}
-	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true, "Rank": true}
+	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true, "Rank": true, "Held": true}
 	fields := reflect.TypeFor[Admission]()
 	for index := range fields.NumField() {
 		name := fields.Field(index).Name
@@ -83,8 +73,6 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 	}
 }
 
-// moveField moves one field of an admission block to another value: a pointer to none where it
-// points to one, or to the zero value where it points to none, and a list one entry longer.
 func moveField(t *testing.T, name string, field reflect.Value) {
 	t.Helper()
 	switch field.Kind() {
@@ -101,13 +89,6 @@ func moveField(t *testing.T, name string, field reflect.Value) {
 	}
 }
 
-// TestAPlaceCountsEveryKeyTheLineNamesAsOneIssuesReadDoes: the daemon's line names two issues it
-// reports nothing of, one before each issue it reports and one twice. The line answers each
-// reported issue's place as one issue's read answers it (Admission.Place): its index in the whole
-// line plus one, the unreported keys counted, and its first naming where it is named twice. An
-// issue the daemon reports nothing of carries no card and is given no place, and an issue the line
-// does not name none either. A place counted among the reported issues alone puts A-2 first and
-// A-4 second, where one issue's read puts them second and fourth.
 func TestAPlaceCountsEveryKeyTheLineNamesAsOneIssuesReadDoes(t *testing.T) {
 	t.Parallel()
 	admission := &Admission{Waiting: []string{"A-1", "A-2", "A-3", "A-4", "A-2"}}
@@ -133,7 +114,6 @@ func TestAPlaceCountsEveryKeyTheLineNamesAsOneIssuesReadDoes(t *testing.T) {
 	}
 }
 
-// placeText is a place as a failure prints it: its number, or none.
 func placeText(place *int) any {
 	if place == nil {
 		return "none"

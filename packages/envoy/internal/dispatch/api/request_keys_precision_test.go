@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -19,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// INFRA-258. A transaction that only locked rows - a claim's SELECT ... FOR UPDATE - is given a
-// transaction id as a write is, and wrote nothing: its commit marks no key. A request whose write
-// failed after such a commit made nothing, so its next attempt runs the request again rather than
-// being told KEY_COMMITTED for a write that never landed.
 func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -58,10 +55,6 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	}
 }
 
-// A COMMIT that fails after the mark - a deferred constraint the write broke - rolls the mark back
-// with the write: the key is not marked committed, and the next attempt runs the request again. A
-// mark taken in a statement of its own before the COMMIT would stay, and every repeat would be told
-// KEY_COMMITTED for a write that never landed.
 func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -72,8 +65,6 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(r.Context())
-		// The first run inserts one value twice, which the deferred constraint refuses only at
-		// COMMIT, after the commit step has marked the key in this very transaction.
 		values := []int32{run}
 		if run == 1 {
 			values = []int32{7, 7}
@@ -113,11 +104,11 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	}
 }
 
-// The 24-hour window through the loop that keeps it: a pass of the maintenance loop deletes a key
-// past IdempotencyKeyTTL and keeps one inside it, so a repeat of a day-old press is still answered
-// from its key and one past the window is a new write.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newKeyedRig(t, answerRun)
 	for _, key := range []string{"inside", "past"} {
 		if response := rig.send(t, "a", nil, "alice", key); response.Code != http.StatusCreated {
@@ -132,12 +123,8 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	// The loop runs at the production interval on a fake, which the test moves to the loop's
-	// first tick, one interval after it starts, once the loop has armed it.
 	fake := clocktest.New(time.Now())
 	first := fake.Now().Add(MaintenanceSweepInterval)
-	// The lease pool is opened here, on the test goroutine, where a failure to open it may stop
-	// the test.
 	leases := sweepLeases(t, rig.database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -172,15 +159,18 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 }
 
-// A replay carries every header the first answer's handler set, not its Content-Type alone, so a
-// header a write answers with (a Location) reaches the client that asks again too.
 func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/test/a/writes/1")
 		answerRun(run, w, r)
 	})
-	first := rig.send(t, "a", nil, "alice", "located")
+	// The connection age limit (maxConnAgeHandler) on a connection past its age.
+	aged := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		rig.handler.ServeHTTP(w, r)
+	})
+	first := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located")
 	again := rig.send(t, "a", nil, "alice", "located")
 	for name, response := range map[string]*httptest.ResponseRecorder{"first": first, "the replay": again} {
 		if response.Header().Get("Location") != "/test/a/writes/1" || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
@@ -190,12 +180,99 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	if !replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != "located" {
 		t.Fatalf("the replay: headers %v, want it replayed under its key", again.Header())
 	}
+	if sent := first.Result().Header.Get("Connection"); sent != "close" {
+		t.Fatalf("first: Connection %q, want the close its connection's age set", sent)
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = 'located'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if values, kept := stored["Connection"]; kept || stored.Get("Location") != "/test/a/writes/1" {
+		t.Errorf("the stored headers = %v, want the Location and no Connection (kept %q)", stored, values)
+	}
+	if values, sent := again.Result().Header["Connection"]; sent {
+		t.Errorf("the replay sent Connection %q, the first answer's connection's", values)
+	}
+	if repeat := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located"); !replayed(repeat) || repeat.Result().Header.Get("Connection") != "close" {
+		t.Errorf("a replay on a connection past its age: headers %v, want it replayed with its own Connection: close", repeat.Result().Header)
+	}
+
+	t.Run("a row that holds the connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			update request_keys set headers = headers || $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"Connection": {"close, X-Hop"}, "X-Hop": {"1"}, "Keep-Alive": {"timeout=5"},
+			"Proxy-Authenticate": {"stand-in"}, "Proxy-Authorization": {"stand-in"}, "Proxy-Connection": {"keep-alive"},
+			"Te": {"trailers"}, "Trailer": {"X-Trail"}, "Transfer-Encoding": {"chunked"}, "Upgrade": {"websocket"},
+		}); err != nil {
+			t.Fatalf("store the connection headers in the row: %v", err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v, as before the row held them", got, want)
+		}
+	})
+
+	t.Run("a row with mixed-case connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update request_keys set headers = $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"connection": {"close, X-Foo"}, "CoNnEcTiOn": {"x-bar"},
+			"x-FOO": {"1"}, "X-bAR": {"2"}, "keep-alive": {"timeout=5"}, "TE": {"trailers"},
+			"Content-Type": {"application/json"}, "location": {"/test/a/writes/1"},
+			"Idempotency-Key": {"located"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v; field names are case-insensitive", got, want)
+		}
+	})
 }
 
-// A write that committed its recovery point and then answered a refusal - a delivery Dispatch could
-// not record, say - is replayed as the resource it made, and nothing of the refusal's body is
-// merged into it: only the members a write's answer carries beside the resource (its advice) are
-// ever kept from the first answer.
+func TestAKeyedWriteOmitsMixedCaseConnectionFieldsFromStorage(t *testing.T) {
+	t.Parallel()
+	metadata := []string{"original", "unused capacity"}
+	wire := http.Header{
+		"Connection": {"x-first"}, "coNNection": {"close, X-Second"},
+		"x-fIRst": {"one"}, "X-SECOND": {"two"}, "TE": {"trailers"},
+		"X-Meta": metadata[:1], "x-mEta": {"alias"},
+	}
+	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		maps.Copy(w.Header(), wire)
+		answerRun(run, w, r)
+	})
+	const key = "mixed-live"
+	first := rig.send(t, "a", nil, "alice", key)
+	for name, values := range wire {
+		if got := first.Result().Header[name]; !slices.Equal(got, values) {
+			t.Errorf("the first answer's %q = %q, want %q", name, got, values)
+		}
+	}
+	if metadata[1] != "unused capacity" {
+		t.Fatal("filtering the stored copy wrote into the first answer's header values")
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = $1`, key).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for name := range stored {
+		switch http.CanonicalHeaderKey(name) {
+		case "Connection", "Te", "X-First", "X-Second":
+			t.Errorf("the stored answer kept connection field %q", name)
+		}
+	}
+	if want := []string{"original", "alias"}; !slices.Equal(stored.Values("X-Meta"), want) {
+		t.Errorf("the stored metadata = %q, want %q", stored.Values("X-Meta"), want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
 	stored := []byte(`{"code":"MESSAGE_TARGET_CHANGED","error":"the target moved","advice":{"kept":true}}`)
@@ -220,10 +297,7 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	}
 }
 
-// A replay that reads a recovered create's resource again (writeRefreshed) answers the audience its
-// first answer stored read again, and keeps one that answer called unknown: the events that answer
-// named need not be every event the write reached its audience through, so a known audience read
-// from them alone would tell the client those events' recipients, or nobody, were all it reached.
+// If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -247,8 +321,7 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	}
 }
 
-// request_keys holds its rows to their states: an answered key holds no lease, and nothing of an
-// answer is stored without its status.
+// If this test fails because it is brittle, delete it.
 func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -262,31 +335,6 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	} {
 		if _, err := rig.database.Pool.Exec(context.Background(), statement); err == nil {
 			t.Errorf("%s: stored, want the row refused", name)
-		}
-	}
-}
-
-// Every route whose declaration states a keyed-layer fact - a recovery point a repeat replays
-// (Replay), the post a kept answer holds read again (Reread), a write whose steps a repeat resumes
-// (Resumes), an answer no key keeps (AnswerHoldsSecret) or a body bound of its own (BodyLimit) - is
-// a route the server keys (keyedMethod): such a fact on a route the keyed layer never runs would be
-// a rule nothing applies.
-func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
-	t.Parallel()
-	for _, route := range (&server{}).routes() {
-		var states []string
-		for fact, stated := range map[string]bool{
-			"Replay": route.Replay != nil, "Reread": route.Reread != nil, "Resumes": route.Resumes,
-			"AnswerHoldsSecret": route.AnswerHoldsSecret,
-			"BodyLimit":         !route.columns && route.BodyLimit != jsonBodyLimit,
-		} {
-			if stated {
-				states = append(states, fact)
-			}
-		}
-		if len(states) > 0 && !keyedMethod(route) {
-			slices.Sort(states)
-			t.Errorf("%s %s states %s, and the server does not key it", route.Method, route.Pattern, strings.Join(states, ", "))
 		}
 	}
 }

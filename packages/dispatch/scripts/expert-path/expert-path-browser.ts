@@ -22,7 +22,7 @@ import {
   selectionLabel,
 } from "./expert-path-schema";
 
-export function displayMilliseconds(mark: Mark): number | undefined {
+function displayMilliseconds(mark: Mark): number | undefined {
   return displayDurationMs(mark.published, mark.relayed, mark.roundTrip, mark.arrivalToDraw);
 }
 
@@ -41,7 +41,6 @@ export function collectFirstScreens(input: Inputs, marks: readonly Mark[], colle
   for (const mark of marks) {
     const step = firstScreenStep(mark, input.issues);
     if (step === undefined) continue;
-    // A first screen that reached the bound is one run of its step, ranked above every draw.
     const ms = mark.overBound
       ? PRESS_LIMIT_MS
       : mark.render === undefined

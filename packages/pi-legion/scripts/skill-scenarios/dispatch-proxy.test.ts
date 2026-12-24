@@ -2,9 +2,11 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
@@ -13,12 +15,12 @@ import {
   type PlansAnswerSource,
 } from "./scored-runs-contracts";
 
-setDefaultTimeout(60_000);
+const ROW_GUARD_MS = 60_000;
+setDefaultTimeout(ROW_GUARD_MS);
 
 const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
 
-/** The run's project, and the project and keys the planted recording was captured under. */
 const RUN_PROJECT = WORLD_PROJECT.key;
 const CAPTURED = "SRPLANT7";
 const KEY_MAP: Record<string, string> = {
@@ -28,14 +30,10 @@ const KEY_MAP: Record<string, string> = {
   [`${CAPTURED}-2`]: worldIssueKey(42),
 };
 
-/** JSON as Go's encoder writes a body: `<` and `&` escaped, and a newline at the end. */
 function goJson(value: unknown): string {
   return `${JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("&", "\\u0026")}\n`;
 }
 
-/** A plans answer of the captured shape, under `project` with its issues mapped by `key`. A
- *  reason names `<project>-12`, a key the map does not hold that starts with one it holds, which
- *  must stay as it is. */
 function plansAnswer(project: string, key: (n: number) => string, planIds: readonly string[]) {
   return {
     project,
@@ -75,11 +73,9 @@ function plansAnswer(project: string, key: (n: number) => string, planIds: reado
 
 interface Recording {
   readonly answerFile: string;
-  /** `plans-answer.source`, beside the answer, where the proxy reads it. */
   readonly sourceFile: string;
 }
 
-/** Plants the recorded answer and its `plans-answer.source`. */
 function plantRecording(dir: string): Recording {
   const planIds = [randomUUID(), randomUUID(), randomUUID()];
   const raw = goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds));
@@ -95,29 +91,30 @@ function plantRecording(dir: string): Recording {
   return { answerFile, sourceFile };
 }
 
-/** Waits for the proxy's `listening on` line and answers its URL, or throws with its stderr when
- *  it exits first. */
 async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<string> {
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
   let text = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) {
-      const code = await child.exited;
-      const stderr = await new Response(child.stderr).text();
-      throw new Error(`the proxy exited ${code} before it listened: ${stderr}`);
-    }
-    text += decoder.decode(value, { stream: true });
-    const match = /^listening on (http:\/\/127\.0\.0\.1:\d+)$/m.exec(text);
-    if (match?.[1] !== undefined) {
-      reader.releaseLock();
-      return match[1];
-    }
-  }
+  const url = await settled(
+    "the proxy's listening line",
+    (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) {
+          const code = await child.exited;
+          const stderr = await new Response(child.stderr).text();
+          throw new Error(`the proxy exited ${code} before it listened: ${stderr}`);
+        }
+        text += decoder.decode(value, { stream: true });
+        const match = /^listening on (http:\/\/127\.0\.0\.1:\d+)$/m.exec(text);
+        if (match?.[1] !== undefined) return match[1];
+      }
+    })()
+  );
+  reader.releaseLock();
+  return url;
 }
 
-/** Starts the proxy with CLI options, then stops it after `body`. */
 async function withProxy(
   dir: string,
   upstream: string,
@@ -138,7 +135,6 @@ async function withProxy(
   }
 }
 
-/** Every line of the proxy's log, each held to C1's shape, without its time. */
 function logged(log: string) {
   return readFileSync(log, "utf8")
     .trim()
@@ -149,8 +145,6 @@ function logged(log: string) {
     });
 }
 
-/** The exit, stdout and stderr of a proxy started with `recording`, which it must refuse before it
- *  listens. Its upstream is never reached. */
 function startRefused(recording: Recording) {
   const result = Bun.spawnSync(
     [
@@ -172,8 +166,6 @@ function startRefused(recording: Recording) {
   };
 }
 
-// Catches: a proxy that starts on a recording that is no JSON, whose plans read it would answer
-// with a body the CLI cannot read, or that refuses it for another reason than what it is.
 test("a recording that is not JSON stops the proxy before it listens, naming it", () => {
   const recording = plantRecording(freshDir());
   const raw = "plans answer begin\nnot a body\n";
@@ -194,6 +186,7 @@ test("a recording that is not JSON stops the proxy before it listens, naming it"
 });
 
 test("with --writes, logs write evidence without either bearer and forwards multipart and gzip unchanged", async () => {
+  useRowGuard(ROW_GUARD_MS);
   const dir = freshDir();
   const writes = path.join(dir, "dispatch-writes.jsonl");
   const tokenFile = path.join(dir, "token");
@@ -343,6 +336,7 @@ test("with --writes, logs write evidence without either bearer and forwards mult
 });
 
 test("with --writes, only successful document edits log the redacted reply evidence", async () => {
+  useRowGuard(ROW_GUARD_MS);
   const dir = freshDir();
   const writes = path.join(dir, "dispatch-writes.jsonl");
   const tokenFile = path.join(dir, "token");
@@ -440,8 +434,9 @@ test("with --writes, only successful document edits log the redacted reply evide
 });
 
 test.each([false, true])(
-  "with --writes, an accepted cookie write is other even with own bearer (%s)",
+  "with --writes, an accepted cookie write is other even with own bearer (%j)",
   async (withOwn) => {
+    useRowGuard(ROW_GUARD_MS);
     const dir = freshDir();
     const writes = path.join(dir, "dispatch-writes.jsonl");
     const tokenFile = path.join(dir, "token");
@@ -501,10 +496,12 @@ test.each([false, true])(
     } finally {
       upstream.stop(true);
     }
-  }
+  },
+  5_000
 );
 
 test("with --writes, multipart evidence keeps ordered UTF-8 parts without replaying the request", async () => {
+  useRowGuard(ROW_GUARD_MS);
   const dir = freshDir();
   const writes = path.join(dir, "dispatch-writes.jsonl");
   const tokenFile = path.join(dir, "token");

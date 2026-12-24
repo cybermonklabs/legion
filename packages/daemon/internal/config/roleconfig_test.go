@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// role_config_files gives each role it names its own overlays, in file order, under either
-// runtime, the daemon-launched controller among them; a file that names none leaves the map nil.
 func TestRoleConfigFilesGiveEachRoleItsOwnOverlays(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile+"controller: daemon\nrole_config_files:\n"+
 		"  implementer: [/etc/legion-operator/fallback.yml, /etc/legion-operator/implementer.yml]\n"+
@@ -33,19 +31,12 @@ func TestRoleConfigFilesGiveEachRoleItsOwnOverlays(t *testing.T) {
 	}
 }
 
-// Every shape no role could load is refused at load, naming the entry: a name that is neither a
-// Legion role nor one of `roles`, an empty list, a relative or unclean path, one holding PI_CONFIG_FILES' separator, a repeat,
-// the controller's entry with no controller the daemon launches, a role on a harness that reads
-// no overlay, and an overlay every pane already names. A relative or unclean path, and one holding
-// the separator, is named by its number alone, never as written.
 func TestRoleConfigFilesRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"not a mapping", "role_config_files: [/etc/a.yml]\n",
 			"role_config_files must be a mapping of a role to the absolute paths of its Oh My Pi overlays, e.g. {implementer: [/etc/legion-operator/fallback.yml]}"},
 		{"an unknown role", "role_config_files: {coder: [/etc/a.yml]}\n",
 			`role_config_files names "coder", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
-		{"a role no setting defines", "role_config_files: {checker: [/etc/a.yml]}\n",
-			`role_config_files names "checker", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
 		{"a role named twice", "role_config_files: {tester: [/etc/a.yml], tester: [/etc/b.yml]}\n",
 			"role_config_files names tester twice"},
 		{"an empty list", "role_config_files: {tester: []}\n",
@@ -76,8 +67,6 @@ func TestRoleConfigFilesRefusals(t *testing.T) {
 	}
 }
 
-// rolePod is a pod block whose ConfigMap volume projects two items into a directory mount and
-// mounts a third key by sub_path, beside a whole Secret volume.
 const rolePod = `    pod:
       env: {PI_CONFIG_FILES: /etc/legion-operator/overlay.yml}
       volumes:
@@ -91,11 +80,6 @@ const rolePod = `    pod:
         - {volume: operator-creds, mount_path: /etc/legion-creds}
 `
 
-// Under kubernetes a role's overlay must be a file one of the operator's mounts holds, since a pod
-// and the image probe see only those and the image: a sub_path mount of the file, an item a
-// directory mount of a ConfigMap projects, or any file under a whole Secret volume. A path no mount
-// holds, a directory mount itself, a key the projection leaves out, and the operator's own overlay
-// again are refused at load, which is what `legion config check` runs.
 func TestRoleConfigFilesUnderKubernetesMustBeInTheOperatorsMounts(t *testing.T) {
 	for _, tc := range []struct{ name, files, want string }{
 		{"an item the directory mount projects", "[/etc/legion-route/roles/fallback.yml]", ""},

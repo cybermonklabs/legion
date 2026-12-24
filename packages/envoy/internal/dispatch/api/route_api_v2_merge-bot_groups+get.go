@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/groups", Auth: authAny, Versions: onlyV2,
+		Sight:    sightOpenOnly,
 		Resource: "groups", Kind: kindReport, Read: readNoHistory,
 		Description: "The groups the merge bot chose for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC), oldest first. " +
 			"Each group gives its id, pass time, base, ordered members and delivery ranks. " +
@@ -17,9 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
 			"This route reads stored groups and makes no GitHub request.",
-		Handler: s.getMergeBotGroups,
-		Query:   mergeBotDayQuery{},
-		// FEATURE_OFF's 404 on a Dispatch with no merge bot records, in writeError's plain body.
+		Handler:  s.getMergeBotGroups,
+		Query:    mergeBotDayQuery{},
 		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
 		Refusals: mergeBotDayRefusals,
 	}

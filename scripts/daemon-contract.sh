@@ -1,24 +1,7 @@
 #!/usr/bin/env bash
-# Prints the daemon API contract number of a commit, or of the working tree when given none: the
-# number a daemon built from it speaks and its plugins declare in `legion.daemonApiVersion`.
-#
 # usage: scripts/daemon-contract.sh [<rev>]
 #   <rev>  the commit to read; with none, the working tree of the checkout that holds this script
 #   exit: 0 printed, 1 the tree holds no contract (it names why), 2 a usage error
-#
-# The number is the greatest of packages/contracts/fixtures/daemon-api/released-contracts.json,
-# the frozen part of SupportedContracts, the numbered entries from ServingFloor up
-# (api.LastNumberedContract, L, is its greatest), plus the count of entry fixtures under
-# packages/contracts/fixtures/daemon-api/contracts/: the names there that match
-# ^[0-9]{14}_.+\.json$, an absent directory counting none. Another name there is no entry
-# fixture, and TestEveryEntryHasOneFixture refuses it, so it is not counted here. A tree from
-# before the cutover to entry files has no released-contracts.json, and its number is
-# version.go's `const DaemonAPIVersion = <n>` line. The merge order changes no build's own
-# number, only which entry each number names, so this reads no history: given no <rev> it reads
-# files alone and works in a tree with no .git, as the worker image's plugin stage is. Given a
-# <rev> it reads that commit's objects, never the working tree.
-#
-# Run from anywhere: scripts/daemon-contract.sh [<rev>]
 set -euo pipefail
 
 readonly name=daemon-contract.sh
@@ -41,9 +24,6 @@ die() {
 [[ $# -le 1 ]] || usage
 [[ ${1:-} != -* ]] || usage
 
-# greatest <where>: the greatest number of the released-contracts.json read on standard input,
-# which must be a list of integers in strictly ascending order, so its last, as
-# packages/contracts' daemonContract() reads it.
 greatest() {
   jq -er 'if type == "array" and length > 0 and all(.[]; type == "number" and . == floor)
       and (. as $l | all(range(1; length); $l[.] > $l[. - 1])) then .[-1] else empty end' ||

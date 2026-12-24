@@ -14,13 +14,20 @@ import (
 
 func freezeScenario(t *testing.T, which string) {
 	t.Helper()
+	freezeScenarioWith(t, which, false)
+}
+
+// freezeScenarioWith runs one case; checkpointBeforePass forces a CHECKPOINT into case a's window
+// between its tables and its pass (freezetest.Harness.CheckpointBeforePass).
+func freezeScenarioWith(t *testing.T, which string, checkpointBeforePass bool) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	if which == "g" {
 		dispatchSlots.reserve(t, 2)
 	}
-	h := freezetest.Harness{DB: database, Threshold: 10000,
+	h := freezetest.Harness{DB: database, Threshold: 10000, CheckpointBeforePass: checkpointBeforePass,
 		Start: func(label string, env map[string]string) (freezetest.Process, error) {
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: binary, Env: env})
 			process.waitHealthy(t)
@@ -56,30 +63,33 @@ func freezeScenario(t *testing.T, which string) {
 	}
 }
 
+//nolint:paralleltest // the fixture advances the server-wide xid counter; the inventory row's below-threshold fixture must not run beside that advance.
 func TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide xid counter; the inventory row's
-	// below-threshold fixture must not run beside that advance.
 	freezeScenario(t, "a")
 }
 
+//nolint:paralleltest // the fixture advances the server-wide xid counter; a checkpoint may run between case a's tables and its pass, and the case judges the freeze whether or not one does.
+func TestHNSWFreezeSkipsIndexesAndNonHNSWHeapsWhenACheckpointRunsBeforeThePass(t *testing.T) {
+	freezeScenarioWith(t, "a", true)
+}
+
+//nolint:paralleltest // the fixture advances the server-wide xid counter.
 func TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide xid counter.
 	freezeScenario(t, "b")
 }
 
+//nolint:paralleltest // the fixture advances the server-wide xid counter.
 func TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide xid counter.
 	freezeScenario(t, "c")
 }
 
+//nolint:paralleltest // this row judges the production 30-second lock wait on the wall clock and advances the server-wide xid counter.
 func TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater(t *testing.T) {
-	// Not parallel: this row judges the production 30-second lock wait on the wall clock
-	// and advances the server-wide xid counter.
 	freezeScenario(t, "d")
 }
 
+//nolint:paralleltest // the fixture advances the server-wide xid counter.
 func TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide xid counter.
 	freezeScenario(t, "e")
 }
 
@@ -88,7 +98,7 @@ func TestHNSWFreezeLogsNoRunWhenNoHeapQualifies(t *testing.T) {
 	freezeScenario(t, "f")
 }
 
+//nolint:paralleltest // the fixture advances the server-wide xid counter.
 func TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide xid counter.
 	freezeScenario(t, "g")
 }

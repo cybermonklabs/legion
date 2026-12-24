@@ -7,10 +7,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// backClock answers its times in turn, then its last one for good.
 type backClock struct {
 	mu    sync.Mutex
 	times []time.Time
@@ -26,18 +24,12 @@ func (c *backClock) Now() time.Time {
 	return now
 }
 
-// A point applies at or after its due time, once, even where the clock steps back while it is
-// delivered: the runner's clock reads the point's due time, then a second before it, then that
-// earlier time for good. The point applies once, and its event's time is not below its due time.
-//
-// The fault it catches is a delivery that reads the clock again after its due check (its control:
-// the apply's own read, which applies the point a second before it is due and still spends its key).
 func TestAPointAppliesAtOrAfterItsDueTimeWhenTheClockStepsBack(t *testing.T) {
 	t.Parallel()
 	pool := pointPool(t)
 	p := tallyPoint("s", 1)
 	openObligation(t, pool, p)
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), pointTally{}).
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), pointTally{}).
 		WithClock(&backClock{times: []time.Time{epoch, epoch.Add(-time.Second)}})
 
 	if delivered, err := runner.DeliverPoint(t.Context(), p); err != nil || !delivered {

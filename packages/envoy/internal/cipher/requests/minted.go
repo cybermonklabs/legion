@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/requests/minted.go
-// minted.go is the airlock's side of a capability the broker mints and holds: a grant the token
-// exchange writes in place of an access token, which the caller holds only as a placeholder, and
-// which the broker's proxy turns into a token of its own pod's key for each request the kind's dpop
-// entry allows (internal/cipher/proxy's mintedTransport). Each kind keeps its grants in a table of
-// its own (MintedGrants); what is here is how a proxy connection's placeholder and the proxy's read
-// of a grant's values reach that table, and the guards every kind's grant is held to before any
-// token is minted for it.
 package requests
 
 import (
@@ -14,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
@@ -131,14 +122,11 @@ func (kind *MintedKind) liveMinted(grant oauthstore.MintedGrant, err error) (oau
 	return grant, nil
 }
 
-// mintedConnection is AirlockConnection for a minted grant's placeholder: the grant read from its
-// kind's table by the placeholder's hash and from nowhere else, so an ended grant's placeholder
-// never falls through to a secret grant's placeholders. The connection is the grant's: its id as
-// the kind's word, a colon and the uuid, its session, the check run of the CI job it was made for
-// (checkRunOf), its end, the Minted mark, and the kind's one name with its one slot, whose
-// placeholder is the one presented. It belongs to no enrollment, so the enrollment id is empty,
-// and the proxy names its calls by the grant alone.
-func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presented string) (AirlockConnection, error) {
+// mintedConnection authenticates by the hash of the presented password, without
+// looking in the stored-secret table. A compact password carries the same
+// random tail as the application placeholder, so the proxy restores the
+// application prefix only after finding the live grant.
+func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presented, tail string) (AirlockConnection, error) {
 	if kind == nil || kind.Grants == nil {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -146,23 +134,26 @@ func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
+	held := presented
+	if tail != "" {
+		held = placeholder.MintedPrefix(kind.Word) + tail
+	}
 	expires := grant.ExpiresAt
 	return AirlockConnection{
 		GrantID: kind.Word + ":" + grant.ID, SessionID: grant.Session, CheckRunID: checkRunOf(grant), Minted: true, Expires: &expires,
-		Names: map[string]AirlockGrantName{kind.Name: {Slots: map[string]string{SlotValue: presented}}},
+		Names: map[string]AirlockGrantName{kind.Name: {Slots: map[string]string{SlotValue: held}}},
 	}, nil
 }
 
-// checkRunOf is the check run of the CI job a minted grant was made for, read from the run the
-// grant carries under oauthwire.ClaimCI by the one decoder introspection reads a token's run with
-// (oauthwire.CIRunOf), and "" for a grant whose run does not read as one, or that carries none: the
+// checkRunOf is the check run of the CI job a minted grant was made for, read from the run its
+// claims carry (oauthwire.Claims.CI), which the store read through the one reader introspection
+// reads a token's run with (oauthwire.ReadClaims), and "" for a grant that carries none: the
 // connection's lines then name no check run, and nothing else of the grant changes.
 func checkRunOf(grant oauthstore.MintedGrant) string {
-	run, err := oauthwire.CIRunOf(grant.Extra[oauthwire.ClaimCI])
-	if err != nil || run == nil {
+	if grant.Claims.CI == nil {
 		return ""
 	}
-	return run.CheckRunID
+	return grant.Claims.CI.CheckRunID
 }
 
 // mintedValues is AirlockValues for a minted grant, id its uuid: the grant's token, which this pod

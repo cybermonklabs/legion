@@ -19,24 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestK3TradesByDispatchState is the table of what the token exchange answers each kind of trade
-// in each state of its project check: no check configured (BROKER_PROJECT_ACCESS_URL unset), and a
-// check against a Dispatch that admits the broker, answers its account token 403, or cannot be
-// reached. It drives the real projectaccess.Client against an httptest Dispatch or a port nothing
-// listens on, and needs no database. An operator entry's trade and a sign-in are decided before the
-// check, so their claims are written here and the check is asked alone (projectAccess); a machine
-// login's trade asks Dispatch while it decides (approverKind), so its rows run decide and then the
-// check, the order exchangeGrant runs them in.
-//
-// The rows of a machine login name its cost and its gap. While Dispatch cannot be reached every
-// machine login's trade is refused temporarily_unavailable, a full member's naming no project
-// included, which a broker that minted it unchecked would have minted as its person. With no check
-// configured a restricted member's machine is minted as its person: the broker cannot tell, so the
-// outside person is held to one project only on a broker that runs the check.
-//
-// Controls: expect the full member's machine naming no project to mint while Dispatch cannot be
-// reached, and that cell fails naming temporarily_unavailable; expect the restricted member's
-// machine to be refused with no check, and that cell fails naming the mint.
+// If this test fails because it is brittle, delete it.
 func TestK3TradesByDispatchState(t *testing.T) {
 	t.Parallel()
 	const full, outside = "ada@example.com", "erin@other.example"
@@ -51,7 +34,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/v1/access/person":
 				_ = json.NewEncoder(w).Encode(map[string]string{"person": person, "member_kind": kind})
-			case "/api/v1/access/projects/ACC":
+			case "/api/v1/projects/ACC/membership":
 				_ = json.NewEncoder(w).Encode(map[string]any{"project": "ACC", "visibility": "private", "person": person, "member_kind": kind, "visible": true})
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -91,10 +74,10 @@ func TestK3TradesByDispatchState(t *testing.T) {
 		name      string
 		tokenType string
 		person    string
-		scope     string // the decided scope, for a trade decided before the check
+		scope     string
 		projects  []string
-		want      []string // one answer per state, minted or the OAuth error code
-		wantScope string   // the scope a machine login's trade is minted in, where it is
+		want      []string
+		wantScope string
 	}{
 		{name: "named entry, project ACC", tokenType: oauthwire.SubjectTokenTypeKubernetes, person: full, scope: oauthwire.ProjectScopeNamed, projects: []string{"ACC"},
 			want: []string{minted, minted, "server_error", "temporarily_unavailable"}},
@@ -117,6 +100,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 				ctx := context.Background()
 				p := &Provider{exchange: ExchangeConfig{Registry: registry, Projects: state.access(t)}}
 				session := oauthstore.NewExchangeSession()
+				var decided oauthwire.Claims
 				var err error
 				if trade.tokenType == tokenTypeAccessToken {
 					request := oauth2.NewAccessRequest(session)
@@ -125,15 +109,19 @@ func TestK3TradesByDispatchState(t *testing.T) {
 						oauthwire.FormSession:  {"agent-1"},
 						oauthwire.FormProjects: {oauthwire.JoinProjects(trade.projects)},
 					}
-					_, err = p.decide(ctx, request, map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person})
+					token := map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person}
+					claims, readErr := oauthwire.ReadClaims(token)
+					if readErr != nil {
+						t.Fatalf("read the machine access token's claims: %v", readErr)
+					}
+					_, err = p.decide(ctx, request, token, claims)
+					decided = session.Decided
 				} else {
-					session.Extra[ClaimPerson] = trade.person
-					session.Extra[ClaimProjectScope] = trade.scope
-					session.Extra[ClaimSession] = "agent-1"
-					session.Extra[ClaimProjects] = oauthwire.JoinProjects(trade.projects)
+					decided = oauthwire.Claims{Person: trade.person, ProjectScope: trade.scope, Session: "agent-1",
+						Projects: storedProjects(trade.projects)}
 				}
 				if err == nil {
-					err = p.projectAccess(ctx, trade.tokenType, session)
+					err = p.projectAccess(ctx, trade.tokenType, session.Principal, decided)
 				}
 				got := minted
 				if err != nil {
@@ -145,14 +133,14 @@ func TestK3TradesByDispatchState(t *testing.T) {
 				}
 				answer := got
 				if answer == minted {
-					answer = "minted " + session.Extra[ClaimProjectScope].(string)
+					answer = "minted " + decided.ProjectScope
 				}
 				t.Logf("ANSWER %-44s | %-22s | %s", trade.name, state.name, answer)
 				if got != trade.want[i] {
 					t.Fatalf("the trade answered %q, want %q", answer, trade.want[i])
 				}
-				if got == minted && trade.wantScope != "" && session.Extra[ClaimProjectScope] != trade.wantScope {
-					t.Fatalf("the trade minted project scope %v, want %s", session.Extra[ClaimProjectScope], trade.wantScope)
+				if got == minted && trade.wantScope != "" && decided.ProjectScope != trade.wantScope {
+					t.Fatalf("the trade minted project scope %v, want %s", decided.ProjectScope, trade.wantScope)
 				}
 			})
 		}

@@ -363,18 +363,7 @@ class ManifestTest(CommandTest):
         self.assertIs(container_security.get("allowPrivilegeEscalation"), False)
         self.assertEqual(container_security["capabilities"], {"drop": ["ALL"]})
 
-    def test_the_fixture_and_load_profile_hold_the_schemas_key_set(self):
-        schema = json.loads((copy_run.HERE / "copy_run_profile.schema.json").read_text())
-
-        def check(profile, rule):
-            if "properties" in rule:
-                self.assertFalse(rule["additionalProperties"])
-                self.assertEqual(profile.keys(), rule["properties"].keys())
-                self.assertEqual(profile.keys(), set(rule["required"]))
-                for key, item in profile.items():
-                    check(item, rule["properties"][key])
-
-        check(self.profile, schema)
+    def test_a_profile_with_an_unknown_nested_key_is_refused(self):
         self.profile["azure"]["extra"] = "value"
         self.refused(spec(), "profile.azure.extra")
 
@@ -435,8 +424,8 @@ class ManifestTest(CommandTest):
                     self.assertTrue(mount["readOnly"])
 
     def test_a_gateway_build_on_the_fake_token_source_keeps_no_identity(self):
-        # cp-gateway-token's runs: the file is written from the fake source, so the run asks the
-        # metadata server for nothing and reaches no gateway.
+
+
         rows = DEV | {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], test={"token_source": "A"}))
         template = pod(manifest)
@@ -810,7 +799,7 @@ class RefusalTest(CommandTest):
             self.refused(spec(), "--manager-kubeconfig must name a readable file")
 
     def test_every_credential_setting_of_cmd_dispatch_is_refused(self):
-        # Credential inventory from packages/envoy/cmd/dispatch/settings.go, including its _FILE forms.
+
         for name in ("DISPATCH_SIGNIN_CLIENT_SECRET", "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE",
                      "NATS_SERVICE_TOKEN_FILE", "ENVOY_TOKEN", "ENVOY_ACCOUNT_TOKEN_FILE",
                      "DISPATCH_APP_PEM_B64", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",

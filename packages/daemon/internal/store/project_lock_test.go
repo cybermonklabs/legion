@@ -1,19 +1,17 @@
 package store
 
-// The project's hold (ProjectLock), measured against the PostgreSQL LEGION_TEST_PG_DSN names. Each
-// row opens its second session on the hold's own database as a bare pgx connection under an
-// application_name of its own (otherSession), and reads the key's holder from pg_locks there.
-
 import (
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
 
@@ -23,27 +21,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// checkBound is the bound a row gives each check, the daemon's own (projectLockCheckBound in
-// internal/daemon).
 const checkBound = 5 * time.Second
 
-// letGoBound is how long a row waits for a session the server ends to let its key go.
 const letGoBound = 10 * time.Second
 
-// holderOptions is a hold's options in a row that names no holder of its own: the daemon's idle
-// bound and a holder the row can read back.
 func holderOptions() ProjectLockOptions {
 	return ProjectLockOptions{IdleBound: time.Minute, pid: 4242, host: "holder.example"}
 }
 
-// otherSession is a bare pgx connection to st's database, outside its pool and outside any hold,
-// named name, closed when the test ends.
 func otherSession(t *testing.T, st *Store, name string) *pgx.Conn {
 	t.Helper()
 	return sessionOn(t, st.Pool().Config().ConnConfig, name)
 }
 
-// sessionOn is a bare pgx connection made from config, named name, closed when the test ends.
 func sessionOn(t *testing.T, config *pgx.ConnConfig, name string) *pgx.Conn {
 	t.Helper()
 	config = config.Copy()
@@ -60,7 +50,6 @@ func sessionOn(t *testing.T, config *pgx.ConnConfig, name string) *pgx.Conn {
 	return conn
 }
 
-// takeHeld is st's hold on project, released when the test ends. A refusal fails the test.
 func takeHeld(t *testing.T, st *Store, project string, options ProjectLockOptions) *ProjectLock {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), checkBound)
@@ -77,7 +66,6 @@ func takeHeld(t *testing.T, st *Store, project string, options ProjectLockOption
 	return hold
 }
 
-// check is one check of hold under the daemon's bound.
 func check(t *testing.T, hold *ProjectLock) (ProjectCheckOutcome, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), checkBound)
@@ -85,13 +73,10 @@ func check(t *testing.T, hold *ProjectLock) (ProjectCheckOutcome, error) {
 	return hold.Check(ctx)
 }
 
-// serverPID is the backend pid of conn's session.
 func serverPID(conn *pgx.Conn) int32 {
 	return int32(conn.PgConn().PID())
 }
 
-// keyHolder is the backend pid of the session that holds project's key on observer's database, 0
-// for none.
 func keyHolder(t *testing.T, observer *pgx.Conn, project string) int32 {
 	t.Helper()
 	var pid int32
@@ -109,8 +94,6 @@ func keyHolder(t *testing.T, observer *pgx.Conn, project string) int32 {
 	return pid
 }
 
-// tryKey is a take of project's key on conn, the take another release's daemon or an operator
-// makes by hand: whether it took the key.
 func tryKey(t *testing.T, conn *pgx.Conn, project string) bool {
 	t.Helper()
 	var took bool
@@ -121,8 +104,6 @@ func tryKey(t *testing.T, conn *pgx.Conn, project string) bool {
 	return took
 }
 
-// waitForKey starts a wait for project's key on conn, which answers on the channel once conn
-// holds it. conn is the goroutine's until then.
 func waitForKey(conn *pgx.Conn, project string) <-chan error {
 	done := make(chan error, 1)
 	go func() {
@@ -132,8 +113,6 @@ func waitForKey(conn *pgx.Conn, project string) <-chan error {
 	return done
 }
 
-// waitsOnLock reports whether the backend pid waits on an advisory lock, read from pg_locks
-// (lockwaittest).
 func waitsOnLock(t *testing.T, observer *pgx.Conn, pid int32) bool {
 	t.Helper()
 	var waiting bool
@@ -144,7 +123,6 @@ func waitsOnLock(t *testing.T, observer *pgx.Conn, pid int32) bool {
 	return waiting
 }
 
-// backendAlive reports whether the backend pid still runs.
 func backendAlive(t *testing.T, observer *pgx.Conn, pid int32) bool {
 	t.Helper()
 	var alive bool
@@ -155,14 +133,11 @@ func backendAlive(t *testing.T, observer *pgx.Conn, pid int32) bool {
 	return alive
 }
 
-// backendStart is the backend pid's backend_start, as a refusal prints it.
 func backendStart(t *testing.T, observer *pgx.Conn, pid int32) string {
 	t.Helper()
 	return sessionOf(t, observer, pid).start.UTC().Format(time.RFC3339)
 }
 
-// sessionOf is the backend pid's session as the hold records one: its pid and its backend_start,
-// read from pg_stat_activity.
 func sessionOf(t *testing.T, observer *pgx.Conn, pid int32) sessionID {
 	t.Helper()
 	session := sessionID{pid: pid}
@@ -173,8 +148,6 @@ func sessionOf(t *testing.T, observer *pgx.Conn, pid int32) sessionID {
 	return session
 }
 
-// terminateBackend ends the backend pid through pg_terminate_backend and waits for it to have
-// ended, which frees its locks.
 func terminateBackend(t *testing.T, observer *pgx.Conn, pid int32) {
 	t.Helper()
 	var ended bool
@@ -191,18 +164,12 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	observer := otherSession(t, st, "legion store test observer")
-	// Each row takes a project of its own on the one database.
 	for _, row := range []struct {
-		name, project string
-		// seedOpenBoot seeds a daemon_boot row of the project with no end before the holder's take:
-		// an earlier boot that never stopped.
-		seedOpenBoot bool
-		// recordsBoot has the holder record its boot, and namesBoot name that boot on its hold.
+		name, project          string
+		seedOpenBoot           bool
 		recordsBoot, namesBoot bool
 	}{
 		{name: "the holder named its boot", project: "NAMED", seedOpenBoot: true, recordsBoot: true, namesBoot: true},
-		// The daemon names its boot on its hold after it records it, and a failed name only logs,
-		// so a holder can have recorded a boot that its session does not name.
 		{name: "the holder recorded its boot and its session names none", project: "UNNAMED", recordsBoot: true},
 		{name: "an open daemon_boot row of the project seeded first is never named", project: "SEEDED", seedOpenBoot: true},
 	} {
@@ -247,6 +214,31 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 	}
 }
 
+func TestARefusedTakeOfAProjectClosesItsSession(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	observer := otherSession(t, st, "legion store test observer")
+	takeHeld(t, st, "LEGION", holderOptions())
+	ctx, cancel := context.WithTimeout(context.Background(), checkBound)
+	defer cancel()
+	refused := ProjectLockOptions{IdleBound: time.Minute, pid: 5151, host: "refused.example"}
+	if _, err := st.TakeProject(ctx, "LEGION", refused); !errors.Is(err, ErrProjectHeld) {
+		t.Fatalf("the second take answered %v, want ErrProjectHeld", err)
+	}
+	if inUse := st.PG().ClassCounts()[pg.ClassHold].InUse; inUse != 1 {
+		t.Errorf("class hold counts %d sessions after the refused take, want the holder's one", inUse)
+	}
+	name := "legion LEGION boot - pid 5151 host refused.example"
+	testwait.WithinPolling(t, letGoBound, testwait.Poll, "the refused take's backend to end", func() bool {
+		var left int
+		if err := observer.QueryRow(context.Background(),
+			"select count(*) from pg_stat_activity where application_name = $1", name).Scan(&left); err != nil {
+			t.Fatalf("count the refused take's backends: %v", err)
+		}
+		return left == 0
+	})
+}
+
 func TestATakeOfAnotherProjectOnTheSameDatabaseIsNotRefused(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -265,28 +257,27 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	observer := otherSession(t, st, "legion store test observer")
-	// Each row takes a project of its own on the one database.
 	for _, row := range []struct {
 		name, project string
-		letGo         func(t *testing.T, hold *ProjectLock)
-		// atOnce is a row whose next take must be taken at its first try.
-		atOnce bool
+		takeAndLetGo  func(t *testing.T, project string)
+		atOnce        bool
 	}{
-		{name: "Release", project: "RELEASED", atOnce: true, letGo: func(t *testing.T, hold *ProjectLock) {
+		{name: "Release", project: "RELEASED", atOnce: true, takeAndLetGo: func(t *testing.T, project string) {
+			hold := takeHeld(t, st, project, holderOptions())
 			ctx, cancel := context.WithTimeout(context.Background(), checkBound)
 			defer cancel()
 			if err := hold.Release(ctx); err != nil {
 				t.Fatalf("release the hold: %v", err)
 			}
 		}},
-		{name: "the client closes its socket with no Terminate", project: "DROPPED", letGo: func(t *testing.T, hold *ProjectLock) {
-			hold.mu.Lock()
-			defer hold.mu.Unlock()
-			if err := hold.conn.PgConn().Conn().Close(); err != nil {
+		{name: "the client closes its socket with no Terminate", project: "DROPPED", takeAndLetGo: func(t *testing.T, project string) {
+			transport := takeHeldTransport(t, st, project)
+			if err := transport.Close(); err != nil {
 				t.Fatalf("close the hold's socket: %v", err)
 			}
 		}},
-		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", letGo: func(t *testing.T, hold *ProjectLock) {
+		{name: "pg_terminate_backend of the holder's backend", project: "TERMINATED", takeAndLetGo: func(t *testing.T, project string) {
+			hold := takeHeld(t, st, project, holderOptions())
 			var signalled bool
 			if err := observer.QueryRow(context.Background(), `select pg_terminate_backend($1)`, hold.ServerPID()).Scan(&signalled); err != nil || !signalled {
 				t.Fatalf("terminate the holder's backend: %v, %v", signalled, err)
@@ -294,8 +285,7 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hold := takeHeld(t, st, row.project, holderOptions())
-			row.letGo(t, hold)
+			row.takeAndLetGo(t, row.project)
 
 			take := func() bool {
 				ctx, cancel := context.WithTimeout(context.Background(), checkBound)
@@ -325,16 +315,41 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 	}
 }
 
+func takeHeldTransport(t *testing.T, st *Store, project string) net.Conn {
+	t.Helper()
+	config := st.Pool().Config()
+	config.MinConns, config.MinIdleConns = 0, 0
+	config.ConnConfig.TLSConfig = nil
+	config.ConnConfig.Fallbacks = nil
+	dial := config.ConnConfig.DialFunc
+	transports := make(chan net.Conn, 1)
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err == nil {
+			select {
+			case transports <- conn:
+			default:
+			}
+		}
+		return conn, err
+	}
+	raw, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated := &Store{pool: NewPool(raw)}
+	t.Cleanup(isolated.Close)
+	takeHeld(t, isolated, project, holderOptions())
+	return testwait.Receive(t, "the hold's client transport", transports)
+}
+
+//nolint:paralleltest // the hold's 1 s idle bound, which the server ends a silent session at and which checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load could make either side miss.
 func TestASilentHolderLosesItsProjectWithinItsIdleBound(t *testing.T) {
-	// Not parallel: the hold's 1 s idle bound, which the server ends a silent session at and which
-	// checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load
-	// could make either side miss.
 	st := emptyStore(t)
 	silent := ProjectLockOptions{IdleBound: time.Second, pid: 4242, host: "holder.example"}
 
 	t.Run("no check: a take 2 s later is taken", func(t *testing.T) {
 		takeHeld(t, st, "SILENT", silent)
-		// The silence under test: the holder sends nothing for twice its idle bound.
 		time.Sleep(2 * time.Second)
 		takeHeld(t, st, "SILENT", holderOptions())
 	})
@@ -362,7 +377,6 @@ func TestASilentHolderLosesItsProjectWithinItsIdleBound(t *testing.T) {
 				}
 			}
 		}()
-		// The span under test: three idle bounds of checks.
 		time.Sleep(3 * time.Second)
 		ctx, cancel := context.WithTimeout(context.Background(), checkBound)
 		defer cancel()
@@ -385,7 +399,6 @@ func TestTheIdleBoundIsAskedOnlyOfAServerThatHasIt(t *testing.T) {
 	}{
 		{"13.16", false},
 		{"14.0", true},
-		// A server's server_version text with a distribution suffix.
 		{"18.7 (Debian 18.7-1.pgdg13+5)", true},
 		{"devel", false},
 	} {
@@ -401,7 +414,7 @@ func TestAnOlderServerGivesTheHoldNoIdleBoundAndAWarning(t *testing.T) {
 	var log testlog.Buffer
 	options := holderOptions()
 	options.Log = slog.New(slog.NewTextHandler(&log, nil))
-	options.serverVersion = func(*pgx.Conn) string { return "13.16" }
+	options.serverVersion = func(*pg.Conn) string { return "13.16" }
 	hold := takeHeld(t, st, "LEGION", options)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -468,9 +481,6 @@ func TestACheckWaitsOutItsOwnEarlierSession(t *testing.T) {
 	testwait.Eventually(t, "the earlier session to wait on the key", func() bool {
 		return waitsOnLock(t, observer, serverPID(earlier))
 	})
-	// The earlier session stands for a session of the hold's own the server has yet to end: the
-	// hold records its server pid and backend_start as a session it dialled, and its own session
-	// ends.
 	earlierSession := sessionOf(t, observer, serverPID(earlier))
 	hold.mu.Lock()
 	_ = hold.conn.Close(context.Background())
@@ -517,8 +527,6 @@ func TestACheckTellsItsOwnSessionByItsPidAndItsStart(t *testing.T) {
 		if !tryKey(t, foreign, "LEGION") {
 			t.Fatal("the foreign session did not take the key the hold's ended session let go")
 		}
-		// The server gave the foreign session a pid the hold recorded, for a session of its own that
-		// started an hour earlier and has ended, and that took the key last.
 		taken := sessionOf(t, observer, serverPID(foreign))
 		hold.mu.Lock()
 		hold.own = []sessionID{{pid: taken.pid, start: taken.start.Add(-time.Hour)}}
@@ -543,8 +551,6 @@ func TestACheckTellsItsOwnSessionByItsPidAndItsStart(t *testing.T) {
 		observer := otherSession(t, st, "legion store test observer")
 		hold := takeHeld(t, st, "LEGION", holderOptions())
 		terminateBackend(t, observer, hold.ServerPID())
-		// The hold dials and records a session, and the key is taken on it outside take, as a take
-		// whose answer is lost takes it: the hold's conn and serverPID stay its ended session's.
 		dialling, cancel := context.WithTimeout(context.Background(), checkBound)
 		defer cancel()
 		hold.mu.Lock()
@@ -558,19 +564,24 @@ func TestACheckTellsItsOwnSessionByItsPidAndItsStart(t *testing.T) {
 			defer cancel()
 			_ = dialled.Close(ctx)
 		})
-		if !tryKey(t, dialled, "LEGION") {
-			t.Fatal("the dialled session did not take the key the hold's ended session let go")
+		taken, err := ReadOnly(dialling, dialled, "take the key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			var taken bool
+			err := tx.QueryRow(ctx, `select pg_try_advisory_lock(hashtextextended('legion.daemon:' || $1::text, 0))`, "LEGION").Scan(&taken)
+			return taken, err
+		})
+		if err != nil || !taken {
+			t.Fatalf("the dialled session did not take the key: %v", err)
 		}
 
 		outcome, err := check(t, hold)
 		if err != nil {
 			t.Fatalf("the check while the dialled session holds the key answered %v, want no error", err)
 		}
-		if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != serverPID(dialled) {
-			t.Fatalf("the check answered %+v, want a wait for the dialled session %d", outcome, serverPID(dialled))
+		if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != int32(dialled.PID()) {
+			t.Fatalf("the check answered %+v, want a wait for the dialled session %d", outcome, dialled.PID())
 		}
 
-		pid := serverPID(dialled)
+		pid := int32(dialled.PID())
 		closing, cancelClose := context.WithTimeout(context.Background(), checkBound)
 		defer cancelClose()
 		if err := dialled.Close(closing); err != nil {
@@ -658,7 +669,6 @@ func TestTheProjectKeyIsTheOneEveryReleaseTakes(t *testing.T) {
 		where locktype = 'advisory' and granted and objsubid = 1 and pid = $1`, hold.ServerPID()).Scan(&classid, &objid); err != nil {
 		t.Fatalf("read the hold's advisory lock: %v", err)
 	}
-	// hashtextextended('legion.daemon:LEGION', 0).
 	const want int64 = -2446634756137243157
 	if got := int64(uint64(classid)<<32 | uint64(objid)); got != want {
 		t.Errorf("the hold took key %d, want %d", got, want)
@@ -705,14 +715,9 @@ func TestACheckOfASessionThatStopsAnsweringReturnsWithinItsBound(t *testing.T) {
 		t.Fatalf("the check answered %+v, want a loss and no take", got.outcome)
 	}
 
-	// The proxy answers nothing from now on, so the next dial goes to the database itself.
 	hold.mu.Lock()
 	hold.config = direct.ConnConfig
 	hold.mu.Unlock()
-	// The silenced session's backend waits inside the check's transaction, where its idle bound
-	// does not reach it. It ends at the Terminate of the closed connection, which pgx sends once its
-	// cancel request, which the silent proxy holds, gives up, or else at
-	// idle_in_transaction_session_timeout (30 s, the pool's), whichever comes first.
 	testwait.WithinPolling(t, 35*time.Second, 100*time.Millisecond, "the silenced session's backend to end",
 		func() bool { return !backendAlive(t, observer, before) })
 	outcome, err := check(t, hold)

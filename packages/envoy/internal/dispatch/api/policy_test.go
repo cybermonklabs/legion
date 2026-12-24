@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -29,14 +29,14 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Method": true, "Pattern": true, "Auth": true, "VariesOnAsks": true, "Versions": true,
 		"OfINFRA979": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
 		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true,
-		"List": true, "OAuthScopes": true, "Authorities": true, "CreatesCredential": true,
+		"List": true, "OAuthScopes": true, "OAuthAlternative": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
-		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true,
+		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
-		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true,
+		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
-		"DelegationRead": true, "SeenTarget": true, "DocumentPath": true,
+		"DelegationRead": true, "Judge": true, "PublisherReads": true, "SeenTarget": true, "DocumentPath": true,
 	}
 	excluded := map[string]string{
 		"Description":          "the declaration's prose",
@@ -53,12 +53,14 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Delegation":           "stamped by applyDelegationPolicy",
 		"DelegationState":      "stamped by applyDelegationPolicy",
 		"storesNothing":        "computed by routes() across rows",
-		"TestHook":             "marked by testHookRoutes on a hook's two mounts",
+		"TestHook":             "copied by v1Route from a test hook's declaration onto both its mounts",
 		"columns":              "which kind of declaration mounted the route",
 		"ref":                  "the declaration's reference",
 		"handlerKey":           "the declaration's handler key, which binds its handler",
 		"DecisionBlockExempt":  "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
+		"GoingExempt":          "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers": "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
+		"WritesContent":        "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[apiRoute]()) {
@@ -105,7 +107,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	}
 }
 
-// routeFieldsOf is the name of each field of an apiRoute, its routeRow's fields in its place.
 func routeFieldsOf(route reflect.Type) []string {
 	var fields []string
 	for field := range route.Fields() {
@@ -130,10 +131,10 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		return registries
 	}
 	refusal := registerRefusalOf(t, withDefaults(Policy{
-		Auth: authAny, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Auth: authAny, Sight: sightOpenOnly, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
 		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true,
 	}))
-	for _, field := range []string{"Auth", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
+	for _, field := range []string{"Auth", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}
@@ -252,26 +253,22 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 	}
 }
 
-// routeFromPolicy is the apiRoute of a route served at method and pattern, the whole pattern it is
-// mounted at, under policy p, with its query, its body and the Go type of its success answer: every
-// fact the chain reads of it, before applyApprovePolicy stamps the approve-only admission and
-// applyDelegationPolicy the delegation grant. Its handler, description, successor and keyed hooks
-// are the declaration's own and no part of it.
 func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
 	row := routeRow{
-		Method: method, Pattern: pattern, Auth: p.Auth, VariesOnAsks: p.VariesOnAsks,
+		Method: method, Pattern: pattern, Auth: p.Auth, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
-		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes,
+		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes, OAuthAlternative: p.OAuthAlternative,
+		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
 		SessionPath: p.SessionPath, IDs: p.IDs, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
-		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, Resumes: p.Resumes,
+		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
-		SeenTarget: p.SeenTarget, DocumentPath: p.DocumentPath,
+		Judge: p.Judge, PublisherReads: p.PublisherReads, SeenTarget: p.SeenTarget, DocumentPath: p.DocumentPath,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

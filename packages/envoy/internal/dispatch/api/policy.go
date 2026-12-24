@@ -16,92 +16,60 @@ import (
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
 // (WithDefaults).
 type Policy struct {
-	// Auth is who may call the route, as its handler checks it.
-	Auth Auth
-	// OAuthScopes is the set the route needs of the credential that calls it (gateRouteScopes).
-	OAuthScopes Scopes
-	// Authorities are the scopes one value of a request needs beside OAuthScopes (R1.8).
-	Authorities []AuthorityRule
-	// Read is the read class of a GET route (readEntry).
-	Read Read
-	// Scope is the write class of a mutating route, which the project check decides a caller by.
-	Scope WriteScope
-	// ProjectOf is the object of the path whose project a scopeProject write belongs to.
-	ProjectOf ProjectPath
-	// SessionPath is the path value that names the one session a scopeSession write belongs to.
-	SessionPath string
-	// DocumentOwner is whose documents the path looks a document up among by slug.
-	DocumentOwner DocumentOwnerKind
-	// IDs is what the path's {id} and {block_id} name, which the prefix layer resolves.
-	IDs *IDRoute
-	// ApproveOnly, ApproveState and ApproveApprovalAsks are a /api/v1 route's entry of the approve
-	// list, which the composition compiles over every route (applyApprovePolicy).
-	ApproveOnly         bool
-	ApproveState        string
-	ApproveApprovalAsks bool
-	// Delegation, DelegationState and DelegationRead are a /api/v1 route's grant to a
-	// delegation-only token, which the composition compiles over every route (applyDelegationPolicy).
-	Delegation      DelegationWrite
-	DelegationState string
-	DelegationRead  bool
-	// ResultsScope is a route a results token may call.
-	ResultsScope bool
-	// CallerIntrospection marks a route every credential class reaches.
-	CallerIntrospection bool
-	// CreatesCredential marks a whole route a box sign-in with approve cannot call, and
-	// CreatesCredentialStates only the listed states of a route that takes several.
+	Auth                    Auth
+	OAuthScopes             Scopes
+	OAuthAlternative        ScopeRule
+	Authorities             []AuthorityRule
+	Sight                   SightClass
+	AdminsReach             bool
+	AccessAccountsReach     bool
+	PrivacyStoresReach      bool
+	Read                    Read
+	Scope                   WriteScope
+	ProjectOf               ProjectPath
+	SessionPath             string
+	DocumentOwner           DocumentOwnerKind
+	IDs                     *IDRoute
+	ApproveOnly             bool
+	ApproveState            string
+	ApproveApprovalAsks     bool
+	Delegation              DelegationWrite
+	DelegationState         string
+	DelegationRead          bool
+	ResultsScope            bool
+	Judge                   *JudgeAdmission
+	PublisherReads          bool
+	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
-	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header.
-	VariesOnAsks bool
-	// BodyLimit is the largest body the route reads, zero for the bound of its body's kind.
-	BodyLimit BodyLimit
-	// NoRequestKey, Resumes and AnswerHoldsSecret are what the keyed layer reads of the route
-	// beside its hooks.
-	NoRequestKey      bool
-	Resumes           bool
-	AnswerHoldsSecret bool
-	// Versions is which versions serve a row, and OfINFRA979 marks a row that neither version
-	// decodes (routeRow.OfINFRA979).
-	Versions   Versions
-	OfINFRA979 bool
-	// Resource, Kind, Key, TimeFields, Position and CrossProject are the R1 shape columns.
-	Resource     string
-	Kind         ResourceKind
-	Key          string
-	TimeFields   []string
-	Position     PositionField
-	CrossProject bool
-	// List is a list's limit bounds.
-	List ListBounds
-	// Refusals are the refusals the route answers, each a condition and its code.
-	Refusals []apicode.Refusal
-	// CLI, NoCommand and DataChecks are the command bindings and the data checks /api/v2
-	// publishes.
-	CLI        []CLIBinding
-	NoCommand  string
-	DataChecks []DataCheck
-	// Freshness and Deadline are the route's freshness and deadline classes.
-	Freshness Freshness
-	Deadline  Deadline
-	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).
-	StatusChangeForm bool
-	// AnswersLatency is a read that the keyword fill's pause times (Deps.AnswersLatency).
-	AnswersLatency bool
-	// RefusesCut is a route that refuses every credential that carries a cut, since it holds no
-	// past answer (refuseLimitedToken).
-	RefusesCut bool
-	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is spooled.
-	RefusesClosedOwner bool
-	// SeenTarget is what the route's path names that withinSeenTarget holds to what its caller
-	// sees.
-	SeenTarget SeenTarget
-	// DocumentPath is the document the route's path names that withinSeenDocument holds to the
-	// projects its caller reads.
-	DocumentPath DocumentPath
-	// AbsentFields are the members an answer at a past time can leave out, each a JSON Pointer
-	// with its reason, which the as_of layer and the description read.
-	AbsentFields []asof.AbsentField
+	VariesOnAsks            bool
+	BodyLimit               BodyLimit
+	NoRequestKey            bool
+	Resumes                 bool
+	AnswerHoldsSecret       bool
+	NoSession               bool
+	Versions                Versions
+	OfINFRA979              bool
+	Resource                string
+	Kind                    ResourceKind
+	Key                     string
+	TimeFields              []string
+	Position                PositionField
+	CrossProject            bool
+	List                    ListBounds
+	Refusals                []apicode.Refusal
+	CLI                     []CLIBinding
+	NoCommand               string
+	DataChecks              []DataCheck
+	Freshness               Freshness
+	Deadline                Deadline
+	StatusChangeForm        bool
+	AnswersLatency          bool
+	RefusesCut              bool
+	RefusesClosedOwner      bool
+	SeenTarget              SeenTarget
+	DocumentPath            DocumentPath
+	AbsentFields            []asof.AbsentField
 }
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
@@ -131,41 +99,29 @@ const (
 )
 
 // DocumentPath is the document a route's path names that withinSeenDocument holds to the projects
-// its caller reads, and what the route answers for one that does not exist. Its zero value is a
-// route that names none.
+// its caller reads. Its zero value is a route whose path names none.
 type DocumentPath int
 
 const (
 	// DocumentPathNone is a route whose path names no document.
 	DocumentPathNone DocumentPath = iota
-	// DocumentByID is the stored document its {id} names, which the handler reads by that id; a
-	// missing one gets the route's IDs answer.
+	// DocumentByID is the stored document its {id} names, which the handler reads by that id.
 	DocumentByID
 	// DocumentRoom is the live room of the document its {id} names, which a test hook reads in this
-	// process's memory; a missing one gets the route's IDs answer.
+	// process's memory rather than by a read of the stored document.
 	DocumentRoom
 	// DocumentMark is the document a mark names by its {kind} and {id}, which the handler holds to
-	// exist by that id; a missing one gets the route's IDs answer.
+	// exist by that id.
 	DocumentMark
-	// DocumentsOfIssue is the documents of the issue its {key} names; a missing issue gets
-	// ISSUE_NOT_FOUND.
-	DocumentsOfIssue
-	// DocumentsOfProject is the documents of the project its {key} names; a missing project gets
-	// PROJECT_NOT_FOUND.
-	DocumentsOfProject
-	// DocumentOfIssueBySlug is the document its {slug} names among the documents of the issue its
-	// {key} names; a missing one gets the refusal of a slug the issue holds no document under.
-	DocumentOfIssueBySlug
-	// DocumentOfProjectBySlug is the document its {slug} names among the documents of the project
-	// its {key} names; a missing one gets the refusal of a slug the project holds no document under.
-	DocumentOfProjectBySlug
-	// DocumentsOfIssueListed is the documents of the issue its {key} names, listed: an issue that
-	// does not exist lists none.
-	DocumentsOfIssueListed
-	// DocumentOfIssueNotHeld is the document its {slug} names among the documents of the issue its
-	// {key} names, refused ARTIFACT_NOT_FOUND naming both where no row holds it.
-	DocumentOfIssueNotHeld
 )
+
+// JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
+// project-free credential calls only the GET routes that state one, and the limited-token gate
+// answers it 401 on every other route.
+type JudgeAdmission struct {
+	// Slug, when set, admits the judge only where the request's {slug} is Slug.
+	Slug string
+}
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
 func (p Policy) WithDefaults(defaults Policy) Policy {
@@ -179,18 +135,13 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 	return p
 }
 
-// operationOnlyFields are the fields of a Policy that only a route's own declaration states: no
-// module default may set one, since each decides who a route admits, SeenTarget and DocumentPath
-// what it shows a caller of a private project, or, NoRequestKey, whether register keys it, and the
-// approve-only admission comes from the approve list alone.
 var operationOnlyFields = []string{
-	"Auth", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Auth", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "OAuthScopes", "OAuthAlternative", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 	"Delegation", "DelegationState", "DelegationRead", "SeenTarget", "DocumentPath",
 }
 
-// defaultRefusals names each field of a module's default Policy that only a route's own
-// declaration may state.
 func defaultRefusals(module string, defaults Policy) []string {
 	value := reflect.ValueOf(defaults)
 	var refused []string
@@ -202,14 +153,18 @@ func defaultRefusals(module string, defaults Policy) []string {
 	return refused
 }
 
-// policy is the Policy the row states.
 func (row routeRow) policy() Policy {
+	projectOf := row.ProjectOf
+	if projectOf == projectPathNone {
+		projectOf = projectPathOf(row.Pattern)
+	}
 	return Policy{
-		Auth: row.Auth, OAuthScopes: row.OAuthScopes, Authorities: row.Authorities, Read: row.Read,
-		Scope: row.Scope, ProjectOf: row.ProjectOf, SessionPath: row.SessionPath,
+		Auth: row.Auth, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
+		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative, Authorities: row.Authorities, Read: row.Read,
+		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
-		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey,
+		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
@@ -217,15 +172,15 @@ func (row routeRow) policy() Policy {
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
-		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead, SeenTarget: row.SeenTarget,
-		DocumentPath: row.DocumentPath,
+		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
+		SeenTarget: row.SeenTarget, DocumentPath: row.DocumentPath,
+		Judge: row.Judge, PublisherReads: row.PublisherReads,
 	}
 }
 
-// policy is the Policy the route file's declaration states.
 func (declaration routeDecl) policy() Policy {
 	return Policy{
-		Auth: declaration.Auth, OAuthScopes: declaration.OAuthScopes, Read: declaration.Read,
+		Auth: declaration.Auth, Sight: declaration.Sight, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative, Read: declaration.Read,
 		Scope: declaration.WriteClass, ProjectOf: declaration.ProjectOf, SessionPath: declaration.SessionPath,
 		DocumentOwner: declaration.DocumentOwner, IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
@@ -237,13 +192,10 @@ func (declaration routeDecl) policy() Policy {
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
 		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
-		SeenTarget: declaration.SeenTarget, DocumentPath: declaration.DocumentPath,
+		Judge: declaration.Judge, SeenTarget: declaration.SeenTarget, DocumentPath: declaration.DocumentPath,
 	}
 }
 
-// admitsDelegation reports whether a delegation-only token gets past the limited-token gate of a
-// route under p served at method: a read as its session, a computation read the route grants, or
-// a text answer operation, which the delegation checks then hold to its own project and thread.
 func (p Policy) admitsDelegation(method string) bool {
 	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
 		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)

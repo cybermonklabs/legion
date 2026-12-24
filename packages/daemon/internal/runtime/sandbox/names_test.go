@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A Sandbox is named for its issue: the token's role is cut off (claim.Token.Cut), a role with a
-// "-" of its own included, before the token becomes a DNS-1123 label, and a string that is no role
-// claim's token is named whole. The locator golden pins the short case.
 func TestSandboxNameIsTheIssueAsALabel(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[claim.Token]string{
@@ -28,8 +25,6 @@ func TestSandboxNameIsTheIssueAsALabel(t *testing.T) {
 	}
 }
 
-// Past 63 characters the name keeps a readable prefix and ends in 8 hex of the issue token's
-// sha256. Role siblings name the same Sandbox, while different issues remain distinct.
 func TestSandboxNameOfALongTokenIsAnIssuePrefixAndHash(t *testing.T) {
 	t.Parallel()
 	long := claim.Token("legion-" + strings.Repeat("averyverylongprojectname", 3) + "-legion-208-implementer")
@@ -48,9 +43,6 @@ func TestSandboxNameOfALongTokenIsAnIssuePrefixAndHash(t *testing.T) {
 	}
 }
 
-// An issue's volume claim is `issue-<issue Sandbox>`: what the controller names the claim it makes
-// from the Sandbox's `issue` template (`<template>-<sandbox>`), and what the issue's pod mounts.
-// Every role claim of the issue names the same claim, and the controller's claim its own.
 func TestIssueClaimNameIsTheControllersClaimName(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[claim.Token]string{
@@ -65,8 +57,6 @@ func TestIssueClaimNameIsTheControllersClaimName(t *testing.T) {
 	}
 }
 
-// Keep the leaf predicate in agreement with Kubernetes' real volume and annotation validators.
-// A trailing hyphen remains in the shared grammar, but cannot end either Kubernetes name.
 func TestPodSlotNamesAgreeWithKubernetesValidation(t *testing.T) {
 	t.Parallel()
 	for _, name := range []claim.Agent{"a", "probe", "probe-", "probe--", "probe-2", "probe--2",

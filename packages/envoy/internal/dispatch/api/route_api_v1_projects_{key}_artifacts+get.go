@@ -8,8 +8,9 @@ import (
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/projects/{key}/artifacts", ProjectOf: projectPathProject, DocumentPath: DocumentsOfProject,
-	Auth: authAny,
+	Pattern: "/api/v1/projects/{key}/artifacts", ProjectOf: projectPathProject,
+	Auth:  authAny,
+	Sight: sightPath,
 	Description: "List a project's documents." +
 		"\n\n" +
 		"List the project's non-primary artifacts. Use ?unlinked=true to restrict the list to artifacts with " +
@@ -21,7 +22,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: []artifactRead{}, Params: projectArtifactsQuery{},
 	},
-	// A document gives the id of an approval request's ask and no wording. A version's markdown,
-	// an ask's block in it too, is a record: the restore's settlement writes a new version.
 	AbsentFields: asof.DocumentFields("/*"),
 })

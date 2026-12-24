@@ -14,11 +14,6 @@ import (
 
 var updateAbsentFields = flag.Bool("update", false, "rewrite ../asof/testdata/absent-fields.json from the absent fields the composed routes declare")
 
-// absentFieldsFixture is where TestTheAbsentFieldsFixtureIsTheDeclarations commits the pointers of
-// the absent fields each route declares, from this package's directory. The dispatch command's
-// test of the words of its `Left out at` line (packages/envoy-client/src/__tests__/dispatch-as-of.test.ts)
-// and asof's TestEachShadowReadsEveryPayloadShapeProductionHolds read it, as data and not as Go
-// source: the first holds those words to every pointer a route names.
 const absentFieldsFixture = "../asof/testdata/absent-fields.json"
 
 // TestTheAbsentFieldsFixtureIsTheDeclarations holds ../asof/testdata/absent-fields.json to the
@@ -35,9 +30,6 @@ func TestTheAbsentFieldsFixtureIsTheDeclarations(t *testing.T) {
 	named := map[api.RouteRef]bool{}
 	for _, route := range server.Composed {
 		fields := route.Policy().AbsentFields
-		// A declaration served at both versions states one list, and the composition gives its
-		// /api/v1 mount first: the file names the route by that key, since no /api/v2 route
-		// answers at a cut.
 		if fields == nil || named[route.Ref()] {
 			continue
 		}

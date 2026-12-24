@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// servingReleasedClaim is role's claim of the root issue as a release left it: suspended as
-// `released`, serving the issue's generation 1, which is the claim a cancel resumes or, while the
-// project is paused, records stopped by the pause.
 func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{
@@ -32,8 +29,6 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// openWorkers reads each open run's actual claim, so a keyed or numbered agent is not replaced by
-// the token of the role it currently runs.
 func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	records := record.NewStore()
 	read, err := records.Issue(ctx, tx, issue)
@@ -56,14 +51,10 @@ func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, e
 	return workers, nil
 }
 
-// getsBackstop stands in for the daemon's rule of whether an open step's worker gets a backstop
-// (ReleaseCancelPause.GetsBackstop): every claim these tests stop gets one, as a claim of a role
-// with no phases row and no pull request owes its phase.
 func getsBackstop(context.Context, pgx.Tx, phase.Phase, uint64, supervise.Claim) (bool, error) {
 	return true, nil
 }
 
-// endPause ends pause at at as the operator, as the resume's transaction writes the end.
 func endPause(t *testing.T, st *Store, pause int64, at time.Time) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `update project_pauses
@@ -72,10 +63,6 @@ func endPause(t *testing.T, st *Store, pause int64, at time.Time) {
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759: the pause starts no release. The release's transaction
-// hands decide the view, which carries the pause, and marks nothing however decide answers; a
-// pod a pause holds reads as held in the same view. Once the pause ends, the same decision marks
-// the release.
 func TestAReleaseIsMarkedNothingWhileTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -117,10 +104,6 @@ func TestAReleaseIsMarkedNothingWhileTheProjectIsPaused(t *testing.T) {
 	}
 }
 
-// Under a project pause, a release whose workspace check has not run
-// when the pause begins is cancelled at its check, for the pause; a check that ran before the
-// pause acts, and the release's role stop after the pause still acts, since only the check reads
-// the pause.
 func TestAReleaseCheckIsCancelledWhileTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -142,24 +125,10 @@ func TestAReleaseCheckIsCancelledWhileTheProjectIsPaused(t *testing.T) {
 	}
 }
 
-// otherIssue is an issue of another project whose pod this project's daemon runs: the operator's
-// spawn (`legion claims spawn`) makes a claim of any issue key under the daemon's own project
-// token, and such a claim is part of this project's pause as every other claim is. No production
-// row reaches a release's check or its cancel for such an issue (IssueReleaseCheck,
-// CancelIssueRelease): a release's rows are keyed by its issue, the release queues no row keyed by
-// another project's issue (insertOutboxRow, claim.KeyOfProject) and so marks no release of it, and
-// the daemon's outbox runs only the rows of its own project's keys. The tests below write the mark
-// by hand (markReleaseOf) and hold only the reading of the pause by the project's token that the
-// two make, which is the right reading and costs nothing.
 const otherIssue = "OTHER-5"
 
-// The rows of the hand-written mark of otherIssue's release: its first row and its boundary, the
-// role stop.
 const otherFirst, otherBoundary = 18, 20
 
-// For the pod of another project's issue, the check of its
-// release reads the pause of the project whose release it is, never the pause of the issue key's
-// project, so it is cancelled while LEGION is paused.
 func TestACheckOfAReleaseOfAnotherProjectsIssueIsCancelledWhileThisProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -174,8 +143,6 @@ func TestACheckOfAReleaseOfAnotherProjectsIssueIsCancelledWhileThisProjectIsPaus
 	}
 }
 
-// The inversion of the test above: a pause of the issue key's project is not this project's, so
-// the check of the same release acts while only OTHER is paused and LEGION runs.
 func TestACheckOfAReleaseOfAnotherProjectsIssueActsWhileOnlyThatProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -190,11 +157,6 @@ func TestACheckOfAReleaseOfAnotherProjectsIssueActsWhileOnlyThatProjectIsPaused(
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759: a cancel made while the project is paused queues no resume.
-// It records each role the release had stopped as stopped by the pause, holds the pod whatever
-// the pod's other roles do, and arms the backstop of the open phase's worker serving the issue's
-// generation, as the stop transaction does while its pause stands; the architect gets none. A role
-// a wake already owes a launch keeps that wake, owes the launch in its stop, and gets no backstop.
 func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -277,14 +239,6 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 	}
 }
 
-// A cancel made while the project is paused arms the backstop of the worker of the issue's open
-// step that gets one, and at step that worker is the role of the running step, which the issue's
-// plan rows name and the phase alone does not (ReleaseCancelPause.OpenWorkers). The released
-// checker of an issue at step 2 of `implementer checker` gets the backstop, and the released
-// implementer none. The rule of who gets one (ReleaseCancelPause.GetsBackstop) is asked of the
-// checker alone, at step; that rule reads the running steps itself, to read whether a merge forward
-// holds that role (record.MergeForwardHolds through record.FillIdleClaims, internal/daemon's
-// outbox.getsBackstop).
 func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	const checker = claim.Role("checker")
@@ -350,14 +304,6 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 	}
 }
 
-// A paused cancel asks the rule of whether the open phase's worker gets a backstop
-// (ReleaseCancelPause.GetsBackstop) at the run that role's start serves (stopReleasedForPause,
-// IssueRun.StartOf). For a tree root's architect that is the tree's run, which a next change of the
-// root leaves behind the root's own generation. The workflow's OpenStepsOf names no architect as
-// a worker of an open step, so each row gives the store a rule that names its role's own claim as
-// that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
-// whether the claim serves the run it is asked at: the store reads the rules it is given, and
-// restates none. The control is the implementer, whose start serves the root's own generation.
 func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
@@ -398,14 +344,6 @@ func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *tes
 	}
 }
 
-// A cancel made while the project is paused arms the backstop of the claim that works an open step
-// (ReleaseCancelPause.OpenWorkers), which a released claim is by its token: two claims of one issue
-// can hold one role, the agent of a key on the implementer's step beside the implementer's own
-// claim, and only the step's worker gets a backstop. Here the release stopped the implementer's own
-// claim while the key's agent, live, works the implementer's step, so the cancel records that claim
-// stopped by the pause and arms it no backstop. The control is the same cancel where the
-// implementer's own claim works the step, which arms its backstop. A cancel that matched the
-// released claim by its role would arm one in both.
 func TestACancelWhileThePausedProjectArmsTheBackstopOfTheStepsWorkerAlone(t *testing.T) {
 	t.Parallel()
 	const own, keyed = claim.Token("legion-legion-legion-208-implementer"), claim.Token("legion-legion-legion-208-implementer-2")
@@ -455,12 +393,6 @@ func TestACancelWhileThePausedProjectArmsTheBackstopOfTheStepsWorkerAlone(t *tes
 	}
 }
 
-// A cancel made while the project is paused keeps a wake that a role of the mark's set took since
-// the mark (decision 12 of dispatch://INFRA-3759), and that wake's start was written for a session
-// a release stopped. The release took no pod, so the cancel rewrites the task of that start
-// through the workflow's rule (ReleaseCancelPause.WakeTask), and only that task: the start keeps
-// the rest of its payload, and no other start changes. A start below the release's last row, a
-// phase's start, and the start of a role with no wake under the mark are no such start.
 func TestACancelWhileThePausedProjectRetellsTheStartOfTheWakeItKeeps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -523,15 +455,6 @@ func TestACancelWhileThePausedProjectRetellsTheStartOfTheWakeItKeeps(t *testing.
 	}
 }
 
-// A cancel made while the project is paused keeps a wake that a role of the mark's set took since
-// the mark, as the launch the pause owes the role (decision 12 of dispatch://INFRA-3759). A wake
-// taken while the project still ran is no wake of the pause: no pause holds its resume, and the
-// resume names the newest release recorded before the wake, which is not the release the wake
-// waited for. The cancel makes it a held wake of the pause (the reviewer's read-ahead of
-// dispatch://INFRA-3589, finding 3): its resume names the pause and release 0, as the resume of a
-// wake taken while the project is paused does (decision 15, pod_resumes_held_wake_pairs_with_no_release).
-// So the release records count no return of a pod for a release that did not take it. The
-// resume keeps its kind and its seen release.
 func TestACancelWhileThePausedProjectHoldsAWakeTakenWhileTheProjectRan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -577,12 +500,6 @@ func TestACancelWhileThePausedProjectHoldsAWakeTakenWhileTheProjectRan(t *testin
 	}
 }
 
-// Decision 12 of dispatch://INFRA-3759, for the pod of another project's issue: a cancel of its
-// release reads the pause of the project whose release it is, never the pause of the issue key's
-// project, so while LEGION is paused it records the roles the release stopped as stopped by
-// LEGION's pause and queues no resume. The cancel reads the issue's record by its key
-// (resumeStanding), so the test seeds the record that OTHER's daemon keeps of the issue on the
-// same database.
 func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -632,9 +549,6 @@ func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testin
 	}
 }
 
-// A cancel names the moment a pause's stops would carry, from its caller's clock: whether the
-// project is paused is read inside the cancel's own transaction, so a cancel with no moment is
-// refused, naming the field, before it reads anything, and the release stays marked.
 func TestAReleaseCancelWithNoMomentIsRefused(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -653,8 +567,6 @@ func TestAReleaseCancelWithNoMomentIsRefused(t *testing.T) {
 	}
 }
 
-// heldOpenResume is the pause that holds role's open resume, and whether role has an open resume,
-// read as the delivery wake reads it (OpenPodResume).
 func heldOpenResume(t *testing.T, st *Store, role claim.Role) (int64, bool) {
 	t.Helper()
 	_, pause, open, err := st.OpenPodResume(context.Background(), "legion", rootIssue, rootToken(role))
@@ -664,13 +576,6 @@ func heldOpenResume(t *testing.T, st *Store, role claim.Role) (int64, bool) {
 	return pause, open
 }
 
-// Decision 14 of dispatch://INFRA-3759: the stuck warning's read and the stranded read measure a
-// resume from its stuck clock (clock_at), never from the wake's own moment, and pass over every
-// resume of a project paused now. Decision 15: the stranded read keeps a resume a pause held,
-// which pairs with no release, until a release that suspended a role is recorded after it.
-// dispatch://INFRA-5682 R1: both reads pass over a resume whose clock a wait in the wake pacing's
-// queue stopped, however long ago its wake was, until the end of that wait or the next daemon's
-// boot starts the clock.
 func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -717,7 +622,6 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 		t.Fatalf("start the architect's stuck clock at its let-out: %v", err)
 	}
 
-	// Ten minutes after the wake, but before the clock: the wake waited its turn and is not stuck.
 	if stuck, unfinished := reads(woke.Add(10 * time.Minute)); len(stuck) != 0 || len(unfinished) != 0 {
 		t.Fatalf("before the stuck clock the reads = %+v and %+v, want neither", stuck, unfinished)
 	}
@@ -759,13 +663,6 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: a tree's cleanup deletes every pod of the tree, so the
-// transaction that confirms it ends the pause's hold of each, as deleted. An operator's tree of
-// another project's issue, whose claim the daemon runs and whose issue it keeps no record of, is
-// cleaned up the same way: its pod's hold is found through the tree's claims. A record that
-// another project's daemon keeps on the same database, filing an issue under that tree, files no
-// pod of this project's there: the hold of this daemon's own spawn of that issue, in a tree of its
-// own, stands.
 func TestATreesCleanupEndsThePauseHoldsOfItsPods(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -828,10 +725,6 @@ func TestATreesCleanupEndsThePauseHoldsOfItsPods(t *testing.T) {
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: a hold ends at a role's ready only where a role of the pod
-// is live, read under the issue's lock; a ready read after the role stopped again ends nothing.
-// The pod of a claim of another project's issue, held under this project's pause, ends the same
-// way: the hold is read by its project, not by its issue key's prefix.
 func TestAPodHoldEndsAtAReadyOnlyWhereARoleIsLive(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -868,13 +761,6 @@ func TestAPodHoldEndsAtAReadyOnlyWhereARoleIsLive(t *testing.T) {
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: the resume ends the hold of a pod in which a role is live,
-// and a claim with no process recorded that is queued or launching is no live role. The held rows
-// are claimable from the resume's commit, before the resume ends the holds, so a held start the
-// outbox runs then, or an operator's spawn the resume's rule parks in the wake pacing, leaves its
-// claim launching with no locator while no role of the pod runs, and a claim nothing has launched
-// yet is queued with none: the hold stays. A launch whose process is recorded is coming up in the
-// pod, and the resume ends the hold for it.
 func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -912,12 +798,6 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	}
 }
 
-// After a resume where no role of the pod is live, the hold stays standing even when the pause
-// owes a launch only to roles the pod may lack: EndLivePausePodHold ends a hold only for a live
-// role so a later release or round still reads every head of the disk. Instead, all three store
-// readers (PausePodHoldsSince, PausePodHoldOf and readIdleView) name the roles that still need the
-// pod from the latest pause's end (RolesOnly, RolesOnlySince, PauseRolesOnly) whenever nothing
-// else needs it: no standing pause, no held outbox row and no claim that records a process.
 func TestTheResumeKeepsAPodHoldAndNamesTheRolesThatStillNeedIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1030,23 +910,6 @@ func TestTheResumeKeepsAPodHoldAndNamesTheRolesThatStillNeedIt(t *testing.T) {
 	want("nothing needs the pod any more", true, nil, laterEnded)
 }
 
-// Decision 12 of dispatch://INFRA-3759, and the let-out of decision 14: the sweep's read of the
-// holds carries with each hold the latest let-out of a launch its own pause held for a role of the
-// pod, the greatest stuck clock of the issue's resumes that pause held, and reads a hold that ended
-// before since where that let-out came after it. A resume no pause held moves nothing.
-//
-// A hold whose pause still owes a launch of the pod is read whatever since: the resume of that
-// launch is open (no first turn, not closed, no ready), and its stuck clock is still the moment of
-// the project's resume until the wake pacing lets the launch out. The third pod's hold is that
-// hold. A round that opened after the hold ended reads it, so the round keeps the pod for the owed
-// launch (internal/daemon's podHolds.owes). Each launch the other two pods' holds owed has taken
-// its first turn, so those holds are read by their let-outs alone. Without the read of the open
-// resume, the third pod's hold is missing from every read since a moment after the resume.
-//
-// dispatch://INFRA-5682 R1: while a launch the pause owes waits in the wake pacing's queue, its
-// resume's clock is stopped and it has no let-out yet, so the hold reads its let-out as the read's
-// own now, and a round's bound counts the hold on to it. Only an open resume waits: a clock left
-// stopped on a resume whose launch took its first turn says nothing.
 func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1063,12 +926,10 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 		}
 	}
 	for _, resume := range []struct {
-		issue   string
-		role    claim.Role
-		letOut  time.Duration
-		byPause bool
-		// launched is whether the launch took its first turn a minute after its let-out
-		// (MarkPodResumeFirstTurn), which ends the resume's wait.
+		issue    string
+		role     claim.Role
+		letOut   time.Duration
+		byPause  bool
 		launched bool
 	}{
 		{rootIssue, claim.RoleImplementer, 3 * time.Minute, true, true},
@@ -1126,11 +987,6 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 	read(10*time.Minute, map[string]time.Duration{owed: now.Sub(resumedAt)})
 }
 
-// The architect-stalled arms count no time before the let-out of the launch a pause held for an
-// architect (PauseLetOutsTx): the stuck clock of its resume of that pause, which the project's
-// resume starts and the launch's let-out moves. While that launch waits in the wake pacing's
-// queue it has no let-out yet (dispatch://INFRA-5682 R1), so the read answers the reader's own
-// now for it, however long ago the project resumed, and the let-out's moment once it has one.
 func TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1167,22 +1023,6 @@ func TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow(t *testing.T) {
 	want("once the pacing has let its launch out", letOut)
 }
 
-// Decision 12 of dispatch://INFRA-3759, as review rounds 3 and 4 of dispatch://INFRA-4109 set it:
-// the sweep's read names, for each hold, every role of the pod that the hold's own pause still
-// owes a launch (PausePodHold.Owed). A round keeps the pod for a role only while the pause still
-// owes that role a launch, so the daemon reads it role by role and never from the latest let-out
-// of all the roles.
-//
-// Both pods were held by the pause and their holds ended at the resume. On the first pod, the
-// pause still owes the implementer and the tester a launch: each has a resume of that pause that
-// no first turn stamped, nothing closed and no ready stamped, and each is named, in order. The
-// architect became ready (MarkPodResumeReady) and its resume stays open, as a role the daemon
-// suspended before its first turn leaves it. The reviewer took its first turn, and the merger's
-// resume was closed. None of those three is owed, and neither is the planner, whose open resume is
-// of a later pause. The second pod has the same four resumes and no other: its hold is read where
-// it ended or its pause let a launch out after since, and is missing from a read past both,
-// whatever its open, ready resume. The latest let-out still counts every resume of the pause
-// (PausePodHold.LetOut).
 func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1202,8 +1042,6 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 	later, _ := pauseLegion(t, st, resumedAt.Add(time.Minute))
 	endPause(t, st, later.ID, resumedAt.Add(2*time.Minute))
 
-	// resume writes the resume of issue's role that held held, with its stuck clock letOut after
-	// the resume, and answers its id.
 	resume := func(issue string, role claim.Role, held Pause, letOut time.Duration) int64 {
 		t.Helper()
 		var id int64
@@ -1236,8 +1074,7 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 	owed := fmt.Sprint([]claim.Role{claim.RoleImplementer, claim.RoleTester})
 	for _, tc := range []struct {
 		since time.Duration
-		// want is each hold the read returns, by issue, with the roles its pause owes a launch.
-		want map[string]string
+		want  map[string]string
 	}{
 		{since: -time.Minute, want: map[string]string{rootIssue: owed, nothingOwed: fmt.Sprint([]claim.Role(nil))}},
 		{since: 10 * time.Minute, want: map[string]string{rootIssue: owed}},
@@ -1260,10 +1097,6 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 	}
 }
 
-// A held reviewer merge_forward row and a held role_message to the reviewer's token
-// block ClaimsOnlySince: the pod is still needed by that held outbox work, so it must
-// not read as claims-only. This regresses d4650f58c9a3 (#7658) where the reviewer
-// exception was removed: a held outbox row of any kind blocks, with no reviewer filter.
 func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1275,9 +1108,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	}
 	ended := pausedAt.Add(time.Minute)
 	endPause(t, st, pause.ID, ended)
-	// Claims that may run, so the pod is not unused for other reasons. The reviewer claim's token
-	// is the one the held role_message names: the exception #7658 removed skipped such a row only
-	// where a reviewer claim of the issue holds that token, so without it that case cannot fail.
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		c := tmuxClaim(claim.Token("legion-legion-" + strings.ToLower(rootIssue) + "-" + string(role)))
 		c.Tree, c.Issue, c.Role, c.State = rootIssue, rootIssue, role, supervise.StateIdle
@@ -1288,7 +1118,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 
 	assertNotClaimsOnly := func(when string) {
 		t.Helper()
-		// One-issue read.
 		filtered, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{rootIssue})
 		if err != nil || len(filtered) != 1 {
 			t.Fatalf("%s: one-issue read = %+v, %v; want one hold", when, filtered, err)
@@ -1296,7 +1125,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 		if !filtered[0].ClaimsOnlySince.IsZero() {
 			t.Errorf("%s: one-issue ClaimsOnlySince = %s, want zero (held outbox blocks)", when, filtered[0].ClaimsOnlySince)
 		}
-		// Sweep.
 		all, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
 		if err != nil || len(all) != 1 {
 			t.Fatalf("%s: sweep = %+v, %v; want one hold", when, all, err)
@@ -1306,16 +1134,14 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 		}
 	}
 
-	// Plant a held merge_forward for the reviewer.
 	if _, err := st.Pool().Exec(ctx, `insert into outbox
 		(kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
-		values ('merge_forward', $1, '{"role":"reviewer"}'::jsonb, 0, $2, '', '', $3)`,
+		values ('phase_ended', $1, '{"role":"reviewer","from":"reviewing","to":"awaiting_children","reason":"LEGION-209 is open"}'::jsonb, 0, $2, '', '', $3)`,
 		rootIssue, pausedAt, pause.ID); err != nil {
 		t.Fatal(err)
 	}
-	assertNotClaimsOnly("held merge_forward for reviewer")
+	assertNotClaimsOnly("held phase_ended for reviewer")
 
-	// Replace with a held role_message to the reviewer's token.
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {
 		t.Fatal(err)
 	}
@@ -1328,7 +1154,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	}
 	assertNotClaimsOnly("held role_message to reviewer token")
 
-	// Control: remove all held outbox rows; now ClaimsOnlySince must be set.
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {
 		t.Fatal(err)
 	}

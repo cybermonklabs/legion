@@ -22,17 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// linkServedOrigin is the second address the completion rows' server answers at, beside
-// linkOrigin, as a deployment serves its second hostname through the one callback.
 const linkServedOrigin = "https://b.dispatch.example"
 
-// linkGitHubAccess is the access token the rows' GitHub issues, a throwaway value.
 const linkGitHubAccess = "ghu_linkrows_access_not_a_secret"
 
-// linkGitHub is the GitHub a completion row's server exchanges codes at: the token endpoint, which
-// answers every exchange the expiring pair (oauth-expiring's shape) and holds it until release
-// closes where arrived is set, /user, which names octo-alice for linkGitHubAccess, and the
-// revocation of one token. It records every request.
 type linkGitHub struct {
 	mu       sync.Mutex
 	requests []linkGitHubRequest
@@ -75,7 +68,6 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// seen is every request of the method and path given that GitHub received.
 func (g *linkGitHub) seen(method, path string) []linkGitHubRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -88,10 +80,6 @@ func (g *linkGitHub) seen(method, path string) []linkGitHubRequest {
 	return matching
 }
 
-// linkCompletionRig is a cookie-identity server at linkOrigin and linkServedOrigin over a database
-// of its own, whose people store binds linkPrincipal to linkEmail at linkRun, with alice's sessions
-// at linkGeneration, linking accounts at github; and the cookies a verified sign-in left alice's
-// browser.
 type linkCompletionRig struct {
 	handler     http.Handler
 	cookies     []*http.Cookie
@@ -105,8 +93,6 @@ func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	return newLinkCompletionRigOn(t, github, nil)
 }
 
-// newLinkCompletionRigOn is newLinkCompletionRig with the server's pool configured by wire, where
-// it is not nil; the rig's own connections read the database past it.
 func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config)) linkCompletionRig {
 	t.Helper()
 	server := httptest.NewServer(github)
@@ -144,7 +130,6 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	}
 }
 
-// signedInAt is the cookies a verified sign-in of alice at session generation generation leaves.
 func signedInAt(t *testing.T, generation int64) []*http.Cookie {
 	t.Helper()
 	var cookies []*http.Cookie
@@ -159,14 +144,11 @@ func signedInAt(t *testing.T, generation int64) []*http.Cookie {
 	return cookies
 }
 
-// startedFlow is a link start's flow cookie and the state and S256 challenge its authorization
-// named.
 type startedFlow struct {
 	cookie           *http.Cookie
 	state, challenge string
 }
 
-// startAt starts alice's link at origin with cookies, which must succeed.
 func (r linkCompletionRig) startAt(t *testing.T, origin string, cookies []*http.Cookie) startedFlow {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, origin+githubLinkStartPath, nil)
@@ -184,15 +166,12 @@ func (r linkCompletionRig) startAt(t *testing.T, origin string, cookies []*http.
 	return startedFlow{cookie: cookie, state: location.Query().Get("state"), challenge: location.Query().Get("code_challenge")}
 }
 
-// callback answers GitHub's return to the one callback with query.
 func (r linkCompletionRig) callback(query url.Values) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, linkCallback+"?"+query.Encode(), nil))
 	return response
 }
 
-// complete answers the relay document's POST of code and state at origin, from a page of origin,
-// for a browser holding cookies.
 func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code, state string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, origin+githubLinkCompletePath, strings.NewReader(url.Values{"code": {code}, "state": {state}}.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -205,11 +184,6 @@ func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code,
 	return response
 }
 
-// The one callback exchanges nothing: it relays the code and the signed state, in the fragment and
-// never the query, to the relay document at the origin the start wrote into the state - the
-// canonical origin or a served address - with no Referer and no cache. A state altered by a byte,
-// the same state with its MAC in uppercase, a lapsed one, one naming an origin the server does not
-// serve and a value signed for another purpose relay nothing, and neither does GitHub's error.
 func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T) {
 	t.Parallel()
 	rig := newLinkCompletionRig(t, &linkGitHub{})
@@ -242,15 +216,12 @@ func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T
 		t.Fatal(err)
 	}
 	good := rig.startAt(t, linkOrigin, rig.cookies).state
-	// The MAC's last hex digit changed to another digit, so the MAC's bytes change.
 	altered := []byte(good)
 	if at := len(altered) - 1; altered[at] == '0' {
 		altered[at] = '1'
 	} else {
 		altered[at] = '0'
 	}
-	// The MAC, the state's third dot-separated part, spelled in uppercase: the same bytes in a
-	// spelling no signer writes.
 	macAt := strings.LastIndexByte(good, '.') + 1
 	for name, state := range map[string]string{
 		"a state altered by one byte":              string(altered),
@@ -274,13 +245,6 @@ func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T
 	}
 }
 
-// A completion links only the flow its own browser started at its own origin, as the person and
-// session that started it, once: a browser holding no flow cookie, the flow cookie posted at the
-// other hostname, and a completion missing its code exchange nothing and link nothing; the
-// completion of the flow exchanges its code once, with the flow's verifier and the one callback,
-// and writes the connection GitHub's /user names; a replay of it is refused before GitHub is
-// asked; and a flow completed after its person signed in again (another session generation) is
-// refused before GitHub is asked.
 func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 	t.Parallel()
 	rig := newLinkCompletionRig(t, &linkGitHub{})
@@ -344,9 +308,6 @@ func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 	}
 }
 
-// An unlink while a completion's code exchange is held ends the flow the completion took, so the
-// exchanged token is written nowhere: the completion answers 409 GITHUB_LINK_ENDED, the account
-// stays unlinked, and the token is revoked at GitHub.
 func TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld(t *testing.T) {
 	t.Parallel()
 	github := &linkGitHub{arrived: make(chan struct{}, 1), release: make(chan struct{})}
@@ -374,11 +335,6 @@ func TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld(t *testing.T) {
 	}
 }
 
-// A completion whose COMMIT Postgres committed and whose answer was lost, after which the database
-// cannot be reached, cannot learn whether its connection was written: it answers 500
-// GITHUB_LINK_OUTCOME_UNKNOWN and revokes nothing at GitHub, so the token the committed connection
-// holds stays live. The database is cut at once, while GitHub can still be reached, so a
-// completion that revoked would be seen doing it.
 func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	t.Parallel()
 	fault := commitfaulttest.New()

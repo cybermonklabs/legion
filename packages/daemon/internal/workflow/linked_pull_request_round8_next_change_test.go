@@ -10,21 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A next change clears the merged and closed pull requests of the generation before it, linked
-// ones included (record.Store.ClearChangeGeneration), as a new generation's clear does, so it reads
-// each link again as that clear does (rereadLinks): the read the clear queues records nothing of a
-// pull request that merged or closed before it and marks the link, which then holds nothing of the
-// change's close (dispatch://INFRA-5910 D3 and D4; decision
-// dispatch://INFRA-5910/comment/0cf9c8da-31ab-45e9-bebe-ae6472b85c84: what a clear deletes does not
-// come back). LEGION-208 links acme/deploy#6990, which GitHub merges, and then its own #42 merges:
-// it enters verifying. A check fails, so its next change starts, and that start deletes the merged
-// rows of #42 and #6990. The read of #6990's link that the start queues finds it merged: nothing is
-// recorded, and the change's own #44 merging enters verifying again, held by nothing.
-//
-// The fault it catches: a next change that clears the linked merged row and queues no read of its
-// link, under which the link counts as a read still owed (setHolds) that nothing ever makes, and
-// the change's merge leaves the issue in merging until a restart's boot reads the link and records
-// the deleted merge again.
 func TestANextChangeReadsEachLinkItsClearDeletedTheRowOf(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -70,17 +55,6 @@ func TestANextChangeReadsEachLinkItsClearDeletedTheRowOf(t *testing.T) {
 	}
 }
 
-// A change that ends with no pull request opens no production check while a pull request of the
-// issue's set holds its close, as the read in verifying opens none then (openCheckAtRead,
-// dispatch://INFRA-5910 D4 and D6): the merge of that pull request can change the merge the check
-// is of. LEGION-208, whose project checks production, enters verifying at its own #42's merge, and
-// a person links acme/deploy#6990, open, which holds its close. A check fails, so its next change
-// starts, and a read of the change's generation finds every check passing with no pull request of
-// the change: the change ends, and no production check opens while #6990 is open.
-//
-// The fault it catches: an end of a change that opens the check of the merge it follows whatever
-// holds the close (endChange), under which the check of #42 runs while #6990, open, may still
-// merge and replace it.
 func TestAChangeEndsWithNoCheckWhileALinkedPullRequestHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)

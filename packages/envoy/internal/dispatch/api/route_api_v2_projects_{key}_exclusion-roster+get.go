@@ -13,8 +13,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Auth: authAny, Versions: onlyV2,
+		Sight:       sightUntilPrivate,
 		Read:        readNoHistory,
-		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. Other authenticated callers get 403 SERVICE_CALLER_REQUIRED before any project lookup.",
+		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
 		Handler:     s.getProjectExclusionRoster,
 		Resource:    "exclusion-roster", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},

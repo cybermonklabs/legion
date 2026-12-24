@@ -1,0 +1,2 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+backup_live_test.go 2 timing-as-subject TestABackupRestoresIntoANewStoreOfTwoReplicas names each backup object by the wall-clock second its run of the backup script, a separate process, begins in: each 1.1 s pause puts the next run in a later second, so its object gets a new name and the prefix's newest-two rule can be read.

@@ -1,5 +1,3 @@
-// Package notestest holds what the tests of the notes package and of cmd/architecture-check share
-// about the notes package's testdata note sets.
 package notestest
 
 import (
@@ -9,10 +7,6 @@ import (
 	"testing"
 )
 
-// MixedSet is a copy of the testdata/mixed note set at from in a temporary directory, with its
-// link.md made again as the symbolic link to beta.md that git holds: a Bazel input is a link's
-// target bytes, not the link, so the declared tree a test reads holds link.md as a copy of
-// beta.md.
 func MixedSet(t *testing.T, from string) string {
 	t.Helper()
 	dir := t.TempDir()

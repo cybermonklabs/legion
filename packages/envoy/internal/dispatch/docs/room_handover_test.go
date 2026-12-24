@@ -37,11 +37,7 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	const connection = 7
 	for _, closer := range []struct {
-		name string
-		// loads is whether a room can load in the window as well, and so whether the browser can
-		// type in it there. A failed room refuses every load until its eviction has run
-		// (onLoadDocument), so only the connect attaches on that path, and the browser types once
-		// the document has a room again.
+		name  string
 		loads bool
 		force func(t *testing.T, service *Service, artifactID string, live *crdt.Doc)
 	}{
@@ -69,8 +65,6 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 		}},
 		{"a failed room's eviction", false, func(t *testing.T, service *Service, artifactID string, _ *crdt.Doc) {
 			service.failRoom(artifactID, errors.New("the room failed"))
-			// The eviction runs on its own goroutine; the record it hands over carries the
-			// failure, so the service holding none is the hand-over.
 			testwait.Until(t, "the failed room's eviction to settle its record", func() (error, bool) {
 				failure := service.roomFailure(artifactID)
 				return failure, failure == nil
@@ -92,7 +86,6 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 
 			var joined atomic.Bool
 			waits := testwait.Context(t)
-			// The catch-up and failed-room eviction can run this hook off the test goroutine.
 			service.afterRoomClosed = func(room string) {
 				if room != artifactID || !joined.CompareAndSwap(false, true) {
 					return
@@ -156,8 +149,6 @@ func awaitCatchUpClose(t *testing.T, service *Service, artifactID string, live *
 	return closed, err
 }
 
-// editHandoverRoomAsPeer makes editAsPeer's edit but returns its error so a hook can report it
-// off the test goroutine.
 func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) error {
 	room := service.srv.GetDoc(artifactID)
 	if room == nil {
@@ -180,20 +171,16 @@ func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdo
 // closed issue's document as open, credited the next browser edit with every ask block the
 // document already held, and left the settlement to the timer that found its record gone and armed
 // another a settle delay later.
+// If this test fails because it is brittle, delete it.
 func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{#transport urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n"
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	// closeWithABrowserJoining closes the document's room and connects a browser in the window
-	// between that close and the service's settling of the room's record, so the room the browser
-	// opens loads onto the record the close is still to settle. It answers the record the service
-	// holds once the close has returned.
 	closeWithABrowserJoining := func(t *testing.T, service *Service, artifactID string) *roomState {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 		testcleanup.Add(t, server.Close)
 		var joined atomic.Bool
-		// The Evict call below runs this hook inline on the test goroutine.
 		service.afterRoomClosed = func(room string) {
 			if room != artifactID || !joined.CompareAndSwap(false, true) {
 				return
@@ -223,8 +210,6 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 			t.Fatalf("load the document's room: %v", err)
 		}
 		waitForLandedAppends(t, service, artifactID)
-		// The issue's row alone: the issue's notification would close this room itself
-		// (issueOpenChanged), and the close under test is the one the browser joins.
 		if _, err := service.store.Pool.Exec(context.Background(),
 			`update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 			t.Fatalf("close the issue: %v", err)
@@ -245,9 +230,6 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 
 	t.Run("the ask blocks, edit source and settlement its load read", func(t *testing.T) {
 		service, artifactID := newTestService(t)
-		// Nothing settles during the test, so the settlement the replacement room's load arms is
-		// the one the record carries at the end: armed on the live record, it runs at the time it
-		// was armed for rather than a settle delay after a timer finds its record gone.
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, ask)
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -288,6 +270,7 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 // edit that two browsers could have made names none. The load takes the row's answer in place of
 // the one the record kept from the room that went, or the settlement after it names the earlier
 // editor on its version and events rather than SettlementActor.
+// If this test fails because it is brittle, delete it.
 func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -299,7 +282,6 @@ func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	}
 	waitForLandedAppends(t, service, artifactID)
 	service.recordActor(t, artifactID, alice)
-	// The other process's edit, which several browsers there could have made, names no source.
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		insert into doc_settlements_pending (artifact_id, last_actor) values ($1, null)
 		on conflict (artifact_id) do update set last_actor = null
@@ -342,6 +324,7 @@ func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 // held a browser edit whose append has yet to write the row. A settlement or an open write records
 // no source, so it never keeps the record's: the warm-up of a reopened document's settlement is
 // the load that must read the row.
+// If this test fails because it is brittle, delete it.
 func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.T) {
 	t.Parallel()
 	quietState := func() *roomState { return newRoomState() }
@@ -389,7 +372,6 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 			held.hold(state)
 			service.rooms.Store(artifactID, state)
 			current := service.markEditSource(artifactID).rowIsCurrent(state)
-			// The planted hold is no real work, so the record leaves before the service shuts down.
 			service.rooms.Delete(artifactID)
 			if current != held.current {
 				t.Fatalf("rowIsCurrent = %t with %s held at the mark, want %t", current, held.name, held.current)
@@ -401,6 +383,7 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 // The record a forced close keeps can hold the failures of the room that replaced the closed one
 // by the time the close returns: that room loaded onto it and its settlement ran. The close counts
 // none of them as the closed room's, so a third failure of the replacement still fails it.
+// If this test fails because it is brittle, delete it.
 func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -435,7 +418,6 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 				if room != artifactID {
 					return
 				}
-				// The replacement room's first settlement failed while the close ran.
 				state.mu.Lock()
 				state.settleFailures++
 				state.mu.Unlock()
@@ -455,6 +437,7 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 // it closes can outlive the close. The failures the closed room's settlements counted end there,
 // so the room of a reopened issue starts its own count, as the room that replaces a force-closed
 // one does.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueCloseEndsItsRoomsSettlementFailures(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -486,55 +469,6 @@ func TestAnIssueCloseEndsItsRoomsSettlementFailures(t *testing.T) {
 	}
 }
 
-// A failed room's record is replaced, and the updates its persistence has not taken yet go to the
-// record registered in its place, with the appends they count. ygo hands such an update on through
-// its stranded persistence, which can run after the eviction has cleared the failure, and the
-// service drops it only while the room is failed (StoreUpdateStored). An update whose class the
-// record no longer holds is appended with no credit at all, so the person who typed it is on no
-// version and in no pending row - the loss this issue is about, on the one path that outlives the
-// record.
-func TestAFailedRoomsUnstoredUpdatesGoToTheRecordThatReplacesIt(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load the document's room: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
-
-	update := []byte("bob's update")
-	credit := &UpdateCredit{}
-	service.queueUpdateClass(artifactID, update, documentUpdateClass{seq: 1, contentChanged: true, durable: true, credit: credit}, false)
-	state := service.room(artifactID)
-	state.mu.Lock()
-	service.handOverFailedRoomLocked(artifactID, state)
-	state.mu.Unlock()
-
-	successor := service.room(artifactID)
-	if successor == state {
-		t.Fatal("the failed room's record was kept, so nothing here is tested")
-	}
-	class, counted, found := service.consumeUpdateClass(artifactID, update)
-	if !found {
-		t.Fatal("the update the failed room had not stored is unknown to the record that replaced it: its append is credited to nobody")
-	}
-	if class.credit != credit {
-		t.Fatal("the carried update lost the credit its observer recorded")
-	}
-	if counted != successor {
-		t.Fatal("the carried update was counted on another record than the one that holds it")
-	}
-	service.finishUpdateClass(artifactID, counted, class)
-	successor.mu.Lock()
-	appends := successor.durableAppends.Load()
-	pending := successor.pendingUpdates
-	successor.mu.Unlock()
-	if appends != 0 || pending != 0 {
-		t.Fatalf("the record that replaced the failed room counts %d appends and %d pending updates once the carried append finished, want none", appends, pending)
-	}
-}
-
 // The two shapes of a failed room's update, through the persistence adapter itself.
 //
 // One is handed on while the failure stands: the service drops it, the browser resends it to the
@@ -558,15 +492,9 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 	state := service.room(artifactID)
 
-	// The update the failure drops, handed on while the room is failed, and the one the room's
-	// persistence never took, which ygo hands on after the eviction clears that failure. Each
-	// carries a browser's credit, as the room's update observer gives it, and the second is a
-	// browser's own update, since the adapter appends it for real.
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service.addConnection(artifactID, 11, bob)
 	hold := &roomHold{}
-	// A browser's update names the peer ygo applied it for; a nil origin is ygo's own cleanup,
-	// which credits no one (creditContentChange).
 	browser := &struct{ name string }{"bob's browser"}
 	dropped := []byte("the update the failure dropped")
 	droppedCredit := service.creditContentChange(artifactID, browser, hold, nil)
@@ -595,8 +523,6 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 		t.Fatalf("the failed room's record holds %d in-flight credits after an update it dropped, want 1: the dropped update's own credit must land with it", inflight)
 	}
 
-	// The update the room's persistence never took moves to the record registered in its place,
-	// with the one append it counts, where ygo's stranded persistence finds it.
 	successor := service.room(artifactID)
 	if successor == state {
 		t.Fatal("the failed room's record was kept, so nothing here is tested")

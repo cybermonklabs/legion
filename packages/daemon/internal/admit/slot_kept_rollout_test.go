@@ -15,17 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// earlierSlotAdmission uses the current engine and store with a test-local copy of the previous
-// release's slot rule. Its approvals write no binding and its starts past review wait for no slot.
 func earlierSlotAdmission(cap int) *Admission {
 	rule := ruleWith(record.MainRule.Name, func(rule *record.SlotRule) {
 		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, record.PastReviewSlotPhase)
@@ -41,11 +40,6 @@ func earlierSlotAdmission(cap int) *Admission {
 	return admission
 }
 
-// TestWorkPastReviewAtTheReleaseKeepsItsOldRule uses an engine and admission running a copy
-// of the earlier rule as a stand-in for the previous binary. They share one database with the
-// current rule. Only the current approval can keep a slot, even if the earlier writer commits
-// after a current pass. The rollback must let the old rule run the one start it would otherwise
-// strand, without losing any queued row or retry state or leaving a binding for a roll forward.
 func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -54,8 +48,6 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	const implementing, approved, late = "LEGION-740", "LEGION-750", "LEGION-760"
 	approveWith := func(writer *Admission, key string, number int) record.Slot {
 		t.Helper()
-		// Each reviewing fixture uses a distinct index, including the late writer
-		// that starts while the current approval's slot is still present.
 		slot := reviewedRootOnPR(t, pool, key, number, number)
 		review := pwReview("APPROVED", "the change is right")
 		review.Number = number
@@ -65,12 +57,8 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	}
 
 	approveWith(old, accepting, 41)
-	// Entering acceptance does not launch the architect. Queue its resumed task as the old
-	// engine does when it resumes a phase worker, so this issue too has a start at the release.
-	// The start is made in a fact and settled as a fact's application settles it: the engine hands
-	// a promoted start to the workflow core, which makes it at the fact's settle.
 	acceptingIssue := issue(t, pool, accepting)
-	if err := store.Transact(old.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(old.engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		s, err := old.engine.PromotedScope(ctx, tx, acceptingIssue, claim.RoleArchitect)
 		if err != nil {
 			return fmt.Errorf("scope the accepting start: %w", err)
@@ -118,8 +106,6 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	boundID, _ := keptWorkerStart(t, pool, approved, claim.RoleImplementer)
 	retryKeptStart(t, pool, boundID)
 
-	// Deliver the old writer's two facts without a project-wide old pass. That pass
-	// would release the current approval's slot, which is the rollback control below.
 	reviewedRootOnPR(t, pool, late, 45, 45)
 	lateReview := pwReview("APPROVED", "the change is right")
 	lateReview.Number = 45
@@ -131,8 +117,6 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{beforeReview, kept})
 	checkOld(late, phase.Retro)
 
-	// An old pass releases the current approval's slot. Without the way back, that row
-	// still waits for a slot neither the pass nor the lane can give it under the old rule.
 	tick(t, pool, old, "old-pass-without-way-back")
 	assertSlots(t, pool, []record.Slot{beforeReview})
 	if _, marked := keptWorkerStart(t, pool, approved, claim.RoleImplementer); !marked || keptDue(t, pool, approved, boundID) {
@@ -183,7 +167,6 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	}
 }
 
-// retryKeptStart has the lane fail a real claim once and schedule it for another try.
 func retryKeptStart(t *testing.T, pool *pgxpool.Pool, id int64) {
 	t.Helper()
 	row, claimed := keptClaim(t, pool, id)
@@ -197,8 +180,6 @@ func retryKeptStart(t *testing.T, pool *pgxpool.Pool, id int64) {
 	})
 }
 
-// slotRollbackRow holds the identity and delivery state that the way back must preserve. Mark
-// distinguishes an omitted needsSlot field from an explicit false.
 type slotRollbackRow struct {
 	id                             int64
 	issue, kind, task, phase, mark string
@@ -207,7 +188,6 @@ type slotRollbackRow struct {
 	lastError                      string
 }
 
-// slotRollbackRows reads every queued row, not just the starts due or marked for a slot.
 func slotRollbackRows(t *testing.T, pool *pgxpool.Pool) []slotRollbackRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select id, issue, kind, coalesce(payload->>'task', ''),

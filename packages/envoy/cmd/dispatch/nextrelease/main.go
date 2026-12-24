@@ -10,6 +10,9 @@
 // <out>/<names>/<name>, N+1's text of each, which dispatch_next_release_build
 // (packages/envoy/scripts/defs.bzl) builds release N+1 from. The text is the row's: the file's text,
 // then "-- an edit of release N+1" and "-- replaces: <the file's identity>" on lines of their own.
+// Beside the directory it writes <out>/<names>.left-out, the name of each baseline that covers an
+// edited file, one a line, which the build leaves out of release N+1: a database N+1 migrates from
+// empty then applies each edited file, where it would otherwise take the baseline's pinned rows.
 package main
 
 import (
@@ -47,7 +50,6 @@ func run(args []string, stderr io.Writer) int {
 	return 0
 }
 
-// write writes each set's edited files under out.
 func write(store, out string, sets []string) error {
 	migrations, err := pgmigrate.Load(os.DirFS(store), "migrations")
 	if err != nil {
@@ -58,6 +60,7 @@ func write(store, out string, sets []string) error {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
+		editedVersions := map[int]bool{}
 		for _, name := range strings.Split(set, ",") {
 			index := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Name == name })
 			if index < 0 {
@@ -66,13 +69,21 @@ func write(store, out string, sets []string) error {
 			if err := os.WriteFile(filepath.Join(dir, name), edited(migrations[index]), 0o644); err != nil {
 				return err
 			}
+			editedVersions[migrations[index].Version] = true
+		}
+		var leftOut strings.Builder
+		for _, m := range migrations {
+			if m.Baseline != nil && slices.ContainsFunc(m.Baseline.Covers, func(covered pgmigrate.Covered) bool { return editedVersions[covered.Version] }) {
+				leftOut.WriteString(m.Name + "\n")
+			}
+		}
+		if err := os.WriteFile(dir+".left-out", []byte(leftOut.String()), 0o644); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// edited is release N+1's text of m: m's text, then the comment that marks the edit and the
-// replaces line that declares m's identity.
 func edited(m pgmigrate.Migration) []byte {
 	return []byte(m.SQL + "\n-- an edit of release N+1\n-- replaces: " + m.Identity().String() + "\n")
 }

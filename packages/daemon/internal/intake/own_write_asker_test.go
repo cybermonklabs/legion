@@ -15,15 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ownWriteIssue is the issue these tests write the status of.
 const ownWriteIssue = "LEGION-208"
 
-// ownWriteRig applies facts of ownWriteIssue through ApplyFact, each under an id of its own, to a
-// handler that keeps every fact it is given, and reads the rows of the daemon's fenced status
-// writes (own_write_askers) the store holds of the issue.
 type ownWriteRig struct {
 	t     *testing.T
 	pool  *store.Pool
@@ -33,11 +30,9 @@ type ownWriteRig struct {
 
 func newOwnWriteRig(t *testing.T) *ownWriteRig {
 	t.Helper()
-	return &ownWriteRig{t: t, pool: store.NewPool(migratedPool(t))}
+	return &ownWriteRig{t: t, pool: testpg.ForProject(migratedPool(t)).(*store.Pool)}
 }
 
-// record records write before its Dispatch write goes, as its writer does
-// (record.Store.RecordOwnWriteAsker), and fails the test unless it was recorded.
 func (r *ownWriteRig) record(write record.OwnWriteAsker) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -51,8 +46,6 @@ func (r *ownWriteRig) record(write record.OwnWriteAsker) {
 	}
 }
 
-// apply applies fact and answers the issue fact the handlers were given in its place, failing the
-// test where they were given none.
 func (r *ownWriteRig) apply(fact Fact) DispatchIssue {
 	r.t.Helper()
 	r.facts++
@@ -69,8 +62,6 @@ func (r *ownWriteRig) apply(fact Fact) DispatchIssue {
 	return r.seen[len(r.seen)-1]
 }
 
-// rows is each row the store holds of the issue, by its reading, as its reading, status, requester
-// and person.
 func (r *ownWriteRig) rows() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select row(reading_seq, status, requester, person)::text from own_write_askers where issue = $1 order by reading_seq`, ownWriteIssue)
@@ -84,51 +75,19 @@ func (r *ownWriteRig) rows() []string {
 	return held
 }
 
-// routeWrite is a route's status write of the issue to status at reading, asked by requester and
-// person, under a key of its own.
 func routeWrite(reading int64, status string, requester claim.Role, person string) record.OwnWriteAsker {
 	return record.OwnWriteAsker{Issue: ownWriteIssue, ReadingSeq: reading, Status: status, Requester: requester, Person: person,
 		Operation: "legion:set_status:" + ownWriteIssue + ":" + string(requester) + person}
 }
 
-// daemonWrite is the daemon's own status write of the issue to status at reading, which no caller
-// asked for, as an outbox row records it.
 func daemonWrite(reading int64, status string) record.OwnWriteAsker {
 	return record.OwnWriteAsker{Issue: ownWriteIssue, ReadingSeq: reading, Status: status, Operation: "legion:outbox:9"}
 }
 
-// echoOf is the event the daemon's own status write of the issue to status makes at seq, as the
-// Dispatch consumer decodes it: the daemon's own actor, and no asker.
 func echoOf(seq int64, status string) DispatchIssue {
 	return DispatchIssue{Key: ownWriteIssue, Seq: seq, Type: "issue.updated", Status: status, DaemonActor: true, ResolvedRepo: "acme/widgets"}
 }
 
-// A real event of an issue takes every row of the daemon's fenced status writes below its sequence,
-// and takes the asker of the newest of them, at or past the newest issue fact the daemon applied,
-// only where the event is that write's: the daemon's own, written by no person and no session, at
-// the row's status, carrying no asker of its own, and the row names a caller who asked. It then
-// takes that asker as the route's own fact names it (OwnStatusWrite): Requester, PersonActor where
-// a person asked, and StatusMoveSeq at the event's own sequence. Each row is the rule's case:
-//
-//   - the echo of a route's write, applied before the route's own fact, at the sequence after its
-//     reading, and at a sequence a reopen's restored asks pushed further, takes the route's asker;
-//   - a person's move, a session's, and the daemon's own write of another status take nothing;
-//   - after a controller's write that did not land, a person's approval and the hand-over it queued,
-//     whose row the outbox recorded at the approval's sequence, the hand-over's event takes nothing:
-//     its own row, which names no asker, is the newest below it;
-//   - a later route's write past an earlier one that did not land takes the later one's asker;
-//   - an echo whose row is older than the newest issue fact the daemon applied takes nothing, since
-//     an event past that row already settled its write.
-//
-// In the two rows after a write that did not land, nothing under the fact lock tells that it did
-// not: the event first waits (PendingOwnWrite) and changes nothing, and the issue's event log,
-// which holds no event of that write's, settles it (SettleOwnWrites), as the daemon's preparation
-// of the event does. A person's move, a session's and another status right after a write's
-// reading need no log: that write's events would have begun there.
-//
-// The negative controls: without the hand-over's row, the rule of the release before, the hand-over
-// would take the controller's asker; without the check of the applied sequence the stale row's
-// asker would reach the echo.
 func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 	t.Parallel()
 	type want struct {
@@ -141,10 +100,8 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 		rows    []record.OwnWriteAsker
 		applied int64
 		fact    DispatchIssue
-		// log is the issue facts of the event log after the earliest row's reading, the event
-		// itself among them, where the event must wait for the log to settle an earlier write.
-		log  []DispatchIssue
-		want want
+		log     []DispatchIssue
+		want    want
 	}{
 		{name: "the echo of the controller's write at the sequence after its reading", rows: []record.OwnWriteAsker{routeWrite(4, "todo", claim.RoleController, "")},
 			fact: echoOf(5, "todo"), want: want{requester: claim.RoleController, move: true}},
@@ -210,10 +167,6 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 	}
 }
 
-// An echo that takes its route's asker is the route's own fact as the handlers read it: the asker,
-// the person, StatusMoveSeq and the daemon's own actor of OwnStatusWrite for the same write, so its
-// status is a move even where the record already shows Dispatch at that status. Applied first, the
-// route's own fact takes the row, and the echo after it, at the same sequence, takes nothing.
 func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	t.Parallel()
 	written := dispatch.Issue{Key: ownWriteIssue, Status: "todo", LastSeq: 5, ResolvedRepo: "acme/widgets"}
@@ -240,15 +193,6 @@ func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	}
 }
 
-// An event that would take the asker of a write whose writer, in this daemon's registry, still
-// waits on Dispatch's answer is no fact to decide yet: ApplyFact answers a RetryLater that
-// is Waiting, the handlers see nothing and every row stands, for the consumer to apply the event
-// again. Once the writer has kept Dispatch's answer — the write landed at sequence 5
-// (record.Store.LandOwnWriteAsker) — the same event takes the route's asker. A landed sequence
-// bounds the write's events: the daemon's own event past it is no event of that write. Until the
-// write's own event at its landed sequence applies, that later event waits, since it would pass
-// over the event that says who asked (PendingOwnWrite); after it, the later event takes no asker.
-// The registration belongs to the rig's pool and ends with the test however the test ends.
 func TestAnEventOfAWriteInFlightWaitsForItsAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newOwnWriteRig(t)
@@ -302,9 +246,6 @@ func TestAnEventOfAWriteInFlightWaitsForItsAnswer(t *testing.T) {
 	}
 }
 
-// The same operation id in two daemons cannot hold up the other daemon's event or replace its
-// requester. The held daemon still waits, with its row intact, until its own writer releases it.
-// An embedded *store.Pool retains the registry capability used by ApplyFact.
 func TestAnInFlightWriteBelongsOnlyToItsDaemonPool(t *testing.T) {
 	t.Parallel()
 	a, b := newOwnWriteRig(t), newOwnWriteRig(t)
@@ -353,13 +294,6 @@ func TestAnInFlightWriteBelongsOnlyToItsDaemonPool(t *testing.T) {
 	}
 }
 
-// The event log settles each row of a status write a caller asked for whose writer never learned
-// how it ended (SettleOwnWrites), by the first issue fact past the row's reading: the write landed
-// where that fact is the daemon's own write of the row's status before the next row's reading, its
-// restored asks coming first; it never landed where that fact is another's, another status's, or
-// past the next writer's reading, or where the log holds an event past the reading and no issue
-// fact. A row with nothing past its reading, one whose writer still waits on Dispatch, one that
-// knows its landed sequence, a row read before the log, and the daemon's own rows stand.
 func TestTheEventLogSettlesAWriteWhoseOutcomeItsWriterNeverLearned(t *testing.T) {
 	t.Parallel()
 	controller := routeWrite(4, "todo", claim.RoleController, "")
@@ -417,13 +351,6 @@ func TestTheEventLogSettlesAWriteWhoseOutcomeItsWriterNeverLearned(t *testing.T)
 	}
 }
 
-// A view, an Observed fact prepared in place of no event (release_children's view of a child
-// Dispatch already showed todo, a turn's re-read), is no event: applied to an issue the workflow does
-// not record, it takes no row, and the echo of the route's write that comes after it still takes
-// the route's asker. A view prepared in place of an event takes the rows below that event: once
-// the issue is recorded, that event, the route's echo, reaches the handlers with the route's asker.
-// The negative control is the release before, which took the rows below the view's settled
-// sequence, so the echo after the plain view took nothing.
 func TestAViewTakesNoAskerAndLeavesItToTheEcho(t *testing.T) {
 	t.Parallel()
 	t.Run("a plain view of an issue the workflow does not record", func(t *testing.T) {
@@ -462,14 +389,6 @@ func TestAViewTakesNoAskerAndLeavesItToTheEcho(t *testing.T) {
 	})
 }
 
-// A listing at exactly the reading of a write a caller asked for passes over no event of that
-// write: where the write lands, its events begin past its reading, so past the listing. That write
-// does not hold the listing (PendingOwnWriteThrough answers nothing), the listing's actorless view
-// takes no row, and the write's event, which comes after the listing, still takes the caller's
-// asker. Every write whose event may lie at or below the listing still holds it: the same write
-// under a listing one past its reading, where its event may be, and an earlier write that did not
-// settle under a listing at a later write's reading. Those two are the negative controls: before
-// this boundary, the listing at the write's own reading was held as they are.
 func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 	t.Parallel()
 	controller := routeWrite(6, "todo", claim.RoleController, "")
@@ -477,8 +396,7 @@ func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 		name    string
 		rows    []record.OwnWriteAsker
 		through int64
-		// held is the reading of the write the listing waits for, 0 for none.
-		held int64
+		held    int64
 	}{
 		{name: "a listing at the write's own reading", rows: []record.OwnWriteAsker{controller}, through: 6},
 		{name: "a listing one past the write's reading", rows: []record.OwnWriteAsker{controller}, through: 7, held: 6},
@@ -528,13 +446,6 @@ func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 	})
 }
 
-// WriteOwnStatus records a write's row at read committed, whatever level the database gives a
-// transaction that names none (default_transaction_isolation): the record reads the row its insert
-// waited on in a statement after the insert, which sees that row only with a snapshot of its own,
-// and at repeatable read the insert fails to serialize once the row it waited on commits. Here
-// every transaction that names no level runs at repeatable read; the same write's row is recorded
-// and held uncommitted, the write's record waits on it, and once it commits the write is sent under
-// that row, which this call did not record.
 func TestAWriteRecordsItsRowAtReadCommittedWhateverTheDatabasesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

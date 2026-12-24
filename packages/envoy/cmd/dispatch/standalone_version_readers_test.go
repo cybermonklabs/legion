@@ -32,11 +32,10 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// This is a per-change real-server proof, not a browser acceptance driver. Each arm runs the
-// same 23 cases. A control succeeds only on its exact lost-refusal distribution and the reader's
-// corresponding wrong text or decoder error; an unrelated nonzero exit never kills a control.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the LEGION_TEST_PG_DSN fallback sets storetest's process-wide input.
 func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
-	// Not parallel: the LEGION_TEST_PG_DSN fallback sets storetest's process-wide input.
 	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("could not run: standalone readers require bun: %v", err)
@@ -121,8 +120,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 
 type standaloneReaderProof struct {
 	root, work, evidence, token string
-	// bun and python are the bun and python3 the readers run under (hosttool.Path).
-	bun, python string
+	bun, python                 string
 }
 
 type standaloneReaderArm struct {
@@ -144,8 +142,6 @@ type standaloneReaderCase struct {
 	Detail   string `json:"detail"`
 }
 
-// positive is the case's assertion. fault additionally identifies the guard-removal failure,
-// rather than accepting any reason positive became false.
 type standaloneReaderObservation struct {
 	positive, fault bool
 	detail          string
@@ -199,8 +195,6 @@ type standaloneReaderFault struct {
 	name, path, before, after string
 }
 
-// These are the four faults, in the current source's bytes: only the attachment
-// branch is removed. A changed or ambiguous site refuses setup instead of testing another fault.
 func standaloneReaderFaults() []standaloneReaderFault {
 	return []standaloneReaderFault{
 		{"census", "scripts/dispatch/display-read-census.ts", `      if (response.ok) {
@@ -253,8 +247,6 @@ func (arm *standaloneReaderArm) prepareFault(t *testing.T) {
 		"lost_refusals": standaloneFaultCases(arm.name),
 	})
 
-	// Every unchanged reader still uses the checkout itself. Only the named reader takes its
-	// isolated copy, and the running Dispatch process never reads any of these copies.
 	switch arm.name {
 	case "census":
 		standaloneSymlink(t, filepath.Join(arm.proof.root, "packages"), filepath.Join(arm.source, "packages"))
@@ -293,8 +285,6 @@ type standaloneReaderCommand struct {
 	Stderr  string    `json:"stderr"`
 }
 
-// run waits on the exact child, with its process group killed on a 300 s
-// hang guard. It inherits PATH alone, not a pod's tokens, proxy, preload, HOME or Dispatch config.
 func (arm *standaloneReaderArm) run(t *testing.T, relative, name string, args ...string) standaloneReaderCommand {
 	t.Helper()
 	dir := filepath.Join(arm.dir, relative)
@@ -369,8 +359,6 @@ func (arm *standaloneReaderArm) keepOutputs(t *testing.T, relative string) {
 
 var standaloneCredentialHeader = regexp.MustCompile(`(?im)^(?:authorization|cookie|set-cookie):[^\r\n]*`)
 
-// EVIDENCE_DIR is the existing named-build convention. Without it, go test's own log keeps the
-// bytes in base64, including non-UTF-8 PDF responses; no second output setting is needed.
 func (proof *standaloneReaderProof) keep(t *testing.T, relative string, data []byte) {
 	t.Helper()
 	if proof.token != "" {

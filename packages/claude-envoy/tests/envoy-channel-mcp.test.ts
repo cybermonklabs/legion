@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { rm, stat, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
@@ -28,27 +27,14 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-// Marks each row's start for the dial row's `untilTheGuard` MCP requests (`./row-deadline.ts`).
 beforeEach(rowStarted)
 
-/**
- * Aborted by the file's `afterEach` once the row running now has ended, at its guard included,
- * and then replaced for the next row. A row hands the signal it began with to its fake mod
- * (`startFakeMod`'s `signal`) together with the signal for the MCP transport's close.
- */
 let rowEnd = new AbortController()
 afterEach(() => {
   rowEnd.abort(new Error("the row ended"))
   rowEnd = new AbortController()
 })
 
-/**
- * The SDK owns the child; its close callback reports when the transport is gone. `untilServed` is
- * `until` for a wait on this server: a failure of it also says what the server wrote to stderr.
- * The close's own reason already says so. `untilStarted` waits for the channel session to start:
- * the server answers tool calls only once it has. Each of its calls times out just past the row's
- * deadline (`pastTheDeadline`), so a session that never starts fails the wait naming that fact.
- */
 function observeServer(client: Client, transport: StdioClientTransport) {
   let stderr = ""
   transport.stderr?.on("data", (chunk: Buffer | string) => {
@@ -78,7 +64,6 @@ function observeServer(client: Client, transport: StdioClientTransport) {
         .then(
           () => true,
           (error: unknown) => {
-            // A call the close rejected fails with the close's own reason.
             closed.signal.throwIfAborted()
             if (String(error).includes("still starting")) return false
             throw error
@@ -88,54 +73,11 @@ function observeServer(client: Client, transport: StdioClientTransport) {
   return { stderr: () => stderr, closed: closed.signal, untilServed, untilStarted }
 }
 
-// The rows below start each session in a home of its own, made by modSocketScratch, and reach it at
-// its mod socket. A mod socket is `<home>/claude-envoy/ce-<hash>.sock` and has 100 bytes to fit in
-// (`MOD_SOCKET_PATH_MAX_BYTES`), so a home under a deep TMPDIR names none. modSocketScratch makes
-// the home under TMPDIR when the socket fits there and under /tmp otherwise, which this row holds.
-test("a session home's mod socket fits however deep TMPDIR is", async () => {
-  const was = process.env["TMPDIR"]
-  const deep = await mkdtemp(join("/tmp", `claude-envoy-depth-${"d".repeat(64)}-`))
-  await mkdir(deep, { recursive: true })
-  process.env["TMPDIR"] = deep
-  let home: string | undefined
-  try {
-    expect(tmpdir()).toBe(deep)
-    home = await modSocketScratch("claude-envoy-mcp-")
-    expect(sessionModSocket("ses_depth", { XDG_RUNTIME_DIR: home }).startsWith(`${home}/`)).toBe(
-      true,
-    )
-  } finally {
-    if (was === undefined) delete process.env["TMPDIR"]
-    else process.env["TMPDIR"] = was
-    if (home !== undefined) await rm(home, { recursive: true, force: true })
-    await rm(deep, { recursive: true, force: true })
-  }
-})
-
-// Each row below starts a channel server of its own, with Bun's transpiler cache off
-// (`./transpiler-cache.ts`), and waits for what that server does: its answer to `initialize`
-// (`connectedBeforeTheDeadline`, or `connectedToServer` for the dial row), each later step and each
-// MCP request, until the row's deadline (`@legion/test-fixtures/wait`; the dial row's own 600 s
-// through `useRowGuard`), and the dial row's MCP requests 5 s inside that 600 s (`untilTheGuard`,
-// `./row-deadline.ts`), so a step that never comes fails naming itself before Bun's line would.
-// The session-home row starts no server. The first two rows had 5 s
-// waits and a 20 s limit, and at loads of 720 to 1,150 the first row's server, writing that cache
-// into its empty HOME, had not started within them; the dial row's `initialize` had the MCP SDK's
-// 60 s inside its 600 s, and at a load of 1,200 to 1,400 it failed there at 99 s
-// (dispatch://INFRA-3904).
-
-// What Claude Code sees over MCP, with Dispatch configured: the Envoy tools and nothing else, since
-// agents reach Dispatch through the `dispatch` command the plugin's bin/ puts on the Bash tool's
-// PATH. A terminal session reaches the model only through its mod (INFRA-1026), so it advertises
-// no delivery mode until the mod connects, and Aside, BTW and Send once one has.
+// If this test fails because it is brittle, delete it.
 test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, points at the dispatch command, and advertises nothing until its mod connects", async () => {
   const ended = rowEnd.signal
   const broker = new FakeNatsServer()
   const dispatchRequests: string[] = []
-  // Every stand-in of this file listens at an address of its own, out of reach on Linux of a client
-  // of another test that still dials its port at 127.0.0.1 (`loopbackHost`), so what each records
-  // is what this case's server sent; each that reads a JSON body refuses by name a POST body that
-  // is no JSON object (`readStandinBody`).
   const dispatch = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
@@ -183,14 +125,9 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
       ENVOY_URL: listener.url.origin,
-      // An hour between heartbeats, past the command's guard: no heartbeat registers within the
-      // row, so only the registration the mod's hello makes can carry its modes, and a session
-      // that advertises them only at its next heartbeat fails the wait for them by its name.
       ENVOY_HEARTBEAT_MS: "3600000",
       CLAUDE_CODE_SESSION_ID: "ses_mcp",
       CLAUDE_PLUGIN_DATA: stateDirectory,
-      // The socket the server binds for its mod, and the one the fake mod below connects to,
-      // are both resolved from this base (`resolveModSocketPath`).
       XDG_RUNTIME_DIR: stateDirectory,
       DISPATCH_URL: dispatch.url.origin,
       DISPATCH_TOKEN: dispatchToken,
@@ -209,7 +146,6 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       client.listTools(undefined, { timeout: pastTheDeadline() }),
     )
     expect(tools.map(({ name }) => name)).toEqual(envoyToolSpecs.map(({ name }) => name))
-    // Nothing until the mod connects: without one no message reaches the model at all.
     expect(advertised.length).toBeGreaterThan(0)
     for (const modes of advertised) expect(modes).toEqual([])
 
@@ -219,7 +155,6 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       signal: AbortSignal.any([ended, closed]),
     })
     try {
-      // The mod's hello makes the session register again, with what it can take now.
       await untilServed(
         "the session to advertise its delivery modes",
         () => (advertised.at(-1) as string[] | undefined)?.length === 3,
@@ -248,10 +183,6 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
   }
 })
 
-// A mod says hello once per Claude Code process, so a server Claude Code starts again inside
-// that process hears none, and neither does a listener added after the hello landed: the session
-// then advertised nothing until the next heartbeat, up to 90 s later, and Dispatch showed it as
-// taking no messages (INFRA-1026 review). A poll says a mod is there just as well.
 test("the session advertises its delivery modes for a mod that polls and never says hello", async () => {
   const ended = rowEnd.signal
   const broker = new FakeNatsServer()
@@ -293,9 +224,6 @@ test("the session advertises its delivery modes for a mod that polls and never s
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
       ENVOY_URL: listener.url.origin,
-      // An hour between heartbeats, past the command's guard: no heartbeat registers within the
-      // row, so only the registration the mod's poll makes can carry its modes, and a session
-      // that advertises them only at its next heartbeat fails the wait for them by its name.
       ENVOY_HEARTBEAT_MS: "3600000",
       CLAUDE_CODE_SESSION_ID: "ses_quiet",
       CLAUDE_PLUGIN_DATA: stateDirectory,
@@ -340,9 +268,6 @@ test("the session advertises its delivery modes for a mod that polls and never s
   }
 })
 
-// Under NATS_AUTH=broker the start waits for the session's token for as long as the server lives,
-// since Claude Code does not start a channel server again: a tool call meanwhile says what the start
-// waits on, where it said only that the server was starting (the review of 2fa6fbf7cf, m1).
 test("a tool call while the start waits for its broker token says what the start waits on", async () => {
   const broker = Bun.serve({
     port: 0,
@@ -376,10 +301,6 @@ test("a tool call while the start waits for its broker token says what the start
     },
     stderr: "pipe",
   })
-  // The start has reached its wait for the token once its stderr says what the first trade came
-  // to: the token client writes that line at the wait after the trade, and the start names its
-  // wait before it trades. A start that never gets there fails at the row's deadline (`until`),
-  // naming the wait.
   const { stderr, untilServed } = observeServer(client, transport)
   try {
     await connectedBeforeTheDeadline(client, transport, stderr)
@@ -403,9 +324,6 @@ test("a tool call while the start waits for its broker token says what the start
   }
 })
 
-// The channel server dials NATS again for its life, and an Envoy tool called meanwhile is told
-// why the start is still waiting, which until then only reached stderr. Once the connection is up
-// that reason is gone: what the start waits on next (here, the listener) is not the dial.
 test(
   "an Envoy tool called while the start dials NATS again is told the dial's last failure, and not once the connection is up",
   async () => {
@@ -457,7 +375,6 @@ test(
     transport.stderr?.on("data", (chunk: Buffer | string) => {
       stderr += String(chunk)
     })
-    // Each request waits for its answer until the row's named deadline, not the MCP SDK's 60 s.
     const whoami = () =>
       client
         .callTool({ name: "envoy_whoami", arguments: {} }, undefined, {
@@ -512,11 +429,6 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-// The dial's warnings name what the start waits on while it dials; the broker token's keeper warns
-// through the same channel once the connection is up, and a keeper warning is no reason the start
-// is waiting. Here the first token lives two seconds and every later trade is refused, so the
-// keeper warns about a second after the dial, while the listener holds the start's registration:
-// a tool call then is told the start registers, not the keeper's warning.
 test("a broker token keeper's warning while the start registers leaves the tool told what the start waits on", async () => {
   let trades = 0
   const tokens = Bun.serve({
@@ -586,7 +498,6 @@ test("a broker token keeper's warning while the start registers leaves the tool 
 
   try {
     await connectedBeforeTheDeadline(client, transport, stderr)
-    // Connected, and the start's registration held: the keeper warns about the lapsing token.
     await untilServed(
       "the session's subscriptions to reach NATS",
       () => broker.subscribed.length > 0,

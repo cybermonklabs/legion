@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -38,7 +41,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +99,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	result := agentEvictionResult{response.Code, response.Body.String(), logs.String(), stored.State, stored.Session, stored.Failure}
 	gateOnce.Do(func() { close(gate) })
 	if machine, ok := sup.Machine(token); ok {
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	return result
 }
@@ -121,7 +124,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,11 +251,12 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	trace := &claimsTrace{}
-	st, err := store.OpenTraced(ctx, pool.Config().ConnString(), trace)
+	st, err := store.OpenGated(ctx, pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
@@ -318,11 +322,12 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	trace := &claimsTrace{}
-	st, err := store.OpenTraced(ctx, pool.Config().ConnString(), trace)
+	st, err := store.OpenGated(ctx, pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)

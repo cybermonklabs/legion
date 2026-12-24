@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A failed close read keeps its own outbox row on the retry backoff, writes no version of
-// close-wait.md, and adds no second read. Its successful retry restores the full stored wait,
-// including the check's since, without publishing a version.
 func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -29,7 +26,7 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 	entered := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 	const issueKey = "LEGION-208"
 	const merge = "4444444444444444444444444444444444444444"
-	putOutboxIssue(t, pool, records, waitingIssue(t, entered, record.StoredWait{Entered: entered}))
+	putOutboxIssue(t, pool, records, waitingIssue(t, entered, record.StoredWait{Entered: entered, EnteredGeneration: 3}))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := records.PutMergeSnapshot(ctx, tx, issueKey, record.Merge{Number: 42,
 			Head: "1111111111111111111111111111111111111111", SHA: merge, Base: "main", Repo: "acme/widgets", MergedAt: entered})

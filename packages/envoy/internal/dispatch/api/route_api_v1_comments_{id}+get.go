@@ -13,7 +13,8 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/comments/{id}", ProjectOf: projectPathComment,
-	Auth: authAny,
+	Auth:  authAny,
+	Sight: sightPath,
 	Description: "Read one comment with its thread." +
 		" With delivery_session, delivery_target and delivery_attempt, a broker-authenticated session can read " +
 		"replaced_session for its confirmed role handover. Pending settlement returns a retryable 503. A principal " +
@@ -28,12 +29,9 @@ var _ = declareRoute(routeDecl{
 		"delete event omits them.",
 	Handler:   (*server).getComment,
 	Successor: successorIs(http.MethodGet, "/comments/{id}"),
-	// The read answers writeHandlerError's NOT_FOUND for a comment id no row holds.
-	ID:    &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the comment and its thread as they stood at the cut. " + asOfDeletedCommentAtACut, WriteNote: "The comment's anchor block is read through the document service. " + docsCompactionNote},
-	Shape: routeShape{Status: http.StatusOK, Response: commentRead{}, Params: commentReadQuery{}},
-	// A post gives no ask's wording: a comment gives only the id of the ask whose thread holds it,
-	// and the text of the block that a reply names, a part of an ask too, is left out at every cut.
+	ID:        &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the comment and its thread as they stood at the cut. " + asOfDeletedCommentAtACut, WriteNote: "The comment's anchor block is read through the document service. " + docsCompactionNote},
+	Shape:     routeShape{Status: http.StatusOK, Response: commentRead{}, Params: commentReadQuery{}},
 	AbsentFields: slices.Concat(asof.CommentFields("/comment"), asof.CommentFields("/replies/*"), []asof.AbsentField{
 		{Pointer: "/comment/anchor_block", Reason: asof.ReasonAnchorBlock},
 	}),

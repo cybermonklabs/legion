@@ -9,19 +9,6 @@ import (
 	"testing"
 )
 
-// TestAStoredObjectOfNumbersDecodesAsEncodingJSONDecodesIt: the read of a row's hours by column
-// and its growth (decodeNumbers) answers, for every object of numbers, the map encoding/json
-// decodes it to, key for key and each value to its last bit, in the form jsonb writes an object
-// (a space after each colon and comma, its numbers as numeric writes them) and in any other
-// whitespace and number form JSON allows: the empty object, one key, many keys, keys written with
-// escapes and beyond ASCII, a key written twice (the last value stands, as encoding/json keeps
-// it), negative values and negative zero, exponents, and integers past an int64.
-//
-// It refuses everything else with an error, every malformed input encoding/json refuses among
-// them. Two inputs it refuses encoding/json takes, null and a null value, which it decodes to no
-// map and to 0: neither column holds either, since each is `jsonb not null default '{}'` and is
-// written from a Go map of numbers (upsert's storedMap), so a row that held one would be a row
-// this package never wrote.
 func TestAStoredObjectOfNumbersDecodesAsEncodingJSONDecodesIt(t *testing.T) {
 	t.Parallel()
 	var many strings.Builder
@@ -71,8 +58,7 @@ func TestAStoredObjectOfNumbersDecodesAsEncodingJSONDecodesIt(t *testing.T) {
 
 	refused := []struct {
 		name, stored string
-		// taken is whether encoding/json decodes the input all the same.
-		taken bool
+		taken        bool
 	}{
 		{"no input", ``, false},
 		{"whitespace alone", ` `, false},

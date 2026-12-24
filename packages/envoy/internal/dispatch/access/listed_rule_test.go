@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestListedAgreesWithTheReadRule: outside sign-in admits an email exactly when Listed says some
-// project names it directly, and the person it admits is a restricted member, whom the read rule
-// admits to a project only by its owner or its access list naming them. So, for every seeded
-// person read as a restricted member, Listed is true exactly when the read rule shows them some
-// project: the two cannot drift apart.
 func TestListedAgreesWithTheReadRule(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)

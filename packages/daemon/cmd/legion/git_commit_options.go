@@ -2,32 +2,21 @@ package main
 
 import "strings"
 
-// This file reads git commit's options as git 2.47.3 reads them: builtin_commit_options and
-// parse_and_validate_options of builtin/commit.c, read with parse_options of parse-options.c.
-
-// commitArity is how an option of git commit takes its value.
 type commitArity int
 
 const (
-	// commitSwitch takes no value (PARSE_OPT_NOARG).
 	commitSwitch commitArity = iota
-	// commitValue takes a value: attached (`-mx`, `--message=x`) or the next word.
 	commitValue
-	// commitOptionalValue takes a value only when it is attached (PARSE_OPT_OPTARG).
 	commitOptionalValue
 )
 
-// commitOption is one entry of git commit's option table.
 type commitOption struct {
 	short byte
 	long  string
 	arity commitArity
-	// noNeg is PARSE_OPT_NONEG: the option has no --no- form.
 	noNeg bool
 }
 
-// commitOptions is builtin_commit_options of git 2.47.3 (cmd_commit), in its order, without the
-// group headings.
 var commitOptions = []commitOption{
 	{'q', "quiet", commitSwitch, false},
 	{'v', "verbose", commitSwitch, false},
@@ -69,9 +58,6 @@ var commitOptions = []commitOption{
 	{0, "allow-empty-message", commitSwitch, false},
 }
 
-// commitFile is a file option of git commit (-F, -t, --pathspec-from-file) as git keeps it after
-// fix_filename (parse-options.c). set is false where git's variable is NULL: no option, its --no-
-// form, or an empty value. The value is args[arg][at:] in the commit's arguments, for the rewrite.
 type commitFile struct {
 	set   bool
 	value string
@@ -79,65 +65,35 @@ type commitFile struct {
 	at    int
 }
 
-// commitString is a string option of git commit as git keeps it. set is false where git's
-// variable is NULL. An empty value is set.
 type commitString struct {
 	set   bool
 	value string
 }
 
-// commitRead is what git commit's options set that decides its message, or whether it makes a
-// commit at all (readCommitOptions).
 type commitRead struct {
-	// help is -h or --help: git prints its usage.
-	help bool
-	// verbose is -v's count, -1 until -v, --verbose or --no-verbose.
-	verbose int
-	// file is -F: "-" is standard input.
-	file commitFile
-	// haveMessage and message are have_option_m and the -m values as opt_parse_m joins them.
-	haveMessage bool
-	message     string
-	// reedit is -c, reuse is -C.
-	reedit, reuse commitString
-	fixup, squash commitString
-	// trailers is the value of each of the caller's --trailer options, in order.
-	trailers []string
-	signoff  bool
-	// template is -t. templateWritten is whether the command line set or cleared it, and then
-	// git's commit.template is not read.
-	template        commitFile
-	templateWritten bool
-	// edit is -1 until -e, --edit or --no-edit, then 1 or 0.
-	edit int
-	// cleanup is --cleanup. cleanupWritten is whether the command line set or cleared it, and
-	// then git's commit.cleanup is not read.
-	cleanup        commitString
-	cleanupWritten bool
-	amend          bool
-	// interactive and patch are --interactive and -p: each reads standard input.
-	interactive, patch bool
-	pathspecFromFile   commitFile
-	allowEmptyMessage  bool
-	// dryRun, statusFormat and null each make a commit a dry run: --dry-run, one of --short,
-	// --porcelain and --long, and -z.
-	dryRun, statusFormat, null bool
-	// includeStatus is --status or --no-status, and statusWritten whether one was given. When
-	// none was, git's commit.status decides.
+	help                         bool
+	verbose                      int
+	file                         commitFile
+	haveMessage                  bool
+	message                      string
+	reedit, reuse                commitString
+	fixup, squash                commitString
+	trailers                     []string
+	signoff                      bool
+	template                     commitFile
+	templateWritten              bool
+	edit                         int
+	cleanup                      commitString
+	cleanupWritten               bool
+	amend                        bool
+	interactive, patch           bool
+	pathspecFromFile             commitFile
+	allowEmptyMessage            bool
+	dryRun, statusFormat, null   bool
 	includeStatus, statusWritten bool
-	// end is the index of the word that ends the options, `--` or `--end-of-options`, or the
-	// number of words when no word ends them.
-	end int
+	end                          int
 }
 
-// readCommitOptions reads a commit's arguments as git 2.47.3's parse_options reads them against
-// builtin_commit_options (parse_options_step, parse_short_opt, parse_long_opt and do_get_value in
-// parse-options.c). A long option may be any unique prefix of a long name, and takes its --no-
-// form unless it is PARSE_OPT_NONEG. Short options may be bundled (`-am`), and a value may be
-// attached (`-mthree`, `-F-`, `--message=four`). A word that is no option is a path, and the
-// options go on after it, up to `--` or `--end-of-options`. ok is false where git refuses the
-// options: an option that matches nothing or matches two, a value that is missing or not allowed,
-// and a bundle that check_typos reads as a long option written with one dash.
 func readCommitOptions(args []string) (r commitRead, ok bool) {
 	r = commitRead{verbose: -1, edit: -1, end: len(args)}
 	for i := 0; i < len(args); i++ {
@@ -147,7 +103,6 @@ func readCommitOptions(args []string) (r commitRead, ok bool) {
 			r.end = i
 			return r, true
 		case len(arg) < 2 || arg[0] != '-':
-			// A path.
 		case len(args) == 1 && (arg == "--git-completion-helper" || arg == "--git-completion-helper-all"):
 			return r, false
 		case arg[1] != '-':
@@ -166,15 +121,12 @@ func readCommitOptions(args []string) (r commitRead, ok bool) {
 	return r, true
 }
 
-// readShort reads the bundle of short options args[i] (parse_short_opt). It answers the index of
-// the last word it read: a value can be the next word.
 func (r *commitRead) readShort(args []string, i int) (int, bool) {
 	arg := args[i]
 	rest := arg[1:]
 	for first := true; rest != ""; first = false {
 		o := commitShortOption(rest[0])
 		if o == nil {
-			// An unknown h asks for the usage, as -h does.
 			r.help = rest[0] == 'h'
 			return i, r.help
 		}
@@ -200,7 +152,6 @@ func (r *commitRead) readShort(args []string, i int) (int, bool) {
 	return i, true
 }
 
-// commitShortOption is the option whose short name is c, or nil.
 func commitShortOption(c byte) *commitOption {
 	for k := range commitOptions {
 		if commitOptions[k].short == c {
@@ -210,8 +161,6 @@ func commitShortOption(c byte) *commitOption {
 	return nil
 }
 
-// commitTypo is check_typos: a bundle of three characters or more is refused when it starts with
-// `no-` or starts some long name, as `-amend` does.
 func commitTypo(bundle string) bool {
 	if len(bundle) < 3 {
 		return false
@@ -227,8 +176,6 @@ func commitTypo(bundle string) bool {
 	return false
 }
 
-// readLong reads the long option args[i] (parse_long_opt). It answers the index of the last word
-// it read: a value can be the next word.
 func (r *commitRead) readLong(args []string, i int) (int, bool) {
 	body := args[i][2:]
 	start := body
@@ -250,7 +197,6 @@ func (r *commitRead) readLong(args []string, i int) (int, bool) {
 	}
 	var abbrev, ambiguous *match
 	register := func(o *commitOption, unset bool) {
-		// git commit has no alias options, so a second match is always ambiguous.
 		if abbrev != nil {
 			ambiguous = abbrev
 		}
@@ -282,7 +228,6 @@ func (r *commitRead) readLong(args []string, i int) (int, bool) {
 		if nameLen <= len(long) && long[:nameLen] == start[:nameLen] {
 			register(o, unset != optUnset)
 		}
-		// `--n`, `--no` and `--no-` abbreviate the --no- form of every option that has one.
 		if !o.noNeg && strings.HasPrefix("no-", body) {
 			register(o, !optUnset)
 		}
@@ -297,7 +242,6 @@ func (r *commitRead) readLong(args []string, i int) (int, bool) {
 	return r.apply(args, i, abbrev.option, abbrev.unset, value, hasValue)
 }
 
-// apply takes the value of the long option o, written at args[i], as do_get_value does.
 func (r *commitRead) apply(args []string, i int, o *commitOption, unset bool, value string, hasValue bool) (int, bool) {
 	switch {
 	case hasValue && (unset || o.arity == commitSwitch):
@@ -317,8 +261,6 @@ func (r *commitRead) apply(args []string, i int, o *commitOption, unset bool, va
 	return i, true
 }
 
-// set records what option o does to the variables git keeps, with value written at args[arg][at:].
-// value is "" for an unset option.
 func (r *commitRead) set(o *commitOption, unset bool, value string, arg, at int) {
 	file := commitFile{}
 	if !unset && value != "" {
@@ -335,8 +277,6 @@ func (r *commitRead) set(o *commitOption, unset bool, value string, arg, at int)
 	case "file":
 		r.file = file
 	case "message":
-		// opt_parse_m: a blank line between values, and each value ends its line. --no-message
-		// drops them all.
 		if unset {
 			r.haveMessage, r.message = false, ""
 			break
@@ -391,20 +331,13 @@ func (r *commitRead) set(o *commitOption, unset bool, value string, arg, at int)
 	}
 }
 
-// commitPlan is what parse_and_validate_options makes of the options for the message.
 type commitPlan struct {
-	useEditor bool
-	// templateOn is whether template_file survives: no -m, -F, -C, -c or --fixup drops it.
-	templateOn bool
-	// use is use_message: -C, else -c, else HEAD for --amend with no other source.
-	use commitString
-	// fixupPrefix is "fixup" or "amend" when --fixup is set, and fixupCommit its commit.
+	useEditor                bool
+	templateOn               bool
+	use                      commitString
 	fixupPrefix, fixupCommit string
 }
 
-// plan is parse_and_validate_options for the message. ok is false where git dies: -m beside -F,
-// -C or -c, two of -C, -c, -F and --fixup, --fixup beside --squash, --fixup with an unknown
-// `<word>:`, and --fixup=amend: beside -m (prepare_to_commit).
 func (r commitRead) plan() (p commitPlan, ok bool) {
 	p.useEditor = !(r.file.set || r.haveMessage || r.reuse.set)
 	count := func(flags ...bool) int {
@@ -430,8 +363,6 @@ func (r commitRead) plan() (p commitPlan, ok bool) {
 		p.use = commitString{true, "HEAD"}
 	}
 	if r.fixup.set {
-		// A run of letters and then a colon is `<word>:<commit>`, and the word must be amend or
-		// reword. Anything else is the commit.
 		value := r.fixup.value
 		letters := 0
 		for letters < len(value) && ('a' <= value[letters] && value[letters] <= 'z' || 'A' <= value[letters] && value[letters] <= 'Z') {

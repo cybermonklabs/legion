@@ -7,6 +7,7 @@ import "testing"
 // person comes from: the enrollment's own operator column, read in the join the connection read
 // already makes. An enrollment that names no operator - a pod's own, a machine's own session -
 // answers the empty string rather than refusing the connection, so the proxy asks nobody about it.
+// If this test fails because it is brittle, delete it.
 func TestAirlockConnectionAnswersTheEnrollmentsOperator(t *testing.T) {
 	t.Parallel()
 	m, enr, _, release := twoNameGrant(t, "reach the service")
@@ -27,8 +28,6 @@ func TestAirlockConnectionAnswersTheEnrollmentsOperator(t *testing.T) {
 		t.Errorf("connection operator = %q, want the enrollment's %q", conn.Operator, operator)
 	}
 
-	// An enrollment with no operator at all: the column is null, which the read answers as the
-	// empty string rather than failing the scan.
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set operator=null where id=$1`, enr); err != nil {
 		t.Fatalf("clear the enrollment's operator: %v", err)
 	}

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergebotgithub",
     srcs = [
+        "bazel_bep.go",
         "completed_attempts.go",
         "flaky_record.go",
         "flaky_record_decode.go",
@@ -15,13 +16,15 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
@@ -35,7 +38,6 @@ go_test(
         "audit_reads_test.go",
         "broker_grants_test.go",
         "completed_attempts_test.go",
-        "flaky_record_lazy_test.go",
         "flaky_record_test.go",
         "job_conclusions_test.go",
         "land_prepare_test.go",
@@ -53,6 +55,7 @@ go_test(
         "staging_timeouts_test.go",
         "unreadable_artifact_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebotgithub/mergebotgithub_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     # TestLandCheckWritesUseTheSharedWindowReservation's rows run on the Postgres server its

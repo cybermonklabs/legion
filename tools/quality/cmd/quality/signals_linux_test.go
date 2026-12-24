@@ -21,9 +21,6 @@ func TestQualityCLISessionHelper(t *testing.T) {
 	processtest.Helper(t)
 }
 
-// qualityBinary is the built quality CLI the hangup case runs. Under Bazel it is the :quality
-// runfile: quality_test's data holds :quality, and its env names the runfile's rlocationpath
-// (QUALITY_TEST_BINARY_RUNFILE), which is under $TEST_SRCDIR.
 func qualityBinary(t *testing.T) string {
 	t.Helper()
 	if binary := os.Getenv("QUALITY_TEST_BINARY"); binary != "" {
@@ -47,9 +44,6 @@ func qualityBinary(t *testing.T) string {
 	return binary
 }
 
-// The built quality CLI, given a hangup, stops its tool's whole session and names the hangup in
-// its report. This case builds nothing and never runs Docker; the owned native ShellCheck
-// fixture declares its PIDs.
 func TestQualityCLIHangupStopsItsSession(t *testing.T) {
 	binary := qualityBinary(t)
 	exe, err := os.Executable()

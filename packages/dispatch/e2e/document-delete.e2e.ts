@@ -24,15 +24,11 @@ test.beforeEach(async ({ context }) => {
   await signIn(context, "alice");
 });
 
-/** The text a written document holds, which its delete must not take. */
 const TEXT = "The launch goes out on Monday.";
 
-/** What the delete dialog says of every delete. */
 const PERMANENT =
   "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
 
-/** Each `DELETE` of a document the page sends while a row runs, so a row reads whether Cancel
- *  sent anything and whether Delete sent one. */
 function recordDeletes(page: Page): string[] {
   const deletes: string[] = [];
   page.on("request", (request) => {
@@ -43,7 +39,6 @@ function recordDeletes(page: Page): string[] {
   return deletes;
 }
 
-/** The next answer the page gets to a `DELETE` of the document `id`. */
 function deleteAnswer(page: Page, id: string) {
   return page.waitForResponse(
     (response) =>
@@ -53,7 +48,6 @@ function deleteAnswer(page: Page, id: string) {
 }
 
 // SLOW(>=2s): the document's live editor mounts, a dialog is cancelled and confirmed, and every
-// read of the removed document is made again, through the page and the API.
 test("an untouched document of an open issue is deleted from its page, which says the removal is permanent, and is gone for good", async ({
   page,
 }) => {
@@ -82,7 +76,6 @@ test("an untouched document of an open issue is deleted from its page, which say
   await dialog.getByRole("button", { exact: true, name: "Delete" }).click();
   expect((await answered).status()).toBe(204);
   expect(deletes).toHaveLength(1);
-  // The page goes back to the document's own address, which the issue's list no longer holds.
   await expect(page).toHaveURL(path);
   await expect(page.getByText(`No artifact ${slug} on ${issue.key}.`)).toBeVisible();
   await expect(page.getByRole("link", { name: "View artifacts" })).toBeVisible();
@@ -101,7 +94,6 @@ test("an untouched document of an open issue is deleted from its page, which say
   await page.reload();
   await expect(page.getByText(`No artifact ${slug} on ${issue.key}.`)).toBeVisible();
 
-  // The name is free: a new document takes it, and its address.
   const again = await createIssueArtifact(issue.key, { content: "", name });
   expect(again.artifact.id).not.toBe(id);
   expect(again.artifact.slug).toBe(slug);
@@ -156,7 +148,6 @@ test("a document of a closed issue offers its Delete refused, saying why, and a 
   await expect(remove).toHaveAccessibleDescription(
     "This issue is closed. Reopen it to delete this document."
   );
-  // Playwright waits out a click on an `aria-disabled` button, so the refused press is forced.
   await remove.click({ force: true });
   await expect(page.getByRole("dialog", { name: `Delete ${spare.artifact.name}?` })).toHaveCount(0);
   expect(deletes, "the refused press sent a delete").toEqual([]);
@@ -184,7 +175,6 @@ test("the primary document, plan.md and a project's document offer no Delete, wh
   if (spec === undefined) throw new Error(`${issue.key} holds no primary document`);
   const deleteButton = page.getByRole("button", { exact: true, name: "Delete" });
 
-  // The rows of the issue's document list: the guard is the row of the document that offers one.
   await page.goto(`/issues/${issue.key}/artifacts`);
   const notesRow = page.getByTestId(`artifact-${notes.artifact.slug}`);
   await expect(notesRow.getByRole("button", { exact: true, name: "Delete" })).toHaveCount(1);
@@ -197,8 +187,6 @@ test("the primary document, plan.md and a project's document offer no Delete, wh
       .getByRole("button", { exact: true, name: "Delete" })
   ).toHaveCount(0);
 
-  // The pages: the ordinary document's offers Delete, and neither the spec's, the plan's nor the
-  // project document's does.
   await navigateInApp(page, `/issues/${issue.key}/artifacts/${notes.artifact.slug}`);
   await expect(documentEditor(page)).toContainText(TEXT);
   await expect(deleteButton).toHaveCount(1);
@@ -226,8 +214,6 @@ test("a document another document links to is refused its delete, and the link s
     name: "Reading list",
   });
   const citingPath = `/issues/${issue.key}/artifacts/${citing.artifact.slug}`;
-  // The editor draws a reference as a title of its own over the stored address
-  // (`reference-decorations.ts` in the editor package).
   const link = documentEditor(page).locator(
     `a.dispatch-reference[data-dispatch-href="${address}"]`
   );

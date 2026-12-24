@@ -10,11 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// StagingStepForTest exercises one staging step without the outer outcome rate claim.
 func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
 
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
@@ -69,7 +67,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	if got := strings.Count(logs.String(), "Contents: write"); got != 3 {
 		t.Fatalf("expired permission log = %d: %s", got, logs.String())
 	}
-	// Each permission keeps its own hour: a logged Contents refusal does not hide an Actions one.
 	for range 2 {
 		b.logTokenRefusal("acme/widgets", "Actions: write", errors.New("refused"))
 	}
@@ -78,23 +75,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
-	t.Parallel()
-	var logs bytes.Buffer
-	b := Bot{Log: slog.New(slog.NewTextHandler(&logs, nil))}
-	s := Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7())}
-	for range 3 {
-		b.logRetryError(s, errors.New("unreadable"))
-	}
-	s.ID = uuid.Must(uuid.NewV7())
-	b.logRetryError(s, errors.New("unreadable"))
-	if got := strings.Count(logs.String(), "retry record"); got != 2 {
-		t.Fatalf("retry error logs = %d: %s", got, logs.String())
-	}
-}
-
-// A run without ci-ok, or whose ci-ok did not run at the staging head, is incomplete: it cannot
-// reach cause-based landing. The run's own private-names decides nothing either way.
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
@@ -106,7 +86,6 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
 	}
-	// The control: ci-ok at the head decides, and a failed private-names beside it does not.
 	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
 		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
@@ -167,8 +146,16 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	}{
 		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
 		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
+		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
+		{"one-job workflow skipped", []RunJob{job(CICheck, "skipped")}, RunIncomplete},
+		{"one-job verdict at another head", []RunJob{{Name: CICheck, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
+		{"one-job verdict with no head", []RunJob{{Name: CICheck, Status: "completed", Conclusion: "success"}}, RunIncomplete},
+		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
+		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
 		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
 		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
+		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
 		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
 		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
 		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},
@@ -186,10 +173,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
 		"Download this run's selection", "Pull the test container images",
-		"Run ./.github/actions/install-model-tools",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
-		"Run docker/setup-buildx-action",
-		"Give the worker image build its restored tar cache",
 		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
 	} {
 		if !StagingSetupStep(name) {

@@ -31,28 +31,10 @@ import { expect, type Locator, type Page, test } from "./test";
 import { verticalOrder } from "./threads-order";
 import { asUser } from "./users";
 
-/**
- * The Thread order switch reorders the open thread at once (R5, check c-thread-order-live). A
- * pick in the Inbox's display menu (**View**) reaches every reader of the order on the page: the thread on
- * the screen reverses its replies and moves its reply box to the other end, with no page load
- * and no scroll, and a fold the reader opened stays open. This holds for a comment thread, an
- * issue message thread and an open ask's thread in the reading pane at 1440 px, and for each of
- * them in the reading view that takes the list's place at 768 px and in the phone layout 2 px
- * below it. The reading view hides the Inbox's header, View with it, so there a second tab of the
- * same browser picks the order while the first shows the thread. An open ask's box is its answer
- * box, which sits where a reply box would.
- * The pick leaves the View menu open. On the phone's list, View is inside Inbox options.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
 type Order = "newest" | "oldest";
 
-/** Set on the window before the first switch: a load of the page would drop it. */
 const MARKER = "threadOrderMarker";
 
-/** The line each reply of `kind` is found by, oldest first. */
 function replyLines(kind: string, count: number): string[] {
   return Array.from(
     { length: count },
@@ -60,8 +42,6 @@ function replyLines(kind: string, count: number): string[] {
   );
 }
 
-/** A reply long enough that the open comment thread runs past the pane's foot: its line, then
- *  two paragraphs more. */
 function reply(line: string): string {
   return [
     line,
@@ -74,9 +54,6 @@ const COMMENT_ROOT = "How far back does the replay budget reach?";
 const MESSAGE_ROOT = "Can the lease handover wait for the next window?";
 const ASK_QUESTION = "Ship the mirror cutover?";
 
-/** One thread as the page draws it: where it is drawn, its root's text where the thread draws
- *  its root, the line of each reply, oldest first, the box the order places at one end, and how
- *  many replies its fold holds. */
 interface Drawn {
   readonly box: Locator;
   readonly folded: number;
@@ -92,14 +69,6 @@ interface Seeded {
   readonly messageId: string;
 }
 
-/**
- * Three rows of alice's: the Reply rows of a comment thread on an issue with six replies and of
- * an issue message thread with three, and the Ask row of an open question the session asks her,
- * whose thread holds three of the session's replies. The two Reply rows were read through some
- * of their replies, so each folds its read ones: the comment thread its first four, the message
- * thread its first. The Inbox hands an Ask row's card no read mark, so it folds by count alone:
- * every reply but the newest two, its first.
- */
 async function seedThreads(): Promise<Seeded> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -126,13 +95,10 @@ async function seedThreads(): Promise<Seeded> {
     { options: [{ label: "Ship" }, { label: "Hold" }], question: ASK_QUESTION },
     asSession()
   );
-  // Left open: an ask waiting on alice is her Ask row, and its card draws the answer form.
   for (const line of replyLines("Ask", 3)) {
     await createComment(askIssue.key, { ask_id: ask.id, body: reply(line) }, asSession());
   }
 
-  // The replies of each thread, counted before the test acts, read in the order they were
-  // written.
   const byTime = <Write extends { created_at: string }>(writes: readonly Write[]) =>
     [...writes].sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   const commentReplies = byTime(
@@ -154,7 +120,6 @@ async function seedThreads(): Promise<Seeded> {
   return { askId: ask.id, commentId: comment.id, messageId: message.id };
 }
 
-/** The parts of a thread whose places the order decides: its root, each reply and its box. */
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
   if (thread.root !== undefined) named.root = thread.scope.getByText(thread.root).first();
@@ -165,9 +130,6 @@ function parts(thread: Drawn): Record<string, Locator> {
   return named;
 }
 
-/** Where `order` puts those parts, down the screen, with the fold open: the root on top, then
- *  the replies oldest first and the box at the foot, or the box under the root and the replies
- *  newest first. */
 function placesIn(thread: Drawn, order: Order): string[] {
   const root = thread.root === undefined ? [] : ["root"];
   const replies = thread.replies.map((_, index) => `reply-${index + 1}`);
@@ -180,7 +142,6 @@ async function expectOrder(thread: Drawn, order: Order): Promise<void> {
     .toEqual(placesIn(thread, order));
 }
 
-/** The fold over the earlier replies, opened. */
 async function expectFoldOpen(thread: Drawn): Promise<void> {
   await expect(
     thread.scope.getByRole("button", { name: "Show fewer replies" }),
@@ -188,7 +149,6 @@ async function expectFoldOpen(thread: Drawn): Promise<void> {
   ).toHaveAttribute("aria-expanded", "true");
 }
 
-/** Opens the thread's fold, so every reply is on the page, and reads it in the first order. */
 async function openFold(thread: Drawn): Promise<void> {
   const count = thread.folded;
   await thread.scope
@@ -198,7 +158,6 @@ async function openFold(thread: Drawn): Promise<void> {
   await expectOrder(thread, "oldest");
 }
 
-/** Where the page stands: the window's scroll, and each of `boxes`' own scroll. */
 async function scrollPositions(
   page: Page,
   boxes: Readonly<Record<string, Locator>>
@@ -208,23 +167,10 @@ async function scrollPositions(
   return positions;
 }
 
-/** Clicks `target` from inside the page, which scrolls nothing, where Playwright's own click
- *  scrolls the control into view first. */
 function scriptClick(target: Locator): Promise<void> {
   return target.evaluate((node) => (node as HTMLElement).click());
 }
 
-/**
- * Picks Newest first, then Oldest first again, in `writer`'s View menu. `page` keeps `thread`
- * open, even when the menu is in a different tab. After each pick the thread reads in the
- * order picked, its fold is still open, neither the window nor the pane scrolled, the page
- * did not load again, and the menu is still open with the order picked.
- *
- * The scroll is recorded before the menu opens, so the reads after a pick cover the whole
- * switch, the menu's opening too. The test opens and shuts the menu with a script click on the
- * bar's View button, the shared display menu's trigger. Playwright's own click scrolls a control
- * into view before it presses it, which would be the test's scroll and not the page's.
- */
 async function switchBothWays(
   page: Page,
   writer: Page,
@@ -237,7 +183,6 @@ async function switchBothWays(
     await expectOrder(thread, order);
     await expectFoldOpen(thread);
     expect(await scrollPositions(page, boxes), `the scroll after ${order}`).toEqual(before);
-    // A load of the page would have dropped the mark the test set on the window.
     expect(
       await page.evaluate((name) => Reflect.get(window, name), MARKER),
       `the page after ${order}`
@@ -251,19 +196,15 @@ async function switchBothWays(
   await expect(menu).toHaveCount(1);
   for (const order of orders) {
     const choice = displayChoice(menu, "Thread order", order);
-    // A script click too, so Playwright does not scroll the menu to the choice.
     await scriptClick(choice);
     await expectAfterSwitch(order);
     await expect(menu, `the View menu after ${order}`).toBeVisible();
     await expect(choice).toBeChecked();
   }
-  // Shut again, so the panel covers nothing the test drives next.
   await scriptClick(trigger);
   await expect(menu).toHaveCount(0);
 
-  // Where the opened item draws its own Thread order control, press it too and check the reorder.
   const itemOrder = item?.getByRole("button", { name: /Thread order/ });
-  // The open item's replies have rendered, so a control it draws is on the page.
   if (
     itemOrder !== undefined &&
     (await settledValue("the open item's own Thread order control", () => itemOrder.count())) > 0
@@ -276,14 +217,12 @@ async function switchBothWays(
 }
 
 // SLOW(>=2s): twelve long replies seeded over three threads, then both orders read part by part
-// for the three threads in the pane and again at two narrower widths.
 test("the thread order switch reorders the open thread with no reload", async ({ browser }) => {
   test.slow();
   const seeded = await seedThreads();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The read marks are held, so each thread keeps the fold its row put it in while it is open.
     await holdReadMarks(page);
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto("/");
@@ -291,10 +230,6 @@ test("the thread order switch reorders the open thread with no reload", async ({
       Reflect.set(window, name, true);
     }, MARKER);
 
-    // In the reading pane, one thread after another. A Reply row's thread is the pane's thread
-    // body, with a reply box of its own; the Ask row's is the question's card, whose answer box
-    // sits where a reply box would. The same parts are the reading view's below the column's
-    // width, which draws the row's pane as its body.
     const pane = inboxPane(page);
     const paneBody = pane.locator("[data-inbox-thread-body]");
     const paneCard = pane.getByTestId(`ask-${seeded.askId}`);
@@ -340,10 +275,6 @@ test("the thread order switch reorders the open thread with no reload", async ({
       await switchBothWays(page, page, thread);
     }
 
-    // Below 1280 px the opened row's reading view hides the Inbox's header, View with it, at
-    // both widths. The first tab keeps the thread open while a second tab of the same signed-in
-    // browser picks the order in its own View menu at 1440 px. Its read marks are held too, so
-    // the row its reading column selects marks nothing read under the first tab.
     const writer = await alice.newPage();
     await holdReadMarks(writer);
     await writer.setViewportSize({ height: 900, width: 1440 });
@@ -367,20 +298,17 @@ test("the thread order switch reorders the open thread with no reload", async ({
       }
     }
 
-    // The page is on the phone's list now, whose one bar holds View under Inbox options.
     await test.step("read Thread order inside Inbox options on the phone list", async () => {
       await showPhoneOptions(page);
       const options = page.getByRole("dialog", { name: "Inbox options" });
       const view = options.getByRole("button", { exact: true, name: "View" });
       await expect(view).toHaveText("View");
       await view.click();
-      // The shared display menu portals its panel to the body, outside Inbox options.
       const order = page
         .getByRole("dialog", { exact: true, name: "View" })
         .getByRole("group", { exact: true, name: "Thread order" });
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
       await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
-      // As on main, Thread order is read with Inbox options still open over the list.
       await expect(options).toBeVisible();
     });
   } finally {

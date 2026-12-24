@@ -10,8 +10,7 @@ body: |-
   out, and why it leaves an ask block in its body unrefused) in place of central maps keyed by the
   route's name, and its pattern is a literal; the `decisionblock` code rule reads that last fact off
   the declaration in place of its own list. A Going tool row names the route it writes through by
-  the route's declaration. Each route inventory test walks the composed routes, and a module's test
-  entries live in that module's own test file.
+  the route's declaration. Each route inventory test walks the composed routes.
   `asof.AbsentFields` and the route adopter (`cmd/dispatch-route-adopt`) are removed. No answer,
   OpenAPI document or route index changes.
 time: 2026-12-19T05:15:43Z

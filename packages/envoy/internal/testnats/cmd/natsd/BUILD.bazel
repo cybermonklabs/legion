@@ -6,9 +6,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsd",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
@@ -34,10 +36,10 @@ go_binary(
 
 go_test(
     name = "natsd_test",
+    size = "small",
     srcs = ["main_test.go"],
     data = [":natsd_test_plain"],  # keep
     embed = [":natsd_lib"],
-    # Its tests start the natsd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "natsd",
         "binaries": [{

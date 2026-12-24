@@ -10,17 +10,148 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// questionRow is a question of the map, as both versions name one: its block, its ask and that
-// ask's address.
+func init() { addTourSteps("asks", asksTourSteps) }
+
+func asksTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	askMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}}
+	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
+	onAsk := func(query url.Values, body any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t))}, Query: query, Body: body, As: alice}
+		}
+	}
+	follower := func(session func(*testing.T, *routeTour) string) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t)), "session_id": session(t, tour)}, As: alice}
+		}
+	}
+	state := func(name string, body map[string]any) tourStep {
+		return tourStep{
+			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: name, Status: http.StatusOK,
+			Setup: onAsk(nil, body), Missing: askMissing,
+		}
+	}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/asks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks", Name: "waiting on me, with the thread and the mark", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return tourRequest{Query: url.Values{
+					"waiting_on": {"me"}, "include": {"thread,mark"}, "state": {"all"},
+					"project": {project}, "sort": {"-created_at"},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks", Name: "a source's question map", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"source": {"artifact:" + tour.issue(t).Document}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks/{id}", Status: http.StatusOK,
+			Setup: onAsk(nil, nil), Missing: askMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks/{id}", Name: "with the thread and the mark", Status: http.StatusOK,
+			Setup: onAsk(url.Values{"include": {"thread,mark"}}, nil), Missing: askMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/asks/{id}", Name: "a reword", Status: http.StatusOK,
+			Setup: onAsk(nil, map[string]any{"question": "Which way does the tour go now?", "urgency": "high"}), Missing: askMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/asks/{id}", Name: "a hand-on", Status: http.StatusOK,
+			Setup: onAsk(nil, map[string]any{"asked_of": "alice"}), Missing: askMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusNoContent,
+			Setup:   follower(func(*testing.T, *routeTour) string { return tourSession }),
+			Missing: askMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusOK,
+			Setup:   follower(func(*testing.T, *routeTour) string { return "session-tour-follower-" + uuid.NewString()[:8] }),
+			Missing: askMissing,
+		},
+		state("answered", map[string]any{"state": "answered", "text": "Yes.", "expected_edited_at": nil}),
+		state("resolved", map[string]any{"state": "resolved", "reason": "Settled on the issue."}),
+		state("retracted", map[string]any{"state": "retracted", "reason": "Asked in the wrong place."}),
+		state("declined", map[string]any{"state": "declined", "reason": "Decide it yourself."}),
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/asks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/asks", Name: "the open ones, with the thread and the mark", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key}, Query: url.Values{"state": {"open"}, "include": {"thread,mark"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/asks", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.issue(t).Key},
+					Body: map[string]any{"question": "Does the tour open asks?", "options": []map[string]any{{"label": "Yes"}, {"label": "No"}}},
+					As:   alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return tourRequest{Path: map[string]string{"key": project}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/asks/by-session", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
+		},
+	}
+}
+
 type questionRow struct{ block, ask, ref string }
 
-// GET /api/v2/asks?source=<kind>:<id> answers the asks GET /api/v1/references/questions answers for
-// the same source (the route map's row 171): one row per question block of the source's document -
-// a block of its own and a copy of its ask in a second block alike - each naming its block, its ask
-// and the ask's address, with the document beside the page, whatever the asks' states; a source on
-// no document is 404 NOT_FOUND in both.
+// If this test fails because it is brittle, delete it.
 func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -37,7 +168,6 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 		values ($1::uuid, $2, $3::jsonb, 'Which way?', $4::uuid, 'q1')
 	`, blockAsk, issue.Key, idPrefixAuthor, issue.Document)
 	seedAskOpenedEvent(t, tour.database, issue.Key, blockAsk)
-	// An answered ask is in the map too.
 	answered := tour.ask(t, issue)
 	seedExec(t, tour.database, "an answered ask of a third block", `
 		update asks set state = 'answered', block_artifact_id = $2::uuid, block_id = 'q3',
@@ -98,12 +228,6 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	}
 }
 
-// TestAV2AskWhoseAnswerCannotBeReadOpensNothing: the /api/v2 ask creates read the ask row they
-// answer on the write's own transaction before it commits (openAsk's readBack), so a read that
-// fails rolls the ask back - answered 500, with no ask stored - and a retry under the same
-// Idempotency-Key opens the ask once. A trigger makes the read fail: it leaves each new ask with
-// no actor for its author, which no read the write makes before its answer decodes, as the
-// /api/v1 create, which reads nothing back, shows.
 func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -158,12 +282,6 @@ func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	}
 }
 
-// TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing: PUT /api/v2/asks/{id}/state reads the
-// ask it answers on the transition's transaction before it commits (writtenAskV2), so a read that
-// fails rolls the transition back - answered 500, the ask open still and no ask.resolved event
-// appended - and a retry under the same Idempotency-Key resolves it once. A trigger makes the read
-// fail: once an ask's row is updated it leaves its options no option, which no read the transition
-// makes before its answer decodes, as the /api/v1 resolve, which reads nothing back, shows.
 func TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -225,12 +343,6 @@ func TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing(t *testing.T) {
 	}
 }
 
-// TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing: POST
-// /api/v2/artifacts/{id}/approval-requests reads the ask it answers on the request's transaction
-// before it commits (writtenAskV2), so a read that fails rolls the request back - answered 500,
-// no approval request opened - and a retry under the same Idempotency-Key opens it once. A trigger
-// makes the read fail: it leaves each new ask's options no option, which no read the request makes
-// before its answer decodes, as the /api/v1 request, which reads nothing back, shows.
 func TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

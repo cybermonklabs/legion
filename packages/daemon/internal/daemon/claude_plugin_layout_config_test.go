@@ -29,10 +29,6 @@ type layoutCaptureFile struct {
 
 func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(f.Dir, "checker.md"), []byte(layoutCheckerPrompt), 0o600); err != nil {
-		t.Fatalf("write the configured checker's prompt: %v", err)
-	}
-	// Quote the opaque script: yaml.v3's literal form drops its initial newline even at indent 2.
 	setupScript := &yaml.Node{
 		Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: layoutCaptureSetup,
 	}
@@ -42,24 +38,19 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
 		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_broker": true,
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
-		"projects": map[string]any{f.Project: map[string]any{"default_steps": []string{"implementer", "checker"}}}, "admission_cap": 10,
-		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
+		"projects": map[string]any{f.Project: map[string]any{}}, "admission_cap": 10,
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key": "implement-test-key"},
 			"review":    map[string]string{"app_id": "2", "private_key": "review-test-key"},
 		},
-		"roles": map[string]any{"checker": map[string]string{"type": "testing", "prompt_file": "checker.md"}},
-		"worker_backends": map[string]string{
-			string(claim.RoleImplementer): string(runtime.BackendClaude), string(deploymentChecker): string(runtime.BackendClaude),
-		},
-		"provider_keys": f.ProviderKeys,
+		"worker_backends": map[string]string{string(claim.RoleImplementer): string(runtime.BackendClaude)},
+		"provider_keys":   f.ProviderKeys,
 		"runtime": map[string]any{"kubernetes": map[string]any{
 			"namespace": roleProfileNamespace, "image": f.Image, "storage_class": "standard", "kubeconfig": f.Kubeconfig, "context": f.Context,
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []any{"/bin/sh", "-ceu", setupScript},
 			"resources": map[string]any{"issue": kindSmallResources}, "pod": f.Broker.trustedBy(map[string]any{"env": f.PodEnv}),
 			"agent_secrets": f.Broker.agentSecrets(),
-			// Above the 90-minute driver deadline, so no idle release takes a pod during capture.
-			"idle_release": map[string]int{"idle_minutes": 120, "backstop_minutes": 180},
+			"idle_release":  map[string]int{"idle_minutes": 120, "backstop_minutes": 180},
 		}},
 	}
 	var body bytes.Buffer
@@ -78,15 +69,8 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 	return path
 }
 
-const layoutCheckerPrompt = "You are the configured checker. Read the task and end your turn with one line saying you wait on the capture driver. Call no tool.\n"
 const layoutCaptureRoot = "/legion/scratch/claude-plugin-layout"
 
-// A generation-local explicit debug file keeps startup and resumed-session logging together
-// without changing the session or its configuration. Only the generation's first exec owns the
-// captured argv, metadata and debug log; later execs keep separate evidence. The agent command
-// names the generation's `claude` link, so the setup wraps the per-platform binary the link
-// reaches, and the wrapper finds the real binary beside the file the link resolves to, not beside
-// the link it was started by.
 const layoutCaptureSetup = `
 [ -n "${CLAUDE_CONFIG_DIR:-}" ] || exit 0
 bin=$(readlink -f -- "$XDG_STATE_HOME/legion-claude-code/g$LEGION_GENERATION/claude")

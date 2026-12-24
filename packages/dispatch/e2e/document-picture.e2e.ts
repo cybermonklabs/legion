@@ -1,7 +1,4 @@
-/** These rows read the files and numbered document versions Dispatch stores, the pending picture
- *  it relays to another reader, and its answer to the retry of an upload whose answer was lost.
- *
- *  @stack real uploads, numbered versions and the pending picture's relay to another reader are
+/** @stack real uploads, numbered versions and the pending picture's relay to another reader are
  *  the server's, which no recording answers */
 import type { Artifact } from "../web/src/api/types";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
@@ -87,14 +84,11 @@ function paragraph(page: Page, text: string) {
 }
 
 async function moveToParagraph(source: Locator, target: Locator) {
-  // Scroll the destination first: scrolling after the press can cancel the drag in Chromium.
   await target.scrollIntoViewIfNeeded();
   await expect(source).toBeInViewport();
   await source.dragTo(target);
 }
 
-// The row that calls this must listen for the file chooser before its page loads (the GIF row
-// says why): the wait below, made beside the press, can otherwise miss the chooser.
 async function pickFile(page: Page, after: string, file: DocumentFile, touch = false) {
   await placeCaret(page, "after", after);
   await page.keyboard.press("Enter");
@@ -177,9 +171,6 @@ test("adds a picture: drops a JPEG at the pointer and a PDF as a link", async ({
 // SLOW(>=2s): the real file chooser uploads two formats and Dispatch saves both edits.
 test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) => {
   const document = await spec.seed("Before GIF.\n\nBefore WebP.\n\nAfter WebP.\n");
-  // Playwright reports a file chooser only while its interception is on, and the listener
-  // `pickFile` makes beside its press races the call that turns it on. This listener, made before
-  // the load, turns the interception on first (`e2e/agent-attach-file.e2e.ts`, its first row).
   page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before GIF.");
   const gif = { name: "motion.gif", mimeType: "image/gif", base64: GIF };
@@ -200,7 +191,6 @@ test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) =
 // SLOW(>=2s): touch controls open a real file chooser, then Dispatch stores the upload and edit.
 test("adds a picture: picks a PNG with taps @phone @phone-only", async ({ page }) => {
   const document = await spec.seed("Before.\n\nAfter.\n");
-  // This row listens for the chooser before the load for the reason the row above gives.
   page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before.");
   await pickFile(page, "Before.", shot, true);
@@ -296,12 +286,8 @@ async function openPendingSpec(page: Page, text = original) {
 
 async function removePendingWithBackspace(page: Page) {
   await placeCaret(page, "before", "catXha");
-  // Start from the paragraph end: the first `t` is before the picture.
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowLeft");
-  // ProseMirror reads a caret move on the selectionchange after it, as a person's pause before
-  // the next key lets the browser fire it. Before that read, Backspace beside the picture runs the
-  // browser's own delete, which removes the other reader's caret label instead of the picture.
   await documentEditor(page).evaluate(() => document.dispatchEvent(new Event("selectionchange")));
   await page.keyboard.press("Backspace");
   await expect(pendingPicture(page)).toHaveCount(0);
@@ -415,7 +401,6 @@ test("pending picture: follows a peer's split and edit and draws in a saved vers
     await expect(paragraph(page, "bat")).toBeVisible(withinFive);
     await placeCaret(page, "before", "bat");
     await page.keyboard.type("Z");
-    // The peer's paragraph also contains the uploader's cursor label; read the saved text.
     await expectSaved(page, document, pending.replace("catXha", "Zbat\n\nXha"));
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
@@ -433,7 +418,6 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
   browser,
 }) => {
   const words = `${pendingName}…`;
-  // Found by its mark rather than by its name, so that the name is read below, not assumed.
   const mark = "[data-dispatch-pending-picture]";
   const readsWords = async (picture: Locator) => {
     await expect(picture).toHaveText(words, { useInnerText: true });
@@ -454,12 +438,10 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
     await pickVersion(peer, numbered);
     await readsWords(past);
     await openSpec(peer, document.owner.issue, "catXha");
-    // The words are in the current editor until the release, so their absence below can fail.
     await readsWords(live);
 
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
-    // expectPixels finds the stored picture in the peer's editor, where the absence is read.
     await expectPixels(peer, document, shot, pic.slug, 1);
     await expect(documentEditor(peer)).not.toContainText("Uploading", { useInnerText: true });
     await pickVersion(peer, numbered);
@@ -555,7 +537,6 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   page,
 }) => {
   const tail = "\n\nDrop here.\n";
-  // Every frame the page sends its document, from the load on, so the closed spec's can be read.
   const sent = await watchDocumentWrites(page);
   const { document, path, uploads } = await openPendingSpec(page, `catXhat${tail}`);
   await pastePending(page);
@@ -575,7 +556,6 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expectSaved(page, document, pending);
 
-  // What the page sent before the files is read first, so what is read after them is theirs.
   await sent.heard();
   const before = sent.writes.length;
   const posted = watchWritesUnder(page, [path]);
@@ -584,10 +564,6 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   await editor.press("/");
   await expect(insertButton(page)).toHaveCount(0);
   await expect(page.getByRole("menu", { name: "Insert" })).toHaveCount(0);
-  // An absence window: an accepted file goes into the document in the event's own handler, whose
-  // transaction sends the document its frame, and starts a POST after the handler returns. Once
-  // every frame the page sent is read, and a read the page made after the files has come back,
-  // both have had every chance to show.
   await sent.heard();
   await requestRoundTrip(page);
   expect(sent.writes.slice(before), "the closed spec sent its document a write").toEqual([]);

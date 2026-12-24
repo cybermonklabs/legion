@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
+		Sight: sightUntilPrivate,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
@@ -48,8 +49,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. Blocked stop transport calls do not count toward the shutdown drain. The withdrawal write " +
 			"has its own deadline, and Dispatch logs late replies apart from the HTTP result.",
-		Handler:  s.createAgentInterrupt,
-		Resource: "interrupts", Kind: kindCollection,
+		Handler:     s.createAgentInterrupt,
+		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
+		Resource:    "interrupts", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: agentInterruptInput{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: agentInterruptResponse{},

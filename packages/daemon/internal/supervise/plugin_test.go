@@ -1,17 +1,9 @@
 package supervise
 
-// A claim whose recorded plugin contract differs from the daemon's — re-adopted at boot with an
-// earlier daemon's contract (or none at all), or registering again still stale after its first
-// relaunch — is relaunched onto the current plugin the way one holding a moved address is
-// (repoint): these tests pin that it is relaunched at once through the launch path a death uses,
-// charged nothing the first time, charged as any launch failure the next time the relaunch was
-// already made for this daemon's contract and still did not land on it, ignored while a claim is
-// still launching (its own registration decides it), and that a current registration clears the
-// mark the relaunch left.
-
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -22,15 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A claim found re-adopted, registered or later, on a plugin contract the daemon does not speak is
-// relaunched at once, charged nothing: the process did nothing wrong, it simply predates this
-// daemon's plugin. The relaunch resumes the recorded session, since every one of these states has
-// already registered one, at the next generation. A claim in a turn is the one state this is not
-// true of — its relaunch waits for that turn
-// (TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds) — so it is not in this list.
-// The fake refuses a Resume over a process nothing stopped, as the tmux runtime does once its stop
-// grace is spent (fake.Runtime.RefuseRunningPrevious), so the relaunch's one resume comes up only
-// because the relaunch stopped the stale process first.
 func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateIdle} {
@@ -64,15 +47,10 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 	}
 }
 
-// A claim found stale while the daemon's own comparison has already been settled by a registration
-// that landed between the boot's post and this decision is left alone: the recheck inside
-// refreshPlugin is exactly what makes that safe.
 func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	// m.deps.PluginContract stays at the harness default, which register() above already recorded
-	// for the claim: it is current from the start.
 
 	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 		t.Fatalf("StalePlugin while current = %v, want nil", err)
@@ -84,13 +62,6 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	h.wantCalls("Spawn", 1)
 }
 
-// The project controller's process found stale mid-turn is replaced mid-turn: that turn used
-// whatever plugin it was running, and the relaunch ends it. The task goes back to waiting first
-// (interrupted), charged nothing, and the agent resumes from its last saved turn once the
-// relaunch registers. A workflow role's turn is waited out instead, because what it would lose is
-// work it has not pushed; the controller works no checkout and has nothing to push, and a round
-// it could answer does not exist for it, so waiting would only leave it on a plugin whose
-// `legion` tool this daemon does not speak.
 func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -117,14 +88,6 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 	}
 }
 
-// A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
-// for its turn to end before it acts — no longer sends a stale process to its relaunch where it
-// stands. The relaunch waits for the turn as every other worker's does (holdStaleRelaunch), and
-// the turn's end runs the suspension rather than the relaunch (turnEnded): the process the
-// relaunch would have replaced is stopped there anyway, and the claim's next resume launches on
-// the current plugin. So the hold costs the suspension nothing and keeps the turn the relaunch
-// would have cut, which is the one thing this lane waits for a turn to protect. Nothing is
-// charged either way.
 func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -161,8 +124,6 @@ func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNot
 	}
 }
 
-// refusableCheckLaunchStore wraps memStore's CheckLaunch so a test can make the launch path's
-// lifecycle recheck refuse on demand, the same way a reserved tree cleanup refuses a live launch.
 type refusableCheckLaunchStore struct {
 	*memStore
 	refuse bool
@@ -175,17 +136,6 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 	return s.memStore.CheckLaunch(ctx, c)
 }
 
-// A relaunch the launch path refuses (a reserved tree cleanup, the same refusal
-// relaunchAfterFailure already pays for before its charge) leaves a stale claim exactly as it
-// found it: refreshPlugin's own checkLaunch runs before the Warn, the PluginRelaunchFor mark, and
-// the turn's interruption, so the refused attempt changes nothing. The claim here is in a turn,
-// so the refusal is met where the relaunch now runs — at the turn's end, the refused attempt
-// leaving the claim idle on the stale contract — and the post that found it mid-turn refuses
-// nothing, because it only records that the relaunch waits. Once the refusal clears, the sweep's
-// re-post (refreshStalePlugins in internal/daemon) relaunches it for real. The claim is restored
-// with its turn's result recorded (Delivery.Ran), so that end retires the task and runs the held
-// relaunch: a restored confirmation with no recorded result would hold both for that result
-// first.
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -238,9 +188,6 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	}
 }
 
-// A claim still launching, or otherwise with no process registered to compare, is left to its own
-// registration: the boot never posts it this event (the daemon package's own test covers that), and
-// the table row ignores it outright for every other state besides the four live states above.
 func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{
@@ -267,12 +214,6 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	}
 }
 
-// A registration whose plugin still differs from the daemon's is relaunched at once, uncharged the
-// first time (the claim's last relaunch was made for no contract, or an earlier one), and charged
-// as any launch failure the next time it is still the daemon's own contract the claim's last
-// relaunch was made for — a plugin or an image the relaunch put the process on is itself behind
-// this daemon — until the launch budget ends it in failed. Every one is answered with the refusal
-// naming both contracts.
 func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -280,9 +221,6 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	h.m.deps.PluginContract = 24
 	h.m.deps.PluginRelaunchable = true
 	h.m.deps.Limits.LaunchFailures = 2
-	// Each relaunch replaces a process that still runs, which the fake waits out as the tmux runtime
-	// does (fake.Runtime.RefuseRunningPrevious): a relaunch that did not stop it first would charge a
-	// launch failure of its own on top of the one the second registration is charged.
 	h.rt.RefuseRunningPrevious = true
 
 	register := func() error {
@@ -314,14 +252,6 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	h.wantState(StateFailed)
 }
 
-// A stale registration's refusal goes out to a caller that waits for an answer settled early, and
-// the relaunch stops the process that registered only once that caller has written the refusal
-// out (answerEarly, Machine.HandleAnswering), so the agent in that process is sent why it is
-// replaced before it is stopped. The wait's own bound runs on the machine's clock, which this
-// harness does not move, so here only the write lets the stop go. That the stop does not come
-// first is read over 300 ms of real time, long past the few milliseconds after its answer at which
-// a relaunch that did not wait for the write asks for it on an in-memory store and the fake
-// runtime.
 func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -354,7 +284,6 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 	h.wantBudgets(Budgets{})
 }
 
-// A registration whose plugin declares no contract at all is the same refusal, worded for it.
 func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -372,9 +301,43 @@ func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 	}
 }
 
-// A registration that records the daemon's own contract clears whatever PluginRelaunchFor an
-// earlier stale relaunch left: the claim remembers only the contract its last relaunch was made
-// for, and a current registration means that relaunch landed.
+func TestAStaleRegistrationTheReleaseHoldsIsRefusedStaleAndRelaunchesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.launch()
+	h.m.deps.PluginContract = 24
+	h.m.deps.PluginRelaunchable = true
+	h.m.deps.Store = &heldCheckStore{memStore: h.store, refusal: errReleaseHolds}
+	loc := h.locator()
+	from := len(h.records.since(0))
+
+	err := h.handle(RequestRegister{
+		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: 1,
+	})
+	var refusal claim.Refusal
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, 24) {
+		t.Fatalf("register while the release holds the relaunch = %v, want the stale-plugin refusal naming 1 and 24", err)
+	}
+
+	h.wantState(StateRegistered)
+	h.wantBudgets(Budgets{})
+	if c := h.claim(); c.Locator == nil || *c.Locator != loc || c.PluginRelaunchFor != 0 {
+		t.Fatalf("the claim records the process %+v and a relaunch made for %d, want the process that registered, %+v, and no relaunch",
+			c.Locator, c.PluginRelaunchFor, loc)
+	}
+	h.wantCalls("Spawn", 1)
+	h.wantCalls("Resume", 0)
+	h.wantCalls("Suspend", 0)
+	if got := h.records.levels(staleRelaunchHeldLine); !slices.Equal(got, []slog.Level{slog.LevelInfo}) {
+		t.Fatalf("the release's hold of the relaunch is logged at %v, want once at Info", got)
+	}
+	for _, r := range h.records.since(from) {
+		if r.level >= slog.LevelWarn {
+			t.Fatalf("the log holds %q at %s; want nothing at Warn or above while the release holds the relaunch", r.message, r.level)
+		}
+	}
+}
+
 func TestACurrentRegistrationClearsPluginRelaunchFor(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -401,16 +364,11 @@ func TestACurrentRegistrationClearsPluginRelaunchFor(t *testing.T) {
 	}
 }
 
-// A daemon that knows no plugin source to relaunch a stale process onto (PluginRelaunchable false:
-// a Kubernetes daemon with no runtime.kubernetes.plugins and no linked pair) records the
-// registration and accepts it, relaunching and refusing nothing — the degraded mode LEGION-164's
-// boot would otherwise burn every live claim's launch budget on at the first boot on the release.
 func TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.m.deps.PluginContract = 24
-	// PluginRelaunchable is left at its zero value, false: the daemon knows no plugin source.
 
 	if err := h.handle(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,

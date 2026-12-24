@@ -20,8 +20,8 @@ go_library(
 go_test(
     name = "modeltoken_test",
     srcs = ["modeltoken_test.go"],
-    deadline = 900,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/modeltoken/modeltoken_test.tsv",
     embed = [":modeltoken"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

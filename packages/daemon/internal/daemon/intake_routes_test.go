@@ -16,12 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The daemon a workflow configuration boots serves the give-up routes over its own intake: a
-// give-up recorded in its store is discarded through the operator's route and answered with its
-// id, rather than the 503 of a daemon that runs no intake, and the replay of another answers how
-// it ended, closing it as the operator's.
 func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -34,11 +31,8 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
-	// Two messages of the daemon's Dispatch durable that did not decode, given up at their first
-	// delivery. The second's subject names an issue of another project, which a replay decodes to
-	// no fact.
 	given := func(seq uint64, key string) record.IntakeFailure {
 		t.Helper()
 		message := record.IntakeMessage{Project: cfg.Project, Consumer: "legion-go-" + cfg.Project + "-dispatch",

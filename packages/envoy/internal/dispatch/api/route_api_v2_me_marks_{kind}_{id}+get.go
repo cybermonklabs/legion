@@ -6,8 +6,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentMark,
-		Read: readNoHistory, // Reads one stored mark without setting it.
+		Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}", Auth: authAny, Versions: onlyV2, SeenTarget: SeenMarkedAsk, DocumentPath: DocumentMark,
+		Sight: sightUntilPrivate,
+		Read:  readNoHistory,
 		Description: "The caller's mark of one kind on one object, its target's default state where the caller has " +
 			"written none. " + markText + ". Needs the person " +
 			"scope. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND (an id that is no " +
@@ -18,7 +19,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: markV2{}},
 		OAuthScopes: v2PersonScope,
 		IDs:         v2MarkIDs(),
-		SeenTarget:  SeenMarkedAsk,
 		Refusals:    markTargetRefusals(),
 	}
 })

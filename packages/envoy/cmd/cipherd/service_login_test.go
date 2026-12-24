@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -21,17 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin drives the REAL
-// compiled broker on a real Postgres, with a local OIDC issuer standing in for the cluster's
-// service-account token issuer (BROKER_K8S_OIDC_ISSUER), over HTTP alone. The Legion daemon's
-// device-code login is refused; its token login, for the account BROKER_SERVICE_LOGINS names, issues
-// a credential at once, which enrolls a pod whose renewals re-verify its own projected token; a
-// restart's token login answers the same credential on a new key, after which the first key is
-// refused and the new one enrolls; carol, whom no one asked, lists the daemon's login, naming no
-// approver, and revokes it, after which the pod renews no more and the daemon's next login is a new
-// credential. A person's own machine login, naming ada, is refused 403 NOT_APPROVER to carol and approved
-// by ada. Every request and answer is logged, with no proof, bearer or token, as the live run's
-// transcript.
 func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -39,8 +29,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	podKey := issuer.PublishKey(t, "signing-key")
 	const podAudience = "legion-broker-pod"
 	const daemonAccount = "system:serviceaccount:legion-system:legion-daemon-test"
-	// The broker's listed caller of the routes Dispatch's server calls, and the token it presents:
-	// its own projected ServiceAccount token, of the same issuer a pod's comes from.
 	const dispatchAccount = "system:serviceaccount:example-ns:example-dispatch"
 	dispatchClaims := issuer.Claims(dispatchAccount, podAudience)
 	dispatchClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
@@ -50,8 +38,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 		t.Fatal(err)
 	}
 	broker := startBroker(t, brokerOptions{Env: []string{
-		// This row starts a person's machine login through the device grant, so it names the
-		// page the code is typed into; the setting is optional and off by default.
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -61,8 +47,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudience,
 		"BROKER_SERVICE_LOGINS=legion-daemon=" + daemonAccount,
-		// The account the pods below run as, bound to the service the daemon logs in as: what
-		// lets that login enrol them (enroll.Service.podUnderTokenLogin).
 		"BROKER_SERVICES=legion-daemon=system:serviceaccount:legion:legion-worker",
 		"BROKER_API_ACCOUNTS=dispatch=" + dispatchAccount,
 	}})
@@ -96,7 +80,7 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 		}
 		shown := string(payload)
 		if fields, ok := body.(map[string]any); ok {
-			for _, secret := range []string{"pod_token", "token"} {
+			for _, secret := range []string{"pod_token", "token", "request"} {
 				if token, ok := fields[secret].(string); ok {
 					shown = strings.ReplaceAll(shown, token, "<"+secret+">")
 				}
@@ -227,7 +211,28 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	}
 
 	t.Log("--- the daemon logs in with its token, and its credential enrolls a pod")
-	credentialID := tokenLogin(daemonKey)
+	var credentialID string
+	t.Run("token login takes compact request objects and refuses JSON", func(t *testing.T) {
+		compact := signRequest(daemonKey, "example-host-cluster", "legion-daemon", "")
+		token := issuer.Mint(t, podKey, issuer.Claims(daemonAccount, podAudience))
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, answer := call(http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
+					"token": token, "request": serialized,
+				})
+				if status != http.StatusBadRequest || field(answer, "code") != "REQUEST_INVALID" || field(answer, "credential_id") != "" {
+					t.Fatalf("JSON request object = %d, code %q; want 400 REQUEST_INVALID and no credential", status, field(answer, "code"))
+				}
+			})
+		}
+		status, answer := call(http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
+			"token": token, "request": compact,
+		})
+		credentialID = field(answer, "credential_id")
+		if status != http.StatusOK || credentialID == "" {
+			t.Fatalf("compact request object after JSON refusals = %d, code %q; want 200 with a credential", status, field(answer, "code"))
+		}
+	})
 	sessionKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -237,6 +242,25 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	if status != http.StatusCreated || enrollmentID == "" {
 		t.Fatalf("enroll a pod = %d %s, want 201", status, answer)
 	}
+	t.Run("enrollment renewal takes compact proofs and refuses JSON", func(t *testing.T) {
+		path := "/v1/enrollments/" + enrollmentID + "/renew"
+		compact, err := proof.Sign(sessionKey, enrollmentID, http.MethodPost, base+path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, answer := call(http.MethodPost, path, map[string]string{"Proof": serialized}, nil)
+				if status != http.StatusUnauthorized || field(answer, "code") != "PROOF_INVALID" {
+					t.Fatalf("JSON session proof = %d, code %q; want 401 PROOF_INVALID", status, field(answer, "code"))
+				}
+			})
+		}
+		status, answer := call(http.MethodPost, path, map[string]string{"Proof": compact}, nil)
+		if status != http.StatusOK {
+			t.Fatalf("compact session proof after JSON refusals = %d, code %q; want 200", status, field(answer, "code"))
+		}
+	})
 	renewAt := func(body any, at time.Time) (int, string) {
 		t.Helper()
 		path := "/v1/enrollments/" + enrollmentID + "/renew"
@@ -326,7 +350,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	}
 }
 
-// proofKey is a fresh signing key, failing t if none can be made.
 func proofKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := proof.NewKey()

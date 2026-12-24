@@ -14,49 +14,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// DefectKind is what a reason of a next change is: a check of the issue's Verification document
-// that Dispatch computes as a fail, a production check's fail, a defect of the change a role
-// reported, or a request for new work on an issue whose work merged.
 type DefectKind string
 
 const (
-	// DefectKindCheck is a check whose state Dispatch computes as a fail. Its check's state in the
-	// newest read answers it: it holds nothing once that check passes.
-	DefectKindCheck DefectKind = "check"
-	// DefectKindProduction is a production check's fail. The production check of the newest merge
-	// answers it.
-	DefectKindProduction DefectKind = "production"
-	// DefectKindDefect is a defect of the change a role reported (report_defect). It holds the
-	// close until a merged change carries it or a withdrawal ends it.
-	DefectKindDefect DefectKind = "defect"
-	// DefectKindRequest is a request for new work on an issue whose work merged. Its Role says who
-	// asked (RequesterPerson, claim.RoleController or claim.RoleArchitect). It holds the close until
-	// a merged change carries it, or until the asker's word ends it.
-	DefectKindRequest DefectKind = "request"
+	DefectKindCheck        DefectKind = "check"
+	DefectKindProduction   DefectKind = "production"
+	DefectKindDefect       DefectKind = "defect"
+	DefectKindRequest      DefectKind = "request"
+	DefectKindUnmergedHead DefectKind = "unmerged_head"
 )
 
-// RequesterPerson is who asked for a request a person made: a Dispatch user's event, an operator's
-// `legion issue status`, the daemon's todo of a person's approval, and a request that names no
-// actor. A request of the controller names claim.RoleController, and one of an architect
-// claim.RoleArchitect.
 const RequesterPerson claim.Role = "person"
 
-// DefectClosedByPerson is the withdrawal reason of each defect a person's done ended when it
-// closed its issue (CloseDefectsByPerson): the person's word ended it, and no change carried it.
 const DefectClosedByPerson = "closed_by_person"
 
-// Defect is one reason of a next change of an issue, a row of defects. Generation is the
-// generation of the issue it was recorded in. Role is the role that reported a defect, and empty
-// for a reason the daemon read. Head is the head of the pull request the role saw the defect at,
-// for a reported defect. Check is the block id of the check it is about: always for a check's
-// reason, and where the role named one for a reported defect. Result is the id of the deciding
-// result of a check's reason. Person is the person who asked for a request of a person
-// (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose own event asked, and
-// empty where the door named no person, the operator's grant among them, and on every other row.
-// CarriedBy is the generation of the change that carries it, 0 for none yet. CarriedTask is the plan
-// task whose return carries it (workflow's carryReturn), "" for every other carry and for none: only
-// a reported defect (DefectKindDefect) a change carries names one. MergedAt is when the carrying
-// change merged, WithdrawnAt when a withdrawal ended it, with its reason.
 type Defect struct {
 	ID             int64
 	Issue          string
@@ -65,6 +36,7 @@ type Defect struct {
 	Text           string
 	Role           claim.Role
 	Head           string
+	UnmergedTask   string
 	Check          string
 	Result         string
 	Person         string
@@ -76,15 +48,8 @@ type Defect struct {
 	WithdrawReason string
 }
 
-// Open says whether the defect still holds: no withdrawal ended it and no merged change carried
-// it.
 func (d Defect) Open() bool { return d.WithdrawnAt == nil && d.MergedAt == nil }
 
-// CheckRead is one read of Dispatch's states of an issue's checks, as the close read stores it:
-// the issue generation captured before its first Dispatch call, the moment that call began
-// (ReadAt), and what Dispatch answered, kept as the read's fact carried it (Answer: the results,
-// the issue's children and the Verification document's approval). A read that failed has no
-// answer and says why (Failure). RecordedAt is when the read was stored.
 type CheckRead struct {
 	Issue      string
 	Generation uint64
@@ -95,11 +60,13 @@ type CheckRead struct {
 }
 
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
-	carried_task, merged_at, withdrawn_at, withdraw_reason`
+	carried_task, merged_at, withdrawn_at, withdraw_reason, unmerged_task`
 
-// openDefect selects a defect that still holds: no withdrawal ended it and no merged change
-// carried it.
 const openDefect = `withdrawn_at is null and merged_at is null`
+
+const liveUnmergedHead = `kind = 'unmerged_head' and withdrawn_at is null and unmerged_head_proved_at is null`
+
+const pendingUnmergedHeadProof = liveUnmergedHead + ` and merged_at is not null`
 
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
 	switch {
@@ -118,17 +85,18 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by,
-		carried_task)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12) returning id`,
+		carried_task, unmerged_task)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12, $13)
+		on conflict (issue, head) where `+liveUnmergedHead+`
+		do update set carried_by = case when defects.merged_at is null then defects.carried_by end, merged_at = null
+		returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask).Scan(&id); err != nil {
+		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.UnmergedTask).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
 }
 
-// queryDefects is every defect query answers, in its order, an empty read as []Defect{}; describe
-// names the read in an error.
 func queryDefects(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]Defect, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -149,6 +117,42 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
+func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
+	if generation > maxInt64 {
+		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)
+	}
+	rows, err := tx.Query(ctx, `select head, unmerged_task from defects
+		where issue = $1 and carried_by <= $2 and `+pendingUnmergedHeadProof+` and head <> ''
+		order by head`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UnmergedHead, error) {
+		var head UnmergedHead
+		err := row.Scan(&head.Head, &head.Task)
+		return head, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+	}
+	return heads, nil
+}
+
+func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
+	if len(heads) == 0 {
+		return nil
+	}
+	if generation > maxInt64 {
+		return fmt.Errorf("record containment of %s's carried heads: generation %d does not fit a bigint", issue, generation)
+	}
+	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $4
+		where issue = $1 and carried_by <= $2 and head = any($3) and `+pendingUnmergedHeadProof,
+		issue, int64(generation), heads, at); err != nil {
+		return fmt.Errorf("record containment of %s's carried heads: %w", issue, err)
+	}
+	return nil
+}
+
 func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
 	rows, err := tx.Query(ctx, `select distinct issue from defects where issue = any($1) and kind = $2 and role = $3 and `+openDefect,
 		keys, string(DefectKindRequest), string(RequesterPerson))
@@ -166,10 +170,6 @@ func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []str
 	return open, nil
 }
 
-// Defects is every reason of a next change the issue holds, of any kind and whatever its state,
-// oldest first: the one read of a check's whole history, which the judge of the close asks before
-// it records a check's fail as a reason, so a fail whose deciding result an earlier change already
-// carried is recorded no second time.
 func (s *Postgres) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
 	return queryDefects(ctx, tx, fmt.Sprintf("read the defects of %s", issue),
 		"select "+defectColumns+" from defects where issue = $1 order by id", issue)
@@ -256,6 +256,17 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
+func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error) {
+	if generation == 0 || generation > maxInt64 {
+		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)
+	}
+	return queryDefects(ctx, tx, fmt.Sprintf("carry the next change's defects of %s", issue), `with carried as (
+		update defects set carried_by = $2, carried_task = '', merged_at = null
+		where issue = $1 and ((id = any($3) and `+openDefect+`) or `+liveUnmergedHead+`)
+		returning *
+	) select `+defectColumns+` from carried order by id`, issue, int64(generation), ids)
+}
+
 func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error {
 	if generation > maxInt64 {
 		return fmt.Errorf("mark the defects of %s merged: generation %d does not fit a bigint", issue, generation)
@@ -269,7 +280,7 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 
 func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error) {
 	rows, err := tx.Query(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
-		where issue = $1 and `+openDefect+`
+		where issue = $1 and ((`+openDefect+`) or ($2 <> '' and `+pendingUnmergedHeadProof+`))
 		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))
 		returning id`,
 		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
@@ -293,7 +304,7 @@ func scanDefect(row scanner) (Defect, error) {
 	var generation, carriedBy int64
 	var kind, role string
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason); err != nil {
+		&defect.Person, &defect.ReportedAt, &carriedBy, &defect.CarriedTask, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason, &defect.UnmergedTask); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {

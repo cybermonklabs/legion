@@ -16,13 +16,10 @@ import (
 
 type markdownlintTool struct{}
 
-// markdownlintVersion is the markdownlint-cli2 of tools/quality/npm/package.json.
 const markdownlintVersion = "0.24.2"
 
-// markdownlintConfig is markdownlint's configuration, which the report reads from the base.
 const markdownlintConfig = ".markdownlint.jsonc"
 
-// NewMarkdownlint reports the changed Markdown files using the base's rules in an isolated tree.
 func NewMarkdownlint() run.Tool { return markdownlintTool{} }
 
 func (markdownlintTool) Name() string       { return census.Markdownlint }
@@ -62,8 +59,6 @@ func (markdownlintTool) Run(ctx context.Context, env run.Env, side run.Side, _ r
 	return result, err
 }
 
-// markdownlintTree copies only the selected files and base rules. The CLI discovers configuration
-// beside its inputs even when passed --config, so running it in either source tree is not safe.
 func markdownlintTree(env run.Env, side run.Side, npm string) (string, string, error) {
 	root := filepath.Join(env.Temp, "markdownlint-"+side.Name)
 	if err := os.MkdirAll(root, 0o755); err != nil {

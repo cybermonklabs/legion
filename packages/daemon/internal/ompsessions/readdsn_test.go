@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// ReadDSN's refusals name neither the path nor what the file holds: a made-up database URL
-// pasted where the file's path goes is a file that does not exist, refused by why alone and still
-// errors.Is fs.ErrNotExist, and an empty file is refused as one.
 func TestReadDSNNamesNoPath(t *testing.T) {
 	t.Parallel()
 	const pasted = "postgres:madeUpDsnPassword0123456789"
@@ -35,9 +32,6 @@ func TestReadDSNNamesNoPath(t *testing.T) {
 	}
 }
 
-// A session database URL whose made-up password leaves part of itself after pgx's user part (a
-// password holding an unencoded "@", one holding an "@" and then a "?", or a "/" after digits) is
-// refused by the file alone, before any connection names that part.
 func TestReadDSNRefusesAURLWhosePasswordSpills(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ dsn, spilled string }{

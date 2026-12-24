@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// This identity models the verified-browser interface, not production header verification.
 type snippetPrincipalIdentity struct{ header identity.HeaderIdentity }
 
 func (i *snippetPrincipalIdentity) Login(r *http.Request) (string, error) { return i.header.Login(r) }
@@ -73,7 +72,6 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 				arrived, release = nil, nil
 			}
 			g.mu.Unlock()
-			// Capture the provider's answer before a test changes visibility or invalidates state.
 			found := map[string]any{"databaseId": int64(3130)}
 			if visibility != "" {
 				found["visibility"] = visibility
@@ -157,7 +155,6 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 	return &snippetAuthorityRig{handlers: []http.Handler{handler, other}, servers: []*server{served, second}, database: database, github: fake}
 }
 
-// The connection fixture writes a real sealed row directly. No OAuth parser or exchange is mocked.
 func (rig *snippetAuthorityRig) connect(t *testing.T, person string, id int64) {
 	t.Helper()
 	issuer := "https://issuer.example"
@@ -298,9 +295,6 @@ func TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses(t *testing.T) {
 	}
 }
 
-// One process wins the claim on an expired repository's recheck and the other process waits for
-// its answer. GitHub is held until the other process has met that recheck: it lost the claim, or,
-// where the claim does not hold it, it reached GitHub too and the count below fails.
 func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")

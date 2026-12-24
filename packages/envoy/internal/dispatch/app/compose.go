@@ -21,8 +21,6 @@ type ComposedRoute struct {
 // at.
 func (route ComposedRoute) Key() string { return route.Method() + " " + route.Pattern() }
 
-// boundHandlers is the handler each module binds to the key of a v1legacy declaration whose handler
-// that module serves (api.HandlerKey). No module serves one yet.
 var boundHandlers = map[api.HandlerKey]http.HandlerFunc{}
 
 // MountAPI composes the module list and mounts what it composed on mux: package api's table, whose
@@ -85,8 +83,6 @@ func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
 	return composed, faults
 }
 
-// policyFaults names what the route's policy leaves undecided: a GET with no read class, and a
-// write with no write scope, which no module default may decide for it.
 func policyFaults(route ComposedRoute) []string {
 	policy := route.Policy()
 	switch {
@@ -98,7 +94,6 @@ func policyFaults(route ComposedRoute) []string {
 	return nil
 }
 
-// routesOf is the package api routes of composed.
 func routesOf(composed []ComposedRoute) []api.Route {
 	routes := make([]api.Route, len(composed))
 	for index, route := range composed {

@@ -8,14 +8,13 @@ import (
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/artifacts", ProjectOf: projectPathIssue, DocumentPath: DocumentsOfIssueListed,
-	Auth:        authAny,
-	Description: "List an issue's documents and files. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by, and a value other than true or false is 400 INVALID_QUERY.",
-	Handler:     (*server).listArtifacts,
-	Successor:   successorIs(http.MethodGet, "/issues/{key}/artifacts"),
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the documents and files that the issue held then, each with its name, its versions and its approval at the cut. " + asOfRemovedDocumentNotListed},
-	Shape:       routeShape{Status: http.StatusOK, Response: []artifactRead{}, Params: issueArtifactsQuery{}},
-	// A document gives the id of an approval request's ask and no wording. A version's markdown,
-	// an ask's block in it too, is a record: the restore's settlement writes a new version.
+	Pattern: "/api/v1/issues/{key}/artifacts", ProjectOf: projectPathIssue,
+	Auth:         authAny,
+	Sight:        sightPath,
+	Description:  "List an issue's documents and files. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by, and a value other than true or false is 400 INVALID_QUERY. versions=latest returns only the latest and most recently reviewed versions, with version_count for the full history.",
+	Handler:      (*server).listArtifacts,
+	Successor:    successorIs(http.MethodGet, "/issues/{key}/artifacts"),
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the documents and files that the issue held then, each with its name, its versions and its approval at the cut. " + asOfRemovedDocumentNotListed},
+	Shape:        routeShape{Status: http.StatusOK, Response: []artifactRead{}, Params: issueArtifactsQuery{}},
 	AbsentFields: asof.DocumentFields("/*"),
 })

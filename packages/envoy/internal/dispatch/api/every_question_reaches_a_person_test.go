@@ -5,23 +5,9 @@ import (
 	"testing"
 )
 
-// Every question Dispatch opens reaches a person, whatever write opened it and whatever it
-// stands on. The chain askedOfPersonExpression resolves as a question is read ends at the
-// default assignee of its project, and every project names one
-// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so no write can
-// leave a question nobody waits on. This file is the Go half of dispatch://INFRA-3090's
-// c-one-chain that drives the writes; TestOneExpressionDecidesWhoWaits beside it drives the
-// reads, holding that every read names the same person for one question.
-//
-// It reads each question back through the Inbox alone, which is the read that lists a question
-// under the person it reaches, and asks that read for the questions nobody waits on, which is
-// now none.
 func TestEveryQuestionReachesAPerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// REACH is created by alice (createInteractionIssue), so the person it defaults to is
-	// alice: a question without an explicit recipient, on an issue nobody holds or on a project document,
-	// reaches her. An issue bob holds names bob instead, one step earlier.
 	held := createInteractionIssue(t, handler, "REACH", "An issue bob holds", "Context\n")
 	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+held.Key,
 		map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
@@ -31,9 +17,6 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 	document := createProjectDocument(t, handler, "REACH", "Design notes", "# Design notes\n")
 
 	owners := []struct {
-		// name is what the question stands on, person whom that makes it reach, issueKey the
-		// issue that owns it (empty for the project document) and document the document each
-		// document-addressed write is sent to.
 		name     string
 		person   string
 		issueKey string
@@ -45,7 +28,6 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 		{"a project document", "alice", "", document.ID, "chain-document"},
 	}
 
-	// Each question with the write that opened it, so a failure names the write to fix.
 	type question struct {
 		id     string
 		opened string
@@ -59,11 +41,6 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 		})
 	}
 
-	// The three writes that open a question: the issue route, the project document's route -
-	// which refuses an issue's own document, ARTIFACT_LINKED, so each question lands on the
-	// owner that route serves - and the `:::ask` block a document write settles into an ask
-	// (docs/ask_blocks.go). The blocks are written before the approval requests below, so no
-	// request opens against a version a later edit moves past.
 	for index, owner := range owners {
 		if owner.issueKey != "" {
 			open(index, createIssueAsk(t, handler, owner.issueKey, "A question on "+owner.name),
@@ -86,7 +63,6 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 		awaitIndexedAskBlock(t, handler, owner.document, owner.block, blockQuestion)
 		open(index, blockAskOf(t, handler, owner.document, owner.block), "a `:::ask` block of a document write")
 	}
-	// The fourth write: the request that asks a person to approve a document's latest version.
 	for index, owner := range owners {
 		open(index, requestApproval(t, handler, owner.document).ID,
 			"POST /api/v1/artifacts/{id}/approval-requests")

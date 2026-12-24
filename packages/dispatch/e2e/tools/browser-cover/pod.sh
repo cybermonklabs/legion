@@ -1,21 +1,4 @@
 # shellcheck shell=bash
-# pod.sh, the browser-cover Job's container script: render.sh puts it into the Job's args, and the
-# container runs it with bash -c, $1 the repository URL. One shard of the Dispatch browser full lane
-# of cybermonklabs/legion with coverage, in the image ci.yaml's test-browser job runs in, as its uid
-# 1001. It builds what the lane's Bazel inputs give a shard (the web dist with its hidden source
-# maps, the historical web dist, the suite's Go programs) with the Dispatch server built `-cover
-# -covermode=atomic`, adds the plants (plant/*: a coverage socket in the server, a per-row hook
-# appended to every spec), runs .github/scripts/dispatch-browser-shard-suite.sh as a full-lane
-# target with `--split <shard>/<shards>` over every spec of the stack, and prints one gzip+base64
-# JSON document of each row's executed web sources and Go files between BS-RESULT-BEGIN and
-# BS-RESULT-END. From the environment:
-#   BS_SHA         the 40-hex commit
-#   BS_STACK       real or stub
-#   BS_SHARD, BS_SHARDS  this pod's part of the stack's rows
-#   BS_FILTER      an extended regex: only specs whose path matches it run (a smoke run); empty: all
-#   BS_RUN_TIMEOUT seconds the suite may take
-#   BS_PLANTS      base64 of a tar.gz of plant/*
-# The pod ends with BS-DONE; setup that fails prints BS-SETUP-FAILED and exits 0.
 set -uo pipefail
 repo=$1
 W=/work
@@ -38,8 +21,11 @@ git init -q "$W/repo" && git -C "$W/repo" fetch -q --depth 1 --no-tags "$repo" "
   || { cat "$W/fetch.log"; fail_setup "git fetch of $BS_SHA"; }
 tree=$W/tree
 git -C "$W/repo" worktree add -q --detach "$tree" "$BS_SHA" || fail_setup "worktree"
+suite_driver=packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh
+if ! git -C "$tree" cat-file -e "$BS_SHA:$suite_driver"; then
+  fail_setup "$BS_SHA does not contain the archived browser shard driver; choose a baseline revision"
+fi
 
-# The tree's Go (go.work's toolchain) and Bun (.github/ci-tools.yaml's bun-linux-x64 row).
 gover=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2; exit}' "$tree/go.work")
 [ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$tree/go.work")
 [[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail_setup "go.work names no Go version ('$gover')"
@@ -85,17 +71,6 @@ say "web dist built in $(( $(date +%s) - t )) s: $(find "$dist" -type f | wc -l)
 B=$W/e2e-bin
 mkdir -p "$B"
 if [ "$BS_STACK" = real ]; then
-  t=$(date +%s)
-  legacy=$(sed -n '/name = "legacy_web_dist"/,/)/s/.*commit = "\([0-9a-f]\{40\}\)".*/\1/p' "$tree/packages/dispatch/BUILD.bazel" | head -n 1)
-  [[ $legacy =~ ^[0-9a-f]{40}$ ]] || fail_setup "BUILD.bazel names no legacy_web_dist commit"
-  git init -q --bare "$W/legacy-repo" && git -C "$W/legacy-repo" fetch -q --depth=1 "$repo" "$legacy" || fail_setup "fetch legacy $legacy"
-  mkdir -p "$W/legacy-bin" "$W/legacy-home" "$W/legacy-tmp"
-  for name in bun bunx node; do ln -sfn "$W/bin/bun" "$W/legacy-bin/$name"; done
-  PATH="$W/legacy-bin:/usr/bin:/bin" HOME="$W/legacy-home" TMPDIR="$W/legacy-tmp" BUN_INSTALL_CACHE_DIR="$W/legacy-bun-cache" DO_NOT_TRACK=1 NO_COLOR=1 \
-    "$tree/packages/envoy/scripts/build-dispatch-build.sh" --commit "$legacy" --web-only --repo "$W/legacy-repo" --out "$W/legacy" > "$W/legacy.log" 2>&1 \
-    || { tail -n 40 "$W/legacy.log"; fail_setup "legacy web build of $legacy"; }
-  say "legacy web dist of ${legacy:0:12} built in $(( $(date +%s) - t )) s"
-
   t=$(date +%s)
   cp "$W/plants/cover_control.go" "$tree/packages/envoy/cmd/dispatch/zz_browserselect_cover.go" || fail_setup "plant the Go socket"
   cd "$tree/packages/envoy" || fail_setup "cd packages/envoy"
@@ -143,19 +118,17 @@ say "${#specs[@]} specs of the $BS_STACK stack"
 case $BS_STACK in
   real) projects=(--project=chromium --project=iphone --project=webkit --project=webkit-iphone --project=firefox
           --project=firefox-download-navigation --project=chromium-plain-http --project=chromium-plain-http-sign-out) ;;
-  stub) projects=(--project=stub --project=stub-phone --project=stub-layout) ;;
+  stub) projects=(--project=stub --project=stub-phone) ;;
 esac
 spec_args=()
 for spec in "${specs[@]}"; do spec_args+=("(^|/)$(printf '%s' "$spec" | sed 's/[][(){}.^$*+?|\\]/\\&/g')\$"); done
 export TMPDIR=$W/tmp
 if [ "$BS_STACK" = real ]; then
   export DISPATCH_E2E_WEB_DIST=$dist DISPATCH_E2E_SERVER_BIN=$B/dispatch DISPATCH_E2E_ISSUER_BIN=$B/dev-oidc-issuer \
-    DISPATCH_E2E_BROKER_BIN_DIR=$B DISPATCH_E2E_LEGACY_WEB_DIST=$W/legacy/web
+    DISPATCH_E2E_BROKER_BIN_DIR=$B
   DISPATCH_E2E_PG_CONNECTIONS=$("$B/connections") || fail_setup "connections"
   export DISPATCH_E2E_PG_CONNECTIONS
 fi
-# Every row the stack's projects list, before and after the hook is appended: a spec that no longer
-# loads with the hook gets its original text back and is reported as unhooked.
 list_rows() {
   rm -f "$1" "$1.rows"
   PLAYWRIGHT_JSON_OUTPUT_NAME="$1" bunx playwright test --config e2e/playwright.config.ts "${projects[@]}" "${spec_args[@]}" --list --reporter=json > "$1.out" 2> "$1.err"
@@ -191,16 +164,12 @@ before=$(list_rows "$W/list-before.json") || fail_setup "list the rows: $(tail -
 cp "$W/plants/cover-hook.ts" e2e/cover-hook.ts && cp "$W/plants/closure.ts" e2e/browser-select-closure.ts || fail_setup "copy the hook"
 for spec in "${specs[@]}"; do
   rel=$(python3 -c 'import os, sys; r = os.path.relpath("e2e/cover-hook", os.path.dirname(sys.argv[1])); print(r if r.startswith(".") else "./" + r)' "$spec")
-  # A spec whose test object has another name (`const chordTest = stubbed(...)`) registers the
-  # hooks through Playwright's base test: a hook of any test type joins the file's suite.
   if python3 -c 'import re, sys; t = open(sys.argv[1]).read(); sys.exit(0 if re.search(r"^(export\s+)?(const|let|var)\s+test\b", t, re.M) or re.search(r"import\s*\{[^}]*\b(as\s+)?test\b[^}]*\}", t) else 1)' "$spec"; then
     printf '\n// BrowserSelect coverage measurement, appended by the Job; not in the tree.\nimport { installCover as __browserSelectCover } from "%s";\n__browserSelectCover(test);\n' "$rel" >> "$spec"
   else
     printf '\n// BrowserSelect coverage measurement, appended by the Job; not in the tree.\nimport { test as __browserSelectBase } from "@playwright/test";\nimport { installCover as __browserSelectCover } from "%s";\n__browserSelectCover(__browserSelectBase);\n' "$rel" >> "$spec"
   fi
 done
-# A spec that no longer loads makes the whole listing fail: give back the original text of each
-# file a listing error names, and list again, until the listing holds every row or names no file.
 unhooked=
 for attempt in 1 2 3 4; do
   after=$(list_rows "$W/list-after.json") || after=0
@@ -232,33 +201,27 @@ if [ "$BS_SHARD" = 1 ]; then
   bun e2e/browser-select-closure.ts "$W/res/closure.json" "${specs[@]}" > "$W/closure.log" 2>&1 || say "closure failed: $(tail -c 400 "$W/closure.log")"
 fi
 
-# On the work volume, not the container's /tmp, whose ephemeral storage is 8Gi: the coverage
-# buckets and the suite's runtime (each stack's Postgres) are large. Both paths stay short enough
-# for a Unix socket's.
 export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt
 mkdir -p "$W/gocover" "$W/rt"
 if [ "$BS_STACK" = real ]; then
-  suite=(--target $((900 + BS_SHARD)) full real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((900 + BS_SHARD)) real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 else
   export TEST_SRCDIR=/
-  suite=(--target $((800 + BS_SHARD)) full stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((800 + BS_SHARD)) stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 fi
 t=$(date +%s)
 say "suite starts"
-timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/.github/scripts/dispatch-browser-shard-suite.sh" "${suite[@]}" > "$W/suite.log" 2>&1
+timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/$suite_driver" "${suite[@]}" > "$W/suite.log" 2>&1
 suite_exit=$?
 suite_seconds=$(( $(date +%s) - t ))
 say "suite exit $suite_exit after $suite_seconds s"
 grep -E '^\s+[0-9]+ (failed|passed|flaky|skipped|did not run|interrupted)|^Running [0-9]+ test|::error::' "$W/suite.log" | head -n 40 | sed 's/^/browser-cover suite: /'
 
-# Go: each flush's bucket to the files it ran (count > 0), then the exit buckets split by pid.
 t=$(date +%s)
 
 meta=$W/gocover/meta
 buckets=0
 if [ -d "$W/gocover/c" ] && [ -d "$meta" ]; then
-  # One covdata call a row: its pre and row buckets together (both~<key>.files), and one for each
-  # process's start-up (_startup.files). Each line: <output> <input dir>[,<input dir>].
   python3 - "$W/gocover/c" > "$W/buckets.txt" << 'PY'
 import os, sys
 root = sys.argv[1]

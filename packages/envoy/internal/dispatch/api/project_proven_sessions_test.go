@@ -21,15 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// provenSessionsRow is a project as a route answers it. ProvenSessions is nil where the answer
-// carries no proven_sessions, so an absent field is not read as a setting that is off.
 type provenSessionsRow struct {
 	Key            string `json:"key"`
 	ProvenSessions *bool  `json:"proven_sessions"`
 }
 
-// answeredProvenSessions is the proven_sessions of the project response answers. It fails t unless
-// response answered status, and when the answer carries no proven_sessions.
 func answeredProvenSessions(t *testing.T, what string, status int, response *httptest.ResponseRecorder) bool {
 	t.Helper()
 	if response.Code != status {
@@ -42,8 +38,6 @@ func answeredProvenSessions(t *testing.T, what string, status int, response *htt
 	return *row.ProvenSessions
 }
 
-// listedProvenSessions is project's proven_sessions as GET /api/v1/projects lists it. It fails t
-// when the list does not hold the project, or holds it with no proven_sessions.
 func listedProvenSessions(t *testing.T, handler http.Handler, project string) bool {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
@@ -63,9 +57,6 @@ func listedProvenSessions(t *testing.T, handler http.Handler, project string) bo
 	return false
 }
 
-// projectUpdate is a project.updated event: its writer, and the gated steps, the setting and the
-// default repository of the project row its payload carries, provenSessions nil where the payload
-// carries no proven_sessions and defaultRepo nil where it carries no default_repo.
 type projectUpdate struct {
 	actor          model.Actor
 	gatedSteps     []string
@@ -73,7 +64,6 @@ type projectUpdate struct {
 	defaultRepo    *string
 }
 
-// latestProjectUpdate is the last project.updated event of project.
 func latestProjectUpdate(t *testing.T, database *store.Store, project string) projectUpdate {
 	t.Helper()
 	var actor, payload []byte
@@ -99,16 +89,15 @@ func latestProjectUpdate(t *testing.T, database *store.Store, project string) pr
 	return update
 }
 
-// TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff: a new project answers
-// proven_sessions false on its create and on GET /api/v1/projects. The shared token's PUT turns the
-// setting on and appends project.updated naming the session that wrote it; a second PUT changes
-// nothing and appends nothing. A personal token with the person scope turns it off, and its event
-// names the person. A broker token scoped to another project turns the setting on, as the shared
-// token does, and its event names the session the token proved; one scoped to the project then
-// finds it on, changes nothing and appends nothing. The shared token's DELETE and the
-// project-scoped broker token's DELETE are 403 OAUTH_SCOPE_REQUIRED and leave it on; the personal
-// token's DELETE turns it off again, and its event names the person.
-func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *testing.T) {
+// TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings: a new project answers
+// proven_sessions false on its create and on GET /api/v1/projects. Turning the setting on and
+// turning it off are both writes of a setting, so each needs the settings scope: the shared token,
+// a personal token holding person alone, and broker tokens scoped to the project or to another,
+// none of which holds it, are 403 OAUTH_SCOPE_REQUIRED naming settings and change nothing. A
+// personal token holding settings alone turns the setting on and its event names the session it
+// acts as; a second PUT changes nothing and appends nothing. A personal token holding person and
+// settings turns it off, and its event names the person.
+func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	const project, writer = "PROVEN", "ses-turns-proven-sessions-on"
@@ -117,8 +106,6 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 	if answeredProvenSessions(t, "a person's create of "+project, http.StatusCreated, created) {
 		t.Errorf("the create of %s answers proven_sessions true, want false", project)
 	}
-	// requireSetting fails t unless the list shows the setting as want, and the project holds
-	// updates project.updated events.
 	requireSetting := func(t *testing.T, what string, want bool, updates int) {
 		t.Helper()
 		if listed := listedProvenSessions(t, rig.handler, project); listed != want {
@@ -128,8 +115,6 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 			t.Errorf("%s: %s holds %d project.updated events, want %d", what, project, count, updates)
 		}
 	}
-	// requireWriter fails t unless the last project.updated event of the project records recorded
-	// and carries the setting as want.
 	requireWriter := func(t *testing.T, what string, recorded model.Actor, want bool) {
 		t.Helper()
 		update := latestProjectUpdate(t, rig.database, project)
@@ -141,33 +126,14 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 			t.Errorf("%s: the project.updated event carries proven_sessions %v, want %t", what, update.provenSessions, want)
 		}
 	}
+	requireRefused := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
+			response.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
+			t.Errorf("%s: status=%d body=%s, want 403 %s naming settings", what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		}
+	}
 	requireSetting(t, "a new project", false, 0)
-
-	turnOn := func(t *testing.T) *httptest.ResponseRecorder {
-		return rig.serve(brokerRequest(t, http.MethodPut, path, map[string]any{
-			"actor": map[string]any{"kind": "session", "id": writer},
-		}, "Bearer agent-token", ""))
-	}
-	if !answeredProvenSessions(t, "the shared token's PUT", http.StatusOK, turnOn(t)) {
-		t.Errorf("the shared token's PUT answers proven_sessions false, want true")
-	}
-	requireSetting(t, "after the shared token's PUT", true, 1)
-	requireWriter(t, "the shared token's PUT", model.Actor{Kind: "session", ID: writer}, true)
-	if !answeredProvenSessions(t, "the shared token's second PUT", http.StatusOK, turnOn(t)) {
-		t.Errorf("the shared token's second PUT answers proven_sessions false, want true")
-	}
-	requireSetting(t, "after the shared token's second PUT", true, 1)
-
-	personal := mintPersonalToken(t, rig.handler, brokerTestPerson, "a person-scoped token", []string{model.ScopePerson}).Token
-	turnOff := func(t *testing.T) *httptest.ResponseRecorder {
-		return rig.serve(brokerRequest(t, http.MethodDelete, path, nil, "Bearer "+personal, ""))
-	}
-	person := model.Actor{Kind: "user", ID: brokerTestPerson, Proven: true}
-	if answeredProvenSessions(t, "the personal token's DELETE", http.StatusOK, turnOff(t)) {
-		t.Errorf("the personal token's DELETE answers proven_sessions true, want false")
-	}
-	requireSetting(t, "after the personal token's DELETE", false, 2)
-	requireWriter(t, "the personal token's DELETE", person, false)
 
 	caller := newBrokerCaller(t)
 	const own, other = "a-token-scoped-to-the-project", "a-token-scoped-to-another-project"
@@ -176,39 +142,62 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 		says.Projects = []string{scoped}
 		rig.broker.Says(token, says)
 	}
-	if !answeredProvenSessions(t, "the PUT of a broker token scoped to OTHER", http.StatusOK, rig.serve(caller.presenting(t, http.MethodPut, path, other, nil))) {
-		t.Errorf("the PUT of a broker token scoped to OTHER answers proven_sessions false, want true")
-	}
-	requireSetting(t, "after the PUT of a broker token scoped to OTHER", true, 3)
-	requireWriter(t, "the PUT of a broker token scoped to OTHER", model.Actor{Kind: "session", ID: brokerTestSession, Proven: true}, true)
-	if !answeredProvenSessions(t, "the PUT of a broker token scoped to "+project, http.StatusOK, rig.serve(caller.presenting(t, http.MethodPut, path, own, nil))) {
-		t.Errorf("the PUT of a broker token scoped to %s answers proven_sessions false, want true", project)
-	}
-	requireSetting(t, "after the PUT of a broker token scoped to "+project, true, 3)
-
-	for _, refusal := range []struct {
-		what string
-		send func(t *testing.T) *httptest.ResponseRecorder
-	}{
-		{"the shared token's DELETE", func(t *testing.T) *httptest.ResponseRecorder {
-			return rig.serve(brokerRequest(t, http.MethodDelete, path, nil, "Bearer agent-token", ""))
-		}},
-		{"the DELETE of a broker token scoped to " + project, func(t *testing.T) *httptest.ResponseRecorder {
-			return rig.serve(caller.presenting(t, http.MethodDelete, path, own, nil))
-		}},
+	personOnly := mintPersonalToken(t, rig.handler, brokerTestPerson, "a person-scoped token", []string{model.ScopePerson}).Token
+	actor := map[string]any{"actor": map[string]any{"kind": "session", "id": writer}}
+	for what, send := range map[string]func(t *testing.T) *httptest.ResponseRecorder{
+		"the shared token's PUT": func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.serve(brokerRequest(t, http.MethodPut, path, actor, "Bearer agent-token", ""))
+		},
+		"the person-scoped token's PUT": func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.serve(brokerRequest(t, http.MethodPut, path, nil, "Bearer "+personOnly, ""))
+		},
+		"the PUT of a broker token scoped to OTHER": func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.serve(caller.presenting(t, http.MethodPut, path, other, nil))
+		},
+		"the PUT of a broker token scoped to " + project: func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.serve(caller.presenting(t, http.MethodPut, path, own, nil))
+		},
 	} {
-		response := refusal.send(t)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() {
-			t.Errorf("%s: status=%d body=%s, want 403 %s", refusal.what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
-		}
-		requireSetting(t, "after "+refusal.what, true, 3)
+		requireRefused(t, what, send(t))
+		requireSetting(t, "after "+what, false, 0)
 	}
 
-	if answeredProvenSessions(t, "the personal token's second DELETE", http.StatusOK, turnOff(t)) {
-		t.Errorf("the personal token's second DELETE answers proven_sessions true, want false")
+	settingsOnly := mintPersonalToken(t, rig.handler, brokerTestPerson, "a settings-scoped token", []string{model.ScopeSettings}).Token
+	turnOn := func(t *testing.T) *httptest.ResponseRecorder {
+		return rig.serve(brokerRequest(t, http.MethodPut, path, actor, "Bearer "+settingsOnly, ""))
 	}
-	requireSetting(t, "after the personal token's second DELETE", false, 4)
-	requireWriter(t, "the personal token's second DELETE", person, false)
+	if !answeredProvenSessions(t, "the settings-scoped token's PUT", http.StatusOK, turnOn(t)) {
+		t.Errorf("the settings-scoped token's PUT answers proven_sessions false, want true")
+	}
+	requireSetting(t, "after the settings-scoped token's PUT", true, 1)
+	requireWriter(t, "the settings-scoped token's PUT", model.Actor{Kind: "session", ID: writer}, true)
+	if !answeredProvenSessions(t, "the settings-scoped token's second PUT", http.StatusOK, turnOn(t)) {
+		t.Errorf("the settings-scoped token's second PUT answers proven_sessions false, want true")
+	}
+	requireSetting(t, "after the settings-scoped token's second PUT", true, 1)
+
+	for what, send := range map[string]func(t *testing.T) *httptest.ResponseRecorder{
+		"the shared token's DELETE": func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.serve(brokerRequest(t, http.MethodDelete, path, nil, "Bearer agent-token", ""))
+		},
+		"the person-scoped token's DELETE": func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.serve(brokerRequest(t, http.MethodDelete, path, nil, "Bearer "+personOnly, ""))
+		},
+		"the DELETE of a broker token scoped to " + project: func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.serve(caller.presenting(t, http.MethodDelete, path, own, nil))
+		},
+	} {
+		requireRefused(t, what, send(t))
+		requireSetting(t, "after "+what, true, 1)
+	}
+
+	personal := mintPersonalToken(t, rig.handler, brokerTestPerson, "a person's settings token", []string{model.ScopePerson, model.ScopeSettings}).Token
+	turnOff := rig.serve(brokerRequest(t, http.MethodDelete, path, nil, "Bearer "+personal, ""))
+	if answeredProvenSessions(t, "the person's settings token's DELETE", http.StatusOK, turnOff) {
+		t.Errorf("the person's settings token's DELETE answers proven_sessions true, want false")
+	}
+	requireSetting(t, "after the person's settings token's DELETE", false, 2)
+	requireWriter(t, "the person's settings token's DELETE", model.Actor{Kind: "user", ID: brokerTestPerson, Proven: true}, false)
 }
 
 // TestSpecWriteAGatedStepsEventCarriesTheStoredSetting: the project.updated event a gated-steps
@@ -223,8 +212,7 @@ func TestSpecWriteAGatedStepsEventCarriesTheStoredSetting(t *testing.T) {
 	if update := latestProjectUpdate(t, database, project); update.provenSessions == nil || *update.provenSessions {
 		t.Errorf("with the setting off, the gated-steps event carries proven_sessions %v, want false", update.provenSessions)
 	}
-	if on := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions",
-		map[string]any{"actor": sessionActor()}, "agent-token"); on.Code != http.StatusOK {
+	if on := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
 		t.Fatalf("turn %s's setting on: status=%d body=%s", project, on.Code, on.Body.String())
 	}
 	steps := []string{model.GatedStepCriteria, model.GatedStepSpec}
@@ -255,10 +243,10 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 		{"a gated-steps publication", map[string]any{"steps": []string{model.GatedStepSpec}, "actor": sessionActor()}, "/gated-steps"},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			// Each write builds a server and a database of its own, so the two run side by side.
 			t.Parallel()
 			ctx := context.Background()
 			handler, database := newTestHandlerWithStore(t)
+			writer := personalTokenHolding(t, database, model.ScopeSettings)
 			const project = "REPO"
 			createAdviceProject(t, handler, project)
 
@@ -272,12 +260,11 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				answered <- agentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+write.path, write.body, "agent-token")
+				answered <- agentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+write.path, write.body, writer)
 			}()
 			if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, write.name, answered); answeredEarly {
 				t.Fatalf("%s answered %d %s while this test held %s's owner lock", write.name, early.Code, early.Body.String(), project)
 			}
-			// The default repository changes while the write waits on the project's owner lock.
 			if _, err := holder.Exec(ctx, `update projects set default_repo = 'acme/widgets' where key = $1`, project); err != nil {
 				t.Fatalf("set %s's default repository: %v", project, err)
 			}

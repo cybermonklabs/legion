@@ -1,16 +1,3 @@
-// Package delivery is a stored delivery of webhook intake: the message one attempt of the
-// receiver publishes to ENVOY_INTAKE_DELIVERIES and the processor takes through its route's
-// durable. Each attempt is stored under a subject of its
-// own (Subject), envoy.intake.deliveries.<route>.<token>.<attempt>, and its message id
-// (Nats-Msg-Id) is its route and its receipt token (MessageID), the same for every attempt, so a
-// copy within the stream's duplicate window adds no copy. The sender's id itself, X-GitHub-Delivery
-// or Slack's event_id, is carried in the stored message's body alone, never in a header, a
-// subject, a key or an object name, each of which holds its receipt token (Identity).
-// Its body is inline at or below InlineLimit, and otherwise an object of envoy_intake_bodies
-// named by its route, its receipt token, its digest and the attempt id the receiver made for its
-// request, so two copies of one delivery never share an object.
-//
-// Identity, Subject, Filter and MessageID define the receipt's identity and addressing.
 package delivery
 
 import (
@@ -31,89 +18,104 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ErrUnreadable is wrapped by Read's error for a message that is no delivery a receiver stored and
-// never reads as one: its subject, its content or its headers do not read or do not agree, or its
-// body is not the one its digest and its size name. An error of the body store's read of an
-// object, such as nats.ErrObjectNotFound, does not wrap it.
 var ErrUnreadable = errors.New("intake delivery: not a stored delivery")
 
-// Route is the route a delivery came in on.
 type Route string
 
-// The two routes the receiver serves.
 const (
 	GitHub Route = topology.IntakeGitHubRoute
 	Slack  Route = topology.IntakeSlackRoute
 )
 
-// Routes is both routes, so a test that walks them covers a route added later.
 func Routes() []Route { return []Route{GitHub, Slack} }
 
-// Identity is a validated route, receipt token and complete raw-body digest.
-// Its zero value is not a receipt identity. Construct one with NewIdentity.
 type Identity struct {
 	route  Route
 	token  string
 	digest string
 }
 
-// NewIdentity validates route and digest before deriving the receipt token.
-// Supplied IDs retain bus.SenderToken. Slack alone permits an empty sender ID,
-// whose token is body followed by the first 28 lowercase-hex digest characters.
-func NewIdentity(route Route, senderID, digest string) (Identity, error) {
-	if !slices.Contains(Routes(), route) {
-		return Identity{}, fmt.Errorf("the receiver serves no route %q", route)
+func (d Delivery) Identity() (Identity, error) {
+	if !slices.Contains(Routes(), d.Route) {
+		return Identity{}, fmt.Errorf("the receiver serves no route %q", d.Route)
 	}
-	if !isDigest(digest) {
-		return Identity{}, fmt.Errorf("the digest %q is no sha256 in lowercase hex", digest)
+	if !isDigest(d.Digest) {
+		return Identity{}, fmt.Errorf("the digest %q is no sha256 in lowercase hex", d.Digest)
 	}
-	if senderID == "" {
-		if route != Slack {
-			return Identity{}, errors.New("the delivery has no sender's id")
+	identity := Identity{route: d.Route, digest: d.Digest}
+	switch {
+	case d.TargetAppID != "":
+		if !d.validTargetAppID(d.TargetAppID) || d.SenderID == "" {
+			return Identity{}, errors.New("its target App ID requires a GitHub integration status with a sender ID and a canonical App ID")
 		}
-		return Identity{route: route, token: "body" + digest[:28], digest: digest}, nil
+		identity.token = appStatusToken(d.SenderID, d.TargetAppID)
+	case d.SenderID != "":
+		identity.token = bus.SenderToken(d.SenderID)
+	case d.Route == Slack:
+		identity.token = "body" + d.Digest[:28]
+	default:
+		return Identity{}, errors.New("the delivery has no sender's id")
 	}
-	return Identity{route: route, token: bus.SenderToken(senderID), digest: digest}, nil
+	return identity, nil
 }
 
-// Route is the verified request's route.
+func (d *Delivery) SetTargetAppID(id string) {
+	d.TargetAppID = ""
+	if d.validTargetAppID(id) {
+		d.TargetAppID = id
+	}
+}
+
+func (d Delivery) validTargetAppID(id string) bool {
+	return d.Route == GitHub && d.Event == "status" && d.TargetType == "integration" && contracts.IsGithubAppID(id)
+}
+
+const statusPrefix = "stat"
+
+func appStatusToken(senderID, appID string) string {
+	h := sha256.New()
+	var length [21]byte
+	for _, field := range [...]string{senderID, appID} {
+		prefix := strconv.AppendInt(length[:0], int64(len(field)), 10)
+		_, _ = h.Write(append(prefix, ':'))
+		_, _ = h.Write([]byte(field))
+	}
+	var sum [sha256.Size]byte
+	var token [tokenLength]byte
+	copy(token[:], statusPrefix)
+	hex.Encode(token[len(statusPrefix):], h.Sum(sum[:0])[:14])
+	return string(token[:])
+}
+
 func (identity Identity) Route() Route { return identity.route }
 
-// Token is the receipt's fixed-width token, shared by every attempt.
 func (identity Identity) Token() string { return identity.token }
 
-// tokenLength is the width in ASCII bytes of either receipt-token variant.
 const tokenLength = 32
 
-// ValidToken checks only the route-aware token grammar, not its relation to content.
-// Both routes admit 32 lowercase-hex bytes. Slack also admits body and 28 lowercase-hex bytes.
 func ValidToken(route Route, token string) bool {
 	if !slices.Contains(Routes(), route) || len(token) != tokenLength {
 		return false
 	}
-	return lowerHex(token) || (route == Slack && strings.HasPrefix(token, "body") && lowerHex(token[4:]))
+	return lowerHex(token) ||
+		((route == Slack && token[:4] == "body" || route == GitHub && token[:4] == statusPrefix) && lowerHex(token[4:]))
 }
 
-// Subject is the subject one attempt of the receiver stores a delivery under:
-// envoy.intake.deliveries.<route>.<token>.<attempt>.
 func Subject(identity Identity, attempt string) string {
 	return bus.IntakeDeliverySubjects + "." + string(identity.route) + "." + identity.token + "." + attempt
 }
 
-// Filter is the subject filter of route's durable: every attempt of every delivery of the route.
 func Filter(route Route) string {
 	return bus.IntakeDeliverySubjects + "." + string(route) + ".>"
 }
 
-// MessageID is <route>.<token>, shared by every attempt within the duplicate window.
-// Equal supplied IDs on the two routes never meet.
 func MessageID(identity Identity) string { return string(identity.route) + "." + identity.token }
 
-// Durable is the name of route's durable on the delivery stream, which Filter filters.
 func Durable(route Route) string {
 	if route == Slack {
 		return bus.IntakeSlackDurable
@@ -121,86 +123,52 @@ func Durable(route Route) string {
 	return bus.IntakeGitHubDurable
 }
 
-// HookLabel is the hook label of a signed GitHub request: its X-GitHub-Hook-ID as GitHub sent it,
-// the webhook's id, which the hook list keys each hook on. The receiver stores it with the
-// delivery and counts the delivery under it, and the processor looks it up on its hook list; the
-// target type is no part of it, and the receiver's "intake stored" line carries
-// X-GitHub-Hook-Installation-Target-Type and X-GitHub-Hook-ID apart, as GitHub sent them.
 func HookLabel(hookID string) string { return hookID }
 
-// InlineLimit is the largest body a stored delivery carries inline; a larger one is an object.
 const InlineLimit = topology.IntakeInlineLimit
 
-// LargestMessage is the most bytes a stored delivery's message takes, its header block and its
-// content together: the delivery stream's largest message, which equals nats-server's default
-// max_payload, past which nats.go refuses a publish before it sends it (nats.go v1.55.0 publish
-// counts the header block and the data alike). Only a Slack delivery reaches it, through its
-// content's sender's id, which Slack bounds nowhere; GitHub's sender's id is a request header.
 const LargestMessage = topology.IntakeLargestMessage
 
-// Delivery is one stored delivery.
 type Delivery struct {
-	// Route is the route it came in on.
-	Route Route
-	// Attempt is the id the receiver made for the request that stored it.
-	Attempt string
-	// Hook is the hook label the receiver gave it (HookLabel): the bare X-GitHub-Hook-ID of a
-	// signed GitHub request, with no target type; empty for a Slack event.
-	Hook string
-	// TargetType is X-GitHub-Hook-Installation-Target-Type, unchanged; empty for Slack.
-	TargetType string
-	// Event is GitHub's X-GitHub-Event, or Slack's event type.
-	Event string
-	// SenderID is X-GitHub-Delivery or exact-case event_id, empty for Slack's body-token variant.
-	SenderID string
-	// Received is when the receiver read the request's first byte.
-	Received time.Time
-	// Digest is the body's sha256, in hex.
-	Digest string
-	// Size is the body's length in bytes.
-	Size int64
-	// Object names the body's object of envoy_intake_bodies; empty where the body is inline.
-	Object string
-	// Body is the body, inline or read back from its object.
-	Body []byte
+	Route       Route
+	Attempt     string
+	Hook        string
+	TargetType  string
+	TargetAppID string
+	Event       string
+	SenderID    string
+	Received    time.Time
+	Digest      string
+	Size        int64
+	Object      string
+	Body        []byte
 }
 
-// ObjectName is the name of the object one attempt of the receiver puts a large body under: its
-// route, its receipt token, its digest and the attempt's id,
-// <route>.<token>.<digest>.<attempt>, so no sender's id of any length goes into a name, and the
-// name gives the subject of the attempt that stores the delivery naming it.
 func ObjectName(identity Identity, attempt string) string {
 	return string(identity.route) + "." + identity.token + "." + identity.digest + "." + attempt
 }
 
-// The headers of a stored delivery beside its message id (nats.MsgIdHdr). Its route, its receipt
-// token and its attempt are its subject's, and its sender's id is its content's. The hook and the
-// event are absent where the delivery has none, and the object where its body is inline.
 const (
-	hookHeader       = "Envoy-Intake-Hook"
-	targetTypeHeader = "X-GitHub-Hook-Installation-Target-Type"
-	eventHeader      = "Envoy-Intake-Event"
-	receivedHeader   = "Envoy-Intake-Received"
-	digestHeader     = "Envoy-Intake-Digest"
-	sizeHeader       = "Envoy-Intake-Size"
-	objectHeader     = "Envoy-Intake-Object"
+	hookHeader        = "Envoy-Intake-Hook"
+	targetTypeHeader  = "X-GitHub-Hook-Installation-Target-Type"
+	targetAppIDHeader = "X-GitHub-Hook-Installation-Target-ID"
+	eventHeader       = "Envoy-Intake-Event"
+	receivedHeader    = "Envoy-Intake-Received"
+	digestHeader      = "Envoy-Intake-Digest"
+	sizeHeader        = "Envoy-Intake-Size"
+	objectHeader      = "Envoy-Intake-Object"
 )
 
-// Message is the stream message d is stored as: its Subject, its headers, its message id and its
-// body, the sender's id within it, with the body inline where it is small. Its headers are every
-// header the publish sends, the stream it expects (Nats-Expected-Stream) included, so the header
-// block Message counts is the one nats-server receives.
-//
-// The message's content is the sender's id after its length in decimal and a colon, then the body
-// where it is inline: a header holds no id a sender may send whole, since nats.go trims a header
-// value's white space and turns a line break into a space, and nats-server refuses a header block
-// above 65,535 bytes. Message refuses a delivery the message would not give back whole: an
-// invalid receipt identity, an attempt id that is no subject token, no received time, a size
-// that is not its body's, a hook or an event a header would change, headers above the block
-// nats-server stores, a message above LargestMessage, and an Object other than ObjectName's for a
-// body above InlineLimit or any Object for one at or below it.
 func (d Delivery) Message() (*nats.Msg, error) {
-	identity, err := d.check()
+	return d.message(false)
+}
+
+func (d *Delivery) PrepareMessage() (*nats.Msg, error) {
+	return d.message(true)
+}
+
+func (d *Delivery) message(prepare bool) (*nats.Msg, error) {
+	identity, err := d.check(prepare)
 	if err != nil {
 		return nil, fmt.Errorf("intake delivery: %w", err)
 	}
@@ -212,6 +180,9 @@ func (d Delivery) Message() (*nats.Msg, error) {
 	}
 	if d.TargetType != "" {
 		header.Set(targetTypeHeader, d.TargetType)
+	}
+	if d.TargetAppID != "" {
+		header.Set(targetAppIDHeader, d.TargetAppID)
 	}
 	if d.Event != "" {
 		header.Set(eventHeader, d.Event)
@@ -241,8 +212,6 @@ func (d Delivery) Message() (*nats.Msg, error) {
 	return &nats.Msg{Subject: Subject(identity, d.Attempt), Header: header, Data: data}, nil
 }
 
-// headerBlock is the length of header's block as nats.go v1.55.0 writes it (Msg.headerSize): its
-// version line, each header's name, value and framing, and the blank line that ends it.
 func headerBlock(header nats.Header) int {
 	n := len("NATS/1.0\r\n") + len("\r\n")
 	for name, values := range header {
@@ -253,9 +222,8 @@ func headerBlock(header nats.Header) int {
 	return n
 }
 
-// check answers d's identity, or why no message holds d and gives it back whole.
-func (d Delivery) check() (Identity, error) {
-	identity, err := NewIdentity(d.Route, d.SenderID, d.Digest)
+func (d *Delivery) check(prepare bool) (Identity, error) {
+	identity, err := d.Identity()
 	if err != nil {
 		return Identity{}, err
 	}
@@ -280,6 +248,9 @@ func (d Delivery) check() (Identity, error) {
 		return identity, nil
 	}
 	want := ObjectName(identity, d.Attempt)
+	if prepare && d.Object == "" {
+		d.Object = want
+	}
 	if d.Object == want {
 		return identity, nil
 	}
@@ -299,8 +270,6 @@ func (d Delivery) check() (Identity, error) {
 	return Identity{}, fmt.Errorf("a body of %d bytes is the object %q of its attempt, not %q", d.Size, want, d.Object)
 }
 
-// subjectToken reports whether s is one subject token: not empty, and of printable ASCII but for
-// the separator and the wildcards.
 func subjectToken(s string) bool {
 	if s == "" {
 		return false
@@ -313,10 +282,8 @@ func subjectToken(s string) bool {
 	return true
 }
 
-// isDigest reports whether s is a sha256 in lowercase hex.
 func isDigest(s string) bool { return len(s) == 2*sha256.Size && lowerHex(s) }
 
-// lowerHex reports whether s is of lowercase hex digits alone.
 func lowerHex(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
@@ -326,24 +293,14 @@ func lowerHex(s string) bool {
 	return true
 }
 
-// HeaderKeeps reports whether a header carries v as it is: nats.go trims a header value's
-// white space and turns each line break into a space (nats.go v1.55.0 writeHeaderValue).
 func HeaderKeeps(v string) bool {
 	return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n")
 }
 
-// ErrHeaderBlock is Message's refusal of a delivery whose headers take more than the header block
-// nats-server stores.
 var ErrHeaderBlock = errors.New("the header block is too large")
 
-// ErrMessageTooLarge is Message's refusal of a delivery whose message takes more than
-// LargestMessage.
 var ErrMessageTooLarge = errors.New("the message is too large")
 
-// Read is the delivery msg stores, with its body read back whole from bodies where it is an
-// object; an inline body shares msg's Data. A message that is no delivery a receiver stored, or
-// whose body is not the one its digest and its size name, is refused with ErrUnreadable. When
-// reading the object fails, Read returns the validated delivery metadata without Body beside err.
 func Read(ctx context.Context, msg *nats.Msg, bodies nats.ObjectStore) (Delivery, error) {
 	d, identity, rest, err := parse(msg)
 	if err != nil {
@@ -369,10 +326,13 @@ func Read(ctx context.Context, msg *nats.Msg, bodies nats.ObjectStore) (Delivery
 	return d, nil
 }
 
-// parse validates the receipt identity, headers and framing without reading an object body.
 func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
-	if headerBlock(msg.Header) > math.MaxUint16 {
+	block := headerBlock(msg.Header)
+	switch {
+	case block > math.MaxUint16:
 		return Delivery{}, Identity{}, nil, errors.New("its headers exceed the stored header block cap")
+	case block+len(msg.Data) > LargestMessage:
+		return Delivery{}, Identity{}, nil, errors.New("its message exceeds the stored message cap")
 	}
 	for _, name := range []string{hookHeader, targetTypeHeader, eventHeader} {
 		if !HeaderKeeps(msg.Header.Get(name)) {
@@ -387,14 +347,28 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 	if !ok {
 		return Delivery{}, Identity{}, nil, errors.New("its content holds no sender's id")
 	}
-	// NewIdentity validates the complete digest before deriving a body-token suffix.
-	digest := msg.Header.Get(digestHeader)
-	identity, err := NewIdentity(route, senderID, digest)
+	d := Delivery{
+		Route:      route,
+		Attempt:    attempt,
+		Hook:       msg.Header.Get(hookHeader),
+		TargetType: msg.Header.Get(targetTypeHeader),
+		Event:      msg.Header.Get(eventHeader),
+		SenderID:   senderID,
+		Digest:     msg.Header.Get(digestHeader),
+		Object:     msg.Header.Get(objectHeader),
+	}
+	if apps, present := msg.Header[targetAppIDHeader]; present {
+		if len(apps) != 1 || apps[0] == "" {
+			return Delivery{}, Identity{}, nil, errors.New("its target App ID header must hold exactly one nonempty value")
+		}
+		d.TargetAppID = apps[0]
+	}
+	identity, err := d.Identity()
 	if err != nil {
 		return Delivery{}, Identity{}, nil, err
 	}
 	if identity.Token() != token {
-		return Delivery{}, Identity{}, nil, errors.New("its subject's token does not match its sender's id and digest")
+		return Delivery{}, Identity{}, nil, errors.New("its subject's token does not match its receipt identity")
 	}
 	if id := msg.Header.Get(nats.MsgIdHdr); id != MessageID(identity) {
 		return Delivery{}, Identity{}, nil, fmt.Errorf("its message id %q is not its route's and its receipt token's", id)
@@ -407,25 +381,13 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 	if err != nil || size < 0 {
 		return Delivery{}, Identity{}, nil, fmt.Errorf("its size %q is no count of bytes", msg.Header.Get(sizeHeader))
 	}
-	object := msg.Header.Get(objectHeader)
-	if (object == "") != (size <= InlineLimit) {
-		return Delivery{}, Identity{}, nil, fmt.Errorf("a body of %d bytes with the object %q, where a body above %d bytes alone is an object", size, object, InlineLimit)
+	if (d.Object == "") != (size <= InlineLimit) {
+		return Delivery{}, Identity{}, nil, fmt.Errorf("a body of %d bytes with the object %q, where a body above %d bytes alone is an object", size, d.Object, InlineLimit)
 	}
-	return Delivery{
-		Route:      route,
-		Attempt:    attempt,
-		Hook:       msg.Header.Get(hookHeader),
-		TargetType: msg.Header.Get(targetTypeHeader),
-		Event:      msg.Header.Get(eventHeader),
-		SenderID:   senderID,
-		Received:   received.UTC(),
-		Digest:     digest,
-		Size:       size,
-		Object:     object,
-	}, identity, rest, nil
+	d.Received, d.Size = received.UTC(), size
+	return d, identity, rest, nil
 }
 
-// parseSubject is the route, the receipt token and the attempt of a delivery's subject.
 func parseSubject(s string) (route Route, token, attempt string, err error) {
 	rest, ok := strings.CutPrefix(s, bus.IntakeDeliverySubjects+".")
 	if !ok {
@@ -445,11 +407,8 @@ func parseSubject(s string) (route Route, token, attempt string, err error) {
 	return Route(routeToken), token, attempt, nil
 }
 
-// parseContent is the sender's id a delivery's content holds after its length and a colon, and
-// the content past it.
 func parseContent(data []byte) (senderID string, rest []byte, ok bool) {
 	colon := bytes.IndexByte(data, ':')
-	// A length of more digits than an int's could not be the length of data's tail.
 	if colon <= 0 || colon > 9 {
 		return "", nil, false
 	}
@@ -467,9 +426,6 @@ func parseContent(data []byte) (senderID string, rest []byte, ok bool) {
 	return string(tail[:n]), tail[n:], true
 }
 
-// readObject reads the body of size bytes and sha256 digest that the object name of bodies holds,
-// whole: nats.go checks the bytes it reads against the object's own digest at the read's end, and
-// the object's digest and size are read against the delivery's before.
 func readObject(ctx context.Context, bodies nats.ObjectStore, name string, size int64, digest []byte) ([]byte, error) {
 	if bodies == nil {
 		return nil, fmt.Errorf("intake delivery: no body store to read the object %s from", name)

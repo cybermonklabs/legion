@@ -28,9 +28,6 @@ function block(id: string, type: string, from: number): ArtifactBlock {
   };
 }
 
-/** A `shaped` link to block `to` of the spec, stale or not. Its other fact and its events say the
- *  opposite - a stale link's block has not changed since the tie, and a fresh one's has, by its
- *  events too - so a reader of anything but `stale` marks the wrong blocks. */
 function link(to: string, stale: boolean, document = "CORE-1/spec"): DecisionLink {
   return {
     changed_since_tie: !stale,
@@ -128,9 +125,6 @@ test("an open and a declined ask mark nothing stale, and an answered one does", 
   expect(staleSpecBlocks(asks, "CORE-1/spec")).toEqual(["p-answered"]);
 });
 
-// A block whose own text changed after the tie, the decision unchanged since, is not stale: the
-// server's `stale` says the decision changed after the block, and its `changed_since_tie` and
-// events say only that the block changed, which marks nothing.
 test("a block is marked by its link's stale alone, never by its own change since the tie", () => {
   const changedSinceTie: IssueDecisions = {
     ...decisions,
@@ -206,7 +200,6 @@ const references: GraphReferences = {
       }),
       source_seq: null,
     },
-    // An edge that is not a part of the spec, which the read never holds, is not a block of it.
     {
       created_at: "2026-10-01T00:00:00Z",
       direction: "in",
@@ -218,8 +211,6 @@ const references: GraphReferences = {
   node: graphNode({ id: "artifact-1", kind: "artifact" }),
 };
 
-// In the document: the intro paragraph, then `## Plan` and its paragraph, then `## Rollout` and
-// its paragraph. The listing's order is by position, whatever order it arrives in.
 const blocks: ArtifactBlock[] = [
   block("p-rollout", "paragraph", 60),
   block("h-plan", "heading", 20),
@@ -242,8 +233,6 @@ test("changed since a read: the blocks above its version, named by the heading o
   const changed = changedSinceRead(blocks, specBlockParts(references), 3);
   expect(changed).toEqual({
     blockIds: ["p-intro", "p-plan"],
-    // A block before any heading is named by its own text; a heading is named once however many
-    // of its blocks changed.
     headings: ["Why we need notices at all.", "Plan"],
     version: 3,
   });
@@ -268,7 +257,5 @@ test("the editor's block marks: stale blocks with their title, changed blocks wi
     { blockId: "p-intro", className: changedSinceReadMark },
     { blockId: "p-plan", className: changedSinceReadMark },
   ]);
-  // A block is marked for a decision that changed after it (`DecisionLink.stale`), so the title
-  // names the decision's change and not one of the block's.
   expect(STALE_BLOCK_TITLE).toBe("A decision that shaped this block changed after it.");
 });

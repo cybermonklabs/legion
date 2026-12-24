@@ -39,7 +39,7 @@ Each item below names an input and its default, then what it means.
 - `BASE_COMMIT` — the merge base of `main` and the checkout's commit
 
   the commit that build is built from when `BASE_BIN` is unset, which must be in this checkout's history.
-  Unset, it is the `main` commit the branch's latest merge of `main` took: the script reads the merge base of `main` and the checkout's commit from `origin` with [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh) and fetches that commit where the checkout lacks it, as [`dispatch-openapi-document.sh`](./dispatch-openapi-document.md) does.
+  Unset, it is the `main` commit the branch's latest merge of `main` took: the script reads the merge base of `main` and the checkout's commit from `origin` with [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh) and fetches that commit where the checkout lacks it.
   A fixed commit would fall behind `main`: once `main` edits a migration that commit's build applied as another text, that build refuses the database this build migrates.
   A checkout whose commit is not on `origin`, such as an unpushed head, or that is its own merge base with `main`, is refused: set `BASE_COMMIT` or `BASE_BIN` there
 
@@ -109,7 +109,9 @@ Each item below names a subtest, then what it requires.
 
 - `c-l-served (7) …` — at Host `old`: `GET /auth/start`, `GET /auth/callback`, and cookie writes with Origin `old`, with Origin `a`, and with no Origin and `Sec-Fetch-Site: same-origin`; then a document socket (`/ws/doc/<artifact>`) with the session cookie and Origin `old` at Host `old`, with and without an `Authorization` header beside the cookie, beside the same socket at Host `b`
 
-  404, 404, and 403 `ORIGIN_REFUSED` for each write; the socket at `b` is granted read-write and neither socket at `old` is
+  404, 404, and 403 `ORIGIN_REFUSED` for each write.
+  The cookie alone gets a read-write socket at `b`.
+  Basic beside the cookie at `b` gets `401 UNAUTHORIZED`; at `old`, the origin fence returns `403 ORIGIN_REFUSED` before checking the credential.
 
 - `c-l-refs …` — a document and a comment that hold links to four issues, at `a`, `b`, `old` and `other`;
   `GET /api/v1/references?from=` the document, before and after `envoy-dispatch rebuild-refs` run beside the server with its settings, `?to=` each link, and `?from=` the comment;

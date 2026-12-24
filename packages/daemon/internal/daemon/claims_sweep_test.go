@@ -11,24 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The minute sweep's list (sweepClaims) holds, beside the project's live claims, an entry for each
-// machine the supervisor holds whose claim the live read does not, so a claim retired at the read
-// and retried while the sweep's reconciliation runs is refreshed by that same sweep, as main's
-// read of every claim made it: the retired claim's entry is in the list, and the plugin refresh
-// judges the token by its machine as it stands when it runs (refreshStalePlugins), now registered
-// on a stale contract, and posts its StalePlugin. A refresh handed the live claims alone posts
-// nothing for it. The list's read is one read of the project's live claims, which returns no row
-// of the fixture's retired history, poisoned.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	seedHistory(t, pool, true)
-	// The deployment ships the plugin of contract 24, below the daemon's own: a claim registered on
-	// it is one the plugin refresh relaunches (staleForTheLane).
 	sup, _ := newPluginSupervisor(t, 24, true)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
@@ -64,18 +55,16 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Fatalf("the sweep's list %v holds no entry of the retired claim's machine", claims)
 	}
 
-	// The retry the operator makes while the sweep's reconciliation runs: the claim's machine
-	// launches it again, and its agent registers on a stale contract.
 	machine, _ := sup.Machine(token)
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: machine.Claim().Generation,
 		Session: retired.Session, SessionFile: retired.SessionFile, CapabilityHash: []byte("208"), PluginContract: 24}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
 	s.refreshStalePlugins(ctx, live, "sweep")
@@ -92,7 +81,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	}
 }
 
-// A start after restart loads the retired role on demand and resumes its recorded session.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -142,7 +130,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	if !ok {
 		t.Fatalf("the start did not load %s", token)
 	}
-	restored.Wait()
+	testwait.Returns(t, "the restored machine's decisions in flight to end", restored.Wait)
 	if got := restored.Claim(); got.State == supervise.StateRetired || got.Session != "ses-implementer" {
 		t.Errorf("the implementer after the start is %s on session %q, want it retried on its kept session", got.State, got.Session)
 	}

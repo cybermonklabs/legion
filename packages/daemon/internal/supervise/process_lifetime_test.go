@@ -23,8 +23,6 @@ func TestAFalseDeathCannotUndoARealTurnBoundaryAtTheSameClockInstant(t *testing.
 			if h.claim().ProcessEnded.TurnClosedAt.IsZero() {
 				t.Fatal("the death saved no undo for the turn it closed")
 			}
-			// Both actual boundaries happen at exactly the death's timestamp. A comparison of
-			// LastTurnEnd alone (or even both turn times) cannot distinguish them from its close.
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 			if boundary == "new turn" {
 				h.must(StreamTurnStart{Claim: h.token})
@@ -51,8 +49,6 @@ func TestAFalseDeathRestoresItsTurnAfterRestartWithoutBorrowingNotificationFacts
 	h.clock.Advance(time.Second)
 	h.observe(runtime.Gone)
 	ended, owed := h.claim().ProcessEnded, h.claim().StartOwedSince
-	// The running verdict comes before the boot's replay: a fresh pacer would let the replay run
-	// at once and let the process go, which is no false death any more.
 	h.restart()
 	if c := h.claim(); c.ProcessEnded != ended || !c.StartOwedSince.Equal(owed) {
 		t.Fatalf("the restart moved source facts: %+v, %s, want %+v, %s", c.ProcessEnded, c.StartOwedSince, ended, owed)
@@ -67,10 +63,6 @@ func TestAFalseDeathRestoresItsTurnAfterRestartWithoutBorrowingNotificationFacts
 	}
 }
 
-// decisionOwedStore owes, while owing is set, every claim write that carries a death decision
-// (Claim.DeathCharged), as a database that drops the connection under the decision's write would,
-// and takes every other claim write, the bare observation of the process's end among them
-// (persistEndedObservation).
 type decisionOwedStore struct {
 	*memStore
 	owing *atomic.Bool
@@ -83,11 +75,6 @@ func (s decisionOwedStore) PutClaim(ctx context.Context, c Claim) error {
 	return s.memStore.PutClaim(ctx, c)
 }
 
-// A death in a turn whose decision write the store owes leaves the store the observation of the
-// end over the turn still open, since the close of the turn was the decision's to write. After a
-// restart from that row, the same death decided again closes the turn, and a running verdict of
-// that same process then opens it again from its own start, in memory and in the store: no undo
-// of the close the store never took may stand beside the close it did take.
 func TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote(t *testing.T) {
 	t.Parallel()
 	owing := &atomic.Bool{}

@@ -42,9 +42,6 @@ func storedLinks(t *testing.T, pool *pgxpool.Pool, key string) []record.PullRequ
 	return links
 }
 
-// planRoot seeds a root in testing on a single-task plan whose task a holds a branch of its own.
-// The plan and a's branch are written first, so the seed at testing (seedTestingRoot) places a at
-// its tester's step, with the runs of its walk, and writes no default plan beside it.
 func planRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	seedStepsPlan(t, pool, "LEGION-208", 1, "tester")
@@ -55,8 +52,6 @@ func planRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return seedTestingRoot(t, pool)
 }
 
-// The set of an issue's pull requests is the pull request of each of its tasks and each pull
-// request it links in Dispatch, in any repository, and no other (dispatch://INFRA-5910 D2, D3).
 func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 	t.Parallel()
 	const status = "in_progress"

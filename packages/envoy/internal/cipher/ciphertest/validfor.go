@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/ciphertest/validfor.go
-
 package ciphertest
 
 import (
@@ -9,25 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// validForCap and validForSkew are the bounds of a live introspection answer's valid_for as the
-// requirement states them: at most eight seconds, and no later than one second before the
-// token's expiry. They are written here rather than read from the broker's own
-// oauthwire.MaxValidFor, so a broker that widens that figure fails every test that holds its
-// answers to RequireValidFor.
 const (
 	validForCap  = 8 * time.Second
 	validForSkew = time.Second
 )
 
-// RequireValidFor fails t unless answer, which the broker wrote at some moment between sent and
-// received on the clock this test shares with it, says how long it holds as the broker must. An
-// answer that is not active carries no valid_for. An active one carries the whole seconds from
-// that moment until the soonest of eight seconds later, one second before its exp, and its
-// not_held_until, rounded down and never below 0, and 0 where it names no exp. The moment itself
-// is unknown, so what passes is the count at received up to the count at sent: a broker that
-// leaves the member out, counts past the expiry or the deadline, rounds a fraction up or widens
-// the cap answers outside that range. The expiry and the deadline are read from the answer, so a
-// test holds those two members to what it set on its own.
 func RequireValidFor(t testing.TB, answer oauthwire.Introspection, sent, received time.Time) {
 	t.Helper()
 	if !answer.Active {
@@ -47,7 +31,6 @@ func RequireValidFor(t testing.TB, answer oauthwire.Introspection, sent, receive
 	}
 }
 
-// heldFor is the whole seconds answer may say it holds when its broker read now on its clock.
 func heldFor(answer oauthwire.Introspection, now time.Time) int64 {
 	if answer.ExpiresAt == 0 {
 		return 0

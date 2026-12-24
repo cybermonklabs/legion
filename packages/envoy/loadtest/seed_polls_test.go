@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,8 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
@@ -44,7 +41,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Fatalf("makePollsPlan: %v", err)
 	}
 
-	// 300 block specs: 120×1 + 120×2 + 60×3 = 540 blocks.
 	if len(plan.blockSpecs) != 300 {
 		t.Fatalf("block specs = %d, want 300", len(plan.blockSpecs))
 	}
@@ -68,7 +64,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Errorf("plain docs = %d, want 700", len(plan.plainDocIDs))
 	}
 
-	// 60 copies, distinct issues.
 	if len(plan.copies) != 60 {
 		t.Fatalf("copies = %d, want 60", len(plan.copies))
 	}
@@ -80,7 +75,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		copyIssues[cp.issue.Key] = true
 	}
 
-	// 100 reply chains: 60 depth-1, 30 depth-5, 10 depth-50.
 	if len(plan.chains) != 100 {
 		t.Fatalf("chains = %d, want 100", len(plan.chains))
 	}
@@ -95,7 +89,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Errorf("chain depths = %v, want 1:60 5:30 50:10", depths)
 	}
 
-	// 100 unanchored + 100 anchored asks, 100 messages.
 	unanchored, anchored := 0, 0
 	for _, ak := range plan.asks {
 		if ak.anchored {
@@ -114,7 +107,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Errorf("messages = %d, want 100", len(plan.messages))
 	}
 
-	// 200 empty + 200 full answer windows, at least 20 passing max_chars=8000, disjoint session sets.
 	if len(plan.emptySessions) != 200 || len(plan.fullWindows) != 200 {
 		t.Fatalf("sessions: empty=%d full=%d, want 200 and 200", len(plan.emptySessions), len(plan.fullWindows))
 	}
@@ -137,15 +129,13 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		if w.items > maxItems {
 			maxItems = w.items
 		}
-		if w.passesMaxChars {
+		const maxChars = 8000
+		if w.items*w.textLen > maxChars {
 			passing++
-			if (w.items-1)*w.textLen <= pollsAnswersMaxChars {
-				t.Errorf("passing session %s (%d items × %d chars) does not exceed max_chars=%d before last item",
-					w.sessionID, w.items, w.textLen, pollsAnswersMaxChars)
+			if (w.items-1)*w.textLen <= maxChars || (w.items-2)*w.textLen > maxChars {
+				t.Errorf("session %s (%d items × %d chars) must exceed %d just before its last item",
+					w.sessionID, w.items, w.textLen, maxChars)
 			}
-		} else if w.items*w.textLen > pollsAnswersMaxChars {
-			t.Errorf("non-passing session %s (%d items × %d chars) exceeds max_chars=%d",
-				w.sessionID, w.items, w.textLen, pollsAnswersMaxChars)
 		}
 		body := pollsCommentBody(1, "Polls answer: ", w.textLen)
 		if len(body) != w.textLen || strings.TrimSpace(body) != body {
@@ -189,9 +179,16 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 			_, _ = io.WriteString(w, list)
 			return
 		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "expected a post", http.StatusMethodNotAllowed)
+			return
+		}
 		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		key := r.Header.Get(contracts.IdempotencyKeyHeader)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		key := r.Header.Get("Idempotency-Key")
 		mu.Lock()
 		if to, ok := body["reply_to"].(string); ok {
 			replyTo = to
@@ -203,24 +200,27 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "closed", "code": "ISSUE_CLOSED"})
 		case notKept[key]:
-			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			w.Header().Set("Idempotency-Replayed", "?1")
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not kept", "code": contracts.IdempotencyAnswerNotKept})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not kept", "code": "ANSWER_NOT_KEPT"})
 		default:
 			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": "KEY_COMMITTED"})
 		}
 	}))
 	defer srv.Close()
-	ctx := context.Background()
+	ctx := t.Context()
 	a := newAPI(srv.URL, "token", 2)
 
 	chains, err := writePollsReplyChains(ctx, a, []pollsChainPlan{{issue: issue, depth: 1}})
 	if err != nil || len(chains) != 1 || !slices.Equal(chains[0].CommentIDs, []string{"root", "reply"}) {
 		t.Fatalf("the landed chain gave %+v (%v), want its root and reply read back as root and reply", chains, err)
 	}
-	if replyTo != "root" {
-		t.Errorf("the reply named reply_to %q, want the root read back", replyTo)
+	mu.Lock()
+	target := replyTo
+	mu.Unlock()
+	if target != "root" {
+		t.Errorf("the reply named reply_to %q, want the root read back", target)
 	}
 	unanchored, _, err := writePollsAsks(ctx, a, []pollsAskPlan{{issue: issue, question: question}})
 	if err != nil || !slices.Equal(unanchored, []string{"ask"}) {
