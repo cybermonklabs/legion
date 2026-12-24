@@ -80,6 +80,9 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 			p.t.Logf("listener %s on port %d:\n%s", machine, l.Port, l.Output.String())
 		}
 	})
+	if p.beat != nil {
+		p.beat.endFirst(p.t)
+	}
 	return l
 }
 
@@ -1121,6 +1124,9 @@ func awaitGainRelays(t *testing.T, l *listenertest.Listener, mark uint64, sessio
 func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	const fresh = "ses_outcomes_binding_new"
 	bMachine := processSeries(t, p.b, moveSeries(moveMachine))
+	if bMachine == 0 {
+		t.Fatal("UNKNOWN: B counted no machine move before the deploy, so it relays no session moved to it")
+	}
 	if got := processSeries(t, p.a, moveSeries(moveMachine)); got != 0 {
 		t.Errorf("A counted %g machine moves, want none: no session moved to it", got)
 	}
@@ -1323,15 +1329,6 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfStopsRea
 	}
 }
 
-// The named step is the D12 case of a session handed over from one listener to another, on the
-// build whose session consumers' ack wait and pull expiry are short, driven through the processes'
-// own routes and barriers.
-func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAHandOver(t *testing.T) {
-	t.Parallel()
-	p := newOutcomesProof(t, pacedMoveListenerBinary(t), outcomesRecordAge)
-	t.Run("O7 a two-listener hand-over", p.handOver)
-}
-
 // The named step is the D12 case of an overlap of two listeners with a recreation, on the build
 // whose session consumers' ack wait and pull expiry are short, driven through the processes' own
 // routes and barriers.
@@ -1350,13 +1347,17 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOv
 	t.Run("O7d an overlap with no recreation", p.overlapKept)
 }
 
-// Each named step is one D12 case: a done that is itself a receipt, then a rolling deploy and a
-// first bind with no holder, whose gain counts that session's consumer, driven through the
+// Each named step is one D12 case: a done that is itself a receipt, a two-listener hand-over that
+// moves two sessions to B, then a rolling deploy while B relays them, which counts no move at B, and
+// a first bind with no holder, whose gain counts that session's consumer, driven through the
 // processes' own routes and barriers.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossADeploy(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
 	if !t.Run("O3 done is itself a receipt", p.doneOnly) {
+		return
+	}
+	if !t.Run("O7 a two-listener hand-over", p.handOver) {
 		return
 	}
 	if !t.Run("O-binding a rolling deploy", p.rollingDeploy) {

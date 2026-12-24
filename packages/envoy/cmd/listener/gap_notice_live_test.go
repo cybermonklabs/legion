@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +26,8 @@ import (
 type pacedBeat struct {
 	mu    sync.Mutex
 	beats map[string]pacedRegistration
+	done  chan struct{}
+	end   func()
 }
 
 type pacedRegistration struct {
@@ -32,12 +37,15 @@ type pacedRegistration struct {
 
 func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	t.Helper()
-	b := &pacedBeat{beats: map[string]pacedRegistration{}}
 	ctx, stop := context.WithCancel(testwait.Context(t))
+	b := &pacedBeat{beats: map[string]pacedRegistration{}, done: make(chan struct{})}
+	b.end = sync.OnceFunc(func() {
+		stop()
+		testwait.Receive(t, "the paced heartbeats to end", b.done)
+	})
 	client := newListenerTestHTTPClient(t)
-	done := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(b.done)
 		ticker := time.NewTicker(period)
 		defer ticker.Stop()
 		for {
@@ -55,11 +63,55 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 			b.mu.Unlock()
 		}
 	}()
-	t.Cleanup(func() {
-		stop()
-		testwait.Receive(t, "the paced heartbeats to end", done)
-	})
+	t.Cleanup(b.end)
 	return b
+}
+
+// endFirst ends the beat before each cleanup that t holds now, such as the stop of a listener started
+// after the beat, which would otherwise run first while the beat still posts to that listener.
+func (b *pacedBeat) endFirst(t *testing.T) {
+	t.Cleanup(b.end)
+}
+
+// A paced beat still running when a listener started after it stops posts to that listener while it
+// stops, and reports the answer as a failure, as the outcomes rig's beat did at its cleanup to the
+// listeners its later steps start. endFirst, called for such a listener, ends the beat before that
+// listener's stop. The listener here is a server whose stop refuses each post from then on and holds
+// until the beat's second post since, which the beat sends only after it handled the first, or its
+// end, whichever comes first, so a beat that still runs in the stop is caught every time. Control: an
+// endFirst that registers nothing leaves the beat running in the stop, and the beat reports the
+// refused post.
+func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
+	t.Parallel()
+	beat := startPacedBeat(t, 10*time.Millisecond)
+	stopping, secondRefused := make(chan struct{}), make(chan struct{})
+	answered := make(chan struct{}, 1)
+	var refusals atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-stopping:
+			if refusals.Add(1) == 2 {
+				close(secondRefused)
+			}
+			http.Error(w, "the listener is stopping", http.StatusServiceUnavailable)
+		default:
+			select {
+			case answered <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	t.Cleanup(func() {
+		close(stopping)
+		select {
+		case <-secondRefused:
+		case <-beat.done:
+		}
+		server.Close()
+	})
+	beat.endFirst(t)
+	beat.set("ses_paced_beat", server.Listener.Addr().(*net.TCPAddr).Port, consumerRegistration("ses_paced_beat", "epoch-1"))
+	testwait.Receive(t, "the paced beat's first answered post", answered)
 }
 
 func (b *pacedBeat) set(sessionID string, port int, body string) {
