@@ -55,6 +55,7 @@ go_test(
         "late_merged_failure_regression_test.go",
         "late_report_table_test.go",
         "late_review_other_task_test.go",
+        "late_states_test.go",
         "lost_workers_test.go",
         "main_9982_table_test.go",
         "merged_failure_reviewed_head_test.go",

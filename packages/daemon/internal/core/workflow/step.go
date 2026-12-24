@@ -165,12 +165,20 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	endedHere := current && !lateReview && entry.Ended
+	statesRecord := statesDecide(t, place, reported, r)
+	lateStates := !current && statesRecord
 	var lateFailed []string
-	if !current || lateReview || endedHere {
+	if !statesRecord && (!current || lateReview || endedHere) {
 		lateFailed = lateFailureOfMain(s, t, row, entry, r)
 	}
 	var kept []Attestation
-	if len(lateFailed) == 0 {
+	switch {
+	case len(lateFailed) != 0:
+	case lateStates && len(r.FailedTasks) > 0:
+		if _, code, words := attestationReport(t.ID, attestedInputs(s, t, entry.Place), r.FailedTasks, true); code != "" {
+			return st.refuse(409, code, words)
+		}
+	default:
 		var code, words string
 		kept, code, words = attestationOf(s, t, row, entry, r, current, lateReview)
 		if code != "" {
@@ -198,7 +206,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
 	row.MainFailureRecorded, row.MainFailureNoRun = false, false
 	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
-	statesRecord := statesDecide(t, place, reported, r)
 	row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = 0, false, 0, ""
 	if statesRecord {
 		row.Verdict = ""
@@ -226,7 +233,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.mergerCompleted(r, entry)
 		}
 		st.reportEndedStep(entry, row)
-		if len(lateFailed) == 0 {
+		if lateStates {
+			st.s.Told = putTold(st.s.Told, Told{Kind: ToldLateStates, Key: lateStatesKey(st.s, row)})
+			st.decideLateTesters()
+		}
+		if len(lateFailed) == 0 && !lateStates {
 			st.settleAttestations()
 		}
 		return st.s, st.effects

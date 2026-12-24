@@ -79,8 +79,9 @@ go packages/daemon/internal/blockers ^TestOnlyAReadingOfDispatchWritesTheCopy$ p
 
 # The testing decision these tests step (testing.go and the verifying wait), the testing and
 # hand-off sequences they hold to the core's rules, a testing step an issue's plan defines, a
-# states fail told to each input it fails, and the route's refusal of a report of a step its task
-# no longer runs (intake.NotCurrentPhase) are not in the base's core and intake.
+# states fail told to each input it fails, a late tester's report on a serial record decided by the
+# check states, and the route's refusal of a report of a step its task no longer runs
+# (intake.NotCurrentPhase) are not in the base's core and intake.
 go packages/daemon/internal/core/workflow ^TestStepAwaitAgent$ packages/daemon/internal/core/workflow/await_agent_handoff_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go
 go packages/daemon/internal/core/workflow ^TestEveryCloseAndMootNamesAnEpisodeItOpened$ packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestEveryMootIsWithdrawnByASharedWord$ packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
@@ -94,12 +95,15 @@ go packages/daemon/internal/core/workflow ^TestTesting$ packages/daemon/internal
 go packages/daemon/internal/core/workflow ^TestTestingReportWithNoCommitKeepsItsHeadThroughAPush$ packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestAPlanTestingStepIsDecidedByItsCheckStates$ packages/daemon/internal/core/workflow/testing_plan_step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestAStatesFailTellsEachInputItFailsTheChecksWhereverItGoesBack$ packages/daemon/internal/core/workflow/testing_attested_return_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
+go packages/daemon/internal/core/workflow ^TestALateTestersReportOnASerialRecordIsDecidedByTheCheckStates$ packages/daemon/internal/core/workflow/late_states_test.go
 
 # A completion's check states serial, a notice's step verdict in place of the tester's verdict, the
 # verdict way back over a running, held or gated tester or a plan's testing step, the fence a
 # report reads through its own serial and its task's site, the serial's part in the judgment of a
-# tester's completion, the verdict the core tells of every step but a testing step, and a tester's
-# pending evidence are not in the base's carriers.
+# tester's completion, the verdict the core tells of every step but a testing step, a tester's
+# pending evidence, a late tester's report decided by the states the store holds at its tested
+# head, and a testing fail of an input on main that stands after a reload are not in the base's
+# carriers.
 go packages/daemon/internal/corerun/workflowcore ^TestANoticeCarriesWhatTheCoreNames$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestEveryFieldOfTheCompletionReachesTheReport$ packages/daemon/internal/corerun/workflowcore/report_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
@@ -112,6 +116,8 @@ go packages/daemon/internal/corerun/workflowcore ^TestTheSerialChangesNoJudgment
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialTableNamesEveryTesterRefusal$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheCoreTellsTheVerdictOfEveryStepButATestingStep$ packages/daemon/internal/corerun/workflowcore/carriers_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask$ packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go
+go packages/daemon/internal/corerun/workflowcore ^TestALateTestersReportIsDecidedByTheCheckStatesTheStoreHoldsAtItsTestedHead$ packages/daemon/internal/corerun/workflowcore/late_states_test.go
+go packages/daemon/internal/corerun/workflowcore ^TestATestingFailOfAnInputOnMainStandsAfterAReload$ packages/daemon/internal/corerun/workflowcore/merged_failure_reload_test.go
 
 # The testing move's wiring, its head-read and wait-bound outbox rows, their runner and their place
 # in a project's release, a boot catch-up that holds a tester's serials and decides its testing
@@ -237,7 +243,7 @@ go packages/daemon/internal/workflow ^TestAnUnreadableStatePayloadLeavesAGapTheT
 go packages/daemon/internal/workflow ^TestTheAwaitingChildrenNoticeTellsTheVerdictOfEveryStepButATestingStep$ packages/daemon/internal/workflow/awaiting_children_walk_test.go
 
 # A `test` hand-off takes the stage of the step run whose record names it, through migration
-# 20261223190831, which the base's telemetry store does not have.
+# 20261224152319, which the base's telemetry store does not have.
 go packages/envoy/internal/dispatch/telemetry ^TestATestHandOffIsOfTheStageOfTheStepRunThatNamesIt$ packages/envoy/internal/dispatch/telemetry/timeline_testing_role_test.go
 go packages/envoy/internal/dispatch/telemetry ^TestTheMigrationMarksTheIssuesOfTestHandOffsStoredBeforeIt$ packages/envoy/internal/dispatch/telemetry/timeline_testing_role_test.go
 
