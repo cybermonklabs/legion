@@ -407,10 +407,6 @@ change_base(
     ],
 )
 
-# The list of indexes no longer owed at the previous release, the newest legion-envoy-v* release in
-# the base's history, which ci-leg.sh exports as LEGION_PREVIOUS_RELEASE_SHA: the release-order
-# check of //packages/envoy:edited_migrations refuses a change to a marked build's index that list
-# leaves out.
 change_base(
     name = "previous_release_lists",
     commit_variable = "LEGION_PREVIOUS_RELEASE_SHA",

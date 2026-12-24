@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// graphEdgeIndex is the index of the embedded set's marked build 20261220000107, on graph_tuples,
-// whose statement names the column asserted in its include list.
 const graphEdgeIndex = "public.graph_tuples_current_in"
 
-// The tables, the marked unique build of ib_t_ab on ib_t (a, b), the waiver of the rows that read
-// a later migration's reliance on a marked unique build's key, and a PL/pgSQL body that runs an
-// insert … on conflict on that key.
 const (
 	ibTables     = "create table ib_t (a int, b int);\ncreate table ib_u (x int, y int)"
 	ibBuild      = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_ab on ib_t (a, b)"
@@ -25,7 +20,6 @@ const (
 	ibUpsertBody = "begin insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing; end"
 )
 
-// What each kind of refusal says.
 const (
 	saysWritten   = "which is owed, so no database where its build is owed holds it"
 	saysFails     = "fails ("
@@ -39,13 +33,10 @@ const (
 	saysRemade    = "not the one its build declared"
 )
 
-// addedName is the name of the nth file a test adds after the embedded set, counted from 1.
 func addedName(n int) string {
 	return fmt.Sprintf("%d_added.up.sql", 20991231000000+n)
 }
 
-// setWith is the embedded set as the runner reads it and, after it, each of files as a migration
-// of its own, in order, as Load reads them.
 func setWith(t *testing.T, files ...string) []pgmigrate.Migration {
 	t.Helper()
 	set, err := embeddedMigrations()
@@ -66,31 +57,22 @@ func setWith(t *testing.T, files ...string) []pgmigrate.Migration {
 	return append(slices.Clone(set), added...)
 }
 
-// wantRefusal is a refusal a test wants: where it is, a file and its line, a file at any line or as
-// a whole, or the retired list, and the index it names, none for the guard's refusal.
 type wantRefusal struct{ at, index string }
 
-// retiredList is where a refusal of the retired list stands.
 const retiredList = "store.RetiredIndexes"
 
-// atLine is the refusal of the index of the nth added file's line.
 func atLine(n, line int, index string) wantRefusal {
 	return wantRefusal{at: fmt.Sprintf("%s line %d", addedName(n), line), index: index}
 }
 
-// inFile is the refusal of the index, or "" for none, anywhere in the nth added file.
 func inFile(n int, index string) wantRefusal {
 	return wantRefusal{at: addedName(n), index: index}
 }
 
-// retiredEntry is the refusal of the retired list's entry index.
 func retiredEntry(index string) wantRefusal {
 	return wantRefusal{at: retiredList, index: index}
 }
 
-// checkRefusals fails t unless got holds, for each of want, a refusal at its place that names its
-// index and says words, and every refusal names an added file or the retired list; with no want,
-// got must be empty.
 func checkRefusals(t *testing.T, got []string, files int, want []wantRefusal, words string) {
 	t.Helper()
 	if len(want) == 0 {
@@ -118,8 +100,6 @@ func checkRefusals(t *testing.T, got []string, files int, want []wantRefusal, wo
 	}
 }
 
-// laterRow is a row of the later-migrations rule: its case, the refusals it wants and what each of
-// them says.
 type laterRow struct {
 	name string
 	laterCase
@@ -127,7 +107,6 @@ type laterRow struct {
 	words string
 }
 
-// runLaterRows runs each row in a subtest of its own.
 func runLaterRows(t *testing.T, rows []laterRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -138,11 +117,8 @@ func runLaterRows(t *testing.T, rows []laterRow) {
 	}
 }
 
-// filesCase is a laterCase of files alone.
 func filesCase(sql ...string) laterCase { return laterCase{files: sql} }
 
-// renamingCall is three migrations: one that defines a function whose body renames the table ib_t,
-// a marked build of the index ib_t_a on ib_t, and a call of the function.
 func renamingCall() []string {
 	return []string{
 		"create table ib_t (a int);\n" +
@@ -152,8 +128,6 @@ func renamingCall() []string {
 	}
 }
 
-// loadFiles is each of files as a migration of its own, in order, as Load reads them, with no
-// embedded migration before them.
 func loadFiles(t *testing.T, files ...string) []pgmigrate.Migration {
 	t.Helper()
 	fsys := fstest.MapFS{}
@@ -167,8 +141,6 @@ func loadFiles(t *testing.T, files ...string) []pgmigrate.Migration {
 	return set
 }
 
-// baselineCovering is a baseline (baselineText) that covers each of covered, as Load reads it
-// under name, and holds body.
 func baselineCovering(t *testing.T, name func(n int) string, covered []string, body string) string {
 	t.Helper()
 	fsys := fstest.MapFS{}
@@ -186,8 +158,6 @@ func baselineCovering(t *testing.T, name func(n int) string, covered []string, b
 	return baselineText(covers, body)
 }
 
-// setWithBaseline is covered, then a baseline that covers each of them and holds body, then later,
-// each a migration of its own, as Load reads them.
 func setWithBaseline(t *testing.T, covered []string, body string, later ...string) []pgmigrate.Migration {
 	t.Helper()
 	set := loadFiles(t, slices.Concat(covered, []string{baselineCovering(t, addedName, covered, body)}, later)...)
@@ -197,11 +167,6 @@ func setWithBaseline(t *testing.T, covered []string, body string, later ...strin
 	return set
 }
 
-// baselineRows holds rule, which reads a set and answers its refusals that say words, to reading no
-// text of a baseline: a baseline runs only on a database that records no version (pgmigrate.PlanRun),
-// never on one where a marked build is owed. The baseline, the third file, covers ib_t and the
-// marked build of ib_t_a and drops that index, so a rule that reads it refuses the drop, and one
-// that reads it while it judges whether the index is owed leaves the alter index after it.
 func baselineRows(t *testing.T, rule func(set []pgmigrate.Migration) []string, words string) {
 	t.Helper()
 	covered := []string{"create table ib_t (a int)", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_t_a on ib_t (a)"}
@@ -891,8 +856,6 @@ func TestTheNoLongerOwedListReadsOneNameALine(t *testing.T) {
 			marked[index.qualified()] = true
 		}
 	}
-	// refusals is one line for each line of list that is neither blank nor a comment and either is
-	// not one index's name as the list spells it or names no marked build's index of the set.
 	refusals := func(list string) []string {
 		var refused []string
 		n := 0

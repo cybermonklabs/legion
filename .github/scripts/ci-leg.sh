@@ -23,15 +23,6 @@
 #                          With a base it exports no CI_COMPARISON_KIND, and in Actions it refuses
 #                          the fact, since a run of ci.yaml always has its base. GITHUB_EVENT_NAME,
 #                          which the runner sets in every step, reaches the tests the same way.
-#   previous-release.txt   the previous release targets resolved from the base, one commit id: the
-#                          newest legion-envoy-v* release in the base's history, which the script
-#                          exports as LEGION_PREVIOUS_RELEASE_SHA beside LEGION_BASE_SHA, so
-#                          //packages/envoy:edited_migrations' release-order check takes it through
-#                          env_inherit; with the no-base fact it reads none and unsets the
-#                          variable. In Actions the file must be there, since targets always writes
-#                          it; outside Actions (the merge bot's runner, a developer) a missing one
-#                          leaves the variable unset with one warning, so that target alone fails,
-#                          naming the variable, rather than every leg.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
 # uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
@@ -74,9 +65,6 @@
 #             (Claude Code and Codex are declared tools of the tests that run them,
 #             bazel/tools/defs.bzl, which no leg installs). A leg number the manifest does not hold
 #             fails here, first, as validate says. It runs no Bazel command.
-#   validate  Reads selection.json, the part file, base.txt and previous-release.txt and fails,
-#             naming the reason, on: no manifest; a manifest that is not one JSON object; complete
-#             other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
 #             GITHUB_SHA), or of a later attempt (run_attempt above GITHUB_RUN_ATTEMPT); no entry
 #             for this job and leg, which refuses a leg number the manifest does not hold (targets
@@ -84,17 +72,9 @@
 #             those numbers), or a malformed one; no part file; an entry whose labels differ
 #             from the part file's lines; a daily set holding a label the part does not, or one
 #             twice; no base.txt, or one that is neither one 40-hex commit id nor, outside
-#             Actions, the no-base fact; with a base, a previous-release.txt that is not one 40-hex
-#             commit id, or, in Actions, none. A manifest of an earlier
 #             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
 #             on the attempt that ran it. Then, in every leg, it checks that the leg's own
-#             checkout holds that base as an ancestor of the commit the leg tests, and the
-#             previous release, and points origin/main at the base for the tests that read history
-#             (tools/moves/registry's TestRegistryMoves reads origin/main and the merge base): a
-#             shallow checkout, a base the checkout does not hold, a base that is no ancestor of
-#             HEAD and a previous release the checkout does not hold each fail the leg by name,
-#             since the leg's step "Fetch HEAD's and main's history, without their
 #             files" put that history there before any of this. An entry with no label is a
 #             validated empty part: it writes leg/empty-part, the manifest's SHA-256, and the leg
 #             runs no test.
@@ -346,10 +326,6 @@ no_later_attempt() {
   ((value <= this)) || fail "selection manifest of a later attempt: its run_attempt is $value, and this leg's is $this"
 }
 
-# previous_release: checks previous-release.txt and exports LEGION_PREVIOUS_RELEASE_SHA from it.
-# Outside Actions a missing file leaves the variable unset with a warning, not a failure: only
-# //packages/envoy:edited_migrations reads it, and bazel/sh/checkout.sh fails that target naming
-# it, so the leg's other tests still run.
 previous_release() {
   if [ ! -f "$previous_file" ]; then
     [ "${GITHUB_ACTIONS:-}" != true ] ||
@@ -365,10 +341,6 @@ previous_release() {
   export LEGION_PREVIOUS_RELEASE_SHA=$previous
 }
 
-# validate_selection: checks the manifest, the part, the base and the previous release (the
-# header's validate), sets labels, daily, inherited (the entry's env_inherit), bun_checkout,
-# playwright, machine_watch and manifest_sha from them, and exports LEGION_BASE_SHA and
-# LEGION_PREVIOUS_RELEASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
   local shape
@@ -465,15 +437,6 @@ frozen_rc() {
 }
 
 # point_origin_main: the checkout holds the change base base.txt names, as an ancestor of the
-# commit this leg tests, and the previous release previous-release.txt names, and origin/main names
-# the base. The leg's step "Fetch HEAD's and main's history, without their files" put HEAD's and
-# main's whole history and the release tags in the checkout, so this reads git and fetches
-# nothing: a shallow checkout, a base the checkout does not hold, a base that is no ancestor of
-# HEAD and a previous release the checkout does not hold each fail the leg by name rather than
-# being fetched past, since each of them means this leg tests another history than the one targets
-# measured. The reads run with GIT_NO_LAZY_FETCH=1: the history step makes the checkout a partial
-# clone of origin, where git would otherwise fetch a commit it lacks the moment a read names it. A
-# run with no base leaves origin/main as it is.
 point_origin_main() {
   if [ -z "${LEGION_BASE_SHA:-}" ]; then
     echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"

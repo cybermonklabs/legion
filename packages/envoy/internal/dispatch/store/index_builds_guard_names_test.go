@@ -146,9 +146,6 @@ func TestARelationTheCatalogLacksBeforeTheRunIsMeasuredAtItsStatement(t *testing
 	})
 }
 
-// vanishingDefinitions is a querier whose first vanishing reads of the catalog's definitions answer
-// gone_fn with no definition, as pg_get_functiondef answers for the oid another process's migration
-// dropped while the statement ran, and list no gone_fn it made again under a new oid.
 type vanishingDefinitions struct {
 	pgmigrate.Querier
 	vanishing, reads int

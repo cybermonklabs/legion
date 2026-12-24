@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// This file holds addedRule's reads of the catalog and of the transaction: each relation of public
-// with its file and rows (readRelations), each stored expression tied to a counted function
-// (readTied), and what the transaction did to each table and its pinned settings (readActivity).
-
-// resolve is the oid of the relation of public that n names now, or 0 where it names none, names
-// another schema's or is a placeholder.
 func resolve(ctx context.Context, q pgmigrate.Querier, n pgmigrate.RelationName) (int64, error) {
 	if !n.Known() || n.Schema != "" {
 		return 0, nil
@@ -32,7 +26,6 @@ func resolve(ctx context.Context, q pgmigrate.Querier, n pgmigrate.RelationName)
 	return *oid, nil
 }
 
-// readRelations reads each table and index of public, with whether each table holds a row.
 func readRelations(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, error) {
 	snapshot := ruleSnapshot{rels: map[int64]*ruleRelation{}, children: map[int64][]int64{}}
 	rows, err := q.Query(ctx, `select c.oid::int8, c.relname::text, c.relkind::text, c.relfilenode::int8, coalesce(x.indrelid::int8, 0),
@@ -71,8 +64,6 @@ func readRelations(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, erro
 	return snapshot, probeRows(ctx, q, strings.Join(probes, " union all "), snapshot)
 }
 
-// probeRows runs probes, which answer for each table whether it holds a row of its own and whether
-// a member of its tree does, into snapshot.
 func probeRows(ctx context.Context, q pgmigrate.Querier, probes string, snapshot ruleSnapshot) error {
 	rows, err := q.Query(ctx, probes)
 	if err != nil {
@@ -89,8 +80,6 @@ func probeRows(ctx context.Context, q pgmigrate.Querier, probes string, snapshot
 	return nil
 }
 
-// viewTables is the tables of public that writing into the relation oid writes: a view's, through
-// each view below it, or oid itself; none for 0.
 func viewTables(ctx context.Context, q pgmigrate.Querier, oid int64) ([]int64, error) {
 	if oid == 0 {
 		return nil, nil
@@ -114,8 +103,6 @@ func viewTables(ctx context.Context, q pgmigrate.Querier, oid int64) ([]int64, e
 	return tables, nil
 }
 
-// readSnapshot reads the relations of public (readRelations) and each stored expression or column
-// that depends on a counted function (readTied).
 func readSnapshot(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, error) {
 	snapshot, err := readRelations(ctx, q)
 	if err != nil {
@@ -125,8 +112,6 @@ func readSnapshot(ctx context.Context, q pgmigrate.Querier) (ruleSnapshot, error
 	return snapshot, err
 }
 
-// readTied reads each stored expression or column that depends on a counted function
-// (tiedObjects), by its key, to what it is and what it depends on.
 func readTied(ctx context.Context, q pgmigrate.Querier) (map[string]string, error) {
 	tied := map[string]string{}
 	rows, err := q.Query(ctx, tiedObjects, pgmigrate.QueryFunctions())
@@ -145,14 +130,6 @@ func readTied(ctx context.Context, q pgmigrate.Querier) (map[string]string, erro
 	return tied, nil
 }
 
-// tiedObjects reads, for each default, constraint (an exclusion constraint's operators among its
-// dependencies), index (its expressions, predicate and exclusion elements), partition key and
-// column of a table of public, each counted object it depends on (pg_depend): a function outside
-// pg_catalog, or one of pgmigrate.QueryFunctions ($1), other than nextval, currval and setval; a
-// function whose parameter default depends on a counted object; an operator or a cast whose
-// function is counted; and a domain whose default or a constraint depends on a counted object, or
-// whose base type is such a domain. Its key changes with the object: a default's, constraint's or
-// index's oid, a partitioned table's, and a column's table, number and type.
 const tiedObjects = `with recursive edge(from_class, from_obj, to_class, to_obj) as (
 		select d.refclassid, d.refobjid, d.classid, d.objid
 		from pg_depend d join pg_type t on d.classid = 'pg_type'::regclass and t.oid = d.objid and t.typtype = 'd'
@@ -209,9 +186,6 @@ const tiedObjects = `with recursive edge(from_class, from_obj, to_class, to_obj)
 	from stored s join counted c on c.cls = s.ref_class and c.obj = s.ref_obj
 	order by s.key`
 
-// readActivity reads what the transaction q runs in has done to each table, each table's count of
-// sequential and index scans and of rows written, and the value of each pinned setting. It reads no
-// relation of public.
 func readActivity(ctx context.Context, q pgmigrate.Querier) (activity, error) {
 	read := activity{scans: map[int64]int64{}, writes: map[int64]int64{}, settings: map[string]string{}}
 	names := make([]string, len(pinnedSettings))
@@ -244,9 +218,6 @@ func readActivity(ctx context.Context, q pgmigrate.Querier) (activity, error) {
 	return read, nil
 }
 
-// movedSetting says which pinned setting after holds at another value than its pin and than before
-// held, as a refusal says it, or "" where none does: the zero before asks whether any setting
-// differs from its pin.
 func movedSetting(before, after activity) string {
 	for _, pinned := range pinnedSettings {
 		if value := after.settings[pinned.name]; value != pinned.value && value != before.settings[pinned.name] {

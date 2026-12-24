@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The four lines the step logs for a marked build, as an operator and the tests read them.
 const (
 	builtInTheStep  = "dispatch: built an index in the step"
 	owedByItsSize   = "dispatch: recorded an index build on a large table as owed; the background job builds it"
@@ -29,14 +28,10 @@ const (
 	owedByALeftover = "dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it"
 )
 
-// markedBuildText is the text of a marked migration that builds index on on, a table and its key and
-// any predicate, as the embedded set's marked builds are written.
 func markedBuildText(index, on string) []byte {
 	return []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists " + index + " on " + on + ";")
 }
 
-// openStepTestStore is a store Open returns with opts on an empty database of the test's own, and
-// that database's URL, for a second store on the same database.
 func openStepTestStore(t *testing.T, opts ...OpenOption) (*Store, string) {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -51,10 +46,6 @@ func openStepTestStore(t *testing.T, opts ...OpenOption) (*Store, string) {
 	return store, databaseURL
 }
 
-// holdSnapshot opens a connection of its own to store's database and leaves a repeatable read
-// transaction open that has read, so it holds its first statement's snapshot, which each
-// concurrent build of the database waits for in its last phase. end commits it, once however
-// often it is called, and the test's end calls it too. It answers the session's pid.
 func holdSnapshot(t *testing.T, store *Store) (end func() error, pid uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -76,8 +67,6 @@ func holdSnapshot(t *testing.T, store *Store) (end func() error, pid uint32) {
 	return end, holder.PgConn().PID()
 }
 
-// connectAs opens a connection of its own to store's database whose application_name is
-// application, closed when the test ends.
 func connectAs(t *testing.T, store *Store, application string) *pgx.Conn {
 	t.Helper()
 	config := store.Pool.Config().ConnConfig.Copy()
@@ -90,9 +79,6 @@ func connectAs(t *testing.T, store *Store, application string) *pgx.Conn {
 	return conn
 }
 
-// startStatement runs sql on conn in a goroutine of its own and answers the channel its error
-// comes back on. The test's end cancels the statement, where it still runs, and waits for it to
-// return, so its database can be dropped.
 func startStatement(t *testing.T, conn *pgx.Conn, store *Store, sql string) <-chan error {
 	t.Helper()
 	pid := conn.PgConn().PID()
@@ -117,8 +103,6 @@ func startStatement(t *testing.T, conn *pgx.Conn, store *Store, sql string) <-ch
 	return done
 }
 
-// runKeyLock is a row of pg_locks of MigrationRunLockKey in the current database, with its
-// session's state.
 type runKeyLock struct {
 	PID     int32
 	Mode    string
@@ -126,8 +110,6 @@ type runKeyLock struct {
 	State   string
 }
 
-// runKeyLocks reads MigrationRunLockKey's rows of pg_locks in q's database (migrationKeyRows'
-// shape, with the run key as $1), each with its session's state.
 func runKeyLocks(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) ([]runKeyLock, error) {
@@ -138,8 +120,6 @@ func runKeyLocks(ctx context.Context, q interface {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[runKeyLock])
 }
 
-// declaration is a row of index_build_declarations, and whether its owed_since is the applied_at
-// of its version's row of schema_migrations.
 type declaration struct {
 	Version          int64
 	Schema           string
@@ -148,7 +128,6 @@ type declaration struct {
 	OwedSinceApplied bool
 }
 
-// declarations reads every row of index_build_declarations, in the order of its index's name.
 func declarations(t *testing.T, store *Store) []declaration {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select d.version, d.schema, d.table_name, d.index_name,
@@ -164,8 +143,6 @@ func declarations(t *testing.T, store *Store) []declaration {
 	return found
 }
 
-// stepLine checks that record names the migration whose file name begins with migration, the
-// index index and the table table, as the step logs each in the schema-qualified form.
 func stepLine(t *testing.T, record slog.Record, migration, index, table string) {
 	t.Helper()
 	if got := loggedAttr(t, record, "migration").String(); !strings.HasPrefix(got, migration) {
@@ -521,11 +498,6 @@ func TestTheBudgetsTimerEndsASmallBuildInItsTableScan(t *testing.T) {
 	}
 }
 
-// leftoverDatabase is a store whose database holds tables a and b, an INVALID index a_k on a left
-// by a build cancelled by hand, and H, a read committed transaction that has run only lock table a
-// in share mode and idles: it holds no snapshot, so a concurrent build of b does not wait for it,
-// while a drop or a build on a waits for its lock. It answers the store, the leftover's oid and
-// the function that commits H.
 func leftoverDatabase(t *testing.T, opts ...OpenOption) (*Store, uint32, func() error) {
 	t.Helper()
 	ctx := context.Background()
@@ -575,7 +547,6 @@ func leftoverDatabase(t *testing.T, opts ...OpenOption) (*Store, uint32, func() 
 	return store, leftover, commit
 }
 
-// leftoverSet is leftoverDatabase's set with a_k's marked build, then b_k's.
 var leftoverSet = fstest.MapFS{
 	"migrations/0001_tables.up.sql": {Data: []byte("create table a (k integer); create table b (k integer)")},
 	"migrations/0002_a_k.up.sql":    {Data: markedBuildText("a_k", "a (k)")},
@@ -780,7 +751,6 @@ func TestTheRunHoldsTheRunKeyFromTheGuardToItsLastMigration(t *testing.T) {
 	}
 }
 
-// versionBefore is the newest version of the embedded set below version.
 func versionBefore(t *testing.T, version int) int {
 	t.Helper()
 	embedded, err := embeddedMigrations()
@@ -815,8 +785,6 @@ func TestTheEmbeddingsWindowIndexesBuildInTheStepWhileTheirDropsArePending(t *te
 		where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> 'embeddings'`).Scan(&largest); err != nil {
 		t.Fatalf("read the largest table's size: %v", err)
 	}
-	// The run builds indexes of other tables, each a few pages, so the bound stands well above the
-	// largest table, and embeddings above the bound.
 	store.largeTableBytes = 2*largest + 1<<20
 	for batch := 0; ; batch++ {
 		var bytes int64

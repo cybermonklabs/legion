@@ -18,17 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// giveWayApplication is the application_name the tests' Locking gives way to: a session S of it
-// stands for a background job's build or drop.
 const giveWayApplication = "test-give-way"
 
-// alterT is a transactional migration whose first lock, SHARE UPDATE EXCLUSIVE on t, waits for a
-// concurrent build or drop that holds t.
 func alterT() Migration {
 	return Migration{Version: 2, Name: "0002_alter.up.sql", SQL: "alter table t add column d int"}
 }
 
-// applicationSession opens a connection to url whose session's application_name is application.
 func applicationSession(t *testing.T, ctx context.Context, url, application string) *pgx.Conn {
 	t.Helper()
 	conn := connect(t, ctx, url)
@@ -38,9 +33,6 @@ func applicationSession(t *testing.T, ctx context.Context, url, application stri
 	return conn
 }
 
-// awaitHoldingTBehind waits until session pid holds SHARE UPDATE EXCLUSIVE on t and waits on a
-// virtualxid that pg_blocking_pids names holder for: a concurrent build or drop of t that waits for
-// an older transaction while it holds its table.
 func awaitHoldingTBehind(t *testing.T, ctx context.Context, admin *pgx.Conn, pid, holder uint32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("session %d to hold SHARE UPDATE EXCLUSIVE on t and wait on a virtualxid of session %d", pid, holder), func() (bool, bool) {
@@ -56,10 +48,6 @@ func awaitHoldingTBehind(t *testing.T, ctx context.Context, admin *pgx.Conn, pid
 	})
 }
 
-// buildHoldingT makes table t, of ten rows, and table u, of one, which session H reads in an open
-// repeatable-read transaction, and starts session S, of application application, on a concurrent
-// build of s_c on t. It returns once S waits for H's older snapshot while it holds SHARE UPDATE
-// EXCLUSIVE on t, with S's pid and where S's statement's error comes.
 func buildHoldingT(t *testing.T, ctx context.Context, url, application string) (pid uint32, ended <-chan error) {
 	t.Helper()
 	admin := connect(t, ctx, url)
@@ -86,7 +74,6 @@ func buildHoldingT(t *testing.T, ctx context.Context, url, application string) (
 	return pid, ended
 }
 
-// requireCancelled waits for S's statement and fails t unless a cancel ended it, SQLSTATE 57014.
 func requireCancelled(t *testing.T, ended <-chan error) {
 	t.Helper()
 	err := testwait.Receive(t, "S's statement to end", ended)
@@ -96,8 +83,6 @@ func requireCancelled(t *testing.T, ended <-chan error) {
 	}
 }
 
-// requireStillBuilding fails t unless session pid still builds: its statement has not returned and
-// pg_stat_progress_create_index lists it.
 func requireStillBuilding(t *testing.T, ctx context.Context, conn *pgx.Conn, pid uint32, ended <-chan error) {
 	t.Helper()
 	select {
@@ -115,8 +100,6 @@ func requireStillBuilding(t *testing.T, ctx context.Context, conn *pgx.Conn, pid
 	}
 }
 
-// giveWayLines are the attributes of each WARN record of a cancel the lock watch sent under
-// GiveWayTo, in the order written.
 func giveWayLines(records *logtest.Recorder) []map[string]string {
 	var lines []map[string]string
 	for _, record := range records.Records() {
@@ -133,9 +116,6 @@ func giveWayLines(records *logtest.Recorder) []map[string]string {
 	return lines
 }
 
-// requireOneGiveWayLine fails t unless the lock watch wrote exactly one WARN line of a cancel, for
-// alterT's first lock, SHARE UPDATE EXCLUSIVE on table, which session pid blocked while it built
-// or dropped index.
 func requireOneGiveWayLine(t *testing.T, records *logtest.Recorder, index, table string, pid uint32) {
 	t.Helper()
 	want := map[string]string{"migration": "0002_alter.up.sql", "index": index, "table": table, "pid": fmt.Sprint(pid), "mode": "ShareUpdateExclusiveLock"}
@@ -174,9 +154,6 @@ func TestTheWatchCancelsABuildThatHoldsTheTableAMigrationWaitsFor(t *testing.T) 
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
-// holdRowAfterCancels is query with its row held half a second on the server once the query has
-// made it, its cancels with it: Postgres evaluates the outer qual, and its pg_sleep, only on a row
-// that the limited subquery has already made.
 func holdRowAfterCancels(query string) string {
 	return "select * from (" + query + ") q where q.locktype::text || pg_sleep(0.5)::text is not null"
 }
@@ -236,8 +213,6 @@ func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	})
 	interval := watchInterval(held.firstLockTimeout())
 	fake.AwaitArmedAt(t, "the first lock's first watch tick", start.Add(interval))
-	// The watch arms its cut after its first tick, as a wait from the fake's present, so a move
-	// before then would arm the cut late.
 	fake.AwaitArmedAt(t, "the attempt's cut", start.Add(budget))
 	fake.Advance(interval)
 	requireCancelled(t, ended)
@@ -518,9 +493,6 @@ func TestADeadlockWithAProcessThatNoLongerExistsIsRetried(t *testing.T) {
 // ended, the test fails saying so; it logs the 40P01's detail as Postgres wrote it.
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 	// Not parallel: its deadlock check is timed. S raises its own deadlock_timeout to 10 s where its
-	// role may (has_parameter_privilege), so that the drop's check is the one that ends the
-	// deadlock; a role that may not, such as a pod's, leaves the drop only the lead of its wait over
-	// S's, which the package's parallel tests would eat into.
 	for _, row := range []struct {
 		application string
 		retried     bool
@@ -572,7 +544,6 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			runnerPID := runner.PgConn().PID()
 			drop := Migration{Version: 2, Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists t_other", NonTransactional: true}
 			locking := Locking{GiveWayTo: giveWayApplication}.ForRun()
-			// attempts is written on the retry's goroutine and read once done has delivered.
 			var attempts []error
 			done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 				return locking.RetryLockTimeouts(ctx, drop.Name, func(ctx context.Context) error {

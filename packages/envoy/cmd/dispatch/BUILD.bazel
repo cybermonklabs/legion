@@ -824,9 +824,6 @@ go_test_part(
     shared = True,
 )
 
-# Two index-build tests bound a step that takes about a second alone to 10 s of wall time, which
-# the CPU of the other shards' servers can push it past, so each runs alone. One test to a binary
-# keeps each within a small test's budget, the lazily made template included.
 # keep
 _INDEX_BUILD_BOUNDS = {
     "dispatch_index_build_boot_test": "TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds",

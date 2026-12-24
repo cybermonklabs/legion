@@ -1,11 +1,5 @@
 //go:build multiprocess
 
-// The owed index build across processes: envoy-dispatch migrate runs and serving processes of
-// Dispatch, each a real process on one database cloned for its test, beside sessions of the test's
-// own that hold the transaction or the lock a row is about. A test's extra migrations
-// (DISPATCH_TEST_MIGRATIONS) make its tables and its marked builds, and every name a test makes
-// begins with ib_.
-
 package main
 
 import (
@@ -29,30 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// firstIndexBuildVersion is the version of a test's first extra migration (indexBuildMigrations),
-// above every version of the embedded set.
 const firstIndexBuildVersion = 29991231000001
 
-// thingsTable makes ib_things, 1,000 rows of an id and a kind, and ib_things_other, a plain index
-// of its id that no marked build declares, as a migration that makes and fills a table writes them.
 const thingsTable = `create table ib_things (id integer, kind integer);
 insert into ib_things select i, i % 7 from generate_series(1, 1000) i;
 create index ib_things_other on ib_things (id);
 `
 
-// thingsKind is the marked build of ib_things_kind on ib_things.
 var thingsKind = markedIndexBuild("ib_things_kind", "ib_things (kind)")
 
-// largeBuildOwedLine is the line the step logs where it records a marked build of a table above the
-// store's bound as owed.
 const largeBuildOwedLine = "dispatch: recorded an index build on a large table as owed; the background job builds it"
 
-// indexBuildMigrations writes statements as a test's extra migrations into a directory of the
-// test's own, one file each, numbered from firstIndexBuildVersion in their order, and answers the
-// directory, for DISPATCH_TEST_MIGRATIONS. A statement that begins with pgmigrate's marker is a
-// marked migration. A test whose marked build names a table of rows applies the migration that
-// makes the table in a migrate run of its own, then writes the directory again with the marked
-// build after it, so its database is migrated up to the marked migration.
 func indexBuildMigrations(t *testing.T, statements ...string) string {
 	t.Helper()
 	files := make(map[string]string, len(statements))
@@ -62,20 +43,14 @@ func indexBuildMigrations(t *testing.T, statements ...string) string {
 	return extraMigrations(t, files)
 }
 
-// indexBuildVersion is the version indexBuildMigrations gives its nth statement, counted from 1.
 func indexBuildVersion(n int) int64 { return int64(firstIndexBuildVersion + n - 1) }
 
-// indexBuildRig is a test's database and what its migrate runs and its processes share:
-// migrateEnv's settings, among them one web build, which a step-on process serves as migrate
-// published it, and the test hooks the test settings need.
 type indexBuildRig struct {
 	database *store.Store
 	url      string
 	base     map[string]string
 }
 
-// newIndexBuildRig clones a database for the test (storetest.Open), whose search indexes the
-// template built, so that no boot of the test builds one behind the transaction a row holds open.
 func newIndexBuildRig(t *testing.T) indexBuildRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -86,8 +61,6 @@ func newIndexBuildRig(t *testing.T) indexBuildRig {
 	return indexBuildRig{database: database, url: url, base: base}
 }
 
-// env is the rig's settings with the extra migrations of dir and the size bound at bound bytes
-// (DISPATCH_TEST_LARGE_TABLE_BYTES), the store's own where bound is 0.
 func (r indexBuildRig) env(dir string, bound int64) map[string]string {
 	env := maps.Clone(r.base)
 	env["DISPATCH_TEST_MIGRATIONS"] = dir
@@ -97,8 +70,6 @@ func (r indexBuildRig) env(dir string, bound int64) map[string]string {
 	return env
 }
 
-// migrate runs envoy-dispatch migrate with env, as migrate_test.go runs it, and answers its exit
-// code, its whole output and how long it ran from its start to its exit.
 func (r indexBuildRig) migrate(t *testing.T, env map[string]string) (int, string, time.Duration) {
 	t.Helper()
 	cmd := releaseCommand(t, env, "migrate")
@@ -118,7 +89,6 @@ func (r indexBuildRig) migrate(t *testing.T, env map[string]string) (int, string
 	return -1, "", took
 }
 
-// mustMigrate is migrate that fails the test unless it exits 0.
 func (r indexBuildRig) mustMigrate(t *testing.T, env map[string]string) {
 	t.Helper()
 	if code, output, took := r.migrate(t, env); code != 0 {
@@ -126,8 +96,6 @@ func (r indexBuildRig) mustMigrate(t *testing.T, env map[string]string) {
 	}
 }
 
-// requireMigrateRan logs a migrate run's output and fails t at once unless it exited 0, and, going
-// on, unless it ran at least least and at most most.
 func requireMigrateRan(t *testing.T, code int, output string, took, least, most time.Duration) {
 	t.Helper()
 	t.Logf("migrate exited %d after %s:\n%s", code, took.Round(time.Millisecond), output)
@@ -139,35 +107,22 @@ func requireMigrateRan(t *testing.T, code int, output string, took, least, most 
 	}
 }
 
-// jobProcessEnv is the options of a process of env that runs the owed index build job. Every
-// process of a test signs with multiprocessSigningKey, since a process whose key no live process
-// shares is refused registration.
 func jobProcessEnv(env map[string]string) dispatchOptions {
 	return dispatchOptions{Env: env, Without: []string{indexBuildJobOffSetting}, SigningKey: multiprocessSigningKey}
 }
 
-// noJobProcessEnv is the options of a process of env that runs no owed index build job
-// (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1).
 func noJobProcessEnv(env map[string]string) dispatchOptions {
 	off := maps.Clone(env)
 	off[indexBuildJobOffSetting] = "1"
 	return dispatchOptions{Env: off, SigningKey: multiprocessSigningKey}
 }
 
-// stepOnProcessEnv is jobProcessEnv for a process whose migrate step is on, which runs no
-// migration and serves once migrate has done the release's work.
 func stepOnProcessEnv(env map[string]string) dispatchOptions {
 	on := maps.Clone(env)
 	on["DISPATCH_MIGRATE_STEP"] = "on"
 	return jobProcessEnv(on)
 }
 
-// holdOlderSnapshot holds, on a session of the test's own until release or the test's end, a
-// repeatable read transaction whose snapshot it takes by reading the one row of ib_anchor, which it
-// makes where it is absent. That snapshot is older than any build the test starts after it, and
-// has read no row of a table a build of the test touches, so a concurrent build waits for it in its
-// last phase and cannot finish, while the transaction holds no lock a migration of those tables
-// waits for.
 func holdOlderSnapshot(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -202,10 +157,6 @@ func holdOlderSnapshot(t *testing.T, database *store.Store) (release func()) {
 	return release
 }
 
-// holdGivenBackLock opens, on a session of the test's own, a transaction that sets savepoint a and
-// then reads a row of table, so it holds table in access share mode, and answers that session's
-// pid. givesBack rolls back to the savepoint, which gives the lock back and leaves the transaction
-// open; release ends the transaction and the session, as the test's end does.
 func holdGivenBackLock(t *testing.T, database *store.Store, table string) (pid uint32, givesBack, release func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -236,10 +187,6 @@ func holdGivenBackLock(t *testing.T, database *store.Store, table string) (pid u
 	return conn.PgConn().PID(), givesBack, release
 }
 
-// holdABuildOf holds table in row exclusive mode (holdWriterLock) and starts, on another session of
-// the test's own, a concurrent build of <table>_held, a plain index of its k, which waits for that
-// writer until the test's end: a build of table in progress, which pg_stat_progress_create_index
-// lists.
 func holdABuildOf(t *testing.T, database *store.Store, table string) {
 	t.Helper()
 	holdWriterLock(t, database, table)
@@ -264,8 +211,6 @@ func holdABuildOf(t *testing.T, database *store.Store, table string) {
 	waitForBuild(t, database, table+"_held")
 }
 
-// buildsOf is the pid of each backend that pg_stat_progress_create_index lists building the index
-// public.index in the database, in order.
 func buildsOf(t *testing.T, database *store.Store, index string) []int32 {
 	t.Helper()
 	rows, err := database.Pool.Query(testwait.Context(t), `select pid from pg_stat_progress_create_index
@@ -281,8 +226,6 @@ func buildsOf(t *testing.T, database *store.Store, index string) []int32 {
 	return pids
 }
 
-// waitForBuild waits until pg_stat_progress_create_index lists a build of the index public.index in
-// the database, and answers its backend's pid.
 func waitForBuild(t *testing.T, database *store.Store, index string) int32 {
 	t.Helper()
 	return testwait.Until(t, "a build of public."+index+" in progress", func() (int32, bool) {
@@ -294,7 +237,6 @@ func waitForBuild(t *testing.T, database *store.Store, index string) int32 {
 	})
 }
 
-// requireBuilds fails t unless pid's is the one build of the index public.index in progress.
 func requireBuilds(t *testing.T, database *store.Store, index string, pid int32, when string) {
 	t.Helper()
 	if builds := buildsOf(t, database, index); len(builds) != 1 || builds[0] != pid {
@@ -302,15 +244,11 @@ func requireBuilds(t *testing.T, database *store.Store, index string, pid int32,
 	}
 }
 
-// buildPhase is the phase pg_stat_progress_create_index gives the build of backend pid, empty where
-// it lists none.
 func buildPhase(t *testing.T, database *store.Store, pid int32) string {
 	t.Helper()
 	return migrateRead[string](t, database, `select coalesce((select phase from pg_stat_progress_create_index where pid = $1), '')`, pid)
 }
 
-// requireBuiltByTheJob fails t unless backend pid carries the owed index build's application_name
-// (store.IndexBuildApplication), as the job's one session does.
 func requireBuiltByTheJob(t *testing.T, database *store.Store, pid int32) {
 	t.Helper()
 	if application := migrateRead[string](t, database, `select coalesce((select application_name from pg_stat_activity where pid = $1), '')`, pid); application != store.IndexBuildApplication {
@@ -318,7 +256,6 @@ func requireBuiltByTheJob(t *testing.T, database *store.Store, pid int32) {
 	}
 }
 
-// requireNotValid fails t where the index public.name stands valid.
 func requireNotValid(t *testing.T, database *store.Store, name, when string) {
 	t.Helper()
 	if _, valid, _ := indexState(t, database, name); valid {
@@ -326,8 +263,6 @@ func requireNotValid(t *testing.T, database *store.Store, name, when string) {
 	}
 }
 
-// awaitValidIndexWithin is awaitValidIndex, failing t where the index turned valid more than
-// within after since.
 func awaitValidIndexWithin(t *testing.T, database *store.Store, name string, since time.Time, within time.Duration) uint32 {
 	t.Helper()
 	oid := awaitValidIndex(t, database, name)
@@ -337,13 +272,8 @@ func awaitValidIndexWithin(t *testing.T, database *store.Store, name string, sin
 	return oid
 }
 
-// readMarkerIndex is an index no build of a test owes and none builds, which a test declares as an
-// earlier release declares a marked build (declareReadMarker). Every read of a process's overdue
-// check reports it last: a process's own set comes before the declarations, and its version is
-// above every other declaration's. So its lines mark where each read ends.
 const readMarkerIndex = "ib_read_marker_k"
 
-// declareReadMarker makes ib_read_marker and declares readMarkerIndex on it, owed for a day.
 func declareReadMarker(t *testing.T, database *store.Store) {
 	t.Helper()
 	migrateSQL(t, database, `create table ib_read_marker (k integer)`)
@@ -351,10 +281,6 @@ func declareReadMarker(t *testing.T, database *store.Store) {
 		values (9223372036854775807, 'public', 'ib_read_marker', $1, false, now() - interval '1 day')`, readMarkerIndex)
 }
 
-// overdueReads waits until process has written reads+1 overdue lines of the read marker after the
-// call (declareReadMarker), and answers the overdue lines of each of the first reads of the overdue
-// check that began after the call, the marker's left out: the lines after one marker line up to
-// the next.
 func overdueReads(t *testing.T, process *dispatchProcess, reads int) [][]string {
 	t.Helper()
 	overdue := `level=ERROR msg="` + indexBuildOverdueLine + `"`
@@ -381,7 +307,6 @@ func overdueReads(t *testing.T, process *dispatchProcess, reads int) [][]string 
 	return split
 }
 
-// linesHolding is each of lines that holds part.
 func linesHolding(lines []string, part string) []string {
 	var holding []string
 	for _, line := range lines {
@@ -392,8 +317,6 @@ func linesHolding(lines []string, part string) []string {
 	return holding
 }
 
-// requireOverdueAtEachRead fails t unless each of reads (overdueReads) holds exactly one overdue line
-// of the index public.index, holding each of parts, and answers those lines.
 func requireOverdueAtEachRead(t *testing.T, reads [][]string, index string, parts ...string) []string {
 	t.Helper()
 	var each []string
@@ -408,8 +331,6 @@ func requireOverdueAtEachRead(t *testing.T, reads [][]string, index string, part
 	return each
 }
 
-// requireNoOverdue fails t where a read of reads (overdueReads) wrote an overdue line of the index
-// public.index.
 func requireNoOverdue(t *testing.T, reads [][]string, index, when string) {
 	t.Helper()
 	for i, read := range reads {
@@ -419,7 +340,6 @@ func requireNoOverdue(t *testing.T, reads [][]string, index, when string) {
 	}
 }
 
-// awaitOwedLongerThan waits until the database's clock has passed after since version was recorded.
 func awaitOwedLongerThan(t *testing.T, database *store.Store, version int64, after time.Duration) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("version %d recorded more than %s ago", version, after), func() bool {
@@ -427,14 +347,8 @@ func awaitOwedLongerThan(t *testing.T, database *store.Store, version int64, aft
 	})
 }
 
-// alertFiltersVariable holds, as JSON, the filters of the deployment's two alert policies of the owed
-// index build and the overdue policy's auto-close, with the commit of theorem-labs/agent-infra they
-// were read at: {"commit", "failed", "overdue", "overdue_auto_close"}. The test reads the filters
-// from its value, never from a path, so the test's environment names the filters a result of it
-// read.
 const alertFiltersVariable = "DISPATCH_TEST_ALERT_FILTERS"
 
-// alertFilters is alertFiltersVariable's value.
 type alertFilters struct {
 	Commit           string `json:"commit"`
 	Failed           string `json:"failed"`
@@ -442,12 +356,6 @@ type alertFilters struct {
 	OverdueAutoClose string `json:"overdue_auto_close"`
 }
 
-// checkAlertFilters runs the subtest alert filters of line, a line the server wrote: where
-// alertFiltersVariable is set, the filter that selects names, failed or overdue, selects both
-// entries Cloud Logging makes of line (alertFilterSelects), the other filter neither, and the
-// overdue policy's auto-close is longer than the overdue check's read interval
-// (api.IndexBuildOverdueEvery), so the alert of an index still owed stays open between two reads.
-// Without the variable it skips, naming it.
 func checkAlertFilters(t *testing.T, line, selects string) {
 	t.Helper()
 	t.Run("alert filters", func(t *testing.T) {
@@ -804,7 +712,6 @@ func TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds(t *t
 // start and the build has ended, builds ib_small_p; both indexes read valid.
 func TestIndexBuildASmallBuildBehindTheJobsPartialBuildIsRecordedOwed(t *testing.T) {
 	// Not parallel: bounded by wall time, migrate's exit 30 s to 60 s after its start while a build
-	// scans for two minutes.
 	rig := newIndexBuildRig(t)
 	tables := `create function ib_scan_sleep(i integer) returns boolean language plpgsql immutable as $$
 begin
@@ -929,7 +836,6 @@ func TestIndexBuildTheJobsDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 // reads apart.
 func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testing.T) {
 	// Not parallel: bounded by wall time, the overdue check's reads a second apart, over which the
-	// test reads that no line names ib_decl_k.
 	rig := newIndexBuildRig(t)
 	table := "create table ib_decl_t (k integer);\ninsert into ib_decl_t select generate_series(1, 10);\n"
 	settings := func(env map[string]string) map[string]string {

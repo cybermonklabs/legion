@@ -21,14 +21,10 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// thingsRows creates things and writes 100 rows into it, so each marked build of things is recorded
-// as owed under WithLargeTableBytes(1).
 const thingsRows = "create table things (id integer, kind text); insert into things select i, 'kind ' || i % 7 from generate_series(1, 100) i"
 
-// markedSQL is markedBuildText as a string.
 func markedSQL(index, on string) string { return string(markedBuildText(index, on)) }
 
-// migrationFS lays files out as a set's directory, each under migrations/.
 func migrationFS(files map[string]string) fstest.MapFS {
 	fsys := fstest.MapFS{}
 	for name, text := range files {
@@ -37,7 +33,6 @@ func migrationFS(files map[string]string) fstest.MapFS {
 	return fsys
 }
 
-// loadSet is files as Migrate loads a set (pgmigrate.LoadBuilt), for a store's set (Store.migrations).
 func loadSet(t *testing.T, files map[string]string) []pgmigrate.Migration {
 	t.Helper()
 	set, err := pgmigrate.LoadBuilt(migrationFS(files), "migrations")
@@ -47,9 +42,6 @@ func loadSet(t *testing.T, files map[string]string) []pgmigrate.Migration {
 	return set
 }
 
-// owedStore is a store on an empty database of the test's own, opened with WithLargeTableBytes(1)
-// and opts, whose set is files, migrated: each marked build of a table that holds a row is recorded
-// as owed and not built. It answers the database's URL too, for a second store on it.
 func owedStore(t *testing.T, files map[string]string, opts ...OpenOption) (*Store, string) {
 	t.Helper()
 	store, databaseURL := openStepTestStore(t, append([]OpenOption{WithLargeTableBytes(1)}, opts...)...)
@@ -60,7 +52,6 @@ func owedStore(t *testing.T, files map[string]string, opts ...OpenOption) (*Stor
 	return store, databaseURL
 }
 
-// openSecondStore is a store Open returns with opts on databaseURL, whose set is files.
 func openSecondStore(t *testing.T, databaseURL string, files map[string]string, opts ...OpenOption) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), databaseURL, opts...)
@@ -74,7 +65,6 @@ func openSecondStore(t *testing.T, databaseURL string, files map[string]string, 
 	return store
 }
 
-// owedNames is the schema-qualified name of each index OwedIndexes answers, in its order.
 func owedNames(t *testing.T, store *Store) []string {
 	t.Helper()
 	owed, err := store.OwedIndexes(context.Background())
@@ -88,7 +78,6 @@ func owedNames(t *testing.T, store *Store) []string {
 	return names
 }
 
-// declaredNames is the schema-qualified name of each index DeclaredIndexes answers, in its order.
 func declaredNames(t *testing.T, store *Store) []string {
 	t.Helper()
 	declared, err := store.DeclaredIndexes(context.Background())
@@ -102,8 +91,6 @@ func declaredNames(t *testing.T, store *Store) []string {
 	return names
 }
 
-// holdKey takes the advisory key on a connection of its own to store's database, shared or
-// exclusive, and answers the function that frees it.
 func holdKey(t *testing.T, store *Store, key int64, shared bool) (free func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -124,10 +111,6 @@ func holdKey(t *testing.T, store *Store, key int64, shared bool) (free func()) {
 	}
 }
 
-// lockTable opens a transaction on a connection of its own that has run only lock table in mode,
-// and answers the function that commits it, once however often it is called; the test's end commits
-// it too. A read committed transaction that ran only a lock holds no snapshot, so it holds up only
-// a statement that waits for its lock.
 func lockTable(t *testing.T, store *Store, table, mode string) (commit func() error) {
 	t.Helper()
 	ctx := context.Background()
@@ -149,9 +132,6 @@ func lockTable(t *testing.T, store *Store, table, mode string) (commit func() er
 	return commit
 }
 
-// leaveInvalidIndex leaves an INVALID index name on table, as a concurrent build that failed leaves
-// one: a unique build over column * 0, which every two rows of table share, fails with SQLSTATE
-// 23505 once its catalog entry is made. It answers the index's oid.
 func leaveInvalidIndex(t *testing.T, store *Store, name, table, column string) uint32 {
 	t.Helper()
 	_, err := store.Pool.Exec(context.Background(), "create unique index concurrently "+name+" on "+table+" (("+column+" * 0))")
@@ -165,7 +145,6 @@ func leaveInvalidIndex(t *testing.T, store *Store, name, table, column string) u
 	return oid
 }
 
-// invalidOn says whether an INVALID index name stands on table in store's database.
 func invalidOn(t *testing.T, store *Store, name, table string) bool {
 	t.Helper()
 	var invalid bool
@@ -176,8 +155,6 @@ func invalidOn(t *testing.T, store *Store, name, table string) bool {
 	return invalid
 }
 
-// waitForBuild waits until pg_stat_progress_create_index lists a build of table in store's database
-// in a phase that begins with phase, and answers its backend's pid.
 func waitForBuild(t *testing.T, store *Store, table, phase string) int32 {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("a build of %s in the phase %q", table, phase), func() (int32, bool) {
@@ -190,8 +167,6 @@ func waitForBuild(t *testing.T, store *Store, table, phase string) int32 {
 	})
 }
 
-// buildsOf is the pid of each backend pg_stat_progress_create_index lists building an index of table
-// in store's database.
 func buildsOf(t *testing.T, store *Store, table string) []int32 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select pid from pg_stat_progress_create_index
@@ -207,8 +182,6 @@ func buildsOf(t *testing.T, store *Store, table string) []int32 {
 	return pids
 }
 
-// jobSessions is the pid of each session of store's database whose application_name is
-// IndexBuildApplication.
 func jobSessions(t *testing.T, store *Store) []int32 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select pid from pg_stat_activity
@@ -223,8 +196,6 @@ func jobSessions(t *testing.T, store *Store) []int32 {
 	return pids
 }
 
-// fillScanned creates the table scanned on store's database and writes 6,000 rows into it, for
-// startPartialScan.
 func fillScanned(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), "create table scanned (id integer); insert into scanned select generate_series(1, 6000)"); err != nil {
@@ -232,11 +203,6 @@ func fillScanned(t *testing.T, store *Store) {
 	}
 }
 
-// startPartialScan starts, on a connection of its own, a concurrent build of a partial index of
-// table's integer column, whose predicate calls ib_sleep_row, an immutable function that sleeps
-// 5 ms for each row, so the build stays in its table scan for 5 ms a row. It waits until
-// pg_stat_progress_create_index shows that build scanning table, and answers its pid and the
-// function that cancels it and waits for its end; the test's end cancels it too.
 func startPartialScan(t *testing.T, store *Store, table, column string) (pid uint32, end func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -261,14 +227,11 @@ func startPartialScan(t *testing.T, store *Store, table, column string) (pid uin
 	}
 }
 
-// buildAnswer is what a call of BuildOwedIndexes answered.
 type buildAnswer struct {
 	built []string
 	err   error
 }
 
-// startBuildOwedIndexes calls BuildOwedIndexes on a goroutine of its own and answers the channel
-// its answer comes on.
 func startBuildOwedIndexes(ctx context.Context, store *Store, leftAlone func(string) bool, last []string) <-chan buildAnswer {
 	answered := make(chan buildAnswer, 1)
 	go func() {
@@ -278,8 +241,6 @@ func startBuildOwedIndexes(ctx context.Context, store *Store, leftAlone func(str
 	return answered
 }
 
-// requireDeferred fails t unless err is ErrIndexBuildDeferred whose message holds why, and built
-// is empty.
 func requireDeferred(t *testing.T, built []string, err error, why string) {
 	t.Helper()
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), why) || len(built) != 0 {
@@ -288,7 +249,6 @@ func requireDeferred(t *testing.T, built []string, err error, why string) {
 	t.Logf("the deferral: %v", err)
 }
 
-// requireFailure fails t unless err is an *IndexBuildFailure of index on table, and answers it.
 func requireFailure(t *testing.T, err error, index, table string) *IndexBuildFailure {
 	t.Helper()
 	var failure *IndexBuildFailure

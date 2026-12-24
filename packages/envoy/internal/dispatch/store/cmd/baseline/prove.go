@@ -305,7 +305,6 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	if err != nil {
 		return nil, err
 	}
-	// Only the release's versions are read, so no marked statement needs Load's parse.
 	releaseSet, err := pgmigrate.LoadBuilt(releaseFiles, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("the set of %s: %w", release, err)

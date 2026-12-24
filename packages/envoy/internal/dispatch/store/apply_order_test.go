@@ -1890,9 +1890,6 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	return files, "the change base's migrations in @dispatch_migrations_base"
 }
 
-// changeBaseDirectory is the directory of @dispatch_migrations_base whose state file
-// DISPATCH_MIGRATION_BASE_STATE names, once that state says it holds a base: changeBaseMigrations
-// reads the base's migrations there, and changeBaseNoLongerOwed its list of indexes no longer owed.
 func changeBaseDirectory(t *testing.T) string {
 	t.Helper()
 	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"

@@ -48,8 +48,6 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 		}
 	}
 
-	// gap is the newest embedded migration with a free version just below it, which an extra file
-	// takes, so the joined set must put that file between two embedded ones.
 	gap := len(embedded) - 1
 	for gap > 0 && embedded[gap].Version-embedded[gap-1].Version < 2 {
 		gap--
@@ -144,7 +142,6 @@ func TestMigrateAndMigrateThroughApplyTheStoresOwnSet(t *testing.T) {
 	}
 }
 
-// tableBytes is tableSize's size of table, for the tests that read only a table's size.
 func tableBytes(ctx context.Context, q pgmigrate.Querier, table string) (int64, error) {
 	bytes, _, err := tableSize(ctx, q, table)
 	return bytes, err

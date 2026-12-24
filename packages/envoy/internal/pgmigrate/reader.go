@@ -6,19 +6,10 @@ import (
 	"strings"
 )
 
-// statementReader reads texts into statements and the names they call.
 type statementReader struct {
-	statements []Statement
-	calls      []RelationName
-	// template is set while the reader reads the SQL of a format template, whose placeholders it
-	// wrote as quoted names (templatePlaceholder).
-	template bool
-	// templates holds the statements each execute's format template gave, nameTemplates those of
-	// each template that holds a %I, valued those of each template whose format call's arguments are
-	// each a variable or a literal (valueArguments), usings those of each template whose execute
-	// has a using clause, bodies those each do body or body of a function or procedure the text
-	// defines gave, functions those of a function's or procedure's body alone, and handled those of
-	// each PL/pgSQL block with an exception clause.
+	statements    []Statement
+	calls         []RelationName
+	template      bool
 	templates     []statementRange
 	nameTemplates []statementRange
 	valued        []statementRange
@@ -26,26 +17,17 @@ type statementReader struct {
 	bodies        []statementRange
 	functions     []statementRange
 	handled       []statementRange
-	// at holds the Placed.At of each statement the reader has placed (settle), current the At of
-	// the statement it reads now, and offset where the text it reads starts in the text it read
-	// first, or -1 where no offset of that text maps there.
-	at      []int
-	current int
-	offset  int
+	at            []int
+	current       int
+	offset        int
 }
 
-// statementRange is the statements from up to to of a reader.
 type statementRange struct{ from, to int }
 
-// within says whether the reader's statement i is one of ranges'.
 func within(ranges []statementRange, i int) bool {
 	return slices.ContainsFunc(ranges, func(t statementRange) bool { return t.from <= i && i < t.to })
 }
 
-// body reads a body with read, keeping the statements it gives as a body's, and as a function's
-// or procedure's where function is set; offset is where the body starts in the text the reader
-// read first, or -1 (bodyOffset). A statement the body gives with no statement of its own, such as
-// the DynamicSQL of a body the reader does not read, stands at no statement's place.
 func (r *statementReader) body(function bool, offset int, read func() error) error {
 	from := len(r.statements)
 	r.settle(r.current)
@@ -62,11 +44,8 @@ func (r *statementReader) body(function bool, offset int, read func() error) err
 	return err
 }
 
-// templated says whether a format template gave the reader's statement i.
 func (r *statementReader) templated(i int) bool { return within(r.templates, i) }
 
-// statementAt is the Placed.At of a statement whose first token starts at start in the text the
-// reader reads: a template's statement runs at the statement of its execute.
 func (r *statementReader) statementAt(start int) int {
 	switch {
 	case r.template:
@@ -77,8 +56,6 @@ func (r *statementReader) statementAt(start int) int {
 	return r.offset + start
 }
 
-// reading makes at the At of the statements the reader gives until the func it returns runs,
-// which places them there; each statement it gave before keeps the At it was given under.
 func (r *statementReader) reading(at int) (done func()) {
 	r.settle(r.current)
 	outer := r.current
@@ -89,17 +66,12 @@ func (r *statementReader) reading(at int) (done func()) {
 	}
 }
 
-// settle places at each statement the reader has given and not placed.
 func (r *statementReader) settle(at int) {
 	for len(r.at) < len(r.statements) {
 		r.at = append(r.at, at)
 	}
 }
 
-// bodyOffset is where the PL/pgSQL body that token, a do's literal in sql, holds starts in the
-// text the reader read first, or -1. Only a dollar quote holds its body as written: a '…' or E'…'
-// literal's doubled quotes and escapes move each offset of its value, so the runner could not
-// write a measure into it at a statement's place.
 func (r *statementReader) bodyOffset(sql string, token sqlToken) int {
 	if r.template || r.offset < 0 || token.kind != sqlDollarString {
 		return -1
@@ -107,10 +79,6 @@ func (r *statementReader) bodyOffset(sql string, token sqlToken) int {
 	return r.offset + token.start + strings.IndexByte(sql[token.start+1:token.end], '$') + 2
 }
 
-// significantTokens is text's tokens but space and comments, as PostgreSQL's parser takes them with
-// standard_conforming_strings on: each U&"…" name, with its uescape, one quoted identifier of the
-// name it decodes (unicodeNames). A text the lexer refuses, and a U&"…" name the parser refuses, is
-// an error.
 func significantTokens(text string) ([]sqlToken, error) {
 	tokens, err := lexedTokens(text)
 	if err != nil {
@@ -119,8 +87,6 @@ func significantTokens(text string) ([]sqlToken, error) {
 	return unicodeNames(text, tokens)
 }
 
-// lexedTokens is text's tokens but space and comments, as PostgreSQL's lexer reads it with
-// standard_conforming_strings on; a text the lexer refuses is an error.
 func lexedTokens(text string) ([]sqlToken, error) {
 	read := readingOf(text, true)
 	if read.failure >= 0 {
@@ -143,8 +109,6 @@ func (r *statementReader) readSQL(text string) error {
 	return r.readTokens(text, tokens)
 }
 
-// readTokens reads each statement of text, whose significant tokens are tokens, and then the
-// names text calls. A set_config's statement (settingCalls) stands at no statement's place.
 func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 	skip := map[int]bool{}
 	for from := 0; from < len(tokens); {
@@ -167,10 +131,6 @@ func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 	return nil
 }
 
-// readTemplate reads the SQL a format template gives, its placeholders written as quoted names
-// (templatePlaceholder), keeping the statements it gives as a template's, as a valued template's
-// where values is set, and as one whose execute has a using clause where using is set. SQL the
-// lexer refuses is DynamicSQL.
 func (r *statementReader) readTemplate(text string, values, using bool) error {
 	from := len(r.statements)
 	defer func() {
@@ -198,12 +158,6 @@ func (r *statementReader) readTemplate(text string, values, using bool) error {
 	return err
 }
 
-// dynamic reads the SQL expression of an execute, whose tokens are tokens: format of a string
-// literal as a template, or as the PlaceholderConstraint it is (placeholderConstraint), anything
-// else, a string literal among it, as DynamicSQL, since its SQL is read only when it runs, with
-// the settings of that moment. variable says whether a name is a variable an enclosing block or
-// loop declares where the execute stands, and whether it declares it with an integer type
-// (plBody.variable), and using that the execute has a using clause.
 func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(name string) (declared, integer bool), using bool) error {
 	switch {
 	case len(tokens) == 1 && (tokens[0].kind == sqlString || tokens[0].kind == sqlDollarString || tokens[0].kind == sqlUnicodeEscape):
@@ -241,12 +195,6 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(n
 	return nil
 }
 
-// valueArguments says whether each of arguments, a format call's after its template, is a
-// variable or a literal: a single name an enclosing block or loop declares (variable), or a single
-// string or number constant, with no type name, `::`, cast or collate. Any other argument can call
-// a function, as a.f calls f(a), a typed constant its type's input function and a domain's check,
-// and a bare word such as current_user is a function, so the execute runs it between the runner's
-// measure and its statement.
 func valueArguments(sql string, tokens []sqlToken, arguments []span, variable func(name string) (declared, integer bool)) bool {
 	for _, a := range arguments {
 		if a.to != a.from+1 {
@@ -270,9 +218,6 @@ func valueArguments(sql string, tokens []sqlToken, arguments []span, variable fu
 	return true
 }
 
-// placeholderConstraint reads format, a template formatTemplate refuses, with each %s a name as a
-// %I is, and gives the PlaceholderConstraint it reads where that is the template's one statement:
-// a %s may stand for any SQL, so the reader takes nothing else from such a template.
 func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
 	text, ok := formatTemplate(format, templatePlaceholder, nil)
 	if !ok {
@@ -286,17 +231,6 @@ func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
 	return st, ok
 }
 
-// formatTemplate is format, the literal template of a format call, with each %I or %L replaced by
-// name(placeholder), each %s whose argument integer says is an integer variable by the number 0
-// (where integer is nil, each %s as a %I is), and each %% by a %. integer is asked with the index
-// of the %s's argument after the template, each placeholder taking the next one. ok is false
-// unless the template has the one shape the reader reads as PostgreSQL will: it holds no quote of
-// either kind, no backslash, no comment and no dollar quote, and each placeholder is a plain %I,
-// %L or such a %s that stands between a space, a (, a , or a . and a space, a ), a ,, a . or the
-// template's end. A %s of any other value inserts raw SQL, a placeholder with a position, a flag or
-// a width (%1$I, %-s, %*s) or a lone % can stand for anything, and a placeholder beside a quote or
-// an identifier's character, or a negative integer after a -, can join or end a token of the
-// template, so the reader reads no other template.
 func formatTemplate(format string, name func(placeholder string) string, integer func(argument int) bool) (string, bool) {
 	if strings.ContainsAny(format, `'"\`) {
 		return "", false
@@ -343,13 +277,7 @@ func formatTemplate(format string, name func(placeholder string) string, integer
 	return text, true
 }
 
-// backslashBeforeQuote says whether text, read with standard_conforming_strings on, holds a plain
-// string (neither E'…' nor a dollar quote) with a backslash right before a quote. PostgreSQL reads
-// a body or an execute string when it runs, with the standard_conforming_strings of that moment,
-// which a statement of the migration can turn off, and then such a backslash ends the string at
-// another place.
 func backslashBeforeQuote(text string) bool {
-	// A literal that holds a backslash before a quote is part of text, so text holds one too.
 	if !strings.Contains(text, `\'`) {
 		return false
 	}
@@ -362,16 +290,8 @@ func backslashBeforeQuote(text string) bool {
 	return false
 }
 
-// templatePlaceholder is the quoted name the reader writes for a placeholder: a byte no migration's
-// name holds, then the placeholder's letter.
 func templatePlaceholder(placeholder string) string { return "\"\x01" + placeholder[1:] + "\"" }
 
-// literalValue is the value of a string literal token: a dollar quote's body, or a plain or E'…'
-// literal holding no backslash, each doubled quote one quote and each part of a literal continued
-// across a newline joined to it, past exactly the space and comments the lexer's quotecontinue
-// takes between the parts (matchWhitespaceWithNewline), so a quote inside such a comment ends
-// nothing. ok is false for any other token, a U&'…', an E'…' holding a backslash and a B'…', X'…'
-// or N'…' among them, whose escapes the reader does not decode.
 func literalValue(sql string, token sqlToken) (string, bool) {
 	text := sql[token.start:token.end]
 	switch token.kind {
@@ -410,9 +330,6 @@ func literalValue(sql string, token sqlToken) (string, bool) {
 	return "", false
 }
 
-// statementEnd is the index of the semicolon that ends the statement of tokens starting at from,
-// or len(tokens): the first semicolon but one inside the begin atomic … end body of a create
-// function or procedure, whose end the reader finds by counting each case … end inside it.
 func statementEnd(sql string, tokens []sqlToken, from int) int {
 	i := from + 1
 	if wordAt(sql, tokens, i) == "or" && wordAt(sql, tokens, i+1) == "replace" {
@@ -439,7 +356,6 @@ func statementEnd(sql string, tokens []sqlToken, from int) int {
 	return len(tokens)
 }
 
-// wordAt is the unquoted word tokens[i] is, lower case, or "".
 func wordAt(sql string, tokens []sqlToken, i int) string {
 	if i < 0 || i >= len(tokens) || tokens[i].kind != sqlWord {
 		return ""
@@ -447,12 +363,10 @@ func wordAt(sql string, tokens []sqlToken, i int) string {
 	return downcaseIdentifier(sql[tokens[i].start:tokens[i].end])
 }
 
-// punctAt says whether tokens[i] is the punctuation or operator mark.
 func punctAt(sql string, tokens []sqlToken, i int, mark string) bool {
 	return i >= 0 && i < len(tokens) && tokens[i].kind == sqlOther && sql[tokens[i].start:tokens[i].end] == mark
 }
 
-// closingIndex is the index of the ) or ] that closes the ( or [ at i, or len(tokens).
 func closingIndex(sql string, tokens []sqlToken, i int) int {
 	depth := 0
 	for j := i; j < len(tokens); j++ {
@@ -471,8 +385,6 @@ func closingIndex(sql string, tokens []sqlToken, i int) int {
 
 func isNamePart(kind sqlTokenKind) bool { return kind == sqlWord || kind == sqlQuotedIdentifier }
 
-// nameRef is a qualified name the reader read: the name, the value of each part, and the tokens it
-// spans.
 type nameRef struct {
 	name     RelationName
 	parts    []string
@@ -480,7 +392,6 @@ type nameRef struct {
 	ok       bool
 }
 
-// placeholderAt is the placeholder tokens[i] stands for in a template, or "".
 func (r *statementReader) placeholderAt(tokens []sqlToken, i int) string {
 	if !r.template || i < 0 || i >= len(tokens) || tokens[i].kind != sqlQuotedIdentifier {
 		return ""
@@ -496,10 +407,6 @@ func (r *statementReader) placeholderAt(tokens []sqlToken, i int) string {
 	return ""
 }
 
-// nameAt reads the qualified name at tokens[i], each part as Postgres reads an identifier: a word
-// downcased, a quoted name as written, each cut to 63 bytes. A name of three parts keeps the last
-// two, a schema written public reads as empty, and a name a placeholder stands in is that
-// placeholder alone.
 func (r *statementReader) nameAt(sql string, tokens []sqlToken, i int) nameRef {
 	n := nameRef{from: i, to: i}
 	placeholder := ""
@@ -527,7 +434,6 @@ func (r *statementReader) nameAt(sql string, tokens []sqlToken, i int) nameRef {
 	return n
 }
 
-// nameOfParts is the RelationName of a name's parts.
 func nameOfParts(parts []string, placeholder string) RelationName {
 	if placeholder != "" {
 		return RelationName{Placeholder: placeholder}
@@ -545,8 +451,6 @@ func nameOfParts(parts []string, placeholder string) RelationName {
 	return n
 }
 
-// reservedKeywords are the words PostgreSQL 18 reserves (pg_get_keywords() catcode R): none is a
-// function's name unquoted, so none followed by "(" is a call.
 var reservedKeywords = map[string]bool{}
 
 func init() {
@@ -561,12 +465,8 @@ func init() {
 	}
 }
 
-// relationWords are the words after which a placeholder followed by "(" names a relation, not a
-// function.
 var relationWords = map[string]bool{"on": true, "only": true, "exists": true, "into": true, "table": true, "references": true, "update": true}
 
-// collectCalls adds each name text, whose significant tokens are tokens, calls
-// (ReadStatementsAndCalls), but the names at the indexes skip holds.
 func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[int]bool) {
 	for i := 0; i < len(tokens); {
 		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
@@ -589,12 +489,6 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 	}
 }
 
-// settingCalls adds, for each call of set_config in text, whose significant tokens are tokens, but
-// the names at the indexes skip holds, whose first argument is a guarded setting's name or other
-// than one plain single-quoted string constant, a NoTable that changes that setting, or any: it may
-// run in any read, a default, a check or a PL/pgSQL expression, so the reader gives it a statement
-// of its own. An E'…', a U&'…', a dollar quote or joined constants can spell a guarded name the
-// reader would not match, so they count as any setting.
 func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[int]bool) {
 	for i := 0; i < len(tokens); {
 		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
@@ -617,9 +511,6 @@ func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[i
 	}
 }
 
-// plainStringValue is the value of literal, a string constant's text, where it is one plain
-// single-quoted constant: no E'…', U&'…' or dollar quote, and not two constants joined across a
-// line, each doubled quote one quote.
 func plainStringValue(literal string) (string, bool) {
 	if len(literal) < 2 || literal[0] != '\'' || literal[len(literal)-1] != '\'' {
 		return "", false

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// openWithSearchPath is a store on database's database whose connections take path as their
-// startup search_path. The URL writes a space as %20, since pgx reads a + of a query as itself, as
-// libpq does.
 func openWithSearchPath(t *testing.T, database *Store, path string) *Store {
 	t.Helper()
 	parsed, err := url.Parse(database.Pool.Config().ConnString())
@@ -36,8 +33,6 @@ func openWithSearchPath(t *testing.T, database *Store, path string) *Store {
 // read.
 func TestMigrateRefusesAConnectionWhoseSchemaIsNotPublicAndAppliesNothing(t *testing.T) {
 	t.Parallel()
-	// $s in path, pinned and want stands for the row's schema; pinned is current_schema() under
-	// the runner's pin, "" for null.
 	for _, tc := range []struct {
 		name, path, pinned string
 		schemaExists       bool

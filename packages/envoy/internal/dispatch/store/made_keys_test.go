@@ -11,23 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// madeKeys is the statement check that reads which statement made each primary key and unique
-// constraint that is not deferrable as a run applies a set to an empty database, since
-// pg_constraint keeps no such record: one that stands before the run's first checked statement, or
-// after the run where it checked none, which the baseline made (it runs without the check), or the
-// runner with its own tables; and one that a top-level create table (pgmigrate.CreateTable) made
-// with the table it created. Each holds its key for sure (laterCheck) while it stands, by its oid:
-// the guard refuses neither the baseline nor a create table, while it can refuse a key an alter
-// table adds on a large table. A database copied from the run's database with file_copy keeps the
-// oids.
 type madeKeys struct {
 	started bool
-	prior   struct{ constraints, relations []uint32 } // the keys and tables before the statement the run is in
-	made    map[uint32]string                         // each such key, by oid, and the statement that made it
+	prior   struct{ constraints, relations []uint32 }
+	made    map[uint32]string
 }
 
-// keys is each key k read, by oid, and the statement that made it, once the run k checked has
-// ended.
 func (k *madeKeys) keys(ctx context.Context, q pgmigrate.Querier) (map[uint32]string, error) {
 	if err := k.baseline(ctx, q); err != nil {
 		return nil, err
@@ -35,12 +24,10 @@ func (k *madeKeys) keys(ctx context.Context, q pgmigrate.Querier) (map[uint32]st
 	return k.made, nil
 }
 
-// held is each key k read, by oid.
 func (k *madeKeys) held() []uint32 {
 	return slices.Collect(maps.Keys(k.made))
 }
 
-// baseline reads, where k has read nothing yet, each key standing: what the baseline made.
 func (k *madeKeys) baseline(ctx context.Context, q pgmigrate.Querier) error {
 	if k.started {
 		return nil
@@ -68,8 +55,6 @@ func (k *madeKeys) add(oids []uint32, statement string) {
 	}
 }
 
-// before reads the keys and tables standing before a top-level create table, the one statement
-// whose keys after reads.
 func (k *madeKeys) before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error {
 	if err := k.baseline(ctx, q); err != nil {
 		return err
@@ -103,11 +88,8 @@ func (k *madeKeys) after(ctx context.Context, q pgmigrate.Querier, migration pgm
 	return nil
 }
 
-// createTableReadings keeps, for each text, whether each of its top-level statements is itself a
-// create table (pgmigrate.CreateTable placed in no body).
 var createTableReadings memo[[]bool]
 
-// createsTable says whether the top-level statement piece of sql is a create table.
 func createsTable(sql string, piece int) bool {
 	creates := createTableReadings.get(sql, func(sql string) []bool {
 		read, err := pgmigrate.ReadPieces(sql)

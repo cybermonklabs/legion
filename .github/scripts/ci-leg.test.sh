@@ -18,14 +18,7 @@
 #     of a later attempt, or with no attempt number, one with no entry for the leg or a malformed
 #     one, an entry that differs from the part file, a missing part file, a daily set outside the
 #     part, a missing or malformed change base, the no-base fact CI_COMPARISON_KIND=none in a run of
-#     Actions, a malformed previous release, a missing one in a run of Actions, and a non-empty part
-#     whose ordinary run left no BEP each fail, naming the reason;
 #   - the no-base fact outside Actions: exported to Bazel in place of LEGION_BASE_SHA, which it
-#     unsets with LEGION_PREVIOUS_RELEASE_SHA, with origin/main left as it is; and with a base, no
-#     CI_COMPARISON_KIND reaches Bazel;
-#   - the previous release: previous-release.txt's commit reaches Bazel as
-#     LEGION_PREVIOUS_RELEASE_SHA, in place of the caller's; outside Actions a missing file sends
-#     none, though the caller's environment had one, with one warning;
 #   - a failed-only re-run: a leg of attempt 2 takes the selection targets wrote on attempt 1 of
 #     the same run and head, runs its part and passes, and an empty part of attempt 1's selection
 #     passes as a validated empty part;
@@ -62,14 +55,8 @@
 #     wait for a held lock, so a lock still held at the verdict fails it by name, and in neither
 #     case does any Bazel call wait for the lock (the stand-in logs each call that waits);
 #   - validate's change base in the checkout, read and never fetched: origin/main pointed at
-#     base.txt's commit once git finds it under HEAD, and previous-release.txt's commit in the
-#     checkout, in a checkout that is not shallow, and a shallow checkout, a base the checkout does
-#     not hold, a base that is no ancestor of HEAD, a git that cannot answer and a previous release
-#     the checkout does not hold refused by name; and, with the real git in a checkout the real
 #     history step made, a merge group whose group ahead merged after targets ran (run
 #     49732616412) holding targets' base rather than main's tip, a base off HEAD's history
-#     refused, a previous release off it refused with nothing fetched, and a checkout the history
-#     step never ran in refused with nothing fetched;
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
 #     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner, and for a
 #     part that holds one the Go SDK's test2json, built by Bazel, copied and recorded in
@@ -170,9 +157,6 @@ fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
-# on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third,
-# LEGION_TEST_OMP on a fourth, the registry's three variables on a fifth and
-# LEGION_PREVIOUS_RELEASE_SHA on a sixth, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
@@ -578,11 +562,6 @@ esac
 STUB
 # The stand-in Git: logs each call to $STUB_GIT_LOG and answers what validate asks of the leg's
 # checkout: whether it is shallow ($STUB_SHALLOW, false unless a case says otherwise), whether it
-# holds a commit, the change base or the previous release ($STUB_COMMIT_MISSING names one it does
-# not hold), whether that base is an ancestor of the commit the leg tests ($STUB_ANCESTOR_EXIT, 0
-# unless a case says otherwise), and ci-leg.sh's update-ref; and, for failed-targets, a detached
-# worktree added (an empty directory) and removed. A git call no step of the leg makes is an error,
-# so a step that fetched would fail the case rather than pass it.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -645,8 +624,6 @@ new_case() {
 
 # select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
 # artifact of this run: selection.json, with that leg's entry (its test step limit 30 minutes)
-# and an empty leg 9 of the same job, the leg's part file, its labels one a line, base.txt and
-# previous-release.txt.
 select_leg() {
   local job=$1 leg=$2 labels=$3 daily=${4:-[]} edit=${5:-.}
   jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
@@ -1164,9 +1141,6 @@ check "the previous release reaches Bazel" "$(has "$calls" "previous LEGION_PREV
 check "  and the base beside it" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=unset LEGION_KEPT_PROPERTY_RUNS=unset LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 
-# The merge bot's runner and a developer run the leg outside Actions, where no targets job may have
-# written the file: only //packages/envoy:edited_migrations reads the variable, and it fails naming
-# it (bazel/sh/checkout.sh), so the leg's other tests still run.
 new_case "outside Actions, a missing previous-release.txt sends Bazel no LEGION_PREVIOUS_RELEASE_SHA, with one warning"
 actions=false
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -1274,8 +1248,6 @@ for n in 1 2 3; do
   rgit -C "$real/build" commit -qm "main $n"
 done
 main_then=$(rgit -C "$real/build" rev-parse HEAD)
-# The previous release: main's first commit under a release tag, which the leg's history step
-# fetches with main's history and the release tags.
 release=$(rgit -C "$real/build" rev-parse "$main_then~2")
 rgit -C "$real/build" tag legion-envoy-v1.0.0 "$release"
 rgit -C "$real/build" checkout -q -b side HEAD~1
@@ -1342,10 +1314,6 @@ real_stored() {
   grep -qxF -- "$2" <<< "$objects" && echo true || echo false
 }
 
-# real_validate <checkout> <base> [<previous release>]: ci-leg.sh validate for test-arm64 leg 1 of
-# the group's merge group run, base.txt holding <base> and previous-release.txt <previous release>
-# (the release unless given), with the real git; stdout in $out, stderr in $err, exit status in
-# $status.
 real_validate() {
   local dir=$1
   temp=$(mktemp -d "$real/temp.XXXXXX")

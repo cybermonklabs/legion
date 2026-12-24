@@ -15,9 +15,6 @@ import (
 
 const cutVersion = 20261210000000
 
-// landedTemporaryTable is the landed migration of Dispatch's set whose text creates a temporary
-// table, as 0044 repeats it, which the store's list of landed texts (store.AdmittedAnySize) admits
-// as written at its version.
 const landedTemporaryTable = "0043_comment_reply_ask_id.up.sql"
 
 // cutSet is the crafted set the cut's bytes are read over: a table whose row a later file updates,
@@ -25,10 +22,6 @@ const landedTemporaryTable = "0043_comment_reply_ask_id.up.sql"
 // foreign key names it, entries the post-data writes after its indexes; a partitioned table with
 // a primary key and its rows out of key order in its default partition, so the rewrite in key
 // order and the clearing of its marks run on a partition; btree_gin, whose comment and member
-// objects the refusals pass; the landed 0043 as Dispatch's set holds it, over the asks and comments
-// it reads, whose temporary table leaves the replay a temporary schema (pg_temp_N) the refusals
-// pass too, as a real cut's replay of 0043 and 0044 does; and a row of each kind of replay-varying
-// value.
 func cutSet(t *testing.T) crafted {
 	t.Helper()
 	embedded, err := store.EmbeddedMigrations()
@@ -57,9 +50,6 @@ func cutSet(t *testing.T) crafted {
 	})
 }
 
-// landedTexts admits each file of set as landed, as the store's list admits each of Dispatch's
-// texts that predate its guard's rules, so a cut replays a text this release's guard refuses, as a
-// real cut replays 0043's.
 func landedTexts(t *testing.T, set crafted) pgmigrate.AdmittedTexts {
 	t.Helper()
 	var texts pgmigrate.AdmittedTexts
@@ -300,9 +290,6 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	}
 }
 
-// refusalSet is the crafted set each refusal of what the dump drops is read over. Its schema s, a
-// schema no text of this release may make (pgmigrate's refusal at any size), reaches the
-// refusals' reads of pg_namespace only as a landed text, as the rows' cuts admit it (landedTexts).
 func refusalSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table t (id integer primary key, c text);\n" +

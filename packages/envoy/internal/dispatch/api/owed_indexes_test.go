@@ -22,16 +22,10 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// markedIndexBuild is a marked build of index on on, as the embedded set writes one.
 func markedIndexBuild(index, on string) string {
 	return "-- pgmigrate:non-transactional\ncreate index concurrently if not exists " + index + " on " + on + ";"
 }
 
-// owingStores answers two stores of two builds on one database of the test's own, a clone of
-// storetest's template: earlier, whose set is the embedded one, and later, opened with files as
-// extra migrations (store.WithExtraMigrations) and the large-table bound at 1 byte, and migrated,
-// so its step records each marked build of files over a table that holds a row as owed, declares
-// it, and builds none. Each name of files starts with a version past the embedded set's.
 func owingStores(t *testing.T, files map[string]string) (earlier, later *store.Store) {
 	t.Helper()
 	earlier = storetest.Open(t)
@@ -53,8 +47,6 @@ func owingStores(t *testing.T, files map[string]string) (earlier, later *store.S
 	return earlier, later
 }
 
-// owedHoursAgo moves the applied_at of version and the owed_since of its declaration hours back
-// on the database's clock, and answers that applied_at.
 func owedHoursAgo(t *testing.T, database *store.Store, version int64, hours int) time.Time {
 	t.Helper()
 	ctx := context.Background()
@@ -69,7 +61,6 @@ func owedHoursAgo(t *testing.T, database *store.Store, version int64, hours int)
 	return applied
 }
 
-// indexStands says whether an index name stands in database's database, and whether it is valid.
 func indexStands(t *testing.T, database *store.Store, name string) (found, valid bool) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(), `select i.indisvalid from pg_index i
@@ -83,7 +74,6 @@ func indexStands(t *testing.T, database *store.Store, name string) (found, valid
 	return true, valid
 }
 
-// connectOwn opens a connection of the test's own to database's database, closed when t ends.
 func connectOwn(t *testing.T, database *store.Store) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig)
@@ -94,12 +84,6 @@ func connectOwn(t *testing.T, database *store.Store) *pgx.Conn {
 	return conn
 }
 
-// startPartialIndexScan makes table, with an integer column id of 6,000 rows, unless it stands,
-// and starts on a connection of its own a concurrent build of index, a partial index of id whose
-// predicate calls api_sleep_row, an immutable function that sleeps 5 ms a row, so the build stays
-// in its table scan. It waits until pg_stat_progress_create_index shows that build scanning table
-// in the test's database, and answers the function that cancels the build and waits for its end;
-// the test's end cancels it too.
 func startPartialIndexScan(t *testing.T, database *store.Store, index, table string) (end func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -142,7 +126,6 @@ func startPartialIndexScan(t *testing.T, database *store.Store, index, table str
 	return end
 }
 
-// linesOf is each record of records at level with message, in order.
 func linesOf(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
 	var lines []slog.Record
 	for _, record := range records.Records() {
@@ -153,7 +136,6 @@ func linesOf(records *logtest.Recorder, level slog.Level, message string) []slog
 	return lines
 }
 
-// attrOf is the value of record's attribute key, and whether record has one.
 func attrOf(record slog.Record, key string) (slog.Value, bool) {
 	var value slog.Value
 	var found bool
@@ -167,7 +149,6 @@ func attrOf(record slog.Record, key string) (slog.Value, bool) {
 	return value, found
 }
 
-// linesFor is each record of lines whose index attribute is index.
 func linesFor(lines []slog.Record, index string) []slog.Record {
 	var of []slog.Record
 	for _, line := range lines {
@@ -178,8 +159,6 @@ func linesFor(lines []slog.Record, index string) []slog.Record {
 	return of
 }
 
-// recordedBuild is the build runOwedIndexBuildOn takes: database's BuildOwedIndexes, which also
-// sends, on lasts, the last each call was given.
 func recordedBuild(database *store.Store) (build func(context.Context, func(string) bool, []string) ([]string, error), lasts <-chan []string) {
 	calls := make(chan []string, 16)
 	return func(ctx context.Context, leftAlone func(string) bool, last []string) ([]string, error) {
@@ -188,8 +167,6 @@ func recordedBuild(database *store.Store) (build func(context.Context, func(stri
 	}, calls
 }
 
-// startOwedIndexBuild runs runOwedIndexBuildOn with fake, build, retry and serving on a goroutine
-// of its own, which the test's end stops and waits for.
 func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build func(context.Context, func(string) bool, []string) ([]string, error), retry time.Duration, serving <-chan struct{}) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -204,9 +181,6 @@ func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build func(context.
 	})
 }
 
-// startOverdueCheck runs runIndexBuildOverdueCheckOn with fake, read, every and after on a
-// goroutine of its own, and answers the function that stops it and waits for its end, which the
-// test's end calls too.
 func startOverdueCheck(t *testing.T, fake *clocktest.Fake, read func(context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error), every, after time.Duration) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -368,14 +342,11 @@ func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
 	}
 }
 
-// jobLockWait is the backend of the owed build's session and the relation it waits to lock.
 type jobLockWait struct {
 	pid      uint32
 	relation string
 }
 
-// awaitJobLockWait waits until the session of database's database whose application_name is
-// store.IndexBuildApplication waits for a relation lock, and answers it with that relation.
 func awaitJobLockWait(t *testing.T, database *store.Store) jobLockWait {
 	t.Helper()
 	return testwait.Until(t, "the owed build's session to wait for a relation lock", func() (jobLockWait, bool) {
@@ -484,14 +455,11 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 	}
 }
 
-// errorOf is the error a log attribute holds, or nil.
 func errorOf(value slog.Value) error {
 	err, _ := value.Any().(error)
 	return err
 }
 
-// requireOverdueLines fails t unless records hold want overdue lines for index, each with table,
-// and, where since is not zero, owed_since since, and building.
 func requireOverdueLines(t *testing.T, records *logtest.Recorder, index, table string, since time.Time, building bool, want int, when string) {
 	t.Helper()
 	lines := linesFor(linesOf(records, slog.LevelError, indexBuildOverdueLine), index)

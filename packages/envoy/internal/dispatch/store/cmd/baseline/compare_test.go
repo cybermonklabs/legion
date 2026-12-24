@@ -12,9 +12,6 @@ import (
 )
 
 // pg_dump writes the quoted SQL function before the table its body reads, so loading the dump
-// requires check_function_bodies to be off. a_t_marked is a marked build the baseline covers, and
-// seed_t_label one after its cut, so the runner declares each in index_build_declarations, at the
-// time of its own run.
 func comparisonSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_a.up.sql": "create table a_t (id integer primary key, v text);\ncreate index a_t_v on a_t (v);\ncreate index a_t_id_v on a_t (id, v);\n",
@@ -326,8 +323,6 @@ func TestEachReadingSetsTheRunnersOwnTablesAside(t *testing.T) {
 	}
 }
 
-// tableFiles names each table of schema public of the database databaseURL names, in name order,
-// with its file (pg_class.relfilenode), which a rewrite changes.
 func tableFiles(t *testing.T, databaseURL string) string {
 	t.Helper()
 	ctx := context.Background()

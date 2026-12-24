@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The words of the refusals that a row of addedRule's tests holds.
 const (
 	waiverRoute = "merge it only with a -- pgmigrate:large-table-reviewed <reason> line right before the statement"
 	anySize     = "which the guard and CI refuse at any size"
@@ -21,11 +20,8 @@ const (
 	added       = "0002_added.up.sql"
 )
 
-// one is a head that adds text as added.
 func one(text string) map[string]string { return map[string]string{added: text} }
 
-// dropRolesAtEnd drops each of roles once t and its rows end, after the rows' databases, where
-// each row granted on its objects, are dropped.
 func dropRolesAtEnd(t *testing.T, roles ...string) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -294,9 +290,6 @@ func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
 		{name: "a domain whose check calls pg_catalog's", added: one("create domain dk as text check (lower(value) = value);\n")},
 		{name: "an operator", added: one("create operator public.=== (leftarg = integer, rightarg = integer, function = public.ib_eq);\n"), refused: []string{at, anySize}},
 		{name: "a waived cast", added: one(addedWaiver + "create cast (integer as ib_c) with function ib_to_c(integer);\n"), refused: []string{at, anySize}},
-		// PostgreSQL rewrites no table for a column whose default is stable, so no new file shows
-		// this one: only the default's dependency on g, which is outside pg_catalog, asks for the
-		// waiver, whatever volatility g's definition gives.
 		{name: "a default that calls a function an earlier added migration defines stable", added: map[string]string{
 			"0002_g.up.sql": "create function g() returns int language sql stable as $f$ select 1 $f$;\n",
 			"0003_z.up.sql": "alter table t add column z int default public.g();\n"},
@@ -447,7 +440,6 @@ func TestAddedMigrationsCountACreatedTableAsTheBasesOnceItHoldsOrReadsTheBases(t
 		{name: "a create table as of a base table, then a plain build on it", added: one("create table t2 as select * from l;\ncreate index t2_c on t2 (c);\n"), refused: []string{added + " runs create index t2_c on t2,", markedBuildRoute}},
 		{name: "a select into from a base table, then a plain build on it", added: one("select * into t2 from l;\ncreate index t2_c on t2 (c);\n"), refused: []string{added + " runs create index t2_c on t2,", markedBuildRoute}},
 		{name: "an insert of a base table's rows, then a plain build", added: one("create table t2 (c int);\ninsert into t2 select c from l;\ncreate index t2_c on t2 (c);\n"), refused: []string{added + " runs create index t2_c on t2,", markedBuildRoute}},
-		// With t2 empty, PostgreSQL's join never scans l, so the statement reads nothing of the base.
 		{name: "an update of an empty table from a base table, then a plain build", added: one("create table t2 (c int);\nupdate t2 set c = l.c from l;\ncreate index t2_c on t2 (c);\n")},
 		{name: "an insert of a base table's rows into an attached partition, then a plain build on its parent", added: one("create table p (c int) partition by list (c);\ncreate table q (c int);\n" + addedWaiver + "alter table p attach partition q for values in (1);\ninsert into q select c from l where c = 1;\ncreate index p_c on p (c);\n"),
 			refused: []string{added + " runs create index p_c on p,", markedBuildRoute}},

@@ -14,15 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 )
 
-// restrictKey is the key of each dump this command takes: PostgreSQL 18's pg_dump opens a plain
-// dump with `\restrict <key>` and draws a random key where none is given, which two dumps of one
-// database would then differ on.
 const restrictKey = "baseline"
 
-// dumpFlags are the flags of every pg_dump this command takes, so its bytes depend on no default of
-// pg_dump's: no owner, privileges, comments or statistics, which the cut refuses a set to need
-// (refuseWhatTheDumpDrops), rows as INSERTs with their columns, and none of the runner's own tables
-// (runnerTables), which each runner creates itself.
 var dumpFlags = func() []string {
 	flags := []string{
 		"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
@@ -38,9 +31,6 @@ func pgDump(ctx context.Context, databaseURL string, args ...string) (string, er
 	return postgresClient(ctx, "pg_dump", strings.Join(args, " ")+" of the database", append(append(slices.Clone(dumpFlags), args...), "--dbname="+databaseURL)...)
 }
 
-// postgresClient runs program, one of PostgreSQL 18's client programs, with args, and answers its
-// standard output. Its error names the run by shown, never by args, which can hold a URL with its
-// password.
 func postgresClient(ctx context.Context, program, shown string, args ...string) (string, error) {
 	path, err := exec.LookPath(program)
 	if err != nil {
@@ -50,20 +40,11 @@ func postgresClient(ctx context.Context, program, shown string, args ...string) 
 	run := exec.CommandContext(ctx, path, args...)
 	run.Stdout, run.Stderr = &stdout, &stderr
 	if err := run.Run(); err != nil {
-		// The clients' messages name the server and the database, never the password.
 		return "", fmt.Errorf("%s %s: %w\n%s", program, shown, err, stderr.String())
 	}
 	return stdout.String(), nil
 }
 
-// roundTrip is the schema of the database databaseURL names, labelled label, after one dump and
-// load: pg_dump --schema-only with dumpFlags, its own session lines kept, check_function_bodies
-// off among them, loaded whole into a scratch database by psql in one transaction, whose
-// dbcompare.SchemaDump it answers. A load parses back some expressions pg_dump prints in another
-// form of the same meaning (a row-wise `is distinct from` as flat ORs), and a dump of a database
-// loaded from a dump equals that dump, so two databases compare equal after one trip each where
-// they hold the same schema. It logs every line of the database's own SchemaDump the trip
-// absorbed, and every line it added, the runner's own tables' among them.
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
 	dump, err := pgDump(ctx, databaseURL, "--schema-only")
 	if err != nil {

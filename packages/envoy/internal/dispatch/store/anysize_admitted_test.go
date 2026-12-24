@@ -56,7 +56,6 @@ func TestEachAdmittedTextIsTheEmbeddedSetsOrTheRevertsText(t *testing.T) {
 	}
 }
 
-// tokenChecksum is text's pgmigrate.TokenChecksum, an entry's checksum of AdmittedAnySize.
 func tokenChecksum(t *testing.T, text string) string {
 	t.Helper()
 	checksum, err := pgmigrate.TokenChecksum(text)

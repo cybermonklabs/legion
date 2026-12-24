@@ -84,7 +84,6 @@ go_test(
         "touch_test.go",
         "touched_test.go",
     ],
-    # statements.go: TestStatementKindsNamesEveryStatementType parses it.
     data = glob(["testdata/**"]) + [
         "statements.go",  # keep
         ":pgmigrate_test_trapchild",  # keep

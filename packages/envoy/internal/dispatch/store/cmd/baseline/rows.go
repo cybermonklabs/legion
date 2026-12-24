@@ -30,8 +30,6 @@ func sortedColumns(varying map[column][]key) []column {
 	return slices.SortedFunc(maps.Keys(varying), func(a, b column) int { return cmp.Compare(a.String(), b.String()) })
 }
 
-// key is a row's primary key: its columns' values as text, in the key's column order, as a JSON
-// array, so that it is comparable and prints as itself.
 type key string
 
 func keyOf(values ...string) key {
@@ -49,9 +47,7 @@ type tableInfo struct {
 	schema, name string
 	sql          string
 	columns      []columnInfo
-	// key holds the index in columns of each column of the primary key, in the key's order; it is
-	// empty where the table has none.
-	key []int
+	key          []int
 }
 
 type columnInfo struct {
@@ -143,8 +139,6 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 	return table, nil
 }
 
-// tableRows is a table read whole: its description and its rows, each cell as text, nil for a
-// null, in its key's order, or in the order of their text where it has no key.
 type tableRows struct {
 	info  tableInfo
 	rows  []row
@@ -156,22 +150,10 @@ type row struct {
 	cells []*string
 }
 
-// declarationsTable is the table in which the runner's step declares each marked build it records,
-// built or owed (store/README.md, "The declarations outlive a roll back").
 const declarationsTable = "index_build_declarations"
 
-// runnerTables are the tables of schema public the runner creates in its preparation, before it
-// applies any migration (store.Store's prepareVersionTable): schema_migrations, which records each
-// version, and declarationsTable. The runner writes their rows and no file does, and an empty
-// database's preparation has made each of them before its baseline runs, so no baseline holds one:
-// one that created it would fail there (SQLSTATE 42P07). The proof compares their rows on their own
-// (compareHistoryVersions, compareUpgradeVersions, compareDeclarations).
 var runnerTables = []string{"schema_migrations", declarationsTable}
 
-// readTables reads every table a comparison reads of the database databaseURL names: each table of
-// every schema but information_schema and those named pg_*, the runner's own tables (runnerTables)
-// aside. A partitioned table is read through its root, which holds every partition's rows, so each
-// row is read once and named by the table a statement names.
 func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -268,7 +250,6 @@ func readRows(ctx context.Context, conn *pgx.Conn, info tableInfo) (*tableRows, 
 	return read, nil
 }
 
-// rowText is a row's cells as one text, which tells a null from every string.
 func rowText(cells []*string) string {
 	encoded, _ := json.Marshal(cells)
 	return string(encoded)
@@ -379,8 +360,6 @@ func skipVarying(varying map[column][]key) func(column, key) bool {
 	return func(c column, k key) bool { return slices.Contains(varying[c], k) }
 }
 
-// compareRows compares every cell of every table of the databases a and b name, but varying's
-// cells, which the kinds' assertions hold instead.
 func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[column][]key) []finding {
 	ta, err := readTables(ctx, a)
 	if err != nil {

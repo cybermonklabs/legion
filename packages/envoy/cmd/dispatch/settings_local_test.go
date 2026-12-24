@@ -994,7 +994,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader: the server's store reads the bound it sets, and store.LargeTableBytes without it.
 		databaseURL := databaseURLOf(t, storetest.Open(t))
 		for raw, want := range map[string]int64{"1": 1, "": store.LargeTableBytes} {
 			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).LargeTableBytes(); got != want {
@@ -1018,8 +1017,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a directory of migrations)", name, invalid))
 		}
 		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader: the server's store joins the directory's migrations to its set, so it owes the
-		// marked build there, and without the setting owes none of that name.
 		databaseURL := databaseURLOf(t, storetest.Open(t))
 		for value, want := range map[string]bool{dir: true, "": false} {
 			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.reader_case_build"); got != want {
@@ -1039,23 +1036,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s unset: IndexBuildJobOff true", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader, a process that starts no owed index build and still reports the index overdue,
-		// is TestABootStartsTheOwedIndexBuildAndTheOverdueCheck.
 	},
 	"DISPATCH_TEST_INDEX_BUILD_RETRY": func(t *testing.T) {
 		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", api.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
-		// Its reader, the owed index build's pause between rounds, is the round after the held key in
-		// TestABootOpensWithTheStepsIndexBuildBudget.
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE": func(t *testing.T) {
 		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", api.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
-		// Its reader, the overdue check's age, is TestABootStartsTheOwedIndexBuildAndTheOverdueCheck,
-		// whose index, owed for seconds, six hours would never report.
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
 		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
-		// Its reader, the overdue check's interval, is TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed,
-		// which waits for two reads an hour would keep apart.
 	},
 	"DISPATCH_TEST_NO_LONGER_OWED_INDEXES": func(t *testing.T) {
 		const name = "DISPATCH_TEST_NO_LONGER_OWED_INDEXES"
@@ -1071,8 +1060,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s: entry %q (expected an index's schema and name joined by a dot", name, entry))
 		}
 		refusedWith(t, map[string]string{name: "public.ib_gone_x"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader: the server's store leaves out of its owed set an index of the embedded set that
-		// the setting lists, and owes it without the setting.
 		databaseURL := databaseURLOf(t, storetest.Open(t))
 		for value, want := range map[string]bool{"public.graph_tuples_current_in": false, "": true} {
 			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.graph_tuples_current_in"); got != want {
@@ -1432,8 +1419,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
-// openedServerStore is the store openServerStore opens on databaseURL from what the settings table
-// reads of values, with the test hooks on; its pools close when t ends.
 func openedServerStore(t *testing.T, databaseURL string, values map[string]string) *store.Store {
 	t.Helper()
 	env := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL}
@@ -1448,10 +1433,6 @@ func openedServerStore(t *testing.T, databaseURL string, values map[string]strin
 	return opened
 }
 
-// requireBoundedTestDuration holds the test-only duration setting name to the field of the boot
-// resolved that field reads: zero unset, the value set where it is a positive Go duration of at
-// most most, and a refusal past most, of a value that is no positive duration, and without the
-// test hooks.
 func requireBoundedTestDuration(t *testing.T, name string, most time.Duration, field func(bootConfig) time.Duration) {
 	t.Helper()
 	if got := field(resolveWith(t, nil)); got != 0 {
@@ -1471,8 +1452,6 @@ func requireBoundedTestDuration(t *testing.T, name string, most time.Duration, f
 	refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 }
 
-// owes says whether database's owed set (store.OwableIndexes) holds index, its schema and name
-// joined by a dot.
 func owes(t *testing.T, database *store.Store, index string) bool {
 	t.Helper()
 	owable, err := database.OwableIndexes()

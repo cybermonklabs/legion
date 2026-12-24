@@ -6,39 +6,24 @@ import (
 	"strings"
 )
 
-// plBody reads a PL/pgSQL body, statement by statement, as PL/pgSQL's grammar splits it: a
-// statement's head is the body's first token or the token after a semicolon, or after begin, then,
-// else, loop or a label, and never a then or an else inside a statement, which runs to its
-// semicolon, nor inside an SQL case … end of a condition.
 type plBody struct {
-	r    *statementReader
-	sql  string
-	toks []sqlToken
-	at   int
-	skip map[int]bool
-	// cursors holds the body's cursor variables, which a for loop over one reads no query of.
-	cursors map[string]bool
-	// executes holds each execute keyword the reader read: one that runs dynamic SQL, a trigger's
-	// execute function and a grant's execute privilege.
+	r        *statementReader
+	sql      string
+	toks     []sqlToken
+	at       int
+	skip     map[int]bool
+	cursors  map[string]bool
 	executes map[int]bool
-	// scopes holds the names each enclosing block or for loop declares, innermost last, each true
-	// where its declaration names an integer type (integerTypes).
-	scopes []map[string]bool
+	scopes   []map[string]bool
 }
 
-// plTerminators are the words that end a list of statements where a statement's head would go.
 var plTerminators = map[string]bool{"end": true, "elsif": true, "elseif": true, "else": true, "when": true, "exception": true}
 
-// plSimple are the heads of the PL/pgSQL statements that run no SQL statement: their expressions
-// are read for calls alone.
 var plSimple = map[string]bool{
 	"exit": true, "continue": true, "raise": true, "assert": true, "get": true, "fetch": true, "move": true,
 	"close": true, "null": true, "commit": true, "rollback": true,
 }
 
-// integerTypes are the keyword types a declaration names an integer by. A keyword always names
-// pg_catalog's type, where a name such as int4 can name a type, a domain or a relation's row type
-// of any schema, a temporary one included, whose text a %s writes as raw SQL.
 var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
 
 func (r *statementReader) readPlpgsql(body string) error {
@@ -65,15 +50,12 @@ func (r *statementReader) readPlpgsql(body string) error {
 	return nil
 }
 
-// directives reads the compiler options a body opens with (#option dump, #print_strict_params on |
-// off, #variable_conflict error | use_variable | use_column), which run no statement.
 func (p *plBody) directives() {
 	for p.punct(p.at, "#") && p.at+2 < len(p.toks) {
 		p.at += 3
 	}
 }
 
-// query reads the static query from up to to of the body as the DML it is.
 func (p *plBody) query(from, to int) {
 	(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}).dml()
 }
@@ -90,7 +72,6 @@ func (p *plBody) is(i int, words ...string) bool {
 	return true
 }
 
-// refusal is the error of a body whose structure has another token, or none, where want goes.
 func (p *plBody) refusal(want string) error {
 	found := "its end"
 	if p.at < len(p.toks) {
@@ -99,7 +80,6 @@ func (p *plBody) refusal(want string) error {
 	return fmt.Errorf("the reader cannot follow the PL/pgSQL body whose first line is %q: it has %s where %s goes", firstLine(p.sql), found, want)
 }
 
-// expect reads the words words at the reader's token.
 func (p *plBody) expect(words ...string) error {
 	if !p.is(p.at, words...) {
 		return p.refusal(strings.Join(words, " "))
@@ -108,8 +88,6 @@ func (p *plBody) expect(words ...string) error {
 	return nil
 }
 
-// endOf is the index of the first token from from, outside parentheses, brackets and an SQL case …
-// end, that is one of words or a semicolon, or len(p.toks).
 func (p *plBody) endOf(from int, words ...string) int {
 	depth, cases := 0, 0
 	for i := from; i < len(p.toks); i++ {
@@ -132,7 +110,6 @@ func (p *plBody) endOf(from int, words ...string) int {
 	return len(p.toks)
 }
 
-// until moves the reader to the first of words that ends the expression it is at (endOf).
 func (p *plBody) until(words ...string) error {
 	end := p.endOf(p.at, words...)
 	if end == len(p.toks) || !slices.Contains(words, p.word(end)) {
@@ -143,12 +120,10 @@ func (p *plBody) until(words ...string) error {
 	return nil
 }
 
-// skipStatement moves the reader past the semicolon that ends its statement.
 func (p *plBody) skipStatement() {
 	p.at = p.endOf(p.at) + 1
 }
 
-// statements reads statements up to one of plTerminators or the body's end.
 func (p *plBody) statements() error {
 	for p.at < len(p.toks) && !plTerminators[p.word(p.at)] {
 		if err := p.statement(); err != nil {
@@ -158,8 +133,6 @@ func (p *plBody) statements() error {
 	return nil
 }
 
-// statement reads the statement at the reader's token, its label included, which belongs to the
-// block or loop after it, so the statement's place (Placed.At) is the label's.
 func (p *plBody) statement() error {
 	defer p.r.reading(p.r.statementAt(p.toks[p.at].start))()
 	if p.punct(p.at, "<<") {
@@ -223,10 +196,6 @@ func (p *plBody) statement() error {
 	return nil
 }
 
-// declarations reads a declare section up to its begin, keeping each cursor variable's name, and
-// gives each name it declares, true where its declaration names an integer type: one of
-// integerTypes after an optional constant, followed by ;, :=, =, default or not, which leaves out
-// an array, a %type and a qualified type name.
 func (p *plBody) declarations() map[string]bool {
 	declared := map[string]bool{}
 	for p.at < len(p.toks) && !p.is(p.at, "begin") {
@@ -260,9 +229,6 @@ func (p *plBody) declarations() map[string]bool {
 	return declared
 }
 
-// block reads a begin … [exception when … then …] end [label]: its statements and each handler's,
-// with the names its declare section declared in scope, each kept as a handled block's statement
-// where the block has an exception clause.
 func (p *plBody) block(declared map[string]bool) error {
 	if err := p.expect("begin"); err != nil {
 		return err
@@ -289,15 +255,11 @@ func (p *plBody) block(declared map[string]bool) error {
 	return p.end()
 }
 
-// enter makes declared the innermost scope until the func it returns runs.
 func (p *plBody) enter(declared map[string]bool) (leave func()) {
 	p.scopes = append(p.scopes, declared)
 	return func() { p.scopes = p.scopes[:len(p.scopes)-1] }
 }
 
-// variable says whether name is a variable where the reader is, one the innermost enclosing block
-// or for loop that declares name declares, or found, and whether that declaration names an integer
-// type. sqlstate and sqlerrm are no integers, since an exception handler declares them as text.
 func (p *plBody) variable(name string) (declared, integer bool) {
 	if name == "sqlstate" || name == "sqlerrm" {
 		return true, false
@@ -310,8 +272,6 @@ func (p *plBody) variable(name string) (declared, integer bool) {
 	return name == "found", false
 }
 
-// end reads an end, then the words after it, an optional label and the semicolon, which the body's
-// last statement may leave out.
 func (p *plBody) end(words ...string) error {
 	if err := p.expect(append([]string{"end"}, words...)...); err != nil {
 		return err
@@ -371,7 +331,6 @@ func (p *plBody) caseStatement() error {
 	return p.end("case")
 }
 
-// loopBody reads a loop's statements and its end loop [label].
 func (p *plBody) loopBody() error {
 	if err := p.statements(); err != nil {
 		return err
@@ -379,10 +338,6 @@ func (p *plBody) loopBody() error {
 	return p.end("loop")
 }
 
-// forStatement reads a for loop: over execute's SQL, over an integer range (reverse, or ..), which
-// reads no query, over a cursor variable, or over a static query, which is DML. A loop over a range
-// or a cursor declares its variable for its body, and the reader reads that variable as no integer
-// variable: it reads an integer type only in a declare section.
 func (p *plBody) forStatement() error {
 	p.at++
 	target := p.at
@@ -425,8 +380,6 @@ func (p *plBody) forStatement() error {
 	return p.loopBody()
 }
 
-// cursorLoop says whether the tokens from start up to end name a cursor variable, with its
-// arguments.
 func (p *plBody) cursorLoop(start, end int) bool {
 	if start >= end || p.toks[start].kind != sqlWord || !p.cursors[p.r.nameAt(p.sql, p.toks, start).name.Name] {
 		return false
@@ -434,8 +387,6 @@ func (p *plBody) cursorLoop(start, end int) bool {
 	return start+1 == end || p.punct(start+1, "(") && closingIndex(p.sql, p.toks, start+1) == end-1
 }
 
-// execute reads the execute at the reader's token and its SQL expression, which ends at one of
-// stops or the statement's semicolon, and leaves the reader there.
 func (p *plBody) execute(stops ...string) error {
 	p.executes[p.at] = true
 	p.at++
@@ -448,7 +399,6 @@ func (p *plBody) execute(stops ...string) error {
 	return nil
 }
 
-// open reads open c [[no] scroll] for <query | execute …>, or the open of a bound cursor.
 func (p *plBody) open() error {
 	p.at += 2
 	if p.is(p.at, "no") {
@@ -471,8 +421,6 @@ func (p *plBody) open() error {
 	return nil
 }
 
-// assignment says whether the reader's statement assigns to a variable, a field or an element:
-// its target followed by := or =.
 func (p *plBody) assignment() bool {
 	i := p.at
 	if i >= len(p.toks) || !isNamePart(p.toks[i].kind) {
@@ -490,8 +438,6 @@ func (p *plBody) assignment() bool {
 	}
 }
 
-// sqlStatement reads an SQL statement of the body, which runs to its semicolon, a begin atomic
-// body's kept whole.
 func (p *plBody) sqlStatement() error {
 	from := p.at
 	to := statementEnd(p.sql, p.toks, from)

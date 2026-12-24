@@ -235,7 +235,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Read what this leg's part needs", true},
 		{"Read whether this leg runs a test that reads the build graph", true},
 		{"Write the build graph for this leg's tests that read it", true},
-		// The targets job's read of origin's release tags, whose failure is origin's network.
 		{"Resolve the previous release the release-order check reads", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},

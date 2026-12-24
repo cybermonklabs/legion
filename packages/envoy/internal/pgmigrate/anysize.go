@@ -34,7 +34,6 @@ type Placed struct {
 	Handled      bool
 }
 
-// placed is each statement the reader read with its place, its At counted from offset.
 func (r *statementReader) placed(offset int) []Placed {
 	placed := make([]Placed, len(r.statements))
 	for i, st := range r.statements {
@@ -104,13 +103,6 @@ func BodyDDL(p Placed) bool {
 	return liftable(p) && unmeasured(p) == ""
 }
 
-// liftable says whether p is DDL of a do body, written out or given by a format template in the
-// plain shape whose relation and object names are literal, that AnySizeRefusal refuses for its
-// place alone. A template that holds a %I is never lifted, wherever the %I stands: a name it gives
-// can be the relation a foreign key references or the index a constraint takes, which the guard,
-// CI and the later-migrations rule then could not read, so a %L or a %s stands only for a value. A
-// function's or a procedure's body, which a trigger or a default can run at any later time, is
-// never lifted.
 func liftable(p Placed) bool {
 	if !p.InBody || p.Function || dataStatement(p.Statement) {
 		return false
@@ -122,11 +114,6 @@ func liftable(p Placed) bool {
 	return why == ""
 }
 
-// unmeasured is why the runner cannot measure the table of p, a liftable statement, right before
-// p runs and refuse the whole migration where it is above the bound, with the fix, or "". The
-// runner writes its measure into the body's text right before the statement that runs p
-// (Placed.At), so a branch or a loop runs it each time it runs p, and whatever the body ran before,
-// the measure reads the table as p finds it.
 func unmeasured(p Placed) string {
 	switch {
 	case p.At < 0:
@@ -141,8 +128,6 @@ func unmeasured(p Placed) string {
 	return ""
 }
 
-// placeholderName says whether a placeholder stands for a name st touches: a relation, an index,
-// or an object of a kind.
 func placeholderName(st Statement) bool {
 	return slices.ContainsFunc(Touches(st), func(t Touch) bool { return t.Any })
 }
@@ -167,7 +152,6 @@ func StatementTexts(sql string) ([]string, error) {
 	return texts, nil
 }
 
-// The fixes of the forms refused at any size (store/README.md, "Migration guardrails").
 const (
 	fixTopLevel     = "move the statement to top level, where the guard judges it in order"
 	fixPublic       = "use an object of public and names that need no path"
@@ -178,12 +162,8 @@ const (
 	fixEntry        = "; or, for DDL that depends on data or on the server, write it out, or as an execute with no using of a plain-shape template whose names are literal and whose format call passes only variables and literals, in a do body written in a dollar quote and outside any block with an exception clause, and add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
 )
 
-// anySize is a rule of AnySizeRefusal a statement meets: why names the rule, fix says what the
-// migration does instead. The zero value meets no rule.
 type anySize struct{ why, fix string }
 
-// The reasons the reader does not read the SQL of a DynamicSQL (DynamicSQL.why); "" is any other
-// execute, of an expression the reader does not read.
 const (
 	dynamicLiteral   = "an execute of a string literal, whose SQL PostgreSQL reads only when it runs, with the settings of that moment"
 	dynamicTemplate  = "an execute of a format template other than in the plain shape, whose placeholders can add a subcommand, a statement or a comment"
@@ -194,20 +174,11 @@ const (
 	dynamicBackslash = "a body or an execute string in which a plain string holds a backslash right before a quote, which ends the string elsewhere once standard_conforming_strings is off"
 )
 
-// eitherSetting stands for a setting a statement's text does not name, or every setting, any of
-// them one that no migration changes: search_path, which decides which relation, type or function
-// a name resolves to; standard_conforming_strings, which decides how a body or an execute string
-// reads; or one of scanSettings.
 const eitherSetting = "a guarded setting"
 
-// scanSettings are the settings Dispatch's CI pins while it applies a change's statements, so that
-// the difference of pg_stat_xact_user_tables across a statement shows each relation it reads: no
-// partition pruned, no parallel worker whose reads the leader's counts leave out, and counts kept.
 var scanSettings = wordSet(`enable_partition_pruning constraint_exclusion max_parallel_workers_per_gather
 	debug_parallel_query track_counts`)
 
-// settingRefusal is the refusal of how, a set, a reset, a set_config or an alter role's or
-// database's, of setting, or none where setting is guarded by neither name nor eitherSetting.
 func settingRefusal(how, setting string) anySize {
 	switch {
 	case setting == "search_path":
@@ -223,8 +194,6 @@ func settingRefusal(how, setting string) anySize {
 	return anySize{}
 }
 
-// functionSettingRefusal is the refusal of a function's or procedure's own set option of setting,
-// or none: its own search_path changes no name the migration resolves.
 func functionSettingRefusal(setting string) anySize {
 	if setting == "search_path" {
 		return anySize{}
@@ -237,20 +206,12 @@ var (
 	conflictRefusal = anySize{"an execute template of a data statement whose on conflict table, conflict target or constraint is a placeholder, by which a later migration's reliance on a marked build's key is judged", "write them in the template's text, or " + fixTopLevel}
 )
 
-// fixNamedCall is the fix of a statement that makes or changes an object through which a later
-// statement runs a function it does not name (functionObjectRefusal).
 const fixNamedCall = "call the function by its name in the statement that needs it, and use pg_catalog's operators, operator classes and families, casts, aggregates and types"
 
-// functionObjectRefusal is the refusal of a statement that, as what says, makes or changes an
-// operator, an operator class or family, a cast, an aggregate or a type that names a function.
-// A later statement then runs that function without naming it, inside the statement and before
-// its build, where neither a reviewer of the statement nor the guard's measure before the
-// statement sees what it writes.
 func functionObjectRefusal(what string) anySize {
 	return anySize{"a statement that " + what + ", so a later statement runs that function without naming it, inside the statement and before its build", fixNamedCall}
 }
 
-// What each statement of functionObjectRefusal does.
 const (
 	makesBaseType        = "creates a base type, whose input and output functions run wherever a value of it is read or written"
 	makesRangeType       = "creates a range type whose canonical or subtype_diff function runs wherever a value of it is built or an index of it compares two"
@@ -263,14 +224,8 @@ const (
 	altersOperator       = "alters an operator, which runs its function wherever an expression applies it"
 )
 
-// fixDomainCalls is the fix of a domain whose check or default applies a function outside
-// pg_catalog or one that runs a query (domainRefusal).
 const fixDomainCalls = "check and default the domain with pg_catalog functions that run no query, pg_catalog's operators and casts to pg_catalog's types, and move what another function does to a statement of the migration"
 
-// domainRefusal is the refusal of a domain whose check or default applies each of applied, a
-// function outside pg_catalog or one of QueryFunctions, by a call, an operator or a cast
-// (stmt.appliedFunctions), or none: PostgreSQL runs a domain's check and default wherever it
-// converts a value to the domain, inside a statement and before its build.
 func domainRefusal(applied []string) anySize {
 	if len(applied) == 0 {
 		return anySize{}
@@ -289,8 +244,6 @@ func domainRefusal(applied []string) anySize {
 // sequence and every check leaves aside).
 func QueryFunctions() []string { return slices.Sorted(maps.Keys(queryFunctions)) }
 
-// queryFunctions are QueryFunctions' names. TestAnySizeQueryFunctionsAreTheTestServers holds each
-// to the server.
 var queryFunctions = wordSet(`
 	query_to_xml query_to_xmlschema query_to_xml_and_xmlschema
 	table_to_xml table_to_xmlschema table_to_xml_and_xmlschema
@@ -301,14 +254,8 @@ var queryFunctions = wordSet(`
 	currtid2 brin_summarize_new_values brin_summarize_range brin_desummarize_range gin_clean_pending_list
 	pg_nextoid pg_sequence_last_value pg_get_sequence_data`)
 
-// temporarySchema says whether schema is a session's temporary schema: pg_temp, or pg_temp_n.
 func temporarySchema(schema string) bool { return strings.HasPrefix(schema, "pg_temp") }
 
-// relationRefusal is the refusal of a statement that how (creates, alters, drops, renames,
-// indexes, writes or locks) the relation n, temporary where temporary, or none: n is a temporary
-// relation, of another schema than public, or pg_catalog's, whose relation an unqualified name
-// of a pg_catalog relation (pg_class, pg_settings, …) names. A name a placeholder stands for is
-// judged by the guard's rules of placeholders.
 func relationRefusal(how string, n RelationName, temporary bool) anySize {
 	switch {
 	case n.Placeholder != "" || n.Name == "":
@@ -323,10 +270,6 @@ func relationRefusal(how string, n RelationName, temporary bool) anySize {
 	return anySize{}
 }
 
-// definitionRefusal is the refusal of a statement that defines the function, procedure, type or
-// domain n, what saying which, or none: n is of another schema than public, or under the last
-// name of a pg_catalog function or type, which PostgreSQL may take in its place, since it resolves
-// a function to the best match across the schemas on the path, whatever their order.
 func definitionRefusal(what string, n RelationName) anySize {
 	switch {
 	case n.Placeholder != "" || n.Name == "":
@@ -385,11 +328,6 @@ func AnySizeRefusal(p Placed) (why, fix string) {
 	return "a statement other than a data statement in a do body or a function's or procedure's body, where a branch, a loop, an exception block or an early return decides whether it runs, and a trigger, a default or a check can call the function at any later time", fix
 }
 
-// textRefusal is the rule of AnySizeRefusal st's own text meets, whatever its place, or none: a
-// guarded setting, a temporary relation or one outside public, a definition outside public or
-// under a pg_catalog name, a domain that applies a function outside pg_catalog, an object through
-// which a later statement runs a function it does not name, and an execute template's on
-// conflict placeholder.
 func textRefusal(st Statement) anySize {
 	relations := func(how string, names ...RelationName) anySize {
 		for _, n := range names {
@@ -497,17 +435,10 @@ func ReadInPart(st Statement) string {
 // server and so needs a do body, whose pull request adds the entry beside its migration for the
 // review to read, as a waiver is, and which lifts only the refusal of that body's DDL (BodyDDL).
 type AdmittedText struct {
-	// Version is the version the text is admitted under, or 0 for a text admitted under any.
-	Version int
-	// Checksum is the text's TokenChecksum, so an edit of a statement fails until its entry moves,
-	// and an edit of a comment or of spacing between statements moves nothing.
+	Version  int
 	Checksum string
-	// Reason says why the text needs a body and what each of its DDL statements changes, and that
-	// it builds no index on a table above the guard's bound.
-	Reason string
-	// Landed says that the text landed before these rules, so the guard and the store's rule for
-	// added migrations admit it as written and judge none of its statements.
-	Landed bool
+	Reason   string
+	Landed   bool
 }
 
 // AdmittedTexts is a list of admitted texts.
@@ -545,7 +476,6 @@ func TokenChecksum(sql string) (string, error) {
 	return tokenChecksum(sql, tokens), nil
 }
 
-// tokenChecksum is TokenChecksum of sql, whose lexed tokens are tokens.
 func tokenChecksum(sql string, tokens []sqlToken) string {
 	sum := sha256.New()
 	for _, token := range tokens {
@@ -555,7 +485,6 @@ func tokenChecksum(sql string, tokens []sqlToken) string {
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
-// wordSet is the set of the space-separated words of words.
 func wordSet(words string) map[string]bool {
 	set := map[string]bool{}
 	for _, word := range strings.Fields(words) {

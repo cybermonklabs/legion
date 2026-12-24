@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// names reads the comma-separated names from i, after an optional if exists, each perhaps
-// followed by an argument list or a column list.
 func (s *stmt) names(i int) []nameRef {
 	if s.is(i, "if", "exists") {
 		i += 2
@@ -29,7 +27,6 @@ func (s *stmt) names(i int) []nameRef {
 	}
 }
 
-// dropOthers are the drop object words of a NoTable that keeps no names (DropOther).
 var dropOthers = []string{
 	"rule", "cast", "operator", "collation", "conversion", "statistics", "text", "access", "event", "foreign",
 	"server", "publication", "transform", "language", "procedural",
@@ -79,10 +76,6 @@ func (s *stmt) drop() {
 	s.unclassified()
 }
 
-// do reads a do block: its body, written as a string literal the reader decodes, in language
-// plpgsql or sql, as a body's; any other, and a body a plain string of which holds a backslash
-// right before a quote (backslashBeforeQuote), is DynamicSQL. Only a PL/pgSQL body in a dollar
-// quote places its statements (bodyOffset), since the runner writes a measure in PL/pgSQL.
 func (s *stmt) do() error {
 	language, body := "plpgsql", -1
 	for i := 1; i < len(s.toks); i++ {
@@ -123,8 +116,6 @@ func (s *stmt) do() error {
 	})
 }
 
-// eachTable reads the comma-separated tables from i of a truncate or a lock, each perhaps after
-// only or followed by *.
 func (s *stmt) eachTable(i int, read func(nameRef)) {
 	for {
 		if s.is(i, "only") {
@@ -234,7 +225,6 @@ func (s *stmt) comment() {
 	s.emit(st, s.all())
 }
 
-// grantObjects are the words after a grant's on that name objects other than tables.
 var grantObjects = map[string]bool{
 	"sequence": true, "database": true, "domain": true, "foreign": true, "function": true, "procedure": true,
 	"routine": true, "language": true, "large": true, "parameter": true, "schema": true, "tablespace": true,

@@ -9,17 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The rows of the later-migrations rule where a later migration's harmless overload leaves standing
-// an earlier overload of the same name whose body runs an insert … on conflict on a marked unique
-// build's key, and a call runs that earlier body. A plain unique build holds the key, so the real
-// run succeeds and only the rule's read of the body names the call.
-
-// ibPlainKey is the tables and a plain unique index of ib_t (a, b), which holds the marked build's
-// key.
 const ibPlainKey = ibTables + ";\ncreate unique index ib_t_ab_plain on ib_t (a, b);\n"
 
-// harmless is definition, a create function's head through its parameters, with a body that does
-// nothing.
 func harmless(definition string) string {
 	return definition + " returns void language plpgsql as $$ begin return; end $$"
 }

@@ -25,22 +25,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The later-migrations rule keeps a migration after a marked build off the build's index. It runs
-// the added migrations through the runner on a database where each marked build is owed, as a
-// deployed database stands where its table is large, and reads from that database's catalog what
-// each statement relies on and what it leaves of each owed build: the statement reader only finds
-// each statement, its kind and the names it writes.
-
-// storeTaskFirst is the route of a refusal of a statement that relies on a marked unique build.
 const storeTaskFirst = "a store task runs such a statement once the catalog reads the index valid, never a migration"
 
-// laterCase is one run of the rule: files, each an added migration (named addedName), after the
-// embedded set on a copy of its seeded template where onEmbedded, else after base, each a migration
-// of its own (named baseName) that an empty database applies before the rule runs, with madeKeys
-// reading which statement made each key; the retired list; noLongerOwed, the indexes the base lists
-// as no longer owed beside the release's own, and changeLists, those only the change adds to the
-// list; and listed, each added file, counted from 1, whose text the guard's list of admitted texts
-// holds, with the entry's reason.
 type laterCase struct {
 	files                 []string
 	onEmbedded            bool
@@ -50,12 +36,10 @@ type laterCase struct {
 	listed                map[int]string
 }
 
-// baseName is the name of the nth file of a laterCase's base, counted from 1.
 func baseName(n int) string {
 	return fmt.Sprintf("%d_base.up.sql", 20991230000000+n)
 }
 
-// laterRefusals runs c and answers its refusals, on the embedded set after oweStanding.
 func laterRefusals(t *testing.T, c laterCase) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -108,9 +92,6 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 	return laterMigrationRefusals(t, ctx, database, c.retired, slices.Concat(NoLongerOwedIndexes(), c.noLongerOwed), made)
 }
 
-// oweStanding drops each index of database's owed set (Store.OwableIndexes) that stands, and keeps
-// each one's row of index_build_declarations, as a deployed database stands where each such table
-// is large.
 func oweStanding(t *testing.T, ctx context.Context, database *Store) {
 	t.Helper()
 	_, standing := standingOwableIndexes(t, database)
@@ -141,10 +122,6 @@ func TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes(t *testing.T) {
 	}
 }
 
-// changeBaseNoLongerOwed is the change base's list of indexes no longer owed (NoLongerOwedIndexesIn),
-// read where applyOrderSets reads the base's migrations: with git at DISPATCH_MIGRATION_BASE, else
-// in the directory of @dispatch_migrations_base that changeBaseDirectory checks, whose paths must
-// name the list. A base that holds no list lists nothing.
 func changeBaseNoLongerOwed(t *testing.T) []string {
 	t.Helper()
 	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
@@ -220,23 +197,6 @@ func TestChangeBaseReadersUseTheSameValidatedInput(t *testing.T) {
 	}
 }
 
-// laterMigrationRefusals runs the rule on database, whose set (Store.migrationSet) adds to what the
-// database records the migrations the rule judges, with made, each key of the base that its
-// baseline or a create table made (madeKeys), and noLongerOwed, the base's list of indexes no
-// longer owed, by which it judges whether an index is owed, so that an index only the change
-// lists stays owed (the store's own list, which the runner and the job read, is the head's), and
-// answers each refusal, which names an added migration, and its line where a statement decides
-// it, or the retired list, and the index:
-//
-//   - The written-target rule (markedBuildRefusals) over the whole set.
-//   - The runner applies each added migration, a transactional one a top-level statement at a
-//     time, with each marked build recorded as owed (markedBuildBytes above the bound), and the
-//     rule's statement check reads the catalog around each statement (laterCheck).
-//   - A migration that fails is refused: the guard's refusal names it, else PostgreSQL's error and
-//     the statement's line.
-//   - Once every added migration is applied, the job's build path (BuildOwedIndexes) builds the
-//     owed set, and each build it refuses for good is refused.
-//   - Each entry of retired that a marked build declares and noLongerOwed leaves out is refused.
 func laterMigrationRefusals(t *testing.T, ctx context.Context, database *Store, retired, noLongerOwed []string, made map[uint32]string) []string {
 	t.Helper()
 	set, err := database.migrationSet()
@@ -268,53 +228,21 @@ func laterMigrationRefusals(t *testing.T, ctx context.Context, database *Store, 
 	return withoutRepeats(refusals)
 }
 
-// laterConn is what the runner hands a statement check: a migration's transaction, or a marked
-// migration's connection.
 type laterConn interface {
 	pgmigrate.Querier
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// indexKey is a unique index's key as the catalog holds it: its table's oid and its key columns'
-// attnums in the index's order, an expression's 0.
 type indexKey struct {
 	relid   uint32
 	columns []int16
 }
 
-// same says whether k is the key of relid whose columns, in any order, are columns.
 func (k indexKey) same(relid uint32, columns []int16) bool {
 	return k.relid == relid && slices.Equal(slices.Sorted(slices.Values(k.columns)), slices.Sorted(slices.Values(columns)))
 }
 
-// laterCheck is the rule's statement check (Store.statementCheck). Around each statement of an
-// added migration it reads, on the migration's transaction or connection:
-//
-//   - before a transactional statement, where a marked unique build stands before the migration,
-//     a trial in a savepoint it rolls back: each such build's key built under the build's own
-//     name, where no relation holds that name, by its table's oid and its columns' attnums, so a
-//     rename of the table or a column reaches it, then the statement. A foreign key the trial
-//     makes whose referenced key is that key, and a constraint that takes such an index (using
-//     index), rely on the build. So does each insert … on conflict (pgmigrate.DML's Conflicts) of
-//     each statement the reader places in the statement, at top level, in a do body or an execute
-//     template, in the body of a function or trigger function it defines (pgmigrate.ReadPieces),
-//     or in the body of a function it calls (pgmigrate.DefinedBelow and FollowCalls): PostgreSQL
-//     resolves its table, through a view to its base table, and its arbiters (explain), and an
-//     arbiter of that key, or no conflict target on the build's table, relies on the build; one
-//     the catalog cannot resolve relies on each such build. A key that a primary key or unique
-//     constraint holds that no guard can refuse is no reliance while that constraint, by its oid,
-//     stands: one that the base's baseline made, or that a create table made with its table, in
-//     the base or in the change (madeKeys). A key that an alter table adds, in the change or in
-//     any migration after the baseline, holds it for nobody, since the guard can refuse it on a
-//     table above the bound and a superseded entry then leaves only the marked build;
-//   - after each statement, each primary key and unique constraint the statement made with its
-//     table;
-//   - after a marked build, its declaration (declare);
-//   - after each migration, each build owed through it, run without concurrently in a savepoint it
-//     rolls back, and its table and columns read by oid and attnum against its declaration
-//     (moved): the first migration after which one fails, or after which its table or a column
-//     its statement names is not the one it declared, is refused.
 type laterCheck struct {
 	set                   []pgmigrate.Migration
 	added                 func(version int) bool
@@ -334,25 +262,18 @@ type laterCheck struct {
 	err      error
 }
 
-// declared is what the check read of a marked build where the build was declared: its table's oid,
-// 0 where no table of its name stood, and the attnum and name of each column of that table its
-// statement names.
 type declared struct {
 	relid   uint32
 	attnums []int16
 	names   []string
 }
 
-// newLaterCheck is the check of set, of which added says which versions the run adds, with made,
-// each key of the base that holds its key for sure, by oid, and the statement that made it
-// (madeKeys), which the check copies before it adds the change's.
 func newLaterCheck(set []pgmigrate.Migration, added func(version int) bool, retired, noLongerOwed []string, made map[uint32]string) *laterCheck {
 	ordered := inVersionOrder(set)
 	return &laterCheck{set: ordered, added: added, retired: retired, noLongerOwed: noLongerOwed, builds: markedBuildsOf(ordered), calls: newCallLookup(ordered),
 		keys: map[*markedBuild]indexKey{}, declared: map[*markedBuild]declared{}, made: madeKeys{made: maps.Clone(made), started: true}, failed: map[*markedBuild]bool{}}
 }
 
-// fault records err, a failure of the rule's own read, which fails the run and the test.
 func (c *laterCheck) fault(err error) error {
 	if err != nil && c.err == nil {
 		c.err = err
@@ -368,7 +289,6 @@ func (c *laterCheck) refuse(migration pgmigrate.Migration, line int, text string
 	c.refusals = append(c.refusals, at+": "+text)
 }
 
-// lastAdded is the name of the last added migration, or "" where the set adds none.
 func (c *laterCheck) lastAdded() string {
 	for _, m := range slices.Backward(c.set) {
 		if c.added(m.Version) {
@@ -378,7 +298,6 @@ func (c *laterCheck) lastAdded() string {
 	return ""
 }
 
-// owed says whether b's index is owed before the migration of version runs (owedBefore).
 func (c *laterCheck) owed(b *markedBuild, version int) bool {
 	return owedBefore(b, version, c.retired, c.noLongerOwed)
 }
@@ -424,7 +343,6 @@ func (c *laterCheck) after(ctx context.Context, q pgmigrate.Querier, migration p
 	return c.fault(c.tryOwedBuilds(ctx, conn, migration))
 }
 
-// start declares, before the first added migration, each marked build of the base (declare).
 func (c *laterCheck) start(ctx context.Context, conn laterConn) error {
 	for _, b := range c.builds {
 		if c.added(b.Version) {
@@ -437,8 +355,6 @@ func (c *laterCheck) start(ctx context.Context, conn laterConn) error {
 	return nil
 }
 
-// uniqueBefore is each marked unique build before the migration of version whose key the check
-// has read.
 func (c *laterCheck) uniqueBefore(version int) []*markedBuild {
 	var builds []*markedBuild
 	for _, b := range c.builds {
@@ -449,8 +365,6 @@ func (c *laterCheck) uniqueBefore(version int) []*markedBuild {
 	return builds
 }
 
-// buildText is b's statement without concurrently, which runs inside a transaction, written from
-// the statement reader's reading of it (pgmigrate.IndexBuildStatement).
 func (c *laterCheck) buildText(b *markedBuild) string {
 	i := slices.IndexFunc(c.set, func(m pgmigrate.Migration) bool { return m.Version == b.Version })
 	build := indexReadings.get(c.set[i].SQL, readIndexes).build
@@ -464,8 +378,6 @@ func (c *laterCheck) buildText(b *markedBuild) string {
 	return fmt.Sprintf("create %sindex if not exists %s on %s%s %s", unique, pgx.Identifier{b.Index}.Sanitize(), only, sqlName(b.table), build.Definition)
 }
 
-// sqlName is n written for a statement: each part quoted, its schema only where the statement
-// wrote one other than public.
 func sqlName(n pgmigrate.RelationName) string {
 	if n.Schema == "" {
 		return pgx.Identifier{n.Name}.Sanitize()
@@ -473,11 +385,6 @@ func sqlName(n pgmigrate.RelationName) string {
 	return pgx.Identifier{n.Schema, n.Name}.Sanitize()
 }
 
-// declare reads b's declaration (declared): the oid of its table, by its name as the build writes
-// it; and, from b's statement run without concurrently in a savepoint it rolls back, each column of
-// that table the index of b's name then names, as its key, its include list or an expression or
-// its predicate (pg_depend), and, for a unique build, its key, which a plain unique build of that
-// name holds where one stands. A statement that fails there leaves the columns and the key unread.
 func (c *laterCheck) declare(ctx context.Context, conn laterConn, b *markedBuild) error {
 	var relid *uint32
 	if err := conn.QueryRow(ctx, `select to_regclass(format('%I.%I', $1::text, $2::text))::oid`, pgx.QueryExecModeSimpleProtocol, b.Schema, b.Table).Scan(&relid); err != nil {
@@ -521,12 +428,6 @@ func (c *laterCheck) declare(ctx context.Context, conn laterConn, b *markedBuild
 	return nil
 }
 
-// tryOwedBuilds runs each build owed through migration, migration's own included, without
-// concurrently, each in a savepoint it rolls back, and reads what became of its declaration
-// (moved), and refuses migration for each that fails, or whose table or a column its statement
-// names is not the one it declared, for the first time. A build whose table is gone, neither its
-// oid nor its name standing, fails for no fault: the owed set leaves out an index whose table no
-// longer exists, until a table of the name stands again.
 func (c *laterCheck) tryOwedBuilds(ctx context.Context, conn laterConn, migration pgmigrate.Migration) error {
 	for _, b := range c.builds {
 		if c.failed[b] || b.Version > migration.Version || !c.owed(b, migration.Version+1) {
@@ -556,10 +457,6 @@ func (c *laterCheck) tryOwedBuilds(ctx context.Context, conn laterConn, migratio
 	return nil
 }
 
-// moved reads what became of b's declaration (declared): gone, where neither its table's oid nor a
-// relation of its name stands; or how its table or a column its statement names is not the one the
-// build declared, the oid under another name or replaced by another relation of its name, an
-// attnum dropped or under another name; or "".
 func (c *laterCheck) moved(ctx context.Context, conn laterConn, b *markedBuild) (gone bool, how string, err error) {
 	d := c.declared[b]
 	var now *string
@@ -588,7 +485,6 @@ func (c *laterCheck) moved(ctx context.Context, conn laterConn, b *markedBuild) 
 	return false, "", nil
 }
 
-// trial is the trial of migration's statement piece (laterCheck).
 func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigrate.Migration, piece int) error {
 	pieces := readLater(migration.SQL).pieces
 	if piece >= len(pieces) {
@@ -645,8 +541,6 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 	return nil
 }
 
-// buildKey builds b's key on q (laterCheck) in a savepoint it keeps, and answers the index's oid, or
-// 0 where its table or a column of its key is gone or the build fails.
 func (c *laterCheck) buildKey(ctx context.Context, q pgx.Tx, b *markedBuild) (uint32, error) {
 	key := c.keys[b]
 	var statement, name string
@@ -682,8 +576,6 @@ func (c *laterCheck) buildKey(ctx context.Context, q pgx.Tx, b *markedBuild) (ui
 	return oid, nil
 }
 
-// heldFor says whether a primary key or unique constraint that holds its key for sure (laterCheck)
-// still stands, by its oid, with key's columns on key's table.
 func (c *laterCheck) heldFor(ctx context.Context, q pgmigrate.Querier, key indexKey) (bool, error) {
 	var held bool
 	err := q.QueryRow(ctx, `select exists (select from pg_constraint c where c.oid = any($1::oid[]) and c.conrelid = $2
@@ -695,9 +587,6 @@ func (c *laterCheck) heldFor(ctx context.Context, q pgmigrate.Querier, key index
 	return held, nil
 }
 
-// judgeConstraints refuses migration, at line, for each constraint the trial's statement made on q
-// that relies on a build of unique: a foreign key whose referenced key is the build's, and a
-// constraint that takes an index of taken.
 func (c *laterCheck) judgeConstraints(ctx context.Context, q pgx.Tx, migration pgmigrate.Migration, line int, before []uint32, unique []*markedBuild, taken map[uint32]*markedBuild) error {
 	rows, err := q.Query(ctx, `select conname::text, contype::text, confrelid, coalesce(confkey, '{}'), conindid
 		from pg_constraint where oid <> all($1::oid[]) order by oid`, pgx.QueryExecModeSimpleProtocol, before)
@@ -742,9 +631,6 @@ func (c *laterCheck) judgeConstraints(ctx context.Context, q pgx.Tx, migration p
 	return nil
 }
 
-// judgeConflict refuses migration, at line, for each build of unique that site relies on, as
-// PostgreSQL resolves it on q (laterCheck): explain plans an insert into site's table with site's
-// conflict target, and names the table it writes and its arbiters.
 func (c *laterCheck) judgeConflict(ctx context.Context, q pgx.Tx, migration pgmigrate.Migration, line int, site pgmigrate.Conflict, unique []*markedBuild) error {
 	plan, err := q.Begin(ctx)
 	if err != nil {
@@ -804,7 +690,6 @@ func (c *laterCheck) judgeConflict(ctx context.Context, q pgx.Tx, migration pgmi
 	return nil
 }
 
-// conflictNodes is each node of an explain's plans that resolves a conflict, at any depth.
 func conflictNodes(value any) []map[string]any {
 	var nodes []map[string]any
 	switch v := value.(type) {
@@ -827,9 +712,6 @@ func conflictNodes(value any) []map[string]any {
 	return nodes
 }
 
-// failure is the refusal of the migration that failed the run with err: each of the guard's
-// refusals, which name their migration, or PostgreSQL's error at the statement the run last
-// entered.
 func (c *laterCheck) failure(err error) []string {
 	var refusals []string
 	for _, refusal := range largeTableRefusals(err) {
@@ -851,7 +733,6 @@ func (c *laterCheck) failure(err error) []string {
 	return []string{fmt.Sprintf("%s: it fails on a database where each owed index is absent, as on a deployed database while its build is owed: %v", at, err)}
 }
 
-// firstAdded is the name of the first added migration.
 func (c *laterCheck) firstAdded() string {
 	for _, m := range c.set {
 		if c.added(m.Version) {
@@ -861,8 +742,6 @@ func (c *laterCheck) firstAdded() string {
 	return "the run"
 }
 
-// jobRefusals runs the job's build path (BuildOwedIndexes) on database until it builds every owed
-// index or has refused each it cannot, and refuses, at last, each build it refuses for good.
 func (c *laterCheck) jobRefusals(t *testing.T, ctx context.Context, database *Store, last string) []string {
 	t.Helper()
 	failed := map[string]bool{}

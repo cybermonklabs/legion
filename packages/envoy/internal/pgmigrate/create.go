@@ -21,8 +21,6 @@ func (s *stmt) create() error {
 	case s.is(i, "table"):
 		s.createTable(i+1, temporary)
 	case s.is(i, "materialized", "view"):
-		// PostgreSQL runs the view's query, then builds its indexes, inside the statement, so it
-		// stays a statement the reader does not classify, as refresh materialized view does.
 		s.unclassified()
 	case s.is(i, "view"), s.is(i, "recursive", "view"):
 		if i = s.find(i, "view") + 1; s.is(i, "if", "not", "exists") {
@@ -61,7 +59,6 @@ func (s *stmt) create() error {
 		}
 		s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.appliedFunctions(from, len(s.toks)))}, s.all())
 	case s.is(i, "schema"):
-		// A schema element is a statement of its own, which the reader would not read.
 		if s.find(i+1, "create") >= 0 || s.find(i+1, "grant") >= 0 {
 			s.unclassified()
 			return nil
@@ -99,23 +96,16 @@ func (s *stmt) create() error {
 	return nil
 }
 
-// functionObject emits the statement, whose form head writes, that what says it does: it makes or
-// changes an object through which a later statement runs a function it does not name
-// (functionObjectRefusal).
 func (s *stmt) functionObject(head, what string) {
 	s.emit(NoTable{Head: head, refusal: functionObjectRefusal(what)}, s.all())
 }
 
-// rangeFunctions says whether the options of a create type … as range, in the parentheses that
-// open at i, name a function: a canonical or a subtype_diff one.
 func (s *stmt) rangeFunctions(i int) bool {
 	return slices.ContainsFunc(s.items(i+1, s.closing(i)), func(item span) bool {
 		return s.is(item.from, "canonical") || s.is(item.from, "subtype_diff")
 	})
 }
 
-// tableQuery is why the reader reads the query of a create table … as from i only in part, or "":
-// what follows as is no query (create table … as execute).
 func (s *stmt) tableQuery(i int) string {
 	if !s.startsQuery(i) {
 		return "a create table … as of a query the reader does not read"
@@ -123,8 +113,6 @@ func (s *stmt) tableQuery(i int) string {
 	return ""
 }
 
-// onTable reads a statement that names its table after its first on, from i: a trigger's or a
-// policy's.
 func (s *stmt) onTable(kind TableKind, i int) {
 	on := s.find(i, "on")
 	if on < 0 {
@@ -138,9 +126,6 @@ func (s *stmt) onTable(kind TableKind, i int) {
 	s.emit(TableStatement{Kind: kind, Table: s.name(on + 1).name}, s.all())
 }
 
-// createTable reads a create table whose name may begin at i: its columns' list, of a type or
-// partition of a parent with its bound, then its inherits, partition by, using, with, on commit
-// and tablespace; or as a query (tableQuery).
 func (s *stmt) createTable(i int, temporary bool) {
 	ifNotExists := s.is(i, "if", "not", "exists")
 	if ifNotExists {
@@ -164,7 +149,6 @@ func (s *stmt) createTable(i int, temporary bool) {
 			st.partial = why
 		}
 	}
-	// bound is the partition's bound, where a template's placeholder stands for a value.
 	var bound span
 	i = table.to
 	switch {
@@ -224,8 +208,6 @@ func (s *stmt) createTable(i int, temporary bool) {
 	s.emit(st, s.all(), table.span(), bound)
 }
 
-// partitionBound reads the bound of a partition after its for values, from i: in (…), from (…)
-// to (…) or with (…), and gives where it ends.
 func (s *stmt) partitionBound(i int) (int, bool) {
 	switch {
 	case s.is(i, "for", "values"):
@@ -322,7 +304,6 @@ func (s *stmt) createIndex(i int) {
 	s.emit(st, s.all(), table.span(), index.span())
 }
 
-// languageAt is the language name at i, lower case: a word, a quoted name or a string literal.
 func (s *stmt) languageAt(i int) string {
 	if i >= len(s.toks) {
 		return ""
@@ -335,9 +316,6 @@ func (s *stmt) languageAt(i int) string {
 	return strings.ToLower(value)
 }
 
-// createFunction reads a create function or procedure whose name is at i: its CreateFunction, and
-// then the statements of its body, if its language is plpgsql or sql, as a body's; a body of
-// another language, and one the reader does not decode, is DynamicSQL.
 func (s *stmt) createFunction(i int) error {
 	fn := s.name(i)
 	if !fn.ok || !s.punct(fn.to, "(") {
@@ -382,7 +360,6 @@ func (s *stmt) createFunction(i int) error {
 			parsedBody = true
 			j = end
 		case s.is(j, "return"):
-			// A RETURN body returns its expression as a select of it does.
 			f.Body = "select " + strings.TrimSpace(s.sql[s.toks[j].end:s.toks[len(s.toks)-1].end])
 			parsedBody = true
 			j = len(s.toks)
@@ -419,8 +396,6 @@ func (s *stmt) createFunction(i int) error {
 	})
 }
 
-// functionArgs is CreateFunction.Args of the parameters from up to to, and whether one of those
-// parameters copies a column's type (%type).
 func (s *stmt) functionArgs(from, to int) (string, bool) {
 	modes := map[string]bool{"in": true, "out": true, "inout": true, "variadic": true}
 	var args []string
@@ -479,19 +454,13 @@ func (f CreateFunction) ArgTypes() []string {
 	return types
 }
 
-// pgType is a type name as PostgreSQL's grammar reads it: int reads int4, double precision float8.
 type pgType struct {
-	parts      []string // a written schema, then the name
+	parts      []string
 	mods       []string
 	dimensions int
-	pct        bool // %type
+	pct        bool
 }
 
-// identity is the type as CreateFunction.Args writes it: each part of its name as quotedPart writes
-// it, its schema where written, but a pg_catalog, and a public before a name no pg_catalog type
-// bears, then %type, and [] for an array. An unqualified name reaches pg_catalog's type of its name
-// before public's, so public.int4, the row type of a table of public named int4, is a type apart
-// from int4.
 func (t pgType) identity() string {
 	parts := t.parts
 	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public" && !catalogTypeNames[parts[1]]) {
@@ -511,10 +480,6 @@ func (t pgType) identity() string {
 	return name
 }
 
-// quotedPart is a decoded name part as PostgreSQL's quote_ident writes it, but that a keyword stays
-// bare, since no parser reads an identity, which is only compared: bare where it is a plain
-// lower-case identifier, else in double quotes with each " doubled, so no part's bytes read as a
-// schema's dot, %type, an array's [], the comma between two types or another part.
 func quotedPart(part string) string {
 	plain := part != ""
 	for i, c := range part {
@@ -529,10 +494,8 @@ func quotedPart(part string) string {
 	return `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
 }
 
-// name is the type's decoded last name, which may hold any byte a quoted identifier holds.
 func (t pgType) name() string { return t.parts[len(t.parts)-1] }
 
-// schema is the schema written before the type's name, pg_catalog for a keyword type, or "".
 func (t pgType) schema() string {
 	if len(t.parts) == 2 {
 		return t.parts[0]
@@ -540,11 +503,8 @@ func (t pgType) schema() string {
 	return ""
 }
 
-// catalog says whether the type is pg_catalog's whatever the search_path: a keyword type, which
-// typeAt writes pg_catalog-qualified as the grammar does, or one written so.
 func (t pgType) catalog() bool { return len(t.parts) == 2 && t.parts[0] == "pg_catalog" }
 
-// typeAt reads the type name at i, and says where it ends.
 func (s *stmt) typeAt(i int) (pgType, int, bool) {
 	var t pgType
 	system := func(name string, next int) { t.parts, i = []string{"pg_catalog", name}, next }

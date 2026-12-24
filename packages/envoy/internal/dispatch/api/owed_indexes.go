@@ -38,8 +38,6 @@ func RunOwedIndexBuild(ctx context.Context, database *store.Store, retry time.Du
 	runOwedIndexBuildOn(ctx, clock.Real(), database.BuildOwedIndexes, retry, serving)
 }
 
-// runOwedIndexBuildOn is RunOwedIndexBuild with its wait between rounds on c and its round build, so
-// a test moves a fake to the next round and reads what each round is given.
 func runOwedIndexBuildOn(ctx context.Context, c clock.Clock, build func(ctx context.Context, leftAlone func(index string) bool, last []string) ([]string, error), retry time.Duration, serving <-chan struct{}) {
 	select {
 	case <-ctx.Done():
@@ -101,8 +99,6 @@ func RunIndexBuildOverdueCheck(ctx context.Context, database *store.Store, every
 	runIndexBuildOverdueCheckOn(ctx, clock.Real(), owedIndexBuildReads(database), every, after)
 }
 
-// runIndexBuildOverdueCheckOn is RunIndexBuildOverdueCheck with its wait between reads on c and its
-// read, so a test moves a fake to the next read and fails a read as it chooses.
 func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, read func(context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error), every, after time.Duration) {
 	for {
 		owed, declared, err := read(ctx)
@@ -120,7 +116,6 @@ func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, read func(c
 	}
 }
 
-// owedIndexBuildReads is the overdue check's read of database: its owed set, then the declarations.
 func owedIndexBuildReads(database *store.Store) func(context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error) {
 	return func(ctx context.Context) ([]store.OwedIndex, []store.DeclaredIndex, error) {
 		owed, err := database.OwedIndexes(ctx)
@@ -135,8 +130,6 @@ func owedIndexBuildReads(database *store.Store) func(context.Context) ([]store.O
 	}
 }
 
-// writeOverdueLines writes indexBuildOverdueLine for each index of owed and declared owed longer
-// than after, once per schema.name.
 func writeOverdueLines(owed []store.OwedIndex, declared []store.DeclaredIndex, after time.Duration) {
 	written := make(map[string]bool)
 	overdue := func(schema, table, index string, since time.Time, age time.Duration, building bool) {
@@ -155,10 +148,6 @@ func writeOverdueLines(owed []store.OwedIndex, declared []store.DeclaredIndex, a
 	}
 }
 
-// The lines of the owed index build and the overdue check. indexBuildFailedLine and
-// indexBuildOverdueLine, with their fields, are the contract with the deployment's alert policies
-// dispatch-index-build-failed and dispatch-index-build-overdue, so their words and fields change
-// only with those policies.
 const (
 	indexBuildFailedLine    = "dispatch: an index build failed"
 	owedIndexBuildWaitsLine = "dispatch: the owed index build waits; trying again later"

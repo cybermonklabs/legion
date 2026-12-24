@@ -24,26 +24,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// graphTuplesCurrentInVersion is the version of graph_tuples_current_in's marked build, an index no
-// later migration of the embedded set drops.
 const graphTuplesCurrentInVersion = 20261220000107
 
-// owedByALeftoverLine is the line the migration runner logs where, under the index build budget, it
-// records a small marked build as owed because an INVALID index of its name stands on its table.
 const owedByALeftoverLine = "dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it"
 
-// The lines of the owed index build and of the overdue check the boot tests read: the store's line
-// as the job starts a build, api's as the job's round finds its key held, and api's overdue line,
-// the contract with the deployment's alert.
 const (
 	owedIndexBuildingLine   = "dispatch: building an owed index"
 	owedIndexBuildWaitsLine = "dispatch: the owed index build waits; trying again later"
 	indexBuildOverdueLine   = "dispatch: an index build is overdue"
 )
 
-// indexBuildJobOffSetting is the test setting that keeps a process from starting the owed index
-// build. startDispatchProcessWith sets it on a run without the owable indexes unless the test names
-// it, so a test that reads the job leaves it out by name.
 const indexBuildJobOffSetting = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 
 // An operator's command migrates under the index build budget (openMigratedWithoutBlockSchema): on
@@ -178,7 +168,6 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 // check that read the owed set or the declarations without the list.
 func TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed(t *testing.T) {
 	// Not parallel: bounded by wall time, the overdue check's reads a second apart, over which the
-	// test reads that no line names ib_gone_x; dispatch_alone_test runs it with nothing beside it.
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	tableWithRows(t, database, "ib_gone_t")
@@ -358,11 +347,6 @@ func TestABootLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testin
 	}
 }
 
-// leaveAnInvalidIndex leaves an INVALID index named name on database, as a concurrent build
-// cancelled in mid-build leaves one, and answers its oid: build, a create index concurrently of
-// that name, waits for the snapshot of a repeatable read transaction this helper holds, and once
-// pg_index lists the index the helper cancels the build and ends that transaction. It closes both
-// of its sessions before it returns, so it leaves no transaction open on database.
 func leaveAnInvalidIndex(t *testing.T, database *store.Store, name, build string) uint32 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -391,8 +375,6 @@ func leaveAnInvalidIndex(t *testing.T, database *store.Store, name, build string
 		_, err := builder.Exec(context.Background(), build)
 		built <- err
 	}()
-	// The snapshot's end is the end of the build's wait, so the build returns before builder closes
-	// on every path, a failed wait included.
 	defer func() {
 		_ = snapshot.Rollback(context.Background())
 		<-returned
@@ -422,8 +404,6 @@ func leaveAnInvalidIndex(t *testing.T, database *store.Store, name, build string
 	return oid
 }
 
-// extraMigrations writes files, each named as a migration's file, into a directory of the test's
-// own, and answers that directory, for DISPATCH_TEST_MIGRATIONS.
 func extraMigrations(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -435,12 +415,10 @@ func extraMigrations(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// markedIndexBuild is a marked build of index on on, as the embedded set writes one.
 func markedIndexBuild(index, on string) string {
 	return "-- pgmigrate:non-transactional\ncreate index concurrently if not exists " + index + " on " + on + ";\n"
 }
 
-// tableWithRows makes table on database, an integer column k of ten rows.
 func tableWithRows(t *testing.T, database *store.Store, table string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -452,10 +430,6 @@ func tableWithRows(t *testing.T, database *store.Store, table string) {
 	}
 }
 
-// holdWriterLock holds table in row exclusive mode, as a writer's open transaction does, on a
-// session of the test's own until t ends. A concurrent build of an index of table makes the index's
-// catalog entry and then waits for that writer, so pg_stat_progress_create_index lists the build in
-// progress until t ends.
 func holdWriterLock(t *testing.T, database *store.Store, table string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -473,8 +447,6 @@ func holdWriterLock(t *testing.T, database *store.Store, table string) {
 	}
 }
 
-// indexState is whether an index public.name stands on database, and, where it does, its oid and
-// whether it is valid.
 func indexState(t *testing.T, database *store.Store, name string) (oid uint32, valid, found bool) {
 	t.Helper()
 	err := database.Pool.QueryRow(testwait.Context(t), `select i.indexrelid, i.indisvalid from pg_index i
@@ -488,7 +460,6 @@ func indexState(t *testing.T, database *store.Store, name string) (oid uint32, v
 	return oid, valid, true
 }
 
-// awaitValidIndex waits until the index public.name is valid on database, and answers its oid.
 func awaitValidIndex(t *testing.T, database *store.Store, name string) uint32 {
 	t.Helper()
 	return testwait.Until(t, "public."+name+" valid", func() (uint32, bool) {
@@ -497,9 +468,6 @@ func awaitValidIndex(t *testing.T, database *store.Store, name string) uint32 {
 	})
 }
 
-// awaitOverdueReads waits until process has written, after the wait begins, reads more overdue
-// lines for index, its schema and name, each holding all of parts too: one line for each read of
-// the overdue check that finds it overdue. It answers those lines.
 func awaitOverdueReads(t *testing.T, process *dispatchProcess, index string, reads int, parts ...string) []string {
 	t.Helper()
 	match := append([]string{`level=ERROR msg="` + indexBuildOverdueLine + `"`, " index=" + index + " "}, parts...)
@@ -511,7 +479,6 @@ func awaitOverdueReads(t *testing.T, process *dispatchProcess, index string, rea
 	return lines.read[before:]
 }
 
-// requireVersionsRecorded fails t unless schema_migrations on database records each of versions.
 func requireVersionsRecorded(t *testing.T, database *store.Store, versions ...int64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -528,12 +495,6 @@ func requireVersionsRecorded(t *testing.T, database *store.Store, versions ...in
 	}
 }
 
-// startPartialIndexScan makes table, an integer column id of 60,000 rows, and starts on a session
-// of the test's own a concurrent build of index, a partial index of id whose predicate calls
-// ib_sleep_row, an immutable function that sleeps 5 ms a row, so the build stays in its table scan
-// for five minutes. It waits until pg_stat_progress_create_index shows that build scanning table in
-// the test's database, and answers the function that cancels the build and waits for its end, which
-// the test's end calls too.
 func startPartialIndexScan(t *testing.T, database *store.Store, index, table string) (end func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -580,8 +541,6 @@ func startPartialIndexScan(t *testing.T, database *store.Store, index, table str
 	return end
 }
 
-// runDispatchCommand runs one subcommand of a build against databaseURL, in a home of its own and
-// with nothing of the caller's environment, and answers its exit code and its whole output.
 func runDispatchCommand(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
 	t.Helper()
 	home := t.TempDir()

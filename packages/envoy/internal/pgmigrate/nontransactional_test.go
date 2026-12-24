@@ -622,8 +622,6 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 // can be dropped concurrently, a table cannot.
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
-	// Every refusal names the relation and is an *IndexNameTakenError of the build's index; the
-	// remedy is each case's own, so the subtest brings it.
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
 		t.Helper()
 		err := ExecNonTransactional(context.Background(), conn, indexMigration(), nil)

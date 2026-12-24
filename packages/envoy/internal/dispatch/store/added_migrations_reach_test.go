@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// This file holds what addedRule reads of what a statement runs: the tables it fills (fill), the
-// statements it reaches through the bodies it calls (readReach), and the tables PostgreSQL empties
-// in it (emptiedTables), each read from the catalog at the statement.
-
-// fill marks as the base's each table that check's piece writes, where the piece read a relation
-// that counted as the base's right before it (its count of scans grew, every partition and child
-// being scanned with pruning off), so a fill whose filter the seeded row does not meet counts too,
-// or where a pinned setting moved (moved), since its counts then need not move. A written target
-// counts by the name PostgreSQL resolves it to, a view's tables for an updatable view, at top
-// level, in a do body the piece runs or in the body of a function it calls as the catalog holds
-// that function at the statement (reachOf). Where the piece holds a write or a call the rule cannot
-// resolve, every table the change created counts, since any of them may be the one it filled.
 func (r *addedRule) fill(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, snapshot ruleSnapshot, moved bool, reach func() (pieceReach, error)) error {
 	read := moved
 	for oid, count := range now.scans {
@@ -67,19 +55,11 @@ func (r *addedRule) fill(ctx context.Context, q pgmigrate.Querier, check *pieceC
 	return nil
 }
 
-// pieceReach is what a piece runs as the reader and the catalog read it at its statement: each
-// statement it runs, at top level, in a do body or in the body of a function it calls, as the
-// catalog then holds that function (catalogDefine), and why it holds a write or a call the rule
-// cannot resolve, "" where it holds none: a write into a table an execute template leaves to its
-// arguments, an execute of SQL the reader does not read, a call of a pg_catalog function that runs
-// a query it is given, or a call pgmigrate.FollowCalls cannot follow.
 type pieceReach struct {
 	statements []pgmigrate.Statement
 	unresolved string
 }
 
-// reachOf reads piece's reach on q the first time the func it returns is called, and answers that
-// reading at each call.
 func reachOf(ctx context.Context, q pgmigrate.Querier, piece pgmigrate.Piece) func() (pieceReach, error) {
 	var reached pieceReach
 	var err error
@@ -93,7 +73,6 @@ func reachOf(ctx context.Context, q pgmigrate.Querier, piece pgmigrate.Piece) fu
 	}
 }
 
-// readReach reads piece's reach (pieceReach) on q.
 func readReach(ctx context.Context, q pgmigrate.Querier, piece pgmigrate.Piece) (pieceReach, error) {
 	var reached pieceReach
 	unresolved := func(why string) {
@@ -136,10 +115,6 @@ func readReach(ctx context.Context, q pgmigrate.Querier, piece pgmigrate.Piece) 
 	return reached, nil
 }
 
-// catalogDefine is pgmigrate.FollowCalls' lookup over the catalog q reads now: every overload of a
-// called name of public that no extension owns, as PostgreSQL writes it (catalogDefinitionsQuery,
-// catalogFunction), read once for each name. A read that fails is kept in failed, and every later
-// lookup then finds nothing.
 func catalogDefine(ctx context.Context, q pgmigrate.Querier, failed *error) func(pgmigrate.RelationName) []pgmigrate.CreateFunction {
 	read := map[string][]pgmigrate.CreateFunction{}
 	return func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
@@ -168,15 +143,6 @@ func catalogDefine(ctx context.Context, q pgmigrate.Querier, failed *error) func
 	}
 }
 
-// emptiedTables is each table PostgreSQL empties in check's piece, as the catalog holds the tables
-// at the statement: each table a truncate names that the piece runs, at top level, in a body, in a
-// function it calls (its reach), in a function a view of public calls in its query, or in a trigger
-// function the catalog holds on a table the piece wrote or emptied, with each function those call;
-// and, below each, every table of its partition or inheritance tree and every table that
-// references one of them by a foreign key, at any depth (emptiedClosure). The written tables are
-// those whose count of rows written in the transaction (pg_stat_xact_user_tables) the piece moved.
-// A truncate's only needs no reading: a child it leaves keeps its file, and nothing else a data
-// statement runs gives a table a new file. A body the rule cannot follow empties nothing.
 func emptiedTables(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, reach func() (pieceReach, error)) (map[int64]bool, error) {
 	reached, err := reach()
 	if err != nil {
@@ -253,10 +219,6 @@ func emptiedTables(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, 
 	}
 }
 
-// emptiedClosure is each table a truncate of tables empties, as the catalog holds them now: the
-// tables, each table of their partition or inheritance trees below them (pg_inherits), and each
-// table that references one of those by a foreign key, which PostgreSQL truncates with them or
-// refuses the truncate, at any depth.
 func emptiedClosure(ctx context.Context, q pgmigrate.Querier, tables []int64) ([]int64, error) {
 	if len(tables) == 0 {
 		return nil, nil

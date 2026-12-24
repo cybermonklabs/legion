@@ -373,11 +373,6 @@ sh_binary(
     ],
 )
 
-# The checks before merge of the migrations a change edits and adds, in the sandbox, through
-# scripts/edited-migrations-step.sh, which runs the second whatever the first returned and exits
-# with the first failure: edited-migrations against the change base (@envoy_migrations_base), and
-# the store's release-order against the previous release's list of indexes no longer owed
-# (@previous_release_lists).
 # keep
 with_tools_test(
     name = "edited_migrations",

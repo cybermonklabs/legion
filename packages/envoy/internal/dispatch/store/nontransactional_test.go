@@ -608,7 +608,6 @@ func waitForGoneBackend(t *testing.T, store *Store, pid int32, stayed string) {
 }
 
 // waitForPollingBackend waits for the backend lockMigrations is polling the key on and returns
-// its pid. It reads that backend's last statement rather than its wait (waitForSleepingBackend),
 // because a poll refused the key is idle between two tries and that is most of the time it
 // waits. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
 //
@@ -761,12 +760,6 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	}
 }
 
-// waitForSleepingBackend waits for a backend of this database other than the caller's to be in a
-// pg_sleep, which is how a test reaches into a migration while it is still open. It reads the
-// backend's wait event, not its query: pg_stat_activity keeps only the first
-// track_activity_query_size bytes of the text the runner applies, and the settings check the runner
-// writes before each statement after the first can push a later statement past them. Its one bound
-// is the test binary's deadline less testwait's margin (testwait.Until).
 func waitForSleepingBackend(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()

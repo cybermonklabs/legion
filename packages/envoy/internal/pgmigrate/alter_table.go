@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// renamedTo is the name a rename to the name at i gives from: from's schema, the new name.
 func (s *stmt) renamedTo(from nameRef, i int) RelationName {
 	if p := s.r.placeholderAt(s.toks, i); p != "" {
 		return RelationName{Placeholder: p}
@@ -17,7 +16,6 @@ func (s *stmt) renamedTo(from nameRef, i int) RelationName {
 	return RelationName{Schema: from.name.Schema, Name: s.single(i)}
 }
 
-// movedTo is the name a set schema to the schema at i gives from: the new schema, the same name.
 func (s *stmt) movedTo(from nameRef, i int) RelationName {
 	if from.name.Placeholder != "" {
 		return from.name
@@ -71,8 +69,6 @@ func (s *stmt) alter() {
 		default:
 			f := AlterFunction{Function: n.name}
 			for j := next; j < len(s.toks); j++ {
-				// A routine's reset all removes only its own set options, and the guard admits
-				// none of a guarded setting but search_path, so it moves no setting the guard keeps.
 				if (s.is(j, "set") || s.is(j, "reset")) && !s.is(j, "reset", "all") {
 					f.refusal = cmp.Or(f.refusal, functionSettingRefusal(s.settingAt(j+1)))
 				}
@@ -104,10 +100,6 @@ func (s *stmt) alter() {
 	}
 }
 
-// alterRelation reads an alter view, materialized view, foreign table or sequence whose name may
-// begin at i: a rename or a set schema, a rename of a column where columns says the relation has
-// them, and else a NoTable where classified says, refused where it alters a relation outside
-// public or a temporary one, or an Unclassified.
 func (s *stmt) alterRelation(i int, columns, classified bool) {
 	if s.is(i, "if", "exists") {
 		i += 2
@@ -129,7 +121,6 @@ func (s *stmt) alterRelation(i int, columns, classified bool) {
 	}
 }
 
-// renameColumn reads the rename [column] a to b from i of the relation table.
 func (s *stmt) renameColumn(table nameRef, i int) {
 	if s.is(i, "column") {
 		i++
@@ -174,17 +165,12 @@ func (s *stmt) alterTable() {
 	}
 }
 
-// subcommand reads the alter table subcommand from a up to b of table. A subcommand of a form the
-// guard admits on a large table is read whole, each token placed in a part of its form, or read
-// only in part (ReadInPart).
 func (s *stmt) subcommand(table nameRef, a, b int) {
 	scope := []span{table.span(), {a, b}}
 	t := table.name
 	unclassified := func() { s.emit(UnclassifiedAlter{Table: t, Words: s.words(a, b)}, scope, table.span()) }
-	// index is the index a using index form names, which safe carries.
 	var index RelationName
 	withIndex := func(n RelationName) { index = n }
-	// safe emits a subcommand of form, which the reader read up to end.
 	safe := func(form, column string, end int) {
 		if !slices.Contains(noBuildSubcommands, form) {
 			unclassified()
@@ -325,7 +311,6 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 	}
 }
 
-// unplaced is why the reader read a form whose tokens run up to b only up to end, or "".
 func (s *stmt) unplaced(end, b int, form string) string {
 	if end >= b {
 		return ""
@@ -333,9 +318,6 @@ func (s *stmt) unplaced(end, b int, form string) string {
 	return "a token of " + form + " the reader does not place: " + s.words(end, end+1)
 }
 
-// addConstraint reads an add [constraint n] check | foreign key | unique | primary key | exclude
-// subcommand from a up to b of table, or an add constraint n whose whole constraint a template's
-// placeholder stands for.
 func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column string, end int), withIndex func(RelationName), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	i, name := a+1, ""
@@ -384,8 +366,6 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column str
 	}
 }
 
-// references reads a references t [(columns)] [match …] [on delete | update action …] from i, and
-// gives where it ends.
 func (s *stmt) references(i int) int {
 	if i = s.name(i + 1).to; s.punct(i, "(") {
 		i = s.closing(i) + 1
@@ -408,8 +388,6 @@ func (s *stmt) references(i int) int {
 	return i
 }
 
-// constraintAttributes reads a constraint's [not] deferrable, initially deferred | immediate,
-// [not] enforced and not valid from i, and gives where they end.
 func (s *stmt) constraintAttributes(i int) int {
 	for {
 		switch {
@@ -424,7 +402,6 @@ func (s *stmt) constraintAttributes(i int) int {
 	}
 }
 
-// alterColumn reads an alter [column] c … subcommand from a up to b of table.
 func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column string, end int), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	if s.is(a+1, "constraint") {
@@ -498,8 +475,6 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 	case s.is(i, "set", "expression"):
 		s.emit(TableRewrite{Table: table.name, Kind: RewriteSetExpression}, scope, table.span())
 	case s.is(i, "set", "generated"), s.is(i, "restart"):
-		// Each option of the identity's list must be set generated or restart: a sequence option is
-		// not on the closed list.
 		form, end := "alter column set generated", i
 		if s.is(i, "restart") {
 			form = "alter column restart"
@@ -530,10 +505,6 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 	}
 }
 
-// columnDefinition reads an added column's definition from i up to b: its name, its type, its
-// storage, compression and options, and each constraint, its default the whole b_expr
-// PostgreSQL's grammar reads (bExpr). It gives the column, why it read the definition only in part
-// where a token is placed in no part, and false where no name and type begin it.
 func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 	column := AddedColumn{Name: s.single(i)}
 	typ, next, ok := s.typeAt(i + 1)
@@ -631,9 +602,6 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 	return column, "", true
 }
 
-// bExpr reads the b_expr from i, the expression PostgreSQL's grammar takes as a column's default,
-// up to b: operands joined by operators and is [not] distinct from, each with its casts and
-// subscripts. It gives where it ends, and false where an operand it does not read stands.
 func (s *stmt) bExpr(i, b int) (int, bool) {
 	i, ok := s.bOperand(i, b)
 	for ok && i < b {
@@ -657,8 +625,6 @@ func (s *stmt) bExpr(i, b int) (int, bool) {
 	return i, ok
 }
 
-// operator says whether tokens[i] is an operator: punctuation but parentheses, brackets, a comma,
-// a semicolon, a dot and a cast.
 func (s *stmt) operator(i int) bool {
 	if i >= len(s.toks) || s.toks[i].kind != sqlOther {
 		return false
@@ -670,16 +636,12 @@ func (s *stmt) operator(i int) bool {
 	return true
 }
 
-// bConstants are the words a b_expr's operand may be: constants and the SQL value functions.
 var bConstants = map[string]bool{
 	"true": true, "false": true, "null": true, "current_date": true, "current_time": true, "current_timestamp": true,
 	"localtime": true, "localtimestamp": true, "current_user": true, "current_role": true, "session_user": true,
 	"user": true, "current_catalog": true, "current_schema": true, "system_user": true,
 }
 
-// bOperand reads one operand of a b_expr from i: its prefix operators, then a literal, a parameter,
-// a parenthesised expression, a case … end, an array, a row, a cast, an exists, a constant, a
-// typed literal, or a name or a call, then its casts, subscripts and fields.
 func (s *stmt) bOperand(i, b int) (int, bool) {
 	for s.operator(i) {
 		i++
@@ -768,10 +730,6 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 	return i, true
 }
 
-// syntaxCalls are the names followed by "(" that PostgreSQL's grammar reads as syntax rather than
-// as a call of a function by its name: an expression of its own (coalesce, greatest, exists, …), a
-// call it marks as SQL syntax (extract, position, trim, …), or an operator(…), which names an
-// operator.
 var syntaxCalls = map[string]bool{
 	"coalesce": true, "nullif": true, "greatest": true, "least": true, "exists": true, "extract": true,
 	"position": true, "trim": true, "normalize": true, "grouping": true, "row": true, "collation": true,
@@ -781,11 +739,6 @@ var syntaxCalls = map[string]bool{
 	"json_exists": true, "json_table": true, "json": true, "merge_action": true, "operator": true,
 }
 
-// defaultCalls is each function a column's default, from up to to, calls, named as written (Name
-// as PostgreSQL reads it, a word downcased and a quoted name as written; Schema as written), in the
-// order written: a name followed by "(" but a reserved word, a type's name (after :: or a cast's
-// as, or a typed literal's, whose parentheses a string follows) and syntax (syntaxCalls, and
-// substring or overlay written with from, for, similar or placing).
 func (s *stmt) defaultCalls(from, to int) []RelationName {
 	var calls []RelationName
 	for i := from; i < to; i++ {
@@ -815,15 +768,6 @@ func (s *stmt) defaultCalls(from, to int) []RelationName {
 	return calls
 }
 
-// appliedFunctions is each function the expression from up to to, a domain's check or default,
-// applies outside pg_catalog or among queryFunctions, as domainRefusal writes it: by a call
-// (defaultCalls) written with another schema than pg_catalog, or of a name pg_catalog holds no
-// function of; by an operator, bare or written operator(…), of a name pg_catalog holds no
-// operator of, or written with another schema; and by a cast, written :: or with an as, or as a
-// typed literal, to a type pg_catalog does not hold, whose input and cast functions are that type's
-// own. No migration defines an operator or a cast (functionObjectRefusal), so an operator of a
-// name pg_catalog holds and a cast to a type of pg_catalog apply pg_catalog's functions; a type
-// the reader cannot read counts as one pg_catalog does not hold.
 func (s *stmt) appliedFunctions(from, to int) []string {
 	var applied []string
 	for _, call := range s.defaultCalls(from, to) {
@@ -831,7 +775,6 @@ func (s *stmt) appliedFunctions(from, to int) []string {
 			applied = append(applied, "calls "+call.String()+", a function outside pg_catalog or one that runs a query or reads a relation given to it")
 		}
 	}
-	// castTo reads the type of a cast at at, and says where it ends.
 	castTo := func(at int) int {
 		t, end, ok := s.typeAt(at)
 		switch {
@@ -870,8 +813,6 @@ func (s *stmt) appliedFunctions(from, to int) []string {
 	return applied
 }
 
-// catalogOperator says whether pg_catalog holds an operator named symbol; PostgreSQL's lexer reads
-// != as <>.
 func catalogOperator(symbol string) bool { return symbol == "!=" || catalogOperatorNames[symbol] }
 
 func (s *stmt) alterIndex() {

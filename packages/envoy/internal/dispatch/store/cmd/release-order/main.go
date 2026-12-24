@@ -55,8 +55,6 @@ func main() {
 	os.Exit(run(os.Args[1:], set, store.RetiredIndexes(), os.Stdout, os.Stderr))
 }
 
-// run is the command over args: it judges set and retired against the list of the release whose
-// change-base repository args name, and answers the exit.
 func run(args []string, set []pgmigrate.Migration, retired []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("release-order", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -88,10 +86,6 @@ func run(args []string, set []pgmigrate.Migration, retired []string, stdout, std
 	return 0
 }
 
-// releasedList reads store.NoLongerOwedIndexesFile from the change-base repository whose state file
-// is stateFile: the release's list, "" where the release holds no such file, and released false
-// under the state none. The state unset or any other, and a repository whose paths do not name the
-// list, are errors, so a list the command could not read is never judged as an empty one.
 func releasedList(stateFile string) (text string, released bool, err error) {
 	state, err := os.ReadFile(stateFile)
 	if err != nil {

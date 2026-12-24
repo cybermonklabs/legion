@@ -84,8 +84,6 @@ func readVersionRows(ctx context.Context, databaseURL string, columns []string) 
 	return read, rows.Err()
 }
 
-// newColumns logs each column of the version table of the database databaseURL names, labelled
-// label, that olderColumns lacks: a later runner's, which its own tests hold, and no comparison's.
 func newColumns(ctx context.Context, log io.Writer, label, databaseURL string, olderColumns []string) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -104,9 +102,6 @@ func newColumns(ctx context.Context, log io.Writer, label, databaseURL string, o
 	return nil
 }
 
-// compareHistoryVersions holds B's version table to A1's: the baseline's own row is
-// pgmigrate.Record's row of the baseline file, each covered row is its pinned record, and every
-// other row equals A1's on each of A1's columns but applied_at.
 func compareHistoryVersions(ctx context.Context, log io.Writer, a1, b string, baseline pgmigrate.Migration) []finding {
 	aRows, err := readVersionRows(ctx, a1, nil)
 	if err != nil {
@@ -158,9 +153,6 @@ func compareHistoryVersions(ctx context.Context, log io.Writer, a1, b string, ba
 	return findings
 }
 
-// compareUpgradeVersions holds C's version table to C0's, the rows the release recorded: each C0
-// row stays on C0's columns, applied_at among them, but for the identity Reconcile fills into a
-// row that records no name; and C's new rows are exactly the versions of head C0 lacked.
 func compareUpgradeVersions(ctx context.Context, log io.Writer, c string, c0 versionRows, head []pgmigrate.Migration) []finding {
 	if err := newColumns(ctx, log, "C", c, c0.columns); err != nil {
 		return []finding{{"versions", fmt.Sprintf("read C's schema_migrations: %v", err)}}

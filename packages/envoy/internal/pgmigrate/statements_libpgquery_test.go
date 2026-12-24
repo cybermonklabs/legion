@@ -14,37 +14,21 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// libpgQueryWalk is the tests' reading of a migration with libpg_query: the kind of each statement
-// its parse tree names, in the reader's types, and the function each FuncCall of it calls. It reads
-// the body of each do block and of each function of language plpgsql through go-pgquery's
-// ParsePlPgSqlToJSON and the SQL of each execute template it can read, as ReadStatements reads
-// them. Its own tables say which node is which kind and which relations a statement writes and
-// reads; it shares with the reader only the lexer, with which it finds an assignment's target, and
-// formatTemplate, which writes a template's placeholders and integers.
 type libpgQueryWalk struct {
-	statements []Statement
-	// sqlBodies holds the index in statements of each CreateFunction whose body libpg_query holds
-	// parsed (begin atomic), which has no as text to compare.
-	sqlBodies map[int]bool
-	// calls is each FuncCall's name (funcCalls).
-	calls []RelationName
-	// placeholders maps each identifier an execute template's placeholder was replaced by to the
-	// placeholder, while the walk reads that template.
+	statements   []Statement
+	sqlBodies    map[int]bool
+	calls        []RelationName
 	placeholders map[string]string
 	replaced     int
-	// datums is the PL/pgSQL function's datumTypes, while the walk reads its body.
-	datums map[string][]string
-	// parsed is the text libpg_query parsed, whose byte offsets its nodes' locations are (parsing).
-	parsed string
+	datums       map[string][]string
+	parsed       string
 }
 
-// libpgQueryRead walks sql (libpgQueryWalk).
 func libpgQueryRead(sql string) (*libpgQueryWalk, error) {
 	w := &libpgQueryWalk{sqlBodies: map[int]bool{}}
 	return w, w.sql(sql)
 }
 
-// libpgQueryStatements is the statements libpgQueryRead reads of sql.
 func libpgQueryStatements(sql string) ([]Statement, error) {
 	w, err := libpgQueryRead(sql)
 	return w.statements, err
@@ -72,8 +56,6 @@ func (w *libpgQueryWalk) sql(text string) error {
 	return nil
 }
 
-// judgedKind is the template rule's list: a placeholder of a statement of any kind but these
-// stands only where the reader keeps it as a name, or the statement is DynamicSQL.
 func judgedKind(st Statement) bool {
 	switch st.(type) {
 	case DML, TableStatement, Truncate, NoTable, CreateType:
@@ -82,8 +64,6 @@ func judgedKind(st Statement) bool {
 	return true
 }
 
-// emit adds st to the statements. Inside a template a statement of a judged kind whose scope holds
-// a placeholder that is none of allowed, the names its kind keeps, is DynamicSQL.
 func (w *libpgQueryWalk) emit(st Statement, scope []protoreflect.Message, allowed ...string) {
 	if w.placeholders != nil && judgedKind(st) {
 		held := map[string]bool{}
@@ -100,7 +80,6 @@ func (w *libpgQueryWalk) emit(st Statement, scope []protoreflect.Message, allowe
 	w.statements = append(w.statements, st)
 }
 
-// placeholdersIn adds to held each identifier of placeholders that a string of m is.
 func placeholdersIn(m protoreflect.Message, placeholders map[string]string, held map[string]bool) {
 	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		switch {
@@ -120,7 +99,6 @@ func placeholdersIn(m protoreflect.Message, placeholders map[string]string, held
 	})
 }
 
-// visitMessages calls visit with m and each message under it, depth first.
 func visitMessages(m protoreflect.Message, visit func(protoreflect.Message)) {
 	visit(m)
 	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
@@ -137,9 +115,6 @@ func visitMessages(m protoreflect.Message, visit func(protoreflect.Message)) {
 	})
 }
 
-// funcCalls adds each FuncCall of m that a caller writes as a call, named as written (name), in
-// the order of their locations: the grammar's COERCE_SQL_SYNTAX calls and the escape helpers it
-// adds for similar to and like are syntax, not calls.
 func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []RelationName {
 	var found []*pg_query.FuncCall
 	visitMessages(m, func(m protoreflect.Message) {
@@ -159,11 +134,6 @@ func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []RelationName {
 	return calls
 }
 
-// settingCalls adds, for each call of set_config in m whose first argument is a guarded setting's
-// name or not one plain single-quoted string constant, the NoTable that refuses it, whose Head is
-// set_config, which sameReadings compares apart from the statements' order. libpg_query gives an
-// E'…', a dollar quote and joined constants the same value as a plain constant, so the constant is
-// read as the parsed text writes it, at its location.
 func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
 	visitMessages(m, func(m protoreflect.Message) {
 		call, ok := m.Interface().(*pg_query.FuncCall)
@@ -186,19 +156,11 @@ func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
 	})
 }
 
-// keywordSettings are the names PostgreSQL's grammar gives the settings a keyword form writes (set
-// time zone, set names, set role, set session authorization, set xml option, set transaction, set
-// session characteristics, set transaction snapshot), lower case, none of which a rule guards.
 var keywordSettings = map[string]bool{
 	"timezone": true, "client_encoding": true, "role": true, "session_authorization": true, "xmloption": true,
 	"transaction": true, "session characteristics": true, "transaction snapshot": true,
 }
 
-// settingOf is the setting name, a set's, a reset's, an alter role's or database's or a function's
-// set option's in text, changes, as the reader's refusal reads it: name where text writes it as one
-// plain unquoted identifier, search_path where set schema writes it, a keyword form's name
-// (keywordSettings), and eitherSetting for a qualified name, a quoted one and one a template's
-// placeholder stands for.
 func (w *libpgQueryWalk) settingOf(text, name string) string {
 	parts := strings.Split(name, ".")
 	for _, part := range parts {
@@ -229,7 +191,6 @@ func (w *libpgQueryWalk) settingOf(text, name string) string {
 	return eitherSetting
 }
 
-// setRefusal is the refusal of s, a set or a reset whose text is text, as the reader's (stmt.setting).
 func (w *libpgQueryWalk) setRefusal(s *pg_query.VariableSetStmt, text string) anySize {
 	switch s.Kind {
 	case pg_query.VariableSetKind_VAR_RESET_ALL:
@@ -248,8 +209,6 @@ func (w *libpgQueryWalk) setRefusal(s *pg_query.VariableSetStmt, text string) an
 	return settingRefusal(how, w.settingOf(text, s.Name))
 }
 
-// settingsChange is the refusal of s, an alter role's or database's set or reset whose text is
-// text and whose words are how, as the reader's (stmt.settingsChange).
 func (w *libpgQueryWalk) settingsChange(how string, s *pg_query.VariableSetStmt, text string) anySize {
 	switch s.Kind {
 	case pg_query.VariableSetKind_VAR_RESET_ALL:
@@ -260,9 +219,6 @@ func (w *libpgQueryWalk) settingsChange(how string, s *pg_query.VariableSetStmt,
 	return settingRefusal(how+" … set", w.settingOf(text, s.Name))
 }
 
-// functionSettings is the refusal of a function's or a procedure's own set options, options, whose
-// text is text, as the reader's: the first of them that changes a guarded setting, a reset all
-// left aside.
 func (w *libpgQueryWalk) functionSettings(options []*pg_query.Node, text string) anySize {
 	for _, node := range options {
 		option := node.GetDefElem()
@@ -277,7 +233,6 @@ func (w *libpgQueryWalk) functionSettings(options []*pg_query.Node, text string)
 	return anySize{}
 }
 
-// parsing makes text the text the walk's locations are read in until the returned func runs.
 func (w *libpgQueryWalk) parsing(text string) func() {
 	outer := w.parsed
 	w.parsed = text
@@ -308,7 +263,6 @@ func (w *libpgQueryWalk) rangeVar(rv *pg_query.RangeVar) RelationName {
 	return w.name(rv.GetSchemaname(), rv.GetRelname())
 }
 
-// temporary says whether rv names a temporary table: TEMP written, or a name in pg_temp.
 func temporary(rv *pg_query.RangeVar) bool {
 	return rv.GetRelpersistence() == "t" || rv.GetSchemaname() == "pg_temp"
 }
@@ -329,7 +283,6 @@ func (w *libpgQueryWalk) names(list []*pg_query.Node) RelationName {
 	return w.name(stringParts(list)...)
 }
 
-// objectParts is the name parts of a drop's, a rename's or a comment's object node.
 func objectParts(object *pg_query.Node) []string {
 	switch o := object.GetNode().(type) {
 	case *pg_query.Node_List:
@@ -344,10 +297,8 @@ func objectParts(object *pg_query.Node) []string {
 	return nil
 }
 
-// plainIdentifier is a name part that quote_ident writes bare, but for a keyword.
 var plainIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
-// typeIdentity is a parameter's type as CreateFunction.Args writes it.
 func typeIdentity(tn *pg_query.TypeName) string {
 	parts := stringParts(tn.Names)
 	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public" && !catalogTypeNames[parts[1]]) {
@@ -368,8 +319,6 @@ func typeIdentity(tn *pg_query.TypeName) string {
 	return s
 }
 
-// typeParts is a column's type as AddedColumn and AlterColumnType hold it: its written schema
-// (pg_catalog for a keyword type), its last name, its array dimensions and its modifiers.
 func typeParts(tn *pg_query.TypeName) (schema, name string, dimensions int, modifiers []string) {
 	names := tn.Names
 	name = names[len(names)-1].GetString_().GetSval()
@@ -382,7 +331,6 @@ func typeParts(tn *pg_query.TypeName) (schema, name string, dimensions int, modi
 	return schema, name, len(tn.ArrayBounds), modifiers
 }
 
-// statement reads one statement node, whose text is text.
 func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	w.calls = append(w.calls, w.funcCalls(node.ProtoReflect())...)
 	defer w.settingCalls(node.ProtoReflect())
@@ -631,7 +579,6 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	return nil
 }
 
-// dml is the DML node is, with what it writes and each of its inserts' on conflict (treeWrites).
 func (w *libpgQueryWalk) dml(node *pg_query.Node) DML {
 	t := &treeWrites{w: w}
 	t.visit(node.ProtoReflect())
@@ -643,8 +590,6 @@ func (w *libpgQueryWalk) dml(node *pg_query.Node) DML {
 	return DML{Writes: t.writes(), Conflicts: conflicts}
 }
 
-// treeWrites is the relations a statement's tree writes, as DML.Writes says, and its inserts' on
-// conflict, each with its location.
 type treeWrites struct {
 	w         *libpgQueryWalk
 	written   []locatedName
@@ -670,9 +615,6 @@ func (t *treeWrites) writes() []RelationName {
 	return names
 }
 
-// conflictTarget is the conflict target of the on conflict at at in the parsed text, as
-// Conflict.Target writes it: from the token after conflict up to do, each placeholder's name
-// written as the reader writes it (templatePlaceholder).
 func (w *libpgQueryWalk) conflictTarget(at int) string {
 	text := w.parsed[at:]
 	tokens, err := lexedTokens(text)
@@ -700,8 +642,6 @@ func (w *libpgQueryWalk) conflictTarget(at int) string {
 	return b.String()
 }
 
-// visit reads the target of each row write of m, a data-modifying with's included, and each
-// insert's on conflict.
 func (t *treeWrites) visit(m protoreflect.Message) {
 	var target *pg_query.RangeVar
 	switch n := m.Interface().(type) {
@@ -738,7 +678,6 @@ func (t *treeWrites) visit(m protoreflect.Message) {
 	})
 }
 
-// movedTo is the name a set schema gives from: the new schema, the same name.
 func (w *libpgQueryWalk) movedTo(schema string, from RelationName) RelationName {
 	to := w.name(schema, from.Name)
 	if from.Placeholder != "" {
@@ -747,7 +686,6 @@ func (w *libpgQueryWalk) movedTo(schema string, from RelationName) RelationName 
 	return to
 }
 
-// renamedTo is the name a rename to name gives from: from's schema, the new name.
 func (w *libpgQueryWalk) renamedTo(from RelationName, name string) RelationName {
 	if kind, ok := w.placeholders[name]; ok {
 		return RelationName{Placeholder: kind}
@@ -843,8 +781,6 @@ func (w *libpgQueryWalk) rename(s *pg_query.RenameStmt, whole []protoreflect.Mes
 	}
 }
 
-// alterTable reads an ALTER TABLE, INDEX, TYPE, VIEW or SEQUENCE. The table of AlterTableType to
-// statement types below is the tests' statement of which subcommands build nothing.
 func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoreflect.Message) {
 	table := w.rangeVar(s.Relation)
 	tableParts := rangeVarParts(s.Relation)
@@ -911,7 +847,6 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			pg_query.AlterTableType_AT_DropIdentity, pg_query.AlterTableType_AT_DropExpression:
 			safe(cmd.Name, RelationName{})
 		case pg_query.AlterTableType_AT_SetIdentity:
-			// set generated and restart build nothing; a sequence option is not on the reader's list.
 			options := true
 			for _, item := range cmd.Def.GetList().GetItems() {
 				if name := item.GetDefElem().GetDefname(); name != "generated" && name != "restart" {
@@ -970,8 +905,6 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 	}
 }
 
-// addedColumn reads def as AddedColumn does. The tree writes a keyword type pg_catalog-qualified,
-// as a type written so, which is what AddedColumn.Catalog says.
 func addedColumn(def *pg_query.ColumnDef, w *libpgQueryWalk) AddedColumn {
 	schema, name, dimensions, modifiers := typeParts(def.TypeName)
 	column := AddedColumn{Name: def.Colname, Type: name, TypeSchema: schema,
@@ -1047,8 +980,6 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 	return w.body(f.Language, f.Body, "")
 }
 
-// body reads a do block's or a function's body of language: plpgsqlText is the body as a
-// function's text, for go-pgquery's compile. A body of another language is DynamicSQL.
 func (w *libpgQueryWalk) body(language, body, plpgsqlText string) error {
 	switch language {
 	case "plpgsql":
@@ -1060,8 +991,6 @@ func (w *libpgQueryWalk) body(language, body, plpgsqlText string) error {
 	return nil
 }
 
-// rowtypeAsRecord finds a %rowtype declaration's type, which go-pgquery's PL/pgSQL compile stubs
-// (plpgsql_parse_cwordrowtype), so that a field assignment to such a variable is refused.
 var rowtypeAsRecord = regexp.MustCompile(`(?i)[A-Za-z0-9_."$]+\s*%\s*rowtype`)
 
 func (w *libpgQueryWalk) plpgsql(text string) error {
@@ -1089,9 +1018,6 @@ func (w *libpgQueryWalk) plpgsql(text string) error {
 	return nil
 }
 
-// datumTypes is the type name of each datum of a PL/pgSQL function by its refname, empty for a
-// datum that has none (a record). The tree holds no block's scope: a name that two blocks, or a
-// block and a for loop, declare has a datum of each.
 func datumTypes(v any) map[string][]string {
 	types := map[string][]string{}
 	list, _ := v.([]any)
@@ -1112,13 +1038,8 @@ func datumTypes(v any) map[string][]string {
 	return types
 }
 
-// integerTypeNames are the keyword types, trimmed and lower case, the walk reads a datum as an
-// integer by: the tree writes a declaration's type as written (a parameter's and a for loop's as
-// pg_catalog's), so int[], integer array, int4 and pg_catalog.int4 are none of them.
 var integerTypeNames = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
 
-// integerVariable says whether argument, one of format's, is one name that exactly one datum of
-// the function has, of an integer type.
 func (w *libpgQueryWalk) integerVariable(argument *pg_query.Node) bool {
 	fields := argument.GetColumnRef().GetFields()
 	if len(fields) != 1 || fields[0].GetString_() == nil {
@@ -1128,8 +1049,6 @@ func (w *libpgQueryWalk) integerVariable(argument *pg_query.Node) bool {
 	return len(types) == 1 && integerTypeNames[strings.ToLower(strings.TrimSpace(types[0]))]
 }
 
-// plExpressionsIn reads the calls of each PL/pgSQL expression of v, a declaration's default or a
-// cursor's query among them.
 func (w *libpgQueryWalk) plExpressionsIn(v any) error {
 	switch v := v.(type) {
 	case []any:
@@ -1161,7 +1080,6 @@ func (w *libpgQueryWalk) plStatements(v any) error {
 	return nil
 }
 
-// plField is the PLpgSQL_expr of field of b, or nil.
 func plField(b map[string]any, field string) any {
 	node, _ := b[field].(map[string]any)
 	if node == nil {
@@ -1322,8 +1240,6 @@ func (w *libpgQueryWalk) plNode(kind string, b map[string]any) error {
 	return nil
 }
 
-// plExpr reads the calls of a PL/pgSQL expression, parsed as select <expr>, an assignment's target
-// left out.
 func (w *libpgQueryWalk) plExpr(v any) error {
 	e, _ := v.(map[string]any)
 	if e == nil {
@@ -1343,7 +1259,6 @@ func (w *libpgQueryWalk) plExpr(v any) error {
 	return w.callsOf(query)
 }
 
-// withoutAssignmentTarget is a PL/pgSQL assignment's text from after its := or =.
 func withoutAssignmentTarget(query string) string {
 	depth, after := 0, -1
 	scanSQL(query, func(token sqlToken) error {
@@ -1365,7 +1280,6 @@ func withoutAssignmentTarget(query string) string {
 	return query[after:]
 }
 
-// callsOf adds the calls of query, which adds no statement.
 func (w *libpgQueryWalk) callsOf(query string) error {
 	defer w.parsing(query)()
 	tree, err := parseTree(query)
@@ -1379,8 +1293,6 @@ func (w *libpgQueryWalk) callsOf(query string) error {
 	return nil
 }
 
-// plQuery reads a static query of a perform, a for loop, a return query or an open: DML, with what
-// it writes and reads.
 func (w *libpgQueryWalk) plQuery(v any) error {
 	e, _ := v.(map[string]any)
 	query, _ := e["query"].(string)
@@ -1397,8 +1309,6 @@ func (w *libpgQueryWalk) plQuery(v any) error {
 	return nil
 }
 
-// plDynamic reads an execute's SQL: format of a string constant as a template, anything else, a
-// string constant among it, as DynamicSQL.
 func (w *libpgQueryWalk) plDynamic(v any) error {
 	e, _ := v.(map[string]any)
 	query, _ := e["query"].(string)
@@ -1424,8 +1334,6 @@ func (w *libpgQueryWalk) plDynamic(v any) error {
 	return nil
 }
 
-// template reads format's literal template; integer says whether format's argument after the
-// template at an index is an integer variable.
 func (w *libpgQueryWalk) template(format string, integer func(argument int) bool) error {
 	added := map[string]string{}
 	text, ok := formatTemplate(format, func(placeholder string) string {
@@ -1455,12 +1363,6 @@ func (w *libpgQueryWalk) template(format string, integer func(argument int) bool
 	return err
 }
 
-// comparableReading is st as the comparison with libpg_query reads it: the words the reader takes
-// from the text (NoTable.Head, Unclassified.Head, UnclassifiedAlter.Words, IndexBuildStatement's
-// Definition and Names), a data statement's refusal, the reasons it read a statement in part
-// (partial) and why it reads no SQL (DynamicSQL.why) left out, which AnySizeRefusal's, ReadInPart's
-// and the reader's own rows hold. Where refusals is false, the refusals of a NoTable, a
-// CreateFunction and an AlterFunction are left out too.
 func comparableReading(st Statement, refusals bool) Statement {
 	switch s := st.(type) {
 	case NoTable:
@@ -1513,12 +1415,6 @@ func comparableReading(st Statement, refusals bool) Statement {
 	return st
 }
 
-// sameReadings says where got, the reader's statements, and want, libpg_query's, differ; the Body
-// of a CreateFunction whose body libpg_query holds parsed (sqlBodies) is taken from got. A
-// statement the reader read only in part (ReadInPart) agrees with one of its kind. The statements
-// of set_config calls, which the reader gives after its text's statements
-// (statementReader.settingCalls), agree as a set of refusals, wherever each reading places them,
-// or in number where refusals is false (comparableReading).
 func sameReadings(got, want []Statement, sqlBodies map[int]bool, refusals bool) error {
 	type indexed struct {
 		st Statement

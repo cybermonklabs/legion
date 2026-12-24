@@ -40,8 +40,6 @@ var AdmittedAnySize = pgmigrate.AdmittedTexts{
 	},
 }
 
-// admittedTexts is the store's list of landed texts its guard admits as written: admitted, or
-// AdmittedAnySize where it is nil.
 func (s *Store) admittedTexts() pgmigrate.AdmittedTexts {
 	if s.admitted == nil {
 		return AdmittedAnySize

@@ -19,23 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// This file holds the harness that runs addedRule: the run of a change's added migrations
-// (runAdded), the seeded databases and templates it runs over, and the rows of its tests.
-
-// addedRun is what runAdded found: each refusal, in the order found, once, and the time the
-// migrations took to apply and the part of it the rule's catalog reads took.
 type addedRun struct {
 	refusals []string
 	apply    time.Duration
 	reads    time.Duration
 }
 
-// runAdded applies to store's database each migration of head it has not recorded, the change's
-// added migrations, under addedRule. One run applies them all, so the guard reads them together
-// first, as at the step, at the store's real bound. Each *LargeTableRefusal the guard or its
-// measure gives is a refusal; where the run stopped at one, each added migration it neither
-// refused nor applied is then applied alone, so the rule judges every migration it can, and one
-// that then fails to apply is a refusal too.
 func runAdded(t *testing.T, ctx context.Context, store *Store, head []pgmigrate.Migration) addedRun {
 	t.Helper()
 	recorded := map[int]bool{}
@@ -90,7 +79,6 @@ func runAdded(t *testing.T, ctx context.Context, store *Store, head []pgmigrate.
 	return run
 }
 
-// largeTableRefusals is each *LargeTableRefusal err holds, through every wrap and join.
 func largeTableRefusals(err error) []*LargeTableRefusal {
 	if refusal, ok := err.(*LargeTableRefusal); ok {
 		return []*LargeTableRefusal{refusal}
@@ -107,9 +95,6 @@ func largeTableRefusals(err error) []*LargeTableRefusal {
 	return refusals
 }
 
-// seededBase is a database of the test's own, migrated by the runner through base's migrations,
-// under admitted (nil for AdmittedAnySize), with a row in every table (migrateAndSeed), and a store
-// on it. It answers the time the migrations took and the time the seed took.
 func seededBase(t *testing.T, ctx context.Context, base fs.FS, admitted pgmigrate.AdmittedTexts) (*Store, time.Duration, time.Duration) {
 	t.Helper()
 	store := openEmptyTestStore(t)
@@ -118,10 +103,6 @@ func seededBase(t *testing.T, ctx context.Context, base fs.FS, admitted pgmigrat
 	return store, migrated, seeded
 }
 
-// migrateAndSeed migrates store's database through base's migrations by the runner, with madeKeys
-// reading which statement made each key, then writes a row into every table (seedEveryTable), and
-// answers each key that holds its key for sure, by oid, with the statement that made it, and the
-// time the migration and the seed took.
 func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS) (map[uint32]string, time.Duration, time.Duration) {
 	t.Helper()
 	start := time.Now()
@@ -149,13 +130,6 @@ func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS)
 	return made, migrated, time.Since(start)
 }
 
-// seededTemplate is a template database of this test binary: a set migrated by the runner from an
-// empty database at the store's real bound and seeded (migrateAndSeed), closed to connections, each
-// key of it that holds its key for sure, by oid, with the statement that made it (madeKeys; a
-// file_copy clone keeps the oids), and the time its migration and its seed took. It is made once
-// per binary for each set's files (migrationSetDigest), by the first test that asks, so a change
-// base that holds the embedded set's files shares its template. It is dropped with the template
-// ladder's (migratedTemplates.dropAll), since the tests that copy it outlive the one that made it.
 type seededTemplate struct {
 	built    chan struct{}
 	failed   bool
@@ -165,14 +139,11 @@ type seededTemplate struct {
 	seeded   time.Duration
 }
 
-// seededTemplates holds this binary's seeded templates by the digest of the set each holds.
 var seededTemplates = struct {
 	sync.Mutex
 	sets map[string]*seededTemplate
 }{sets: map[string]*seededTemplate{}}
 
-// seededTemplateOf is the seeded template of set, which what names: the one an earlier test made
-// of the same files, once its build ends, or one it makes on t's goroutine.
 func seededTemplateOf(t *testing.T, what string, set fs.FS) seededTemplate {
 	t.Helper()
 	key := migrationSetDigest(t, set)
@@ -209,16 +180,12 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS) seededTemplate {
 	return *template
 }
 
-// seededChangeBaseTemplate is the seeded template of the change base (applyOrderSets), which the
-// head's added migrations are applied over.
 func seededChangeBaseTemplate(t *testing.T) seededTemplate {
 	t.Helper()
 	base, _, _, _ := applyOrderSets(t)
 	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }))
 }
 
-// seededEmbeddedTemplate is the seeded template of the embedded set. Each marked build stands,
-// since the runner built it on a small table, and index_build_declarations holds the step's rows.
 func seededEmbeddedTemplate(t *testing.T) seededTemplate {
 	t.Helper()
 	return seededTemplateOf(t, "the embedded set", migrationFiles)
@@ -266,10 +233,6 @@ func TestAddedMigrationsPassTheRuleOverTheChangeBase(t *testing.T) {
 	}
 }
 
-// addedRow is one row of a test of addedRule: a head that adds added to its test's fixture base,
-// under admitted, the store's list of landed texts (nil for AdmittedAnySize, empty for none), and
-// the refusals it gives: none where refused is empty; else count of them (1 where count is 0, at
-// least one where it is negative), whose lines together hold each of refused.
 type addedRow struct {
 	name     string
 	added    map[string]string
@@ -278,8 +241,6 @@ type addedRow struct {
 	refused  []string
 }
 
-// fixtureBase is a seeded database migrated through base, under admitted, for rows to copy: its
-// name, its files, and the time its migration and its seed took.
 type fixtureBase struct {
 	name     string
 	files    fstest.MapFS
@@ -287,8 +248,6 @@ type fixtureBase struct {
 	seeded   time.Duration
 }
 
-// newFixtureBase migrates and seeds base (seededBase) and closes every connection to it, since
-// Postgres copies no database a session is connected to.
 func newFixtureBase(t *testing.T, base fstest.MapFS, admitted pgmigrate.AdmittedTexts) fixtureBase {
 	t.Helper()
 	store, migrated, seeded := seededBase(t, context.Background(), base, admitted)
@@ -297,8 +256,6 @@ func newFixtureBase(t *testing.T, base fstest.MapFS, admitted pgmigrate.Admitted
 	return fixtureBase{name: name, files: base, migrated: migrated, seeded: seeded}
 }
 
-// requireAddedRows runs each row over a copy of base, in parallel, and logs the time base's
-// migration and seed took.
 func requireAddedRows(t *testing.T, base fixtureBase, rows []addedRow) {
 	t.Helper()
 	t.Logf("added migrations: the fixture base's migration took %v, its seed %v", base.migrated, base.seeded)
@@ -311,7 +268,6 @@ func requireAddedRows(t *testing.T, base fixtureBase, rows []addedRow) {
 	}
 }
 
-// requireAddedRow runs row over a copy of base and holds its refusals to row's.
 func requireAddedRow(t *testing.T, admin url.URL, base fixtureBase, row addedRow) {
 	t.Helper()
 	store := openCountingCopy(t, admin, base.name)
@@ -340,21 +296,11 @@ func requireAddedRow(t *testing.T, admin url.URL, base fixtureBase, row addedRow
 	}
 }
 
-// pinnedSetting is a setting each statement of a run of the target runs under, with its value: one
-// that is a startup parameter of each connection the run applies through, the runner's own
-// included, which a discard all or a reset keeps, or the server's own.
 type pinnedSetting struct {
 	name, value string
 	startup     bool
 }
 
-// pinnedSettings hold the scans of each statement in the transaction's counts: partition pruning
-// and constraint exclusion off, so each partition and child a statement reads is scanned, no
-// parallel worker, whose scans another backend counts, and track_counts on, which only a superuser
-// sets, so it is the server's, on by default. The statement reader refuses at any size each form
-// that sets one of them that it can see; a query a pg_catalog function runs from a value, or a
-// write through a view of pg_settings, can set one too, so the rule reads them all after each
-// statement and refuses one after which a setting differs from its pin (movedSetting).
 var pinnedSettings = []pinnedSetting{
 	{name: "enable_partition_pruning", value: "off", startup: true},
 	{name: "constraint_exclusion", value: "off", startup: true},
@@ -363,8 +309,6 @@ var pinnedSettings = []pinnedSetting{
 	{name: "track_counts", value: "on"},
 }
 
-// openCountingCopy is a store on a copy of template under a name of the test's own, each of whose
-// connections starts with the startup parameters of pinnedSettings.
 func openCountingCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
 	var startup []string
@@ -383,7 +327,6 @@ func openCountingCopy(t *testing.T, admin url.URL, template string) *Store {
 	return store
 }
 
-// fsFiles is the text of each migration of files, by its name under migrations/.
 func fsFiles(files fstest.MapFS) map[string]string {
 	texts := make(map[string]string, len(files))
 	for name, file := range files {

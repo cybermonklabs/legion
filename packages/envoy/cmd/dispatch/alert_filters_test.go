@@ -15,32 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// The deployment's two alert policies of the owed index build select the server's ERROR lines with
-// Cloud Logging filters that live outside this repository, in theorem-labs/agent-infra. A test
-// holds such a filter to a line the server wrote as that repository's dispatch/outboxalert_test.go
-// holds its filters to its lines (matchesOutboxLogFilter, logEntries), written out here.
-
-// indexBuildFailedLine is the line api writes at ERROR for an owed build that failed in a way no
-// retry fixes, the contract with the deployment's failed alert.
 const indexBuildFailedLine = "dispatch: an index build failed"
 
-// The two forms of a clause in the subset of Cloud Logging's query language the policies write: a
-// field compared with a quoted value by "=", "=~" or ":", and a field compared with a whole number
-// by ">".
 var (
 	alertFilterComparison  = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.]*)(=~|=|:)("(?:[^"\\\x00-\x1f]|\\["\\])*")`)
 	alertFilterGreaterThan = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.]*)>([0-9]+)`)
 )
 
-// matchesAlertFilter reads filter in Cloud Logging's query language
-// (https://cloud.google.com/logging/docs/view/logging-query-language), in the subset the policies
-// write, and says whether it selects entry. NOT binds before OR, and OR before AND. "=" compares
-// the whole string without regard to case. "=~" searches the field with the RE2 expression the
-// quoted value holds once Cloud Logging's \" quoting is undone, which is Go's regexp. ":" asks
-// whether the field holds the value without regard to case. ">" compares a number with a whole
-// number. A comparison of a field that is absent, or a ">" of a field that holds no number, does
-// not match. Both sides of an AND and an OR are read, so a part of the filter it cannot read is an
-// error wherever it stands.
 func matchesAlertFilter(filter string, entry map[string]any) (bool, error) {
 	rest := filter
 	var failed error
@@ -133,16 +114,10 @@ func matchesAlertFilter(filter string, entry map[string]any) (bool, error) {
 	return matched && failed == nil, failed
 }
 
-// alertFilterQuoted is a quoted value of a filter, its \" and \\ quoting still in it.
 var alertFilterQuoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-// alertFilterField is a field a filter's clause compares, read with its quoted values taken out.
 var alertFilterField = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.]*)(?:=~|=|:|>)`)
 
-// alertFilterPayload is the clauses of filter, at its top level and joined by AND again, that read
-// more than the entry's resource: those that select a line. The other clauses select the
-// deployment's cluster, namespace and container under its private project, which no test process
-// runs in and which this repository does not name. It is an error where no clause reads more.
 func alertFilterPayload(filter string) (string, error) {
 	var clauses []string
 	depth, quoted, from := 0, false, 0
@@ -179,12 +154,6 @@ func alertFilterPayload(filter string) (string, error) {
 	return strings.Join(payload, " AND "), nil
 }
 
-// alertLogEntries are the two entries a Cloud Logging write makes of line, a whole line of the
-// server's slog text handler, as dispatch/outboxalert_test.go's logEntries makes them of a record:
-// text, a container's stderr line as GKE keeps it, severity ERROR whatever its level, with the line
-// as its textPayload; and structured, the line's record as the cloud handler writes it
-// (logging.NewCloudHandler), whose severity Cloud Logging moves to the entry, with the other fields
-// in its jsonPayload, each of the line's attributes a string as the line spells it.
 func alertLogEntries(line string) (text, structured map[string]any, err error) {
 	var at time.Time
 	var level slog.Level
@@ -229,9 +198,6 @@ func alertLogEntries(line string) (text, structured map[string]any, err error) {
 		map[string]any{"severity": severity, "jsonPayload": payload}, nil
 }
 
-// alertFilterSelects says whether filter's clauses that select a line (alertFilterPayload) select
-// each of the two entries of line (alertLogEntries): the text entry's answer, then the structured
-// one's.
 func alertFilterSelects(filter, line string) (text, structured bool, err error) {
 	payload, err := alertFilterPayload(filter)
 	if err != nil {
@@ -248,8 +214,6 @@ func alertFilterSelects(filter, line string) (text, structured bool, err error) 
 	return text, structured, err
 }
 
-// serverLogLine is the line the server's default handler, slog's text handler on its stderr
-// (startup_preflight.go), writes of a record of level, message and attrs, without its newline.
 func serverLogLine(t *testing.T, level slog.Level, message string, attrs ...slog.Attr) string {
 	t.Helper()
 	record := slog.NewRecord(time.Date(2026, 12, 23, 1, 2, 3, 456_000_000, time.UTC), level, message, 0)

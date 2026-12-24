@@ -9,8 +9,8 @@ import (
 // RelationName is the name of a table, an index, a type, a function or another schema object as a
 // statement writes it.
 type RelationName struct {
-	Schema, Name string // as Postgres reads each part: unquoted downcased, then truncated to 63 bytes; a written `public` schema reads as empty, so Same and every map key agree
-	Placeholder  string // set ("%I" or "%L") for a name an execute template leaves to its arguments; Schema and Name are then empty
+	Schema, Name string
+	Placeholder  string
 }
 
 // Known says whether n names an object: Placeholder is empty and Name is set. The reader sets
@@ -33,13 +33,9 @@ type Statement interface{ isStatement() }
 // builds no index. Writes is each relation it inserts into, updates, deletes from or merges into,
 // a data-modifying WITH's included, in the order written, once for each write.
 type DML struct {
-	Writes []RelationName
-	// Conflicts is each insert … on conflict of the statement, a data-modifying WITH's included, in
-	// the order written.
+	Writes    []RelationName
 	Conflicts []Conflict
-	// refusal is a rule of AnySizeRefusal the statement's text meets: an execute template's on
-	// conflict table, target or constraint is a placeholder.
-	refusal anySize
+	refusal   anySize
 }
 
 // Conflict is an insert … on conflict: the insert's table as written, and its conflict target as
@@ -56,29 +52,22 @@ type Conflict struct {
 // for each.
 type TableStatement struct {
 	Kind        TableKind
-	Table       RelationName // the table it acts on
-	Column      string       // the column a column subcommand changes (drop column, set default, …)
-	Detached    RelationName // the partition a detach partition subcommand takes out of Table's tree
-	Index       RelationName // the index an add unique | primary key using index or a replica identity using index names
-	DropsColumn bool         // a drop column of Column
-	// partial is why the reader read an alter table subcommand only in part (ReadInPart).
-	partial string
+	Table       RelationName
+	Column      string
+	Detached    RelationName
+	Index       RelationName
+	DropsColumn bool
+	partial     string
 }
 
 // NoTable is a statement that names no existing table's storage (the allow-list's NoTable row).
 type NoTable struct {
-	Head     string         // its first words, lower case
-	DropKind DropKind       // for a drop, the type of the objects it drops; zero for any other statement
-	Dropped  []RelationName // for a drop of a DropKind that names its objects, the objects it drops
-	Created  RelationName   // for a create view, the view it creates, whose row type bears its name
-	// role says it is a role's statement, which names no relation: a create role, user or group,
-	// an alter of one, or a grant or revoke of one.
-	role bool
-	// refusal is a rule of AnySizeRefusal its text meets: a change of a guarded setting
-	// (settingRefusal), a view, materialized view or sequence outside public or temporary, a
-	// schema it creates, or an operator, an operator class or family, a cast, an aggregate or a
-	// type that names a function (functionObjectRefusal).
-	refusal anySize
+	Head     string
+	DropKind DropKind
+	Dropped  []RelationName
+	Created  RelationName
+	role     bool
+	refusal  anySize
 }
 
 // RenameColumn is ALTER TABLE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE … RENAME [COLUMN] a TO b,
@@ -122,13 +111,12 @@ type Unclassified struct{ Head string }
 // INTO.
 type CreateTable struct {
 	Table       RelationName
-	Partitioned bool           // PARTITION BY
-	IfNotExists bool           // IF NOT EXISTS: where the name already names a relation, the statement changes nothing
-	Temporary   bool           // TEMP or TEMPORARY, or a name written in pg_temp: the session's table, beside any other of its name
-	PartitionOf RelationName   // the parent a PARTITION OF names, which the new table becomes a partition of
-	Inherits    []RelationName // the parents an INHERITS names, which the new table becomes a child of
-	// partial is why the reader read the statement only in part (ReadInPart).
-	partial string
+	Partitioned bool
+	IfNotExists bool
+	Temporary   bool
+	PartitionOf RelationName
+	Inherits    []RelationName
+	partial     string
 }
 
 // RenameRelation is ALTER TABLE | INDEX | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | SEQUENCE …
@@ -140,17 +128,11 @@ type RenameRelation struct{ Relation, To RelationName }
 // IndexBuildStatement is CREATE [UNIQUE] INDEX.
 type IndexBuildStatement struct {
 	Table                    RelationName
-	Index                    RelationName // Name empty where unnamed; Placeholder set where an execute template leaves it
+	Index                    RelationName
 	Unique, Concurrent, Only bool
-	// Definition is the statement's text after its table, as written in the text the reader read:
-	// the access method, the key, include, nulls, with, tablespace and a predicate, as
-	// IndexBuild.Definition.
-	Definition string
-	// Names is each name part Definition writes, a word or a quoted name, as the reader reads a
-	// name's part (a word downcased, each cut to 63 bytes), keywords included, in the order written.
-	Names []string
-	// partial is why the reader read the statement only in part (ReadInPart).
-	partial string
+	Definition               string
+	Names                    []string
+	partial                  string
 }
 
 // IndexDropStatement is DROP INDEX of one or more indexes.
@@ -174,14 +156,13 @@ type ClusterTable struct{ Table, Index RelationName }
 type AddIndexConstraint struct {
 	Table RelationName
 	Kind  ConstraintKind
-	Name  string // empty where unnamed
+	Name  string
 }
 
 // AddColumn is ALTER TABLE … ADD [COLUMN].
 type AddColumn struct {
-	Table  RelationName
-	Column AddedColumn
-	// partial is why the reader read the column's definition only in part (ReadInPart).
+	Table   RelationName
+	Column  AddedColumn
 	partial string
 }
 
@@ -189,14 +170,13 @@ type AddColumn struct {
 type AlterColumnType struct {
 	Table               RelationName
 	Column              string
-	Type                string   // the decoded base type name, without modifier or array syntax
-	TypeSchema          string   // the written schema, or pg_catalog for a keyword type; empty where unqualified
-	TypeArrayDimensions int      // the number of array bounds, zero for a scalar
-	TypeModifiers       []string // the type modifiers as SQL expressions, separate from its decoded name
-	Collate             string   // the COLLATE clause's name, empty where none
+	Type                string
+	TypeSchema          string
+	TypeArrayDimensions int
+	TypeModifiers       []string
+	Collate             string
 	Using               bool
-	// partial is why the reader read the subcommand only in part (ReadInPart).
-	partial string
+	partial             string
 }
 
 // TableRewrite is a subcommand that rebuilds the table's indexes.
@@ -208,15 +188,14 @@ type TableRewrite struct {
 // AttachPartition is ALTER TABLE … ATTACH PARTITION.
 type AttachPartition struct {
 	Table, Partition RelationName
-	// partial is why the reader read the subcommand only in part (ReadInPart).
-	partial string
+	partial          string
 }
 
 // UnclassifiedAlter is an ALTER TABLE subcommand not known to build no index and rewrite no table.
 type UnclassifiedAlter struct {
 	Table    RelationName
-	Words    string       // the subcommand's first three words, lower case, for an error
-	Inherits RelationName // the parent an inherit subcommand makes Table a child of
+	Words    string
+	Inherits RelationName
 }
 
 // RenameFunction is ALTER FUNCTION | PROCEDURE | ROUTINE … RENAME TO or SET SCHEMA: a call by the
@@ -227,16 +206,13 @@ type RenameFunction struct{ Function, To RelationName }
 // volatility change among them): a later default calling it is judged as if volatile.
 type AlterFunction struct {
 	Function RelationName
-	// refusal is a rule of AnySizeRefusal its text meets: its own set option of
-	// standard_conforming_strings.
-	refusal anySize
+	refusal  anySize
 }
 
 // AlterDomain is CREATE, ALTER or DROP DOMAIN: a later added column of it, or of a domain over it,
 // is judged as of a type the catalog cannot describe.
 type AlterDomain struct {
-	Domain RelationName
-	// refusal is the rule of AnySizeRefusal the calls of its check and default meet (domainRefusal).
+	Domain  RelationName
 	refusal anySize
 }
 
@@ -247,8 +223,6 @@ type RenameSchema struct{ Schema, To string }
 // DynamicSQL is EXECUTE in a do body or a function body of SQL the reader does not read: any but a
 // format template it reads (formatTemplate), and a do or function body it does not read.
 type DynamicSQL struct {
-	// why is why the reader does not read the SQL, one of the dynamic… reasons, or "" for an
-	// execute of an expression the reader does not read.
 	why string
 }
 
@@ -257,22 +231,18 @@ type DynamicSQL struct {
 // none (check, foreign key), and no check can tell which.
 type PlaceholderConstraint struct {
 	Table       RelationName
-	Name        string // the constraint's name, or the placeholder that stands for it
-	Placeholder string // the placeholder that stands for the constraint
+	Name        string
+	Placeholder string
 }
 
 // CreateFunction is CREATE [OR REPLACE] FUNCTION or PROCEDURE: read so that a later migration's
 // call can be followed.
 type CreateFunction struct {
-	Name     RelationName
-	Args     string // the type of each in, inout or variadic parameter as the grammar reads it (int reads int4), with its schema where written, but pg_catalog, and public before a name no pg_catalog type bears, and [] for an array, each name part bare where it is a plain lower-case identifier and else double-quoted with each " doubled (quotedPart), comma-separated, names, defaults and out columns left out
-	Language string // lower case: plpgsql and sql are read; another language is not
-	Body     string
-	// refusal is a rule of AnySizeRefusal its text meets: its own set option of
-	// standard_conforming_strings.
-	refusal anySize
-	// copiesType says that a parameter's type is written as a column's (%type), which names the
-	// type the column has when the definition runs, so Args cannot say which type it is.
+	Name       RelationName
+	Args       string
+	Language   string
+	Body       string
+	refusal    anySize
 	copiesType bool
 	moved      bool
 }
@@ -345,7 +315,7 @@ const (
 	TablePolicy
 	TableLock
 	TableAnalyze
-	TableRename // a constraint's or a trigger's
+	TableRename
 	TableAlterIndexSet
 	TableSafeAlter
 )
@@ -364,7 +334,7 @@ type RewriteKind int
 
 const (
 	RewriteSetExpression RewriteKind = iota + 1
-	RewriteSetLogged                 // SET LOGGED or SET UNLOGGED
+	RewriteSetLogged
 	RewriteSetAccessMethod
 )
 
@@ -384,22 +354,22 @@ const (
 	DropAggregate
 	DropSchema
 	DropExtension
-	DropOther // an object whose name the reader does not keep (a rule, a cast, an operator, …): Dropped is empty
+	DropOther
 )
 
 // AddedColumn is the column an AddColumn adds.
 type AddedColumn struct {
 	Name                string
-	Type                string   // the decoded base type name: int and integer read int4, bigint int8, boolean bool; a serial type (IsSerialType) and a domain's name as written
-	TypeSchema          string   // the written schema, or pg_catalog for a keyword type; empty where unqualified
-	TypeArrayDimensions int      // the number of array bounds, zero for a scalar; a nullable array with no default rewrites nothing, whatever its element
-	TypeModifiers       []string // the type modifiers as SQL expressions, separate from its decoded name
-	Catalog             bool     // the type is pg_catalog's whatever the search_path: a keyword type or one written pg_catalog-qualified
+	Type                string
+	TypeSchema          string
+	TypeArrayDimensions int
+	TypeModifiers       []string
+	Catalog             bool
 	Unique              bool
 	PrimaryKey          bool
-	StoredGenerated     bool           // generated always as (…) stored, which PostgreSQL computes into each row, rewriting the table; a virtual one (virtual, or neither word, PostgreSQL 18's default) is computed when a row is read and rewrites nothing
-	Identity            bool           // generated always | by default as identity
-	DefaultCalls        []RelationName // each function the default calls, named as written (Name as PostgreSQL reads it, a word downcased and a quoted name as written; Schema as written, "" for none or public), in the order written
+	StoredGenerated     bool
+	Identity            bool
+	DefaultCalls        []RelationName
 }
 
 // IsSerialType says whether name, an AddedColumn.Type, is a serial type: serial, bigserial,
@@ -466,7 +436,6 @@ func (k RewriteKind) String() string {
 	return "RewriteKind(" + strconv.Itoa(int(k)) + ")"
 }
 
-// dropKinds are the drop object words whose objects a NoTable names, with their kind.
 var dropKinds = map[string]DropKind{
 	"table": DropTable, "view": DropView, "materialized view": DropMaterializedView, "foreign table": DropForeignTable,
 	"sequence": DropSequence, "type": DropType, "function": DropFunction, "procedure": DropProcedure,
@@ -497,12 +466,6 @@ func StatementKinds() []Statement {
 	}
 }
 
-// dataStatement says whether st is a statement a body may run at any size: a row write or a read
-// (DML, a call and a perform among them), a truncate, a lock of tables, which changes no fact
-// either check reads, and a role's statement (create role, an alter role that changes no guarded
-// setting, a grant or revoke of a role), which names no relation. PL/pgSQL's control, assignments
-// and messages (if, case, loop, return, raise, exit, continue, null, get diagnostics) give the
-// reader no statement.
 func dataStatement(st Statement) bool {
 	switch s := st.(type) {
 	case DML, Truncate:
@@ -515,10 +478,6 @@ func dataStatement(st Statement) bool {
 	return false
 }
 
-// noBuildSubcommands is the closed list of ALTER TABLE subcommands the reader reads as
-// TableSafeAlter, and rename constraint, which it reads as TableRename: each builds no index and
-// rewrites no table. The reader names each subcommand it reads by one of these forms, and a form
-// not on the list is an UnclassifiedAlter.
 var noBuildSubcommands = []string{
 	"drop column",
 	"alter column set default", "alter column drop default",
@@ -605,8 +564,6 @@ func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
 	return r.statements, r.calls, nil
 }
 
-// readFunctionBody is ReadFunctionBody's reader, which keeps which statements a format template
-// gave.
 func readFunctionBody(f CreateFunction) (statementReader, error) {
 	var r statementReader
 	err := r.body(true, -1, func() error {
@@ -649,13 +606,11 @@ type functionBody struct{ language, body string }
 
 type bodyReading struct {
 	statements []Statement
-	templated  []bool // whether a format template gave statements[i]
+	templated  []bool
 	calls      []RelationName
 	err        error
 }
 
-// read is ReadFunctionBody(f), read once for each language and body, with whether a format
-// template gave each statement.
 func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 	key := functionBody{f.Language, f.Body}
 	if r, ok := b.readings[key]; ok {
@@ -736,8 +691,6 @@ func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunct
 		if m.Version >= version {
 			break
 		}
-		// A baseline defines only what the files it covers define, as they stood when it was cut,
-		// so a later file of a lower version that defines a function again would read as the older.
 		if m.Baseline != nil {
 			continue
 		}

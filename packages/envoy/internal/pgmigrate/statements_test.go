@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// dispatchMigrations is each .up.sql of Dispatch's set, the files the store embeds, by file name.
 func dispatchMigrations(t *testing.T) map[string]string {
 	t.Helper()
 	files, err := filepath.Glob("../dispatch/store/migrations/*.up.sql")
@@ -34,7 +33,6 @@ func dispatchMigrations(t *testing.T) map[string]string {
 	return texts
 }
 
-// sortedNames is the keys of texts in order.
 func sortedNames(texts map[string]string) []string {
 	var names []string
 	for name := range texts {
@@ -44,7 +42,6 @@ func sortedNames(texts map[string]string) []string {
 	return names
 }
 
-// shortSQL is sql for a failure's message: whole where short, else its first line.
 func shortSQL(sql string) string {
 	if len(sql) <= 160 {
 		return sql
@@ -52,8 +49,6 @@ func shortSQL(sql string) string {
 	return firstLine(sql) + " …"
 }
 
-// readsAsLibpgQueryDoes requires ReadStatements and libpgQueryStatements to read sql alike, and
-// returns what they read.
 func readsAsLibpgQueryDoes(t *testing.T, sql string) []Statement {
 	t.Helper()
 	walk, err := libpgQueryRead(sql)
@@ -70,8 +65,6 @@ func readsAsLibpgQueryDoes(t *testing.T, sql string) []Statement {
 	return got
 }
 
-// requireStatements requires got to be want, the reader's words and the refusals
-// (comparableReading) left out.
 func requireStatements(t *testing.T, sql string, got, want []Statement) {
 	t.Helper()
 	if err := sameReadings(got, want, nil, false); err != nil {
@@ -79,7 +72,6 @@ func requireStatements(t *testing.T, sql string, got, want []Statement) {
 	}
 }
 
-// callsOf is the names sql calls (ReadStatementsAndCalls).
 func callsOf(t *testing.T, sql string) []RelationName {
 	t.Helper()
 	_, calls, err := ReadStatementsAndCalls(sql)
@@ -89,7 +81,6 @@ func callsOf(t *testing.T, sql string) []RelationName {
 	return calls
 }
 
-// calledNames is the last name of each name sql calls (callsOf), or its placeholder.
 func calledNames(t *testing.T, sql string) []string {
 	t.Helper()
 	calls := callsOf(t, sql)
@@ -355,14 +346,8 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 	attached := []Statement{AttachPartition{Table: RelationName{Name: "p"}, Partition: RelationName{Name: "c"}}}
 	integerBody := "declare h integer; begin execute format('" + check + "', h); end"
 	rows := []struct {
-		sql  string
-		want []Statement
-		// readerOnly marks a row whose literal the reader refuses to decode on purpose (an E'…'
-		// holding a backslash, a U&'…'), which libpg_query decodes, whose reading needs the scopes
-		// of PL/pgSQL's blocks, which libpg_query's tree does not hold, whose template's
-		// placeholder stands where a constraint goes, which libpg_query's parser refuses, or whose
-		// body or execute string holds a backslash right before a quote in a plain string, which
-		// libpg_query reads with standard strings alone.
+		sql        string
+		want       []Statement
 		readerOnly bool
 	}{
 		{sql: inDo("begin execute format('%s', 'create index x on big (c)'); end"), want: dynamic},
@@ -886,7 +871,6 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 		}
 		return f
 	}
-	// defines is the define of a set of definitions, matched by name as FollowCalls says.
 	defines := func(definitions ...CreateFunction) func(RelationName) []CreateFunction {
 		return func(call RelationName) []CreateFunction {
 			var found []CreateFunction
@@ -1155,8 +1139,6 @@ func TestReadStatementsReadsEachMarkedMigrationAsTheRunnerDoes(t *testing.T) {
 				Concurrent: true,
 			}
 			got, ok := statements[0].(IndexBuildStatement)
-			// The runner's scanner keeps no only, which the runner does not read, nor the text after
-			// the table.
 			got.Only, got.Definition, got.Names = false, "", nil
 			if !ok || !reflect.DeepEqual(got, want) {
 				t.Fatalf("ReadStatements reads %#v, the runner's scanner %#v", statements[0], want)

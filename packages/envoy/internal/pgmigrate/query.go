@@ -1,8 +1,5 @@
 package pgmigrate
 
-// dml reads a statement whose head is a query's or a row write's: a top-level select … into is a
-// CreateTable of its into's table, after the DML of its with's row writes (withWrites), every other
-// a DML.
 func (s *stmt) dml() {
 	q := s.readQuery(0, len(s.toks))
 	if q.into.ok {
@@ -14,8 +11,6 @@ func (s *stmt) dml() {
 	s.emitQuery(q)
 }
 
-// withWrites emits, for a select … into or a create table … as whose query's data-modifying with
-// writes rows, the DML of those writes and their on conflict, which PostgreSQL runs with the query.
 func (s *stmt) withWrites(q *queryRead) {
 	if len(q.writes) == 0 && !q.unplaced {
 		return
@@ -23,8 +18,6 @@ func (s *stmt) withWrites(q *queryRead) {
 	s.emitQuery(q)
 }
 
-// emitQuery emits q's DML, or an Unclassified where a token of its query stands in no place the
-// reader reads (queryRead.unplaced), so the guard refuses it at any size.
 func (s *stmt) emitQuery(q *queryRead) {
 	if q.unplaced {
 		s.unclassified()
@@ -37,26 +30,21 @@ func (s *stmt) emitQuery(q *queryRead) {
 	s.emit(st, s.all())
 }
 
-// queryRead is what readQuery reads of a statement's query or row write: each relation it writes,
-// each insert's on conflict, and a top-level select's into.
 type queryRead struct {
 	writes              []RelationName
 	conflicts           []Conflict
 	into                nameRef
 	intoTemporary       bool
-	conflictPlaceholder bool // a template's insert whose on conflict table, target or constraint a placeholder stands for
-	unplaced            bool // a with item's search clause whose tokens do not fit its grammar
+	conflictPlaceholder bool
+	unplaced            bool
 }
 
-// readQuery reads the query or row write from a up to b (DML.Writes).
 func (s *stmt) readQuery(a, b int) *queryRead {
 	q := &queryRead{}
 	s.query(q, a, b, true)
 	return q
 }
 
-// startsQuery says whether a query begins at i: a select, a values, a table or a with, or one in
-// parentheses.
 func (s *stmt) startsQuery(i int) bool {
 	switch {
 	case s.is(i, "select"), s.is(i, "values"), s.is(i, "table"), s.is(i, "with"):
@@ -67,7 +55,6 @@ func (s *stmt) startsQuery(i int) bool {
 	return false
 }
 
-// query reads the query or row write from a up to b. top says it is the statement's own.
 func (s *stmt) query(q *queryRead, a, b int, top bool) {
 	i := a
 	if s.is(i, "with") {
@@ -100,9 +87,6 @@ func (s *stmt) query(q *queryRead, a, b int, top bool) {
 	s.clauses(q, i, b, s.word(head), target, top)
 }
 
-// insertQuery reads, from i after an insert's table, its alias, its column list and its
-// overriding clause, then the with list its query may open with (PostgreSQL's insert_rest), and
-// gives where the query's own head stands.
 func (s *stmt) insertQuery(q *queryRead, i, b int) int {
 	if s.is(i, "as") {
 		i += 2
@@ -119,10 +103,6 @@ func (s *stmt) insertQuery(q *queryRead, i, b int) int {
 	return i
 }
 
-// withList reads a with list from i, after its with, and gives where it ends, or b where it is not
-// one. A recursive item's search clause is read by its grammar, search breadth | depth first by
-// <column> [, <column> …] set <column>, since a column may be named set; one that does not fit it
-// marks q unplaced.
 func (s *stmt) withList(q *queryRead, i, b int) int {
 	if s.is(i, "recursive") {
 		i++
@@ -156,7 +136,6 @@ func (s *stmt) withList(q *queryRead, i, b int) int {
 				return b
 			}
 		}
-		// using is reserved, so the first using ends a cycle clause's column lists.
 		if s.is(i, "cycle") {
 			if k := s.find(i, "using"); k >= 0 {
 				i = k + 2
@@ -169,9 +148,6 @@ func (s *stmt) withList(q *queryRead, i, b int) int {
 	}
 }
 
-// searchClause reads a with item's search breadth | depth first by <column> [, <column> …] set
-// <column> from i, up to b, and gives where it ends, or -1 where its tokens do not fit that grammar
-// or what follows it is no cycle clause, next item or query head.
 func (s *stmt) searchClause(i, b int) int {
 	column := func(at int) bool {
 		return at < b && s.single(at) != "" && !(s.toks[at].kind == sqlWord && reservedKeywords[s.word(at)])
@@ -195,8 +171,6 @@ func (s *stmt) searchClause(i, b int) int {
 	return i
 }
 
-// clauses reads the rest of a query from i up to b, whose head is head: each parenthesised query
-// in it, a top-level select's into, and an insert's on conflict, of target.
 func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName, top bool) {
 	for i < b {
 		switch {
@@ -227,8 +201,6 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName,
 	}
 }
 
-// parenthesised reads the parentheses from open to end: a query, or an expression whose
-// parenthesised queries it reads.
 func (s *stmt) parenthesised(q *queryRead, open, end int) {
 	if s.startsQuery(open + 1) {
 		s.query(q, open+1, end, false)
@@ -237,7 +209,6 @@ func (s *stmt) parenthesised(q *queryRead, open, end int) {
 	s.expression(q, open+1, end)
 }
 
-// expression reads each parenthesised query of the expression from a up to b.
 func (s *stmt) expression(q *queryRead, a, b int) {
 	for i := a; i < b; i++ {
 		if s.punct(i, "(") {
@@ -248,7 +219,6 @@ func (s *stmt) expression(q *queryRead, a, b int) {
 	}
 }
 
-// selectInto reads a top-level select's into [temporary | temp | unlogged] [table] name from i.
 func (s *stmt) selectInto(q *queryRead, i int) int {
 	for s.is(i, "temporary") || s.is(i, "temp") || s.is(i, "unlogged") || s.is(i, "local") || s.is(i, "global") {
 		q.intoTemporary = q.intoTemporary || s.is(i, "temporary") || s.is(i, "temp")

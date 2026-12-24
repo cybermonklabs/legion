@@ -1621,9 +1621,6 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for _, name := range options.Without {
 		delete(environment, name)
 	}
-	// A process on a database without the owable indexes (storetest.WithoutOwableIndexesEnv) starts
-	// with the index build job off, so it builds none of them again. The setting needs the test
-	// hooks, and a test that names it, or leaves it out, keeps its own choice.
 	const jobOff = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
 		environment[jobOff] = "1"

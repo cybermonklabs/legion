@@ -430,19 +430,12 @@ func BuiltIndexSQL(index, unique string) string {
 	return "(" + index + ".indisvalid and " + index + ".indisready and " + index + ".indislive and (" + index + ".indisunique or not (" + unique + ")))"
 }
 
-// runner's own leftover: it drops it, so the build that follows makes it again. An index of that
-// name on that table that BuiltIndexSQL reads as built is the index this migration builds, and the
-// build's IF NOT EXISTS skips over it; a valid one it does not read as built, one that is not
-// unique for a unique build, is refused, since the skip would leave no unique index of that name.
-// Any other relation of that name is one the runner did not build, and it is refused. An index of
-// another name is neither dropped nor refused.
 func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	table := pgx.Identifier{index.Relation.Relname}
 	if index.Relation.Schemaname != "" {
 		table = pgx.Identifier{index.Relation.Schemaname, index.Relation.Relname}
 	}
 	target := table.Sanitize()
-	// no pg_index row, so coalesce reads its indisvalid, its table and its being built as false.
 	var schema, relkind string
 	var valid, onTarget, built bool
 	err := conn.QueryRow(ctx, `select n.nspname, c.relkind, coalesce(i.indisvalid, false),
@@ -469,7 +462,6 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 		}
 		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, validity, target, qualified)}
 	case built:
-		// The index this migration builds, already built: the build skips it.
 		return nil
 	case valid:
 		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, target, qualified)}

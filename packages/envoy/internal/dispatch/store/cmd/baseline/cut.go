@@ -28,9 +28,7 @@ type cutInputs struct {
 	from, release string
 	cut, version  int
 	guards        []guard
-	// admitted is the list of landed texts the replay's guard admits as written
-	// (store.WithAdmittedTexts): nil, as the command passes, keeps the store's own list.
-	admitted pgmigrate.AdmittedTexts
+	admitted      pgmigrate.AdmittedTexts
 }
 
 func runCut(args []string, stdout, stderr io.Writer) int {
@@ -379,12 +377,6 @@ func recomputeVarying(ctx context.Context, databaseURL string, varying map[colum
 }
 
 // clusterInKeyOrder rewrites each table of the database databaseURL names that has a primary key,
-// each partition among them and never a partitioned parent or one of the runner's own tables
-// (runnerTables), which the dump leaves out, in its key's order, and clears the mark that leaves on
-// its index, which pg_dump would write as CLUSTER ON and no replay holds: pg_dump writes a table's
-// rows in its heap's order, which a replay's updates leave in no fixed order, and Postgres refuses
-// to clear a mark on a partitioned parent. It refuses a database in which any index is still marked
-// clustered.
 func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {

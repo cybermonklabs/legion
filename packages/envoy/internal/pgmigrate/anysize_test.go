@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// placedOf is each statement of sql as ReadPieces reads it, piece after piece; a piece the reader
-// cannot read fails the test.
 func placedOf(t *testing.T, sql string) []Placed {
 	t.Helper()
 	reading, err := ReadPieces(sql)
@@ -31,8 +29,6 @@ func placedOf(t *testing.T, sql string) []Placed {
 	return placed
 }
 
-// refusalsOf is each refusal AnySizeRefusal gives a statement of sql, in order, its reason and fix
-// joined by ": ". A refusal with no fix fails the test.
 func refusalsOf(t *testing.T, sql string) []string {
 	t.Helper()
 	var refusals []string
@@ -60,7 +56,7 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 	}
 	for _, row := range []struct {
 		sql  string
-		want string // a part of the refusal, "" where every statement passes
+		want string
 	}{
 		{"create event trigger e on ddl_command_start execute function f()", "does not classify"},
 		{"copy t from program 'cat'", "does not classify"},
@@ -338,7 +334,6 @@ func TestAnySizeQueryFunctionsAreTheTestServers(t *testing.T) {
 // handler or a nested block too.
 func TestReadPiecesPlacesBodiesAndTemplates(t *testing.T) {
 	t.Parallel()
-	// at is the text that starts at the statement's At, "" where At is -1.
 	type place struct {
 		inBody, template bool
 		at               string

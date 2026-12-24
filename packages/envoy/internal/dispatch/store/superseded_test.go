@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// supersededDifference is the difference, "" where none, between two databases of set seeded
-// alike below entry's version (seededDatabase, seedEveryTable, as compareApplyOrders seeds): one
-// migrated through the rest of set with entry ignored and the rest of SupersededMigrations in
-// force, so entry's text runs, and one with entry in force too, so the runner records it without
-// running it. They are compared as applyOrderDifference compares two orders, leaving out what
-// entry names, and index_build_declarations' owed_since and version, which each database writes at
-// its own run as schema_migrations writes its recorded times.
 func supersededDifference(t *testing.T, ctx context.Context, set fs.FS, entry SupersededMigration) string {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -75,8 +68,6 @@ func TestEachSupersededMigrationDiffersOnlyInItsNamedObjects(t *testing.T) {
 			"0004_marked.up.sql":      "-- pgmigrate:non-transactional\n" + later,
 		}
 	}
-	// serial is a column added with the sequence it makes, as the guard refuses on a large table,
-	// carried by a nullable column of the same name with no default, which a backfill fills.
 	serial := func(column string) map[string]string {
 		return map[string]string{
 			"0003_s.up.sql":       "alter table things add column " + column,
@@ -138,8 +129,6 @@ func TestEachSupersededMigrationDiffersOnlyInItsNamedObjects(t *testing.T) {
 	}
 }
 
-// supersededListRefusals is one line for each entry of list that names a version set does not
-// hold, or a By that set does not hold or that is not later than its Version.
 func supersededListRefusals(set []pgmigrate.Migration, list []SupersededMigration) []string {
 	versions := map[int]bool{}
 	for _, migration := range set {

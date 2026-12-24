@@ -17,8 +17,8 @@ const (
 // Touch is one object a statement may change, by the name the statement writes.
 type Touch struct {
 	Kind     TouchKind
-	Relation RelationName // the relation, an index by its own name among them, or the type or the function
-	Any      bool         // a placeholder stood for the name: matches every object of its kind
+	Relation RelationName
+	Any      bool
 }
 
 // Touches gives each object st may change, so a guard that judges a later statement by facts read

@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// guardThings is the migration every guard test's runs start from: things, which holds 100 rows,
-// an indexed text column, an indexed stored generated column, an indexed varchar(40) column, and
-// the unindexed columns of each type the rows change.
 const guardThings = `create table things (
 	id integer not null,
 	note text,
@@ -49,9 +46,6 @@ insert into things (id, note, kind, v, w, vs, n, amount, vb, a, b, c, old)
 	select g, 'note ' || g, 'kind ' || (g % 5), 'v ' || g, 'w ' || g, 'vs ' || g, g, g, B'101', g, g, g, g
 	from generate_series(1, 100) g;`
 
-// guardPartitions makes p, a table partitioned by id with rows in its partition p0 and an index
-// p_k on k, and p1, a table of p's columns with rows for id 1 and p1_k, a valid index of p_k's
-// definition, so an attach of p1 to p builds nothing.
 const guardPartitions = `create table p (id integer not null, k varchar(40), c integer) partition by list (id);
 create table p0 partition of p for values in (0);
 insert into p select 0, 'k ' || g, g from generate_series(1, 50) g;
@@ -60,70 +54,45 @@ create table p1 (id integer not null, k varchar(40), c integer);
 insert into p1 select 1, 'k ' || g, g from generate_series(1, 50) g;
 create index p1_k on p1 (k);`
 
-// guardTrigger is a trigger function that changes nothing, for the rows that create or drop a
-// trigger on things.
 const guardTrigger = `create function ib_trig() returns trigger language plpgsql as $t$ begin return new; end $t$`
 
-// guardRule is a rule on things, which the rows that enable or disable a rule create outside the
-// runner (guardRow's direct): the reader reads create rule as a statement it does not know, which
-// the guard refuses at any size.
 const guardRule = `create rule ib_r as on update to things do also notify things_changed`
 
-// guardBuildingFunction makes ib_f a function whose body builds an index of things. The guard refuses
-// a migration that defines such a body at any size, so a row runs it outside the runner (guardRow's
-// direct) over guardHarmlessFunction, which a migration before the run defines: the catalog then
-// holds the body a recorded migration's name stands for, as for a definition that merged before
-// the guard refused it.
 const guardBuildingFunction = `create or replace function ib_f() returns text language plpgsql as $f$
 begin
 	create index if not exists things_f on things (note);
 	return 'built';
 end $f$`
 
-// guardHarmlessFunction is ib_f with a body that builds nothing.
 const guardHarmlessFunction = `create function ib_f() returns text language plpgsql as $f$ begin return 'built'; end $f$`
 
-// guardImmutableFunction is ib_imm, which the catalog holds as immutable, so a column whose default
-// calls it rewrites nothing until a statement of the run makes it volatile.
 const guardImmutableFunction = `create function ib_imm() returns integer language sql immutable as $i$ select 1 $i$`
 
-// guardFillT is public.fill_t(), which inserts 1,000 rows into public.things, each with a = 0,
-// enough to take things above a bound at its size, and returns 0. It names public, since a build
-// runs the functions it calls with search_path pg_catalog, pg_temp.
 const guardFillT = `create function fill_t() returns integer language plpgsql as $f$
 begin
 	insert into public.things (id, a) select 100000 + g, 0 from generate_series(1, 1000) g;
 	return 0;
 end $f$`
 
-// guardImm is public.imm, an immutable function that calls public.fill_t() (guardFillT), which an
-// operator's row makes the operator's function.
 const guardImm = `create function imm(integer) returns integer language plpgsql immutable as $f$
 begin
 	perform public.fill_t();
 	return $1;
 end $f$`
 
-// guardBig makes table, of an id and a c column, with 20,000 rows and no index: above things' size,
-// so above the bound guardBelowThings sets, with ids from 1 to 20,000.
 func guardBig(table string) string {
 	return "create table " + table + " (id integer not null, c integer);\ninsert into " + table + " select g, g from generate_series(1, 20000) g"
 }
 
-// guardBase is the set a guard test's rig migrates its template through.
 func guardBase() fstest.MapFS {
 	return fstest.MapFS{"migrations/0001_things.up.sql": {Data: []byte(guardThings)}}
 }
 
-// guardRig is a template database migrated through guardBase, which each run of a guard test
-// copies, so each run is on a database of its own without migrating things again.
 type guardRig struct {
 	admin    url.URL
 	template string
 }
 
-// newGuardRig makes t's rig: an empty database migrated through guardBase, its pool closed, since
-// Postgres copies no database a session is connected to. It is dropped when t ends.
 func newGuardRig(t *testing.T) guardRig {
 	t.Helper()
 	store := openEmptyTestStore(t)
@@ -135,31 +104,15 @@ func newGuardRig(t *testing.T) guardRig {
 	return guardRig{admin: adminDatabaseURL(t), template: name}
 }
 
-// guardBound is the store's bound a run takes.
 type guardBound int
 
 const (
-	// guardDefault is LargeTableBytes, above every table of a test.
 	guardDefault guardBound = iota
-	// guardEveryTable is 1 byte, so every table that exists before the run is large.
 	guardEveryTable
-	// guardBelowThings is things' size less one byte, so things is large and a smaller table is
-	// not: a table at the bound is not large.
 	guardBelowThings
-	// guardAtThings is things' size, so things is not large before the run, and a run that adds
-	// rows to it takes it above the bound.
 	guardAtThings
 )
 
-// guardRow is one run on a copy of a guard test's rig: before, each a migration applied at the
-// default bound before the run, and direct, each a statement run on the copy outside the runner,
-// as for a rule, which the reader does not classify and so no migration of a test can create;
-// then the run's pending migrations, each of landed, a migration file of the embedded set under its
-// own name and version, and each of after, under versions above every landed one, under bound.
-// refused is what the refusal must name, nil where the run applies. measured says the runner
-// refuses the run at a statement it measures, after the run's first applied migrations applied,
-// where each of stands, a SQL boolean, is false. admitted, where set, is the store's list of landed
-// texts its guard admits as written in place of AdmittedAnySize.
 type guardRow struct {
 	name     string
 	before   []string
@@ -175,19 +128,14 @@ type guardRow struct {
 	admitted pgmigrate.AdmittedTexts
 }
 
-// pendingName is the file name of the run's pending migration numbered i, from 0.
 func pendingName(i int) string {
 	return fmt.Sprintf("%04d_pending_%d.up.sql", 200+i, i)
 }
 
-// afterName is the file name of the run's migration numbered i, from 0, of guardRow's after.
 func afterName(i int) string {
 	return fmt.Sprintf("%d_after_%d.up.sql", 29991231000000+i, i)
 }
 
-// guardOutcome is what a row's run left: its store, the run's error, and things' oid and the
-// relfilenode of things and of each of its indexes just before the run, by oid, so a rename of
-// things the run keeps changes none of them.
 type guardOutcome struct {
 	store  *Store
 	err    error
@@ -195,7 +143,6 @@ type guardOutcome struct {
 	before map[uint32]uint32
 }
 
-// run makes row's run on a copy of r's template and returns what it left.
 func (r guardRig) run(t *testing.T, row guardRow) guardOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -241,8 +188,6 @@ func (r guardRig) run(t *testing.T, row guardRow) guardOutcome {
 	return guardOutcome{store: store, err: store.migrate(ctx, set), things: things, before: before}
 }
 
-// check holds o to row: refused before any migration of the run applies, or at the statement the
-// runner measures, naming what row says, or applied, every version of the run recorded.
 func (o guardOutcome) check(t *testing.T, row guardRow) {
 	t.Helper()
 	switch {
@@ -255,11 +200,8 @@ func (o guardOutcome) check(t *testing.T, row guardRow) {
 	}
 }
 
-// guardBeforeMerge is what a refusal at any size says of its fix in place of the superseded list.
 const guardBeforeMerge = "the fix, before the merge, since the guard refuses the form on every database, CI's test databases included: "
 
-// anySizeFixOf is the fix pgmigrate.AnySizeRefusal gives the first statement of text it refuses,
-// which the guard's refusal of that statement names as written.
 func anySizeFixOf(t *testing.T, text string) string {
 	t.Helper()
 	reading, err := pgmigrate.ReadPieces(text)
@@ -277,11 +219,6 @@ func anySizeFixOf(t *testing.T, text string) string {
 	return ""
 }
 
-// requireRefused fails t unless o's run returned an error that errors.As reads as a
-// *LargeTableRefusal and whose text holds each of want, each refusal in it naming either
-// store.SupersededMigrations or its fix before the merge (guardBeforeMerge), never both, and the
-// run applied nothing: no version of its pending migrations recorded, no marker table created, and
-// things and each of its indexes on the files they had, which it checks whatever the run returned.
 func (o guardOutcome) requireRefused(t *testing.T, want ...string) {
 	t.Helper()
 	var refusal *LargeTableRefusal
@@ -325,7 +262,6 @@ func (o guardOutcome) requireRefused(t *testing.T, want ...string) {
 	}
 }
 
-// requireApplied fails t unless o's run returned nil and recorded each of its versions.
 func (o guardOutcome) requireApplied(t *testing.T, versions int) {
 	t.Helper()
 	if o.err != nil {
@@ -340,8 +276,6 @@ func (o guardOutcome) requireApplied(t *testing.T, versions int) {
 	}
 }
 
-// requireFilesKept fails t unless things, and each of its indexes that still stands, is on the file
-// it had before o's run.
 func (o guardOutcome) requireFilesKept(t *testing.T) {
 	t.Helper()
 	after := thingsFiles(t, o.store, o.things)
@@ -355,7 +289,6 @@ func (o guardOutcome) requireFilesKept(t *testing.T) {
 	}
 }
 
-// thingsOID is the oid of things before a run, whatever name the run gives it.
 func thingsOID(t *testing.T, store *Store) uint32 {
 	t.Helper()
 	var oid uint32
@@ -365,8 +298,6 @@ func thingsOID(t *testing.T, store *Store) uint32 {
 	return oid
 }
 
-// thingsFiles is the relfilenode of things, the table of oid things, and of each of its indexes, by
-// oid.
 func thingsFiles(t *testing.T, store *Store, things uint32) map[uint32]uint32 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select c.oid, c.relfilenode from pg_class c
@@ -385,7 +316,6 @@ func thingsFiles(t *testing.T, store *Store, things uint32) map[uint32]uint32 {
 	return files
 }
 
-// thingsBytes is things' size as the guard reads a table's size.
 func thingsBytes(t *testing.T, store *Store) int64 {
 	t.Helper()
 	bytes, err := tableBytes(context.Background(), store.Pool, "things")
@@ -395,7 +325,6 @@ func thingsBytes(t *testing.T, store *Store) int64 {
 	return bytes
 }
 
-// runGuardRows runs each row on a copy of a rig of t's own, beside the others, and checks it.
 func runGuardRows(t *testing.T, rows []guardRow) {
 	t.Helper()
 	rig := newGuardRig(t)
@@ -425,28 +354,21 @@ func runGuardRows(t *testing.T, rows []guardRow) {
 func TestAPendingMigrationThatRebuildsALargeTablesIndexesIsRefusedBeforeAnyApplies(t *testing.T) {
 	t.Parallel()
 	const (
-		ibG     = `create function ib_g() returns void language plpgsql as $g$ begin perform 1; end $g$`
-		ibGBody = `create or replace function ib_g() returns void language plpgsql as $g$ begin create index things_g on things (note); end $g$`
-		ibP     = `create procedure ib_p() language plpgsql as $p$ begin perform 1; end $p$`
-		ibPBody = `create or replace procedure ib_p() language plpgsql as $p$ begin create index things_p on things (note); end $p$`
-		// pNoIndex is guardPartitions with p1 holding no index.
+		ibG      = `create function ib_g() returns void language plpgsql as $g$ begin perform 1; end $g$`
+		ibGBody  = `create or replace function ib_g() returns void language plpgsql as $g$ begin create index things_g on things (note); end $g$`
+		ibP      = `create procedure ib_p() language plpgsql as $p$ begin perform 1; end $p$`
+		ibPBody  = `create or replace procedure ib_p() language plpgsql as $p$ begin create index things_p on things (note); end $p$`
 		pNoIndex = `create table p (id integer not null, k varchar(40), c integer) partition by list (id);
 create table p0 partition of p for values in (0);
 create index p_k on p (k);
 create table p1 (id integer not null, k varchar(40), c integer);
 insert into p1 select 1, 'k ' || g, g from generate_series(1, 50) g;`
-		// pkParts is pk, partitioned by range of id with primary key (id), and pk1, above things'
-		// size, whose valid unique index of (id) backs no constraint.
 		pkParts = `create table pk (id integer not null, primary key (id)) partition by range (id);
 create table pk0 partition of pk for values from (-100) to (0);
 create table pk1 (id integer not null);
 insert into pk1 select g from generate_series(1, 20000) g;
 create unique index pk1_id on pk1 (id);`
 	)
-	// rebuild is a row's run at a bound that makes its table large, and atDefault, at the default
-	// bound, where anySize is what the refusal names of a run refused at any size, nil where it
-	// applies. measured says the runner refuses the statement at its measure, after the run's
-	// earlier migrations applied, where each of stands is false.
 	type rebuild struct {
 		name      string
 		before    []string
@@ -529,8 +451,6 @@ create unique index pk1_id on pk1 (id);`
 		{name: "type char, which is char(1), of a varchar(40)", run: []string{"alter table things alter column v type char"}, want: []string{"alter column v type"}},
 		{name: "add constraint exclude", run: []string{"alter table things add constraint things_x exclude using btree (n with =)"}, want: []string{"exclusion constraint", "Rolling releases"}, atDefault: true},
 		{name: "attach to a parent's primary key a partition whose unique index backs no constraint", before: []string{pkParts}, run: []string{"alter table pk attach partition pk1 for values from (0) to (100000)"}, table: "pk1", want: []string{"attach partition", "using index the marked build's index"}, atDefault: true},
-		// The domain and swap rows: each changes, earlier in the run, something the catalog says about
-		// the table, a column, a type or a function, which the runner reads at the statement.
 		{name: "(a) alter domain then add column of it in one migration", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null); alter table things add column z d_any"}, want: []string{"add column z", "d_any"}, measured: true},
 		{name: "(a) alter domain then add column of it in the next migration", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null)", "alter table things add column z d_any"}, want: []string{"add column z", "d_any"}, measured: true},
 		{name: "(b) alter domain then add column of a domain over it", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null)", "alter table things add column z d_child"}, want: []string{"add column z", "d_any"}, measured: true},
@@ -604,7 +524,6 @@ create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach part
 	runGuardRows(t, rows)
 }
 
-// standing is each relation of names as a SQL boolean that is true where it stands.
 func standing(names ...string) []string {
 	stands := make([]string, len(names))
 	for i, name := range names {
@@ -634,8 +553,6 @@ func standing(names ...string) []string {
 // and the refused one recording no version and leaving nothing.
 func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *testing.T) {
 	t.Parallel()
-	// The alter role row's setting is the role's in every database of the server, so a guard that
-	// applied it would change the search_path of each later test's connection.
 	t.Cleanup(func() {
 		admin := adminDatabaseURL(t)
 		conn, err := pgx.Connect(context.Background(), admin.String())
@@ -653,8 +570,6 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 	if err := rig.run(t, guardRow{}).store.Pool.QueryRow(context.Background(), `select reltoastrelid::regclass::text from pg_class where oid = 'things'::regclass`).Scan(&toast); err != nil {
 		t.Fatal(err)
 	}
-	// fix says the refusal names, before the merge, the fix pgmigrate.AnySizeRefusal gives the first
-	// statement of pending it refuses (anySizeFixOf).
 	type anySize struct {
 		name     string
 		before   []string
@@ -1068,13 +983,6 @@ func TestARunFillingATableIsRefusedAtTheStatementTheTableReachesTheBoundBefore(t
 	}
 }
 
-// requireRefusedAtTheStatement fails t unless o's run returned a *LargeTableRefusal that names each
-// of want and that the runner read right before its statement, after it recorded applied of the
-// run's versions and none after them, with each of stands, a SQL boolean of what the refused
-// migration would have left, false, and things and each of its indexes on the files they had, which
-// it checks whatever the run returned. A refusal for the table's size says the runner measured the
-// table above the bound and names store.SupersededMigrations; one at any size, whose want names its
-// fix before the merge, names neither.
 func (o guardOutcome) requireRefusedAtTheStatement(t *testing.T, applied int, stands []string, want ...string) {
 	t.Helper()
 	if after := thingsFiles(t, o.store, o.things); !reflect.DeepEqual(after, o.before) {
@@ -1190,15 +1098,11 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 		alterDomain = "do $$ begin alter domain public.dn add constraint c check (value is not null); end $$"
 		waived      = bounded + ";\n-- pgmigrate:large-table-reviewed things stays below the bound in production\n" + key
 		attach      = "do $$ declare h integer := 10; begin execute format('alter table public.par attach partition public.p for values from (minvalue) to (%s)', h); end $$"
-		// fillsThings is the run's first migration: q of 1,000 rows, whose update trigger inserts
-		// each row into things and whose before truncate trigger copies q into things.
 		fillsThings = "create table q (id integer);\ninsert into q select g from generate_series(1, 1000) g;\n" +
 			"create function ib_fill() returns trigger language plpgsql as $f$ begin insert into things (id) values (new.id); return new; end $f$;\n" +
 			"create trigger ib_fill after update on q for each row execute function ib_fill();\n" +
 			"create function ib_copy() returns trigger language plpgsql as $f$ begin insert into things (id) select id from q; return null; end $f$;\n" +
 			"create trigger ib_copy before truncate on q for each statement execute function ib_copy()"
-		// domainD is public.d, whose check calls public.fill_t(): the guard refuses a migration that
-		// creates it, so a row creates it outside the runner.
 		domainD = "create domain d as integer check (public.fill_t() is not null)"
 	)
 	listedAt := func(version int, text string) pgmigrate.AdmittedTexts {
@@ -1556,9 +1460,6 @@ insert into p1 select 1, 'k ' || g from generate_series(1, 50) g;`}, "p1", "alte
 	}
 }
 
-// allowListRow is what the large-table allow-list says of a statement kind on a table above the
-// bound (00-global's "Lists named before code"), written here apart from sizeCheck, so a change to
-// either fails this test.
 type allowListRow int
 
 const (
@@ -1700,8 +1601,7 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 		ibK         = `create function ib_k(integer) returns void language plpgsql as $k$ begin perform 1; end $k$`
 		ibKBuilding = `create or replace function ib_k(integer) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$`
 		ibKHarmless = `returns void language plpgsql as $k$ begin perform 1; end $k$`
-		// ibKCopies is a landed text: ib_k(integer), whose body builds, then ib_kt.n made text.
-		ibKCopies = "create function ib_k(ib_kt.n%type) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$;\n" +
+		ibKCopies   = "create function ib_k(ib_kt.n%type) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$;\n" +
 			"alter table ib_kt alter column n type text"
 	)
 	landedCopies := pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, ibKCopies), Landed: true, Reason: "a landed text"}}
@@ -2069,8 +1969,6 @@ func TestTheCatalogsDefinitionOfEachFunctionReadsAsItsMigration(t *testing.T) {
 	}
 }
 
-// statementOfEachNoBuildSubcommand is a statement of each form of pgmigrate's closed list of alter
-// table subcommands that build nothing, with what must stand before it, each on things or on p.
 var statementOfEachNoBuildSubcommand = map[string]struct {
 	before, direct []string
 	statement      string
@@ -2290,9 +2188,6 @@ insert into pq select g % 2, g from generate_series(1, 2000) g;`}}
 	guardOutcome{store: store, err: store.migrate(ctx, set), things: things, before: before}.requireRefused(t, "pq", "create index", "each partition", "new work")
 }
 
-// guardTextTrees is text_trees as 20261105121325 creates it, with its primary key on (sum, mode,
-// version) and text_trees_version on version, and rows of display-tree version 10, then each of
-// more.
 func guardTextTrees(more ...string) string {
 	return strings.Join(append([]string{`create table text_trees (
 	sum bytea not null,
@@ -2307,14 +2202,8 @@ func guardTextTrees(more ...string) string {
 	}, more...), ";\n")
 }
 
-// textTreesByVersion is 20261221081302's build on the parent it creates.
 const textTreesByVersion = "create index text_trees_by_version on public.text_trees_partitioned (version)"
 
-// textTreesPartitioned is 20261221081302 with its attach written as a plain statement: it creates
-// text_trees_partitioned, partitioned by range of version, with text_trees' columns and primary key
-// and the table elements of more, runs builds, renames text_trees and its primary key to
-// text_trees_legacy and the parent and its primary key to text_trees, and attaches
-// text_trees_legacy for every version below 11.
 func textTreesPartitioned(more string, builds ...string) string {
 	return `set local lock_timeout = '1s';
 set local statement_timeout = '2s';
@@ -2432,8 +2321,6 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 	}
 }
 
-// pendingLanded is each version of the embedded set after 20261220122548 through 20261222114300: a
-// fixed list, since each later migration meets added_migrations_test in its own pull request.
 var pendingLanded = []int{
 	20261220151619, 20261221001222, 20261221010251, 20261221015400, 20261221015401, 20261221015402, 20261221015403,
 	20261221015404, 20261221015405, 20261221015406, 20261221015407, 20261221015408, 20261221015409, 20261221015410,

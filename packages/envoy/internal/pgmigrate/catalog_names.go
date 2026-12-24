@@ -1,7 +1,5 @@
 package pgmigrate
 
-// catalogRelationNames are the names of PostgreSQL 18's pg_catalog relations (pg_class), which an
-// unqualified name of a relation names, since pg_catalog comes first on every path.
 var catalogRelationNames = wordSet(`
 	pg_aggregate pg_aggregate_fnoid_index pg_aios pg_am pg_am_name_index pg_am_oid_index
 	pg_amop pg_amop_fam_strat_index pg_amop_oid_index pg_amop_opr_fam_index pg_amproc
@@ -75,8 +73,6 @@ var catalogRelationNames = wordSet(`
 	pg_user_mapping pg_user_mapping_oid_index pg_user_mapping_user_server_index pg_user_mappings
 	pg_views pg_wait_events`)
 
-// catalogTypeNames are the names of PostgreSQL 18's pg_catalog types (pg_type), arrays and
-// relations' row types among them.
 var catalogTypeNames = wordSet(`
 	_aclitem _bit _bool _box _bpchar _bytea _char _cid _cidr _circle _cstring _date _datemultirange
 	_daterange _float4 _float8 _gtsvector _inet _int2 _int2vector _int4 _int4multirange _int4range
@@ -155,14 +151,11 @@ var catalogTypeNames = wordSet(`
 	timestamp timestamptz timetz trigger tsm_handler tsmultirange tsquery tsrange tstzmultirange
 	tstzrange tsvector txid_snapshot unknown uuid varbit varchar void xid xid8 xml`)
 
-// catalogOperatorNames are the names of PostgreSQL 18's pg_catalog operators (pg_operator).
 var catalogOperatorNames = wordSet(`
 	!! !~ !~* !~~ !~~* # ## #- #> #>> % & && &< &<| &> * *< *<= *<> *= *> *>= + - -> ->> -|- / < <-> <<
 	<<= <<| <= <> <@ <^ = > >= >> >>= >^ ? ?# ?& ?- ?-| ?| ?|| @ @-@ @> @? @@ @@@ ^ ^@ | |&> |/ |>> ||
 	||/ ~ ~* ~<=~ ~<~ ~= ~>=~ ~>~ ~~ ~~*`)
 
-// catalogFunctionNames are the names of PostgreSQL 18's pg_catalog functions and procedures
-// (pg_proc), aggregates and window functions among them.
 var catalogFunctionNames = wordSet(`
 	RI_FKey_cascade_del RI_FKey_cascade_upd RI_FKey_check_ins RI_FKey_check_upd
 	RI_FKey_noaction_del RI_FKey_noaction_upd RI_FKey_restrict_del RI_FKey_restrict_upd

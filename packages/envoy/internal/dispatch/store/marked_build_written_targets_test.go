@@ -7,21 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// listFirst is the route of a refusal that the list of indexes no longer owed lifts.
 const listFirst = "list the index in no_longer_owed_indexes.txt (store.NoLongerOwedIndexes) first, in a release of its own"
 
-// markedBuildRefusals is the written-target rule that keeps later migrations off a marked build's
-// index, read with no database. For each migration of set after a build but a baseline and the four
-// landed drops (laterMigrationExceptions), where the build's index is owed before the migration
-// runs (owedBefore), it refuses each drop, rename, alter index (or its alter table spelling),
-// reindex, cluster … using or using index whose written target is the index (writtenIndexTargets),
-// since no database where the build is owed holds it; and, since no check can read what it names,
-// a text the statement reader cannot read, SQL it cannot read (pgmigrate.DynamicSQL), an execute
-// template's placeholder for a whole constraint or where a relation or an index is named, and a
-// call it cannot follow. It reads each statement the reader places in the migration, its do
-// bodies, the bodies of the functions it defines and execute templates included, and the body of
-// each function it calls that an earlier migration defines (pgmigrate.DefinedBelow, followed by
-// pgmigrate.FollowCalls). Each refusal names the migration and its line, and the index.
 func markedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
 	ordered := inVersionOrder(set)
 	builds := markedBuildsOf(ordered)
@@ -75,12 +62,8 @@ func markedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []stri
 	return withoutRepeats(refusals)
 }
 
-// pieceErrorReadings keeps each text's pieceErrors, read once per process.
 var pieceErrorReadings memo[[]error]
 
-// pieceErrors is why the statement reader cannot read each top-level statement of sql
-// (pgmigrate.ReadPieces), nil for one it reads, in readLater's order: one error for the whole text
-// where the lexer refuses it.
 func pieceErrors(sql string) []error {
 	return pieceErrorReadings.get(sql, func(sql string) []error {
 		read, err := pgmigrate.ReadPieces(sql)
@@ -95,7 +78,6 @@ func pieceErrors(sql string) []error {
 	})
 }
 
-// writtenTargetRefusal is the refusal of target where it names b's index, or "".
 func writtenTargetRefusal(target indexTarget, b *markedBuild) string {
 	if !b.named(target.name) {
 		return ""
@@ -104,9 +86,6 @@ func writtenTargetRefusal(target indexTarget, b *markedBuild) string {
 		target.what, b.described(), listFirst)
 }
 
-// unreadTarget is why no check can read what st names, or "": SQL the statement reader cannot read,
-// an execute template's placeholder for a whole constraint, which may reference or build any key,
-// or a placeholder where a relation or an index is named.
 func unreadTarget(st pgmigrate.Statement) string {
 	switch st.(type) {
 	case pgmigrate.DynamicSQL:

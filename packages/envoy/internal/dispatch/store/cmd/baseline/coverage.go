@@ -6,11 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// checkCoverage holds baseline's manifest to the pinned input prefix: source, the set of the
-// commit it was cut from, with the applied texts its pinned driver reports, through
-// the manifest's highest version. Each ordinary file there is named once, with what the runner
-// records of it (pgmigrate.CoveredRecord), or with an older baseline's pinned record for a file
-// that one names, and nothing else is; and the baseline's version is above every version of source.
 func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
 	covers := baseline.Baseline.Covers
 	if len(covers) == 0 {
@@ -59,10 +54,6 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) [
 	return findings
 }
 
-// checkReleaseCoverage holds baseline's manifest to release, the set of the release its header
-// pins, a release production runs: each file it names is an ordinary file of that set. A later
-// migration may rely on what a covered file made, such as a key, which only a file every deployed
-// database has run holds for sure; the source commit can hold a file no release has shipped.
 func checkReleaseCoverage(release []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
 	held := make(map[int]bool, len(release))
 	for _, m := range release {

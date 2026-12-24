@@ -81,8 +81,6 @@ func TestARoleChangeCannotMoveTheSchemasTheGuardResolves(t *testing.T) {
 	}
 }
 
-// guardRole is a role of t's own, which the test's login can set its session to, dropped after the
-// copies of rig that t makes, which hold its objects.
 func guardRole(t *testing.T, rig guardRig) (role, quoted string) {
 	t.Helper()
 	ctx := context.Background()
@@ -118,8 +116,6 @@ func TestAListedBodysRoleChangeIsReadBeforeEachLiftedStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newGuardRig(t)
-	// {role} in pending and stands stands for the role's name, quoted, which is also its schema's;
-	// owned says public.things2 stands before the run, owned by the role.
 	for _, row := range []struct {
 		name            string
 		pending, stands []string

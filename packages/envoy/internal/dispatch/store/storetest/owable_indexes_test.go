@@ -84,8 +84,6 @@ func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 	}
 }
 
-// indexNames is the schema and name of each index of database outside the system's schemas, in
-// order.
 func indexNames(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var names []string
@@ -97,7 +95,6 @@ func indexNames(t *testing.T, database *store.Store) []string {
 	return names
 }
 
-// buildByItsMigration runs index's migration, the one statement of a marked build, on database.
 func buildByItsMigration(t *testing.T, database *store.Store, index store.OwableIndex) {
 	t.Helper()
 	statement, err := fs.ReadFile(store.Migrations(), "migrations/"+index.Migration)

@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The indexes of fixtureSet's two marked builds, as the lists name them: listing names the first as
-// no longer owed, and no list names the second.
 const listed, headOnly = "public.ib_listed", "public.ib_head_only"
 
-// listingFirst is what each refusal says.
 const listingFirst = "the listing ships in a release of its own first"
 
-// fixtureSet is two tables, ib_l and ib_h, a marked build of ib_listed on ib_l and one of
-// ib_head_only on ib_h, and after them each of later as a migration of its own.
 func fixtureSet(t *testing.T, later ...string) []pgmigrate.Migration {
 	t.Helper()
 	fsys := fstest.MapFS{}
@@ -39,10 +34,6 @@ func fixtureSet(t *testing.T, later ...string) []pgmigrate.Migration {
 	return set
 }
 
-// releaseState is a change-base repository of a test's own, laid out as bazel/change_base.bzl
-// writes one: its state file holds state, its paths file names store.NoLongerOwedIndexesFile, and
-// under the state base its files/ hold list at that path where list is not nil. It answers the
-// state file's path.
 func releaseState(t *testing.T, state string, list *string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -64,10 +55,8 @@ func releaseState(t *testing.T, state string, list *string) string {
 	return filepath.Join(dir, "state")
 }
 
-// listing is the list of a release that lists listed as no longer owed.
 var listing = "# indexes this release no longer reads\n" + listed + "\n"
 
-// outcome is what one run of the command gave.
 type outcome struct {
 	code           int
 	stdout, stderr string
@@ -81,8 +70,6 @@ func runCommand(t *testing.T, args []string, set []pgmigrate.Migration, retired 
 	return outcome{code, stdout.String(), stderr.String()}
 }
 
-// wantRefused fails t unless o exits 1, its count line counts its REFUSED lines, each says that the
-// listing ships first, and the indexes they name are exactly want.
 func wantRefused(t *testing.T, o outcome, want ...string) {
 	t.Helper()
 	if o.code != 1 {
@@ -110,8 +97,6 @@ func wantRefused(t *testing.T, o outcome, want ...string) {
 	}
 }
 
-// wantNotChecked fails t unless o exits 2 with each of words on stderr and no verdict on stdout:
-// a list the command could not read is never judged as an empty one.
 func wantNotChecked(t *testing.T, o outcome, words ...string) {
 	t.Helper()
 	if o.code != 2 {

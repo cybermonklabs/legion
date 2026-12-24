@@ -14,49 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The guard reads every pending migration of a run before the run applies any, so a refused run
-// leaves the database wholly on the earlier schema wherever the catalog before the run decides.
-// Unless the store's list of landed texts (Store.admittedTexts, AdmittedAnySize outside a test)
-// admits a migration as written, it refuses at any size each statement pgmigrate.AnySizeRefusal
-// names, a call of a function whose body runs a statement other than a data statement, and an
-// attach or a partition of that makes a partition tree deeper than one level: each can change a
-// fact at a point the guard cannot place in the run's order, or hide which relation a later
-// statement reaches, so CI and every test database meet it before the merge. On a table above the
-// store's bound it is an allow-list (sizeCheck): a statement passes only where the reader consumed
-// it whole and the allow-list admits its kind, under that entry's condition, so a form that
-// rebuilds and that no list here names is refused by construction (store/README.md, "Migration
-// guardrails"). PostgreSQL resolves each name and holds each fact the allow-list judges by: right
-// before each statement judged by size, the runner reads the relation behind the name the
-// statement writes, its size and its entry's condition from the catalog (guardPlan,
-// measureVerdict), and the guard's read before the run reads the same at the step only for a
-// statement whose relation and facts no earlier statement of the run named (runGuard.fresh), which
-// keeps its measure only where it admits it at or below the bound, and inside a do body a check of
-// the settings where it admits it for good (stepRefusals). The reader
-// refuses a definition or a relation of every other schema, so a relation's name is public's
-// relation, and a type's, a domain's or a function's name public's or pg_catalog's, a function by
-// every overload of its name, but for an added column's type or a default's call written with
-// another schema, which the guard reads in that schema. The runner keeps search_path and
-// standard_conforming_strings as it pinned them for the migration, and search_path resolving to the
-// schemas it resolved to then: it refuses at any size a statement after which either moved
-// (settingsMoved), by a route the reader does not read.
-
 // LargeTableRefusal is a statement of a pending migration the guard refuses: it would build or
 // rebuild an index of a table above the store's bound, or rewrite one, in the release path, or it
 // is a form the guard refuses at any size because it cannot judge it.
 type LargeTableRefusal struct {
 	Migration string
-	Statement string // the statement's form, as the reader gives it
+	Statement string
 	Table     string
-	Index     string // where the statement names one
+	Index     string
 	Bytes     int64
 	Limit     int64
 	Fix       string
-	// why is what the guard read that refuses the statement.
-	why string
-	// atAnySize says the guard refuses the statement's form whatever its table's size, on CI's small
-	// test databases too, and an alter table subcommand the reader does not classify fails the
-	// store's classification test. No migration holding it merges, so its fix
-	// goes in before the merge, and no superseded entry is its recovery.
+	why       string
 	atAnySize bool
 }
 
@@ -84,7 +53,6 @@ func (r *LargeTableRefusal) Error() string {
 	return b.String()
 }
 
-// The fix a refusal names for each form (store/README.md, "Migration guardrails").
 const (
 	fixMarkedBuild       = "a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`, building the index with create index concurrently if not exists"
 	fixUniqueBuild       = "a migration that drops the constraint if it exists, then a marked unique build (create unique index concurrently if not exists, in a migration of its own whose first line is `-- pgmigrate:non-transactional`) whose index holds the key, with no constraint"
@@ -105,14 +73,6 @@ const (
 	fixCallUnread        = "call a function by a name written in the text, whose body is plpgsql or sql that the guard and CI read"
 )
 
-// guardRun reads every pending migration of migrations that selected admits, those recorded and
-// those of the superseded list left out, and refuses the run before it applies any where a
-// statement of them is a form refused at any size, or would build or rebuild an index of a table
-// above the store's bound or rewrite one as the catalog stands at the step, by facts no earlier
-// statement of the run names. Its plan is a measure of each statement it judges by size but those
-// its read at the step admits above the bound or at any size, which the runner reads right before
-// the statement (guardPlan). It reads the catalog on conn, whose session
-// it pins under the run's Locking, a lock timeout tried again within the run's retry budget.
 func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Locking, migrations []pgmigrate.Migration, recorded map[int]bool, selected func(int) bool) (guardPlan, error) {
 	superseded := s.supersededByVersion()
 	var pending []pgmigrate.Migration
@@ -166,21 +126,15 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 	return g.plan, nil
 }
 
-// runRelation is a relation as the catalog holds it before the run: its name then, its kind, an
-// index's table and the tables it is a partition or an inheritance child of. The guard follows
-// none of the run's statements in it: it reads only which of these relations an earlier statement
-// of the run names (runNames), and decides from one only where none does.
 type runRelation struct {
 	name    string
-	kind    string // pg_class.relkind
+	kind    string
 	table   *runRelation
 	parents []*runRelation
 }
 
 func (r *runRelation) partitioned() bool { return r.kind == "p" }
 
-// lineage is r and each table the catalog held that r is a partition or an inheritance child of,
-// at any depth.
 func (r *runRelation) lineage() []*runRelation {
 	lineage := []*runRelation{r}
 	for i := 0; i < len(lineage); i++ {
@@ -193,18 +147,12 @@ func (r *runRelation) lineage() []*runRelation {
 	return lineage
 }
 
-// runNames is what statements of the run named (runGuard.name): relations of the catalog whose
-// size, name, tree or indexes may have changed, and those of which only a column or a constraint
-// may have (parts), each with its lineage and an index with its table; the last names of types and
-// functions; and whether a placeholder stood for a name of each kind, which names every object of
-// it.
 type runNames struct {
 	relations, parts                           map[*runRelation]bool
 	types, functions                           map[string]bool
 	anyRelation, anyPart, anyType, anyFunction bool
 }
 
-// add puts key in the set, which it makes where it is nil.
 func add[K comparable](set *map[K]bool, key K) {
 	if *set == nil {
 		*set = map[K]bool{}
@@ -212,10 +160,6 @@ func add[K comparable](set *map[K]bool, key K) {
 	(*set)[key] = true
 }
 
-// runGuard is the guard's state as it reads the run in order: the bound, the catalog's relations of
-// public the run's statements name, by their names before the run, and its facts of the types added
-// columns name, by written schema and name, what the run's statements named so far, the measures
-// the catalog before the run decides, and the plan of the measures the runner reads.
 type runGuard struct {
 	bound     int64
 	relations map[string]*runRelation
@@ -225,16 +169,11 @@ type runGuard struct {
 	plan      guardPlan
 }
 
-// stepMeasure is a measure the catalog before the run decides (fresh), with the version of its
-// migration and its number among that migration's measures in the plan.
 type stepMeasure struct {
 	measure
 	version, number int
 }
 
-// newRunGuard is the guard of a run under bound, with the catalog's facts: each relation by its
-// oid, an ancestor outside public among them so a lineage reaches every ancestor, and a relation of
-// public by its name too.
 func newRunGuard(bound int64, facts guardFacts) *runGuard {
 	g := &runGuard{bound: bound, relations: map[string]*runRelation{}, types: map[typeKey]catalogType{},
 		plan: guardPlan{bound: bound, migrations: map[int]measuredMigration{}}}
@@ -261,8 +200,6 @@ func newRunGuard(bound int64, facts guardFacts) *runGuard {
 	return g
 }
 
-// lookup is the relation of public n named in the catalog before the run, nil where it named none,
-// where a placeholder stands for it, or where it names another schema's.
 func (g *runGuard) lookup(n pgmigrate.RelationName) *runRelation {
 	if !inPublic(n) {
 		return nil
@@ -270,9 +207,6 @@ func (g *runGuard) lookup(n pgmigrate.RelationName) *runRelation {
 	return g.relations[n.Name]
 }
 
-// fromCatalog is the relation the catalog before the run held under n where no earlier statement
-// of the run, nor another lifted statement of body, named it (stale), so the catalog's facts of it
-// hold at the statement; nil otherwise.
 func (g *runGuard) fromCatalog(n pgmigrate.RelationName, body *runNames) *runRelation {
 	if rel := g.lookup(n); !g.stale(rel, false, body) {
 		return rel
@@ -280,19 +214,6 @@ func (g *runGuard) fromCatalog(n pgmigrate.RelationName, body *runNames) *runRel
 	return nil
 }
 
-// judgeMigration judges each statement of read in run order and returns each refusal: a piece the
-// reader cannot read, each statement pgmigrate.AnySizeRefusal names, each top-level statement judge
-// refuses at any size, a call it cannot follow and a call of a body that runs a statement other
-// than a data statement. It plans each measure judge gives, which its read before the run also
-// reads at the step where the catalog before the run decides the statement (fresh, stepRefusals),
-// and the migration's texts (planMigration), and notes what each top-level statement names (name).
-// A landed text the store's list admits it does not judge (admit). For a new text the list names
-// it lifts only the refusal of a do body's DDL (pgmigrate.BodyDDL), which it judges as a top-level
-// statement and measures inside the body right before the statement that runs it, so a loop or a
-// branch measures it each time, and one it judges by no measure it checks there by the settings
-// alone (settingsCheck), since a statement of the body before it can move them; a loop or a branch
-// of the body decides whether and when it ran, so each lifted statement names what it names for
-// each other lifted statement of the body and for the rest of the run.
 func (g *runGuard) judgeMigration(read migrationRead) []error {
 	if read.admitted {
 		g.admit(read)
@@ -370,8 +291,6 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 	return refusals
 }
 
-// settingsCheck is the measure of st, a statement of migration m lifted out of a do body that judge
-// judges by no measure, which reads only the settings the runner pinned (measure.decided).
 func (g *runGuard) settingsCheck(m pgmigrate.Migration, st pgmigrate.Statement) measure {
 	ref, _ := tableOf(st)
 	if ref == nil {
@@ -380,9 +299,6 @@ func (g *runGuard) settingsCheck(m pgmigrate.Migration, st pgmigrate.Statement) 
 	return measure{decided: true, refusal: *g.refusal(m, st, *ref, "", fixPublicNames)}
 }
 
-// planMigration puts read's migration in the plan with its top-level statements' texts and
-// measures, so the runner checks the settings it pins before each statement after the first
-// (guardPlan.text), whether or not the migration has a measure.
 func (g *runGuard) planMigration(read migrationRead, measures []measure) {
 	pieces := make([]string, len(read.pieces))
 	for i, piece := range read.pieces {
@@ -391,10 +307,6 @@ func (g *runGuard) planMigration(read migrationRead, measures []measure) {
 	g.plan.migrations[read.migration.Version] = measuredMigration{pieces: pieces, measures: measures}
 }
 
-// fresh says whether the catalog before the run decides st, whose measure is m: the relation it
-// writes, and for a conditional entry each relation, column, constraint, type and function its
-// condition reads, are the catalog's, and no earlier statement of the run, nor another lifted
-// statement of body, named them (name).
 func (g *runGuard) fresh(st pgmigrate.Statement, m measure, body *runNames) bool {
 	rel := g.relations[m.relation]
 	if g.stale(rel, false, body) {
@@ -426,9 +338,6 @@ func (g *runGuard) fresh(st pgmigrate.Statement, m measure, body *runNames) bool
 	return true
 }
 
-// stale says whether the catalog's facts of rel the guard read before the run may no longer hold:
-// the catalog did not hold it, or a statement of the run or of body named it or its table, or,
-// where parts, a column or a constraint of it.
 func (g *runGuard) stale(rel *runRelation, parts bool, body *runNames) bool {
 	if rel == nil {
 		return true
@@ -445,23 +354,14 @@ func (g *runGuard) stale(rel *runRelation, parts bool, body *runNames) bool {
 	return false
 }
 
-// typeNamed says whether a statement of the run or of body named a type of the last name name.
 func (g *runGuard) typeNamed(name string, body *runNames) bool {
 	return g.named.anyType || g.named.types[name] || body != nil && (body.anyType || body.types[name])
 }
 
-// functionNamed says whether a statement of the run or of body named a function of the last name
-// name.
 func (g *runGuard) functionNamed(name string, body *runNames) bool {
 	return g.named.anyFunction || g.named.functions[name] || body != nil && (body.anyFunction || body.functions[name])
 }
 
-// name adds to into what st names (pgmigrate.Touches): each relation, placed on the catalog's
-// relation of its name before the run with its table and its lineage (mark), among parts where st
-// changes only a column or a constraint of it (TouchPart: an AddColumn passes on a table above the
-// bound only where it rewrites nothing and builds no index, while a table at or below the bound
-// keeps its measure), and the last name of each type and function. A placeholder names every object
-// of its kind.
 func (g *runGuard) name(into *runNames, st pgmigrate.Statement) {
 	for _, t := range pgmigrate.Touches(st) {
 		switch part := t.Kind == pgmigrate.TouchPart; {
@@ -483,7 +383,6 @@ func (g *runGuard) name(into *runNames, st pgmigrate.Statement) {
 	}
 }
 
-// mark adds rel, its table and the lineage of each to into, among parts or among relations.
 func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
 	if rel == nil {
 		return
@@ -502,13 +401,6 @@ func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
 	}
 }
 
-// stepRefusals reads, in one statement under run (guardRead), the verdict of each measure the
-// catalog before the run decides (fresh), as the catalog stands at the step (stepVerdict), and
-// returns the refusal of each statement a verdict refuses. A statement it admits with its table
-// above the bound, or at any size, keeps no measure in the plan but a settings check inside a do
-// body (unplan): no earlier statement of the run sets what its verdict read, and a table above the
-// bound stays above it. One it admits at or below the bound keeps its measure, since the run may
-// fill the table before it.
 func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string) ([]error, error) {
 	if len(g.atStep) == 0 {
 		return nil, nil
@@ -554,10 +446,6 @@ func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pg
 	return refusals, nil
 }
 
-// unplan takes each of decided out of its migration's measures in the plan, but one inside a do
-// body, which stays as a check of the settings alone (measure.decided): a statement of the body
-// before it, such as a set local role, can move them, and no top-level settings check stands
-// between the two. The migration stays in the plan for its settings checks (planMigration).
 func (g *runGuard) unplan(decided []stepMeasure) {
 	numbers := map[int][]int{}
 	for _, m := range decided {
@@ -581,9 +469,6 @@ func (g *runGuard) unplan(decided []stepMeasure) {
 	}
 }
 
-// anySizeRefusal is the refusal of p, a statement of migration m that pgmigrate.AnySizeRefusal
-// refuses for why, with the fix it gives; function is the function or procedure whose body holds p
-// where the piece defines one, else "".
 func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why, fix, function string) *LargeTableRefusal {
 	r := &LargeTableRefusal{Migration: m.Name, Statement: statementForm(p.Statement), Limit: g.bound, Fix: fix,
 		why: why + ", which the guard and CI refuse at any size", atAnySize: true}
@@ -601,10 +486,6 @@ func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why
 	return r
 }
 
-// calledBodyRefusals refuses, at any size, each function of followed, the statements of the bodies
-// a piece's calls reach, whose body runs a statement other than a data statement: a branch, a
-// loop, an exception block or an early return decides which of its statements run, so none of them
-// has a place in the run's order.
 func (g *runGuard) calledBodyRefusals(m pgmigrate.Migration, followed []pgmigrate.FollowedStatement) []error {
 	var refusals []error
 	refused := map[string]bool{}
@@ -625,10 +506,6 @@ func (g *runGuard) calledBodyRefusals(m pgmigrate.Migration, followed []pgmigrat
 	return refusals
 }
 
-// admit notes what a migration the store's list admits as written names, which it does not judge:
-// each of its statements, at any place, names what it names for the rest of the run, since the
-// guard follows no body of it. The runner measures such a relation at each later statement as any
-// other (guardPlan).
 func (g *runGuard) admit(read migrationRead) {
 	for _, piece := range read.pieces {
 		for _, p := range piece.placed {
@@ -637,15 +514,11 @@ func (g *runGuard) admit(read migrationRead) {
 	}
 }
 
-// tableRef is what a statement judged by size writes: the table's name, and the index it names.
 type tableRef struct {
 	name  pgmigrate.RelationName
 	index pgmigrate.RelationName
 }
 
-// tableOf is the table extraction: the names st writes, whose relation's size decides it, nil for a
-// kind that names no table's storage, and false for a kind it has no case for, which the guard
-// refuses at any size, so a kind the reader adds is refused until an entry of sizeCheck admits it.
 func tableOf(st pgmigrate.Statement) (*tableRef, bool) {
 	table := func(n pgmigrate.RelationName) *tableRef { return &tableRef{name: n} }
 	switch s := st.(type) {
@@ -691,7 +564,6 @@ func tableOf(st pgmigrate.Statement) (*tableRef, bool) {
 	return nil, false
 }
 
-// byIndex says whether st writes an index's name, which PostgreSQL resolves to the index's table.
 func byIndex(st pgmigrate.Statement) bool {
 	switch st.(type) {
 	case pgmigrate.ReindexIndex, pgmigrate.AlterIndexOther:
@@ -700,8 +572,6 @@ func byIndex(st pgmigrate.Statement) bool {
 	return false
 }
 
-// recurses says whether st, an alter table subcommand, recurses into each inheritance child unless
-// only is written; the guard judges it as if it always did, which can only refuse more.
 func recurses(st pgmigrate.Statement) bool {
 	switch st.(type) {
 	case pgmigrate.AddColumn, pgmigrate.AlterColumnType, pgmigrate.TableRewrite, pgmigrate.UnclassifiedAlter, pgmigrate.AddIndexConstraint:
@@ -710,15 +580,6 @@ func recurses(st pgmigrate.Statement) bool {
 	return false
 }
 
-// judge is the guard's decision on st, a top-level statement of migration m, before the run, body
-// what the other lifted statements of st's do body name where st is lifted: its refusal at any size,
-// or the measures that decide it at its statement (depthCheck, sizeCheck), or neither where it is
-// admitted at any size. A marked build of a table the catalog before the run holds as partitioned,
-// which neither the step nor the background job can build, a kind tableOf has no case for, and a
-// statement judged by size whose relation an execute template's placeholder stands for, or for
-// which the reader gives no name of public, are refused at any size. A marked build of a table the
-// run creates, or that an earlier statement of the run names, the step refuses at the build's turn
-// where it reads the table partitioned, whatever its size (applyMarkedBuild).
 func (g *runGuard) judge(m pgmigrate.Migration, st pgmigrate.Statement, body *runNames) (*LargeTableRefusal, []measure) {
 	anySize := func(ref tableRef, why, fix string) (*LargeTableRefusal, []measure) {
 		refusal := g.refusal(m, st, ref, why, fix)
@@ -761,13 +622,6 @@ func (g *runGuard) judge(m pgmigrate.Migration, st pgmigrate.Statement, body *ru
 	return nil, append(measures, sized)
 }
 
-// depthCheck judges st, an attach or a create table … partition of, by whether it makes a partition
-// tree deeper than one level, in whichever order the run builds the tree: its parent is a
-// partition, or the table it makes a partition is partitioned. It refuses st at any size where the
-// statement's text says so (a partition of that is partitioned itself), and where the reader gives
-// no name of public for either, since the guard cannot read what it names; else it gives the
-// measure that reads the catalog for the rest at any size (depthCondition), which the guard's read
-// before the run reads at the step where no earlier statement of the run wrote either name (fresh).
 func (g *runGuard) depthCheck(m pgmigrate.Migration, st pgmigrate.Statement) (*LargeTableRefusal, *measure) {
 	var parent, child pgmigrate.RelationName
 	childPartitioned, attach := false, false
@@ -802,9 +656,6 @@ func (g *runGuard) depthCheck(m pgmigrate.Migration, st pgmigrate.Statement) (*L
 		condition: fmt.Sprintf(depthCondition, sqlText(pgx.Identifier{"public", parent.Name}.Sanitize()), sqlText(parentWhy), attach, sqlText(childWhy))}
 }
 
-// unjudgedWhy is why the guard refuses at any size a statement judged by size whose relation it
-// cannot name: an execute template's placeholder stands for its table or its index, or the reader
-// gives writes, the name it writes, as no name of public; "" otherwise.
 func unjudgedWhy(ref tableRef, writes pgmigrate.RelationName) string {
 	switch placeholder := cmp.Or(ref.name.Placeholder, ref.index.Placeholder); {
 	case placeholder != "":
@@ -815,8 +666,6 @@ func unjudgedWhy(ref tableRef, writes pgmigrate.RelationName) string {
 	return ""
 }
 
-// fixFor is the fix of st's form on ref; a plain build's on a partitioned table is the measure's to
-// give (measure.build).
 func fixFor(st pgmigrate.Statement, ref tableRef) string {
 	if ref.name.Placeholder != "" || ref.index.Placeholder != "" {
 		return fixPlaceholder
@@ -844,16 +693,12 @@ func fixFor(st pgmigrate.Statement, ref tableRef) string {
 	return fixUnclassified
 }
 
-// refusal is the refusal of st, of migration m, on ref. One of an alter table subcommand the reader
-// does not classify is refused at any size by CI too (LargeTableRefusal.atAnySize), since it fails
-// the store's classification test; judge reaches no statement pgmigrate.AnySizeRefusal refuses.
 func (g *runGuard) refusal(m pgmigrate.Migration, st pgmigrate.Statement, ref tableRef, why, fix string) *LargeTableRefusal {
 	_, unclassifiedAlter := st.(pgmigrate.UnclassifiedAlter)
 	return &LargeTableRefusal{Migration: m.Name, Statement: statementForm(st), Table: ref.name.String(), Index: ref.index.String(), Limit: g.bound, Fix: fix, why: why,
 		atAnySize: unclassifiedAlter}
 }
 
-// statementForm is st's form, as a refusal names it.
 func statementForm(st pgmigrate.Statement) string {
 	switch s := st.(type) {
 	case pgmigrate.IndexBuildStatement:
@@ -946,8 +791,6 @@ func statementForm(st pgmigrate.Statement) string {
 	return strings.TrimPrefix(fmt.Sprintf("%T", st), "pgmigrate.")
 }
 
-// typeSpelling is a type as a refusal names it, from the reader's separate fields: its written
-// schema but public and pg_catalog, its decoded name, its modifiers and a [] for each dimension.
 func typeSpelling(schema, name string, dimensions int, modifiers []string) string {
 	if schema != "" && schema != "public" && schema != "pg_catalog" {
 		name = schema + "." + name

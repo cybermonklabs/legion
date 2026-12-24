@@ -132,10 +132,6 @@ var withoutOwableIndexes = os.Getenv(WithoutOwableIndexesEnv) == "1"
 // so no process builds the dropped indexes again.
 func WithoutOwableIndexes() bool { return withoutOwableIndexes }
 
-// templateSuffix ends the name of each template this package builds: "_no_owable" where
-// WithoutOwableIndexesEnv is 1, and nothing otherwise. So a template without the owable indexes
-// never stands in for one that holds them: Open's, the server's, which a process of the other kind
-// finds by its name (openScheme), and each of the binary's own (makeTemplate).
 var templateSuffix = func() string {
 	if withoutOwableIndexes {
 		return "_no_owable"
@@ -181,12 +177,6 @@ func Open(t testing.TB) *store.Store {
 // retires (store.Store.RetireIndexes), as a boot does after its migrations on a table this small
 // and once it serves: a build of Open's template. So every clone of it, and every Filled and Built
 // copy, holds the search indexes and no retired index, and a search reads them as on a booted
-// server; templateForm names both steps. Where WithoutOwableIndexesEnv is 1 it then drops the
-// owable indexes (dropOwableIndexes), which the template's name, not templateForm, tells apart
-// (openScheme). The templates of a database history (migrateWith's other callers) hold no search
-// index and every index their migrations built, as a boot of that history left them, and the later
-// Migrate a test runs over one builds and drops none either. It closes its pool before it returns,
-// so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
 	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
 		return database.Migrate(ctx)
@@ -207,11 +197,6 @@ func migrateWithThisTree(databaseURL string) error {
 	})
 }
 
-// dropOwableIndexes drops, with drop index if exists, each index of database's owable set
-// (store.Store.OwableIndexes) that stands on it (standingOwableIndexes), on a template being built
-// where WithoutOwableIndexesEnv is 1, and writes one line to stderr: `storetest: dropped <n> of the
-// <m> owable indexes from <name>`, the database database is opened on. For Open's template that is
-// its build, which the build's rename then gives the template's name.
 func dropOwableIndexes(ctx context.Context, database *store.Store) error {
 	owable, standing, err := standingOwableIndexes(ctx, database)
 	if err != nil {
@@ -230,9 +215,6 @@ func dropOwableIndexes(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// checkNoOwableIndexStands answers an error that names each index of database's owable set that
-// stands on it (standingOwableIndexes): the check of each database Open, OpenFrom, OpenFilled and
-// OpenBuilt hand out where WithoutOwableIndexesEnv is 1 (clone).
 func checkNoOwableIndexStands(ctx context.Context, database *store.Store) error {
 	_, standing, err := standingOwableIndexes(ctx, database)
 	if err != nil {
@@ -248,9 +230,6 @@ func checkNoOwableIndexStands(ctx context.Context, database *store.Store) error 
 	return fmt.Errorf("the owable indexes %s stand on the database, though %s=1 drops each from every template", strings.Join(names, ", "), WithoutOwableIndexesEnv)
 }
 
-// standingOwableIndexes reads database's owable set (store.Store.OwableIndexes) and answers how
-// many indexes it holds and the schema and name of each of them that stands on database as an
-// index, in order.
 func standingOwableIndexes(ctx context.Context, database *store.Store) (owable int, standing []pgx.Identifier, err error) {
 	indexes, err := database.OwableIndexes()
 	if err != nil {
@@ -599,9 +578,6 @@ func serverFromEnv() (raw string, set bool, err error) {
 // clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
 // drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
 // store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
-// (withTestDeadline). Where WithoutOwableIndexesEnv is 1 it fails t, naming the index, where an
-// index of the owable set stands on the database (checkNoOwableIndexStands), so no test of such a
-// run reads a database that holds one, whoever made the template it copies.
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -1236,11 +1212,6 @@ func templateSessions(ctx context.Context, connection *pgxpool.Conn, template st
 // (createFrom: OpenFilled's from is Open's template, the server's, and so is a Built's whose From
 // is nil; OpenFrom's is template1, as is a Built's whose From is Template1, and another Built's is
 // the binary's own, and those take none), runs with JIT off, is brought to what the template holds
-// by fill, given its name and its connection string, where WithoutOwableIndexesEnv is 1 loses the
-// owable indexes fill left (dropOwableIndexes) and ends its name in templateSuffix, and is then
-// closed to connections. Each template it makes is the binary's own, which Run drops; Open's, the
-// server's, is serverTemplate's. end and bounded are its maker's connect end, a test's
-// (testdb.ConnectEnd) or TestMain's (testwait.MainGiveUpAt): they bound each of its admin
 // statements' wait (adminExecUntil) and the connects of fill's connection string
 // (testdb.WithConnectEnd). step names fill in fill's error ("<step> template database: …") and in
 // the error a fill that ended its test leaves. A caller after the maker gets what the maker got:

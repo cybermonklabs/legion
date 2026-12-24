@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// unclassifiedAlters names each alter table subcommand of set's forward migrations (set laid out as
-// the embedded one, its files under migrations/) that the statement reader reads as
-// pgmigrate.UnclassifiedAlter, with its file and its words, and each file the reader refuses: the
-// guard refuses such a subcommand on a large table, so none reaches it unread.
 func unclassifiedAlters(set fs.FS) []string {
 	names, err := fs.Glob(set, "migrations/*.up.sql")
 	if err != nil {

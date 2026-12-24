@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// declaration is a row of declarationsTable on every column but owed_since: the time of the
-// transaction that recorded its build, which each database writes at its own run, as
-// schema_migrations' applied_at, and which no file writes.
 type declaration struct {
 	version     int
 	table       string
@@ -33,7 +30,6 @@ func declaredText(d declaration, ok bool) string {
 	return d.String()
 }
 
-// declaredIndex is the key of declarationsTable: an index's schema and name.
 type declaredIndex struct {
 	schema, name string
 }
@@ -42,9 +38,6 @@ func (i declaredIndex) String() string {
 	return i.schema + "." + i.name
 }
 
-// readDeclarations reads the rows of declarationsTable of the database databaseURL names, and logs,
-// labelled label, a database that holds no such table: a runner from before the table migrated it,
-// and declared nothing.
 func readDeclarations(ctx context.Context, log io.Writer, label, databaseURL string) (map[declaredIndex]declaration, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -75,27 +68,13 @@ func readDeclarations(ctx context.Context, log io.Writer, label, databaseURL str
 	return declared, nil
 }
 
-// declarationRunners says which runners applied, on the two sides compareDeclarations compares,
-// the steps whose rows it compares.
 type declarationRunners bool
 
 const (
-	// oneRunner: this binary's runner, over one set, on both sides, so both declared the same
-	// builds, and a row only one side holds is a finding.
-	oneRunner declarationRunners = true
-	// twoRunners: the source commit's runner on one side and this binary's on the other. Each
-	// leaves out the indexes its own lists retire or no longer owe, and one from before
-	// declarationsTable declares none, so a row only one side holds is logged, not compared.
+	oneRunner  declarationRunners = true
 	twoRunners declarationRunners = false
 )
 
-// compareDeclarations holds the declarations (declarationsTable) of built, a database whose run
-// started from the baseline and then applied the steps builtSteps, to those of other, whose run
-// applied otherSteps. A baseline runs no marked build, so built holds no row of a version outside
-// builtSteps. Of the versions both runs applied as steps, each row equals the other side's row of
-// its index on every column but owed_since, and a row only one side holds is a finding or logged,
-// as runners says. Every other row is logged: it is of a file the baseline covers, which built's
-// run did not apply, or of one that an earlier runner applied in other before its run.
 func compareDeclarations(ctx context.Context, log io.Writer, otherLabel, other, builtLabel, built string, otherSteps, builtSteps map[int]bool, runners declarationRunners) []finding {
 	otherRows, err := readDeclarations(ctx, log, otherLabel, other)
 	if err != nil {
@@ -132,7 +111,6 @@ func compareDeclarations(ctx context.Context, log io.Writer, otherLabel, other, 
 	return findings
 }
 
-// stepVersions is the version of each step of plan.
 func stepVersions(plan pgmigrate.Plan) map[int]bool {
 	versions := make(map[int]bool, len(plan.Steps))
 	for _, m := range plan.Steps {

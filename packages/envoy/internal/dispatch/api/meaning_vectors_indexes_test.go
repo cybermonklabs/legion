@@ -46,8 +46,6 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	}
 }
 
-// meaningVectorGraph says whether the graph of meaning_vectors_p_<key> stands, and whether it is
-// valid, ready and live.
 func meaningVectorGraph(t *testing.T, database *store.Store, key string) (found, valid bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `select to_regclass($1) is not null,

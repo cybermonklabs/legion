@@ -9,28 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// depthCondition is depthCheck's condition, for the parent's name, why its being a partition refuses
-// the statement, whether the measure's relation is an attach's partition, and why that partition's
-// being partitioned refuses it.
 const depthCondition = `case
 			when (select dispatch_measure_p.relispartition from pg_catalog.pg_class dispatch_measure_p
 				where dispatch_measure_p.oid = pg_catalog.to_regclass(%[1]s)) then %[2]s
 			when %[3]t and dispatch_measure_s.dispatch_measure_kind = 'p' then %[4]s
 		end`
 
-// sizeCheck is what decides a statement on a table above the bound (the large-table allow-list,
-// store/README.md, "Migration guardrails"): why the guard refuses it there and its fix, and, for a
-// conditional entry, the SQL of the condition the measure reads from the catalog (measure), ""
-// where the statement is refused above the bound whatever else.
 type sizeCheck struct{ why, fix, condition string }
 
-// rebuildWhy is why the guard refuses, on a table above the bound, a kind it refuses there whatever
-// else.
 const rebuildWhy = "it builds or rebuilds an index of the table, or rewrites the table, in the release path"
 
-// allowListEntry is st's entry of the allow-list on ref, for a kind tableOf gives a table: false
-// where the list admits st's kind whatever its table's size; its default refuses. A statement the
-// reader read only in part is refused above the bound whatever its kind.
 func allowListEntry(m pgmigrate.Migration, st pgmigrate.Statement, ref tableRef) (sizeCheck, bool) {
 	if why := pgmigrate.ReadInPart(st); why != "" {
 		return sizeCheck{why: "the reader read it only in part (" + why + "), and on a table above the bound the guard admits only a statement the reader consumed whole", fix: fixReadWhole}, true
@@ -55,15 +43,8 @@ func allowListEntry(m pgmigrate.Migration, st pgmigrate.Statement, ref tableRef)
 	return sizeCheck{why: rebuildWhy, fix: fixFor(st, ref)}, true
 }
 
-// onlyCondition is the condition of a build on only a relation: PostgreSQL builds no index of a
-// partitioned table's partitions there, and on any other relation it builds the index as a plain
-// build does.
 const onlyCondition = `case when dispatch_measure_s.dispatch_measure_kind <> 'p' then 'it builds on only a relation that is not partitioned at the statement, which builds its index as a plain build does' end`
 
-// addColumnCheck is AddColumn's entry: an inline unique or primary key builds an index, and a stored
-// generated, an identity or a serial column rewrites the table, as the statement's text says; else
-// the measure reads addColumnCondition, and a column of a keyword type or a pg_catalog-qualified one
-// with no default call, which has none, is admitted whatever the table's size.
 func addColumnCheck(column pgmigrate.AddedColumn) (sizeCheck, bool) {
 	switch {
 	case column.Unique:
@@ -84,16 +65,6 @@ func addColumnCheck(column pgmigrate.AddedColumn) (sizeCheck, bool) {
 	return sizeCheck{why: "it rewrites the table", fix: fixAddedColumn, condition: condition}, true
 }
 
-// addColumnCondition is the SQL of an added column's condition, "" where it has none to read: for
-// each function its default names, where the call reaches it (searchedSchemas), a name the catalog
-// holds no function of there, one of which a schema other than pg_catalog holds an overload, one
-// that runs a query or reads a relation it is given (pgmigrate.QueryFunctions), or one of which
-// pg_catalog holds a volatile overload; and, for a type other than a keyword type or a
-// pg_catalog-qualified one, where its written schema reaches it, a name no type bears there, or,
-// but for an array, a chain of domains of the types of that name there that holds a constraint, or
-// whose default calls a volatile function, a function outside pg_catalog or one that runs a query.
-// A function outside pg_catalog counts as volatile whatever the catalog marks it, since it can call
-// one that writes rows before the statement builds.
 func addColumnCondition(column pgmigrate.AddedColumn) string {
 	var conditions []string
 	for _, call := range column.DefaultCalls {
@@ -109,10 +80,6 @@ func addColumnCondition(column pgmigrate.AddedColumn) string {
 	return "coalesce(" + strings.Join(conditions, ", ") + ")"
 }
 
-// searchPath is the schemas where PostgreSQL finds an object a statement names with schema
-// written, "" for none (a RelationName reads a written public as none): that schema alone, else
-// pg_catalog and public, the schemas besides a session's temporary one that the runner's
-// search_path reaches.
 func searchPath(schema string) []string {
 	if schema == "" {
 		return []string{"pg_catalog", "public"}
@@ -120,7 +87,6 @@ func searchPath(schema string) []string {
 	return []string{schema}
 }
 
-// searchedSchemas is searchPath(schema) as a SQL array.
 func searchedSchemas(schema string) string {
 	names := searchPath(schema)
 	for i, name := range names {
@@ -129,8 +95,6 @@ func searchedSchemas(schema string) string {
 	return "array[" + strings.Join(names, ", ") + "]::pg_catalog.text[]"
 }
 
-// queryFunctions is the SQL array of pgmigrate.QueryFunctions, the pg_catalog functions that run a
-// query or read a relation they are given.
 func queryFunctions() string {
 	names := pgmigrate.QueryFunctions()
 	for i, name := range names {
@@ -139,8 +103,6 @@ func queryFunctions() string {
 	return "array[" + strings.Join(names, ", ") + "]::pg_catalog.text[]"
 }
 
-// defaultCallCondition is a default call's condition: the function's name, queryFunctions, the
-// schemas the call reaches (searchedSchemas) and the call as written.
 const defaultCallCondition = `(select case
 			when pg_catalog.count(*) = 0 then 'its default calls ' || %[4]s || ', of which no schema of ' || pg_catalog.array_to_string(%[3]s, ', ')
 				|| ' holds a function, so the guard counts it as volatile and the column as rewriting the table'
@@ -153,10 +115,6 @@ const defaultCallCondition = `(select case
 			and dispatch_measure_f.pronamespace in (select dispatch_measure_n.oid from pg_catalog.pg_namespace dispatch_measure_n
 				where dispatch_measure_n.nspname::pg_catalog.text = any(%[3]s)))`
 
-// domainChain is the recursive CTE dispatch_measure_d of the oid of each domain of each chain of
-// the types of the name %[1]s, a SQL text expression, that a schema of %[2]s, a SQL text array
-// (searchPath), holds: the guard's read before the run (guardFactsQuery) and the measure
-// (domainCondition) read one chain.
 const domainChain = `dispatch_measure_d(dispatch_measure_oid) as (
 			select dispatch_measure_y.oid from pg_catalog.pg_type dispatch_measure_y
 			where dispatch_measure_y.typname::pg_catalog.text = %[1]s and dispatch_measure_y.typtype = 'd'
@@ -169,15 +127,8 @@ const domainChain = `dispatch_measure_d(dispatch_measure_oid) as (
 			where dispatch_measure_b.typtype = 'd'
 		)`
 
-// storedCallsPattern is the regexp_matches pattern, a SQL literal, of each function a stored node
-// tree (typdefaultbin, adbin) calls, its oid in the second group: PostgreSQL records no pg_depend
-// row for a built-in function, so the tree's text is read.
 const storedCallsPattern = `':(funcid|opfuncid) ([0-9]+)'`
 
-// domainCondition is an added column's type's condition, of SQL expressions: the type's decoded
-// name, the query functions (queryFunctions), the schemas its written schema reaches
-// (searchedSchemas) and the type as a refusal writes it. array says the column is an array of the
-// type, which a nullable column with no default rewrites nothing for, whatever its element.
 func domainCondition(name string, array bool, functions, schemas, written string) string {
 	return `(with recursive ` + fmt.Sprintf(domainChain, name, schemas) + fmt.Sprintf(`, dispatch_measure_k(dispatch_measure_name) as (
 			select dispatch_measure_y.typname::pg_catalog.text from dispatch_measure_d
@@ -207,11 +158,6 @@ func domainCondition(name string, array bool, functions, schemas, written string
 		end)`, name, array, functions, schemas, written)
 }
 
-// alterColumnTypeCheck is AlterColumnType's entry: a using clause rewrites the table; a target
-// written with a schema other than pg_catalog is one whose casts alterColumnTypeCondition, which
-// reads pg_catalog's and public's types, cannot judge; and a target written with a modifier or as
-// an array, or one the grammar reads with a modifier (bpchar(1), bit(1)), coerces each value, as
-// the statement's text says; else the measure reads alterColumnTypeCondition.
 func alterColumnTypeCheck(s pgmigrate.AlterColumnType) sizeCheck {
 	target := s.Type
 	switch {
@@ -230,18 +176,10 @@ func alterColumnTypeCheck(s pgmigrate.AlterColumnType) sizeCheck {
 		condition: fmt.Sprintf(alterColumnTypeCondition, sqlText(s.Column), sqlText(target), collation)}
 }
 
-// targetCollation is the collation of pg_catalog's type of the target's name, "" for none.
 const targetCollation = `coalesce((select dispatch_measure_n.collname::pg_catalog.text from pg_catalog.pg_type dispatch_measure_t
 			join pg_catalog.pg_collation dispatch_measure_n on dispatch_measure_n.oid = dispatch_measure_t.typcollation
 			where dispatch_measure_t.typname::pg_catalog.text = %[1]s and dispatch_measure_t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace), '')`
 
-// alterColumnTypeCondition is a type change's condition, for the column, the target and the
-// change's collation, its collate or else the target's: it refuses where the table holds no column
-// of that name, where the collation is not the column's, where the column is of the target type
-// already, where pg_catalog holds no type of the target's name or public holds one too, where
-// pg_cast casts the column's type to it otherwise than binary-coercibly, and where an index of the
-// table, of a partition or of an inheritance child names the column (pg_index.indkey, or a pg_depend
-// row from the index to it for an expression or a predicate).
 const alterColumnTypeCondition = `(select case
 			when dispatch_measure_a.attnum is null then 'the catalog holds no column ' || %[1]s || ' of the table'
 			when %[3]s <> coalesce(dispatch_measure_l.collname::pg_catalog.text, '') then 'its collation ' || %[3]s || ' is not the column''s '
@@ -276,19 +214,10 @@ const alterColumnTypeCondition = `(select case
 		left join pg_catalog.pg_type dispatch_measure_y on dispatch_measure_y.oid = dispatch_measure_a.atttypid
 		left join pg_catalog.pg_collation dispatch_measure_l on dispatch_measure_l.oid = dispatch_measure_a.attcollation)`
 
-// attachCondition is the SQL of an attach's condition on the partition, for its parent.
 func attachCondition(s pgmigrate.AttachPartition) string {
 	return fmt.Sprintf(attachTemplate, sqlText(pgx.Identifier{"public", s.Table.Name}.Sanitize()))
 }
 
-// attachTemplate is an attach's condition, for the parent's name: each index of the parent
-// (pg_index) with the kind of constraint it backs (pg_constraint), and each valid index of the
-// partition that is not attached already with the kind of its, whether or not the run created
-// either; it refuses where two indexes of the parent share a definition, and where an index of the
-// parent has no index of its definition on the partition that backs a constraint of the kind it
-// backs, so PostgreSQL would build one. A definition is PostgreSQL's writing of the index
-// (pg_get_indexdef) with its name, its table and the only it writes for a partitioned index left
-// out.
 const attachTemplate = `(with dispatch_measure_pi(dispatch_measure_name, dispatch_measure_def, dispatch_measure_con) as (
 			select dispatch_measure_c.relname::pg_catalog.text, ` + indexDefinitionSQL + `, ` + indexConstraintSQL + `
 			from pg_catalog.pg_index dispatch_measure_x join pg_catalog.pg_class dispatch_measure_c on dispatch_measure_c.oid = dispatch_measure_x.indexrelid
@@ -313,8 +242,6 @@ const attachTemplate = `(with dispatch_measure_pi(dispatch_measure_name, dispatc
 						and (dispatch_measure_a.dispatch_measure_con = '' or dispatch_measure_b.dispatch_measure_con = dispatch_measure_a.dispatch_measure_con))
 				order by dispatch_measure_a.dispatch_measure_name limit 1)))`
 
-// indexDefinitionSQL and indexConstraintSQL are attachTemplate's definition of the index
-// dispatch_measure_x and the kind of constraint it backs, "" for none.
 const (
 	indexDefinitionSQL = `pg_catalog.regexp_replace(pg_catalog.pg_get_indexdef(dispatch_measure_x.indexrelid), '^(CREATE (UNIQUE )?INDEX) \S+ ON (ONLY )?\S+ ', '\1 ')`
 	indexConstraintSQL = `coalesce((select dispatch_measure_k.contype::pg_catalog.text from pg_catalog.pg_constraint dispatch_measure_k

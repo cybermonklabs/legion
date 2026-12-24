@@ -15,21 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// This file holds the rule CI holds each migration a change adds to Dispatch's store before the
-// merge (store/README.md, "Migration guardrails"). A database migrated from the change's base by
-// the runner, with a row in every table (seedEveryTable), applies the added migrations through
-// the runner and its guard at the store's real bound, so every form the guard refuses at any size
-// and every text its list admits stand as the guard holds them. The runner applies each added
-// migration one top-level statement at a time (Store.statementCheck), and addedRule reads the
-// catalog right before and right after each: PostgreSQL resolves every name and every fact the
-// rule judges, and the statement reader only says what kind of statement each is.
-
-// largeTableReviewed opens the rule's waiver: a -- comment of it, with a reason after it, between
-// the end of the statement before and a statement's first token admits a form of that statement
-// that has no cheap route.
 const largeTableReviewed = "-- pgmigrate:large-table-reviewed"
 
-// The routes the rule's refusals give.
 const (
 	markedBuildRoute  = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
 	uniqueBuildRoute  = "an added migration builds no unique index of a table of its base without `concurrently` and no waiver: write a marked unique build whose index holds the key, with no constraint (drop the constraint first if it exists), in a migration of its own whose first line is `-- pgmigrate:non-transactional`; or merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the table stays below the bound in production, after the statement for a rewrite, or, for a table above the bound before the statement, that the release accepts the guard's refusal, which the guard gives at the step on a table above its bound"
@@ -39,12 +26,6 @@ const (
 	definitionsRoute  = "it builds indexes from the definitions the catalog holds and runs each function they name, with its parameters' defaults and a SQL function's body, which PostgreSQL inlines, inside the statement, where the guard's measure of the table before the statement cannot see what that function writes: merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the reviewer read each function the definitions name and that the table stays below the bound in production through the statement, or, for a table above the bound before the statement, that the release accepts the guard's refusal"
 )
 
-// addedRule is the rule over one database, the Store.statementCheck of a run of head's added
-// migrations. base holds the oid of each relation the database held before the change; marked
-// holds each table the change created that a statement filled from a relation of the base (fill).
-// It keeps each refusal as a line naming the migration, the statement's form and the route, and the
-// time its catalog reads took; unpinned says that a statement of the run moved a pinned setting,
-// which the rule refused.
 type addedRule struct {
 	admitted pgmigrate.AdmittedTexts
 	bound    int64
@@ -57,10 +38,6 @@ type addedRule struct {
 	unpinned bool
 }
 
-// addedReading is a migration's text as the rule reads it: its top-level statements, each as the
-// runner applies it (pgmigrate.ReadPieces, at pgmigrate.StatementTexts' boundaries), the text
-// before each since the end of the statement before, and the entry of the store's list that names
-// it, where one does.
 type addedReading struct {
 	pieces []pgmigrate.Piece
 	gaps   []string
@@ -68,18 +45,11 @@ type addedReading struct {
 	landed bool
 }
 
-// judged is a statement the rule judges by its kind: a top-level statement under the waiver that
-// stands before it, or a statement of a new entry's do body that pgmigrate.BodyDDL lifts, under the
-// waiver the entry's reason stands as.
 type judged struct {
 	statement pgmigrate.Statement
 	waived    bool
 }
 
-// pieceCheck is what the rule read right before a top-level statement: the statements it judges,
-// the catalog, what the transaction had done to each relation (activity), whether the waiver
-// stands before it, whether the rule refused it already, and the tables whose new file, or new
-// index storage, after it is a rewrite whatever rows they hold.
 type pieceCheck struct {
 	migration pgmigrate.Migration
 	index     int
@@ -92,11 +62,6 @@ type pieceCheck struct {
 	rewrites  []rewriteCheck
 }
 
-// rewriteCheck is a table whose tree, after a statement of a rewrite form, holds a new file only
-// where the statement rewrote it: the form as a refusal names it, the column an added column's
-// statement adds, whose default the rule reads, "" for none, and whether index storage the tree did
-// not hold before is a rebuild too, as for a type change, which rebuilds each index of its column
-// under a new oid, but not for an added column, whose inline key builds an index of its own.
 type rewriteCheck struct {
 	table   int64
 	form    string
@@ -104,19 +69,12 @@ type rewriteCheck struct {
 	indexes bool
 }
 
-// activity is what the transaction had done to each table at a moment: its count of sequential
-// and index scans and its count of rows inserted, updated and deleted (pg_stat_xact_user_tables),
-// and the value of each pinned setting (pinnedSettings) then.
 type activity struct {
 	scans    map[int64]int64
 	writes   map[int64]int64
 	settings map[string]string
 }
 
-// ruleRelation is a table or an index of public as the catalog holds it at a moment: its name, its
-// relkind (r, p, i or I), its file (relfilenode), an index's table and the key it is ("unique",
-// "primary key", "exclusion", or "" for none), the tables it is a partition or an inheritance child
-// of, and whether the table holds a row of its own and whether it or a member of its tree does.
 type ruleRelation struct {
 	name     string
 	kind     string
@@ -128,17 +86,12 @@ type ruleRelation struct {
 	tree     bool
 }
 
-// ruleSnapshot is the catalog at a moment: each relation by oid, the children of each, and each
-// stored expression or column that depends on a counted function (tiedObjects), by a key that
-// changes with the object, to what it is and what it depends on.
 type ruleSnapshot struct {
 	rels     map[int64]*ruleRelation
 	children map[int64][]int64
 	tied     map[string]string
 }
 
-// newAddedRule reads the relations of public that store's database holds, the change's base, for a
-// run of the change's added migrations.
 func newAddedRule(ctx context.Context, store *Store) (*addedRule, error) {
 	r := &addedRule{admitted: store.admittedTexts(), bound: store.LargeTableBytes(), base: map[int64]bool{}, marked: map[int64]bool{}, readings: map[int]addedReading{}}
 	snapshot, err := readRelations(ctx, store.Pool)
@@ -151,7 +104,6 @@ func newAddedRule(ctx context.Context, store *Store) (*addedRule, error) {
 	return r, nil
 }
 
-// reading is m's reading, read once.
 func (r *addedRule) reading(m pgmigrate.Migration) addedReading {
 	if reading, ok := r.readings[m.Version]; ok {
 		return reading
@@ -168,9 +120,6 @@ func (r *addedRule) reading(m pgmigrate.Migration) addedReading {
 	return reading
 }
 
-// pieceGaps is the text of sql before each of pieces since the semicolon that ends the piece
-// before: the space and comments after it, a waiver's among them. A comment between the piece
-// before and its semicolon is that piece's, so it waives nothing after it.
 func pieceGaps(sql string, pieces []pgmigrate.Piece) []string {
 	gaps := make([]string, len(pieces))
 	for i, piece := range pieces {
@@ -183,9 +132,6 @@ func pieceGaps(sql string, pieces []pgmigrate.Piece) []string {
 	return gaps
 }
 
-// pastSemicolon is the offset right after the first semicolon of sql from at up to end that no
-// comment holds, or end where none stands there: between two pieces stand only space, comments
-// and the semicolon that ends the first.
 func pastSemicolon(sql string, at, end int) int {
 	for at < end {
 		switch {
@@ -206,7 +152,6 @@ func pastSemicolon(sql string, at, end int) int {
 	return end
 }
 
-// blockCommentLength is the length of the block comment text begins with, nested ones included.
 func blockCommentLength(text string) int {
 	depth := 0
 	for i := 0; i < len(text); i++ {
@@ -225,8 +170,6 @@ func blockCommentLength(text string) int {
 	return len(text)
 }
 
-// waived says whether gap, space and comments, holds a largeTableReviewed line comment with a
-// reason after it. A -- squawk-ignore comment, or any other, is no waiver.
 func waived(gap string) bool {
 	for at := 0; at < len(gap); {
 		switch {
@@ -249,10 +192,6 @@ func waived(gap string) bool {
 	return false
 }
 
-// before reads the catalog right before piece of m and judges each statement it holds by its
-// kind, on the relation PostgreSQL resolves its written name to now. A landed entry of the list is
-// not judged. Its last read is what the transaction did to each relation (activity), so none of
-// the rule's own reads falls between it and the statement.
 func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, piece int) error {
 	start := time.Now()
 	defer func() { r.reads += time.Since(start) }()
@@ -299,12 +238,6 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 	return nil
 }
 
-// after reads the catalog right after the piece before read, on the piece's own transaction, first
-// what the transaction did to each table and the pinned settings, marks each table the piece wrote
-// as the base's where it read a relation of the base (fill), and refuses a piece after which a
-// pinned setting differs from its pin. Where its kind left it unrefused, it judges what the piece
-// did to the catalog: a new index that is not unique on a relation of the base, waived or not, and
-// every other effect where no waiver stands before it (judgeEffect).
 func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, piece int) error {
 	check := r.piece
 	if check == nil || check.migration.Version != m.Version || check.index != piece {
@@ -355,8 +288,6 @@ func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.
 	return err
 }
 
-// deeperTrees names a table that after holds below a partition of a partitioned table, at depth
-// two or more of a partition tree, and before did not, or "".
 func deeperTrees(before, after ruleSnapshot) string {
 	for _, oid := range slices.Sorted(maps.Keys(after.rels)) {
 		if partitionDepth(after, oid) > 1 && partitionDepth(before, oid) <= 1 {
@@ -366,8 +297,6 @@ func deeperTrees(before, after ruleSnapshot) string {
 	return ""
 }
 
-// partitionDepth is how many partitioned tables stand above the table oid in snapshot's partition
-// tree, through each partitioned parent: 1 for a partition of a root.
 func partitionDepth(snapshot ruleSnapshot, oid int64) int {
 	depth := 0
 	for rel := snapshot.rels[oid]; rel != nil && rel.table == 0; depth++ {
@@ -385,9 +314,6 @@ func partitionDepth(snapshot ruleSnapshot, oid int64) int {
 	return depth
 }
 
-// adopt marks as the base's each table that a relation of the base, or a table marked so, is a
-// partition or an inheritance child of in snapshot, at any depth: a table counts as the base's
-// from the attach or inherit on, a detach included.
 func (r *addedRule) adopt(snapshot ruleSnapshot) {
 	for oid, rel := range snapshot.rels {
 		if rel.table != 0 || !r.base[oid] && !r.marked[oid] {
@@ -404,10 +330,6 @@ func (r *addedRule) adopt(snapshot ruleSnapshot) {
 	}
 }
 
-// counts says whether the relation oid counts as the base's in snapshot: its oid, or one of a
-// table it is a partition or an inheritance child of, at any depth, was the base's or a table the
-// change filled from it, or so was a member of its tree, or a member of its tree holds a row. An
-// index counts with its table.
 func (r *addedRule) counts(snapshot ruleSnapshot, oid int64) bool {
 	rel := snapshot.rels[oid]
 	if rel == nil {
@@ -447,8 +369,6 @@ func (r *addedRule) counts(snapshot ruleSnapshot, oid int64) bool {
 	return false
 }
 
-// where names the relation oid in snapshot as a refusal does: its name, and whether it counts as
-// the base's.
 func (r *addedRule) where(snapshot ruleSnapshot, oid int64) string {
 	name := "a relation the catalog does not hold"
 	if rel := snapshot.rels[oid]; rel != nil {
@@ -460,14 +380,6 @@ func (r *addedRule) where(snapshot ruleSnapshot, oid int64) string {
 	return name + ", a table the change creates that holds no row"
 }
 
-// judgeKind judges j, a statement of m, by its kind on the relation its written name resolves to
-// in snapshot: a build of an index that is not unique without concurrently, other than on only a
-// partitioned table, and a reindex, of a relation of the base are refused, waived or not; a unique
-// key, a primary-key or exclusion constraint and an index's alter on a relation of the base, and a
-// cluster, a table rewrite form, an attach, a partition of and a reindex on any table, pass only
-// with the waiver, and so does a type change the guard counts as a rewrite form (typeChangeWhy). A
-// marked build passes. It answers the refusal, or "", and the tables of an added column and of a
-// type change the guard admits, which judgeEffect judges by what PostgreSQL did to them.
 func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, j judged, snapshot ruleSnapshot) (string, []rewriteCheck, error) {
 	at := func(n pgmigrate.RelationName) (int64, bool, error) {
 		oid, err := resolve(ctx, q, n)
@@ -575,11 +487,6 @@ func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigr
 	return "", nil, nil
 }
 
-// typeChangeWhy is why the guard counts s, a type change, as a rewrite form right now, whatever the
-// table's size: its entry's reason the statement's text gives (alterColumnTypeCheck), else its
-// condition, which the guard's own measure (stepVerdict) reads from the catalog, at any size; "" where
-// the guard admits it. A change the guard refuses there can leave the table and its indexes as they
-// were, as a new collation of an unindexed column does, so no effect after it shows one.
 func typeChangeWhy(ctx context.Context, q pgmigrate.Querier, s pgmigrate.AlterColumnType) (string, error) {
 	entry := alterColumnTypeCheck(s)
 	if entry.condition == "" {
@@ -596,10 +503,6 @@ func typeChangeWhy(ctx context.Context, q pgmigrate.Querier, s pgmigrate.AlterCo
 	return *why, nil
 }
 
-// columnRewriteForm is the rewrite form the reader's text gives an added column, whatever the
-// table holds: identity, stored generated, or of a serial type; "" for none. A volatile default
-// or a constrained domain, the column's or its domain's, the catalog shows instead (judgeEffect),
-// and a virtual generated column rewrites nothing.
 func columnRewriteForm(column pgmigrate.AddedColumn) string {
 	switch {
 	case column.Identity:
@@ -612,16 +515,6 @@ func columnRewriteForm(column pgmigrate.AddedColumn) string {
 	return ""
 }
 
-// judgeEffect judges what check's piece did to the catalog, snapshot after it, where no waiver
-// stands before it; each of these needs the waiver. A table of an added column or of a type change
-// whose tree holds, after it, a new file or a new index's storage (rewritten), whatever rows it
-// holds, and an added column whose default calls a pg_catalog function that runs a query or reads
-// a relation it is given (pgmigrate.QueryFunctions), which counts as volatile, are rewrites. So is
-// a table that holds a row before and after it and has a new file, but for one a truncate emptied
-// wherever the piece ran it (emptied). A new unique, primary-key or exclusion index of a relation
-// of the base needs the waiver too (newIndexRefusal), and so does a new stored expression or column
-// that depends on a counted function (tiedObjects), the expression or predicate of a marked build
-// the step recorded owed among them (owedBuildTies).
 func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check *pieceCheck, now activity, snapshot ruleSnapshot, reach func() (pieceReach, error)) (string, error) {
 	form, name := pieceForm(check.piece), check.migration.Name
 	for _, rewrite := range check.rewrites {
@@ -674,15 +567,11 @@ func (r *addedRule) judgeEffect(ctx context.Context, q pgmigrate.Querier, check 
 	return "", nil
 }
 
-// newFile says whether the relation oid has, in after, another file than it had in before.
 func newFile(before, after ruleSnapshot, oid int64) bool {
 	was, is := before.rels[oid], after.rels[oid]
 	return was != nil && is != nil && was.filenode != is.filenode && is.filenode != 0
 }
 
-// rewritten says how PostgreSQL rewrote the table oid or a member of its tree, as before holds the
-// tree, between before and after: a table of the tree in a new file, or, where indexes, an index of
-// one in storage that no index of the tree had before; "" where it did neither.
 func rewritten(before, after ruleSnapshot, oid int64, indexes bool) string {
 	tree := []int64{oid}
 	for i := 0; i < len(tree); i++ {
@@ -711,9 +600,6 @@ func rewritten(before, after ruleSnapshot, oid int64, indexes bool) string {
 	return ""
 }
 
-// defaultQueryCall is the first function of pgmigrate.QueryFunctions that the default of the
-// column of table, as PostgreSQL stores it (the funcid and opfuncid of pg_attrdef.adbin, since
-// pg_depend records no dependency on a pg_catalog function), calls, or "".
 func defaultQueryCall(ctx context.Context, q pgmigrate.Querier, table int64, column string) (string, error) {
 	var calls []string
 	err := q.QueryRow(ctx, `select array(select p.proname::text
@@ -729,12 +615,6 @@ func defaultQueryCall(ctx context.Context, q pgmigrate.Querier, table int64, col
 	return "pg_catalog." + calls[0], nil
 }
 
-// newIndexRefusal refuses check's piece where a relation of the base holds, after it, an index with
-// storage that it did not hold before: where unique is false, one that is no key, which no waiver
-// admits, as a plain build of a table of the base; where unique is true, a unique, primary-key or
-// exclusion one, which needs the waiver. An attach, a partition of and a type change, which build a
-// table's indexes from the definitions the catalog holds, are judged by their kind and their
-// rewrite instead.
 func (r *addedRule) newIndexRefusal(check *pieceCheck, snapshot ruleSnapshot, unique bool) string {
 	for _, placed := range check.piece.Placed {
 		switch s := placed.Statement.(type) {
@@ -763,10 +643,6 @@ func (r *addedRule) newIndexRefusal(check *pieceCheck, snapshot ruleSnapshot, un
 	return ""
 }
 
-// owedBuildTies is what tiedObjects reads with the index of check's piece built, where the piece is
-// a marked build that the step recorded owed, so the catalog holds no index of its name after it:
-// the build without concurrently in a transaction the rule rolls back, so the expression and
-// predicate it would store are judged as where the step builds it. Nil for any other piece.
 func owedBuildTies(ctx context.Context, q pgmigrate.Querier, check *pieceCheck) (map[string]string, error) {
 	if !check.migration.NonTransactional {
 		return nil, nil
@@ -800,8 +676,6 @@ func owedBuildTies(ctx context.Context, q pgmigrate.Querier, check *pieceCheck) 
 	return readTied(ctx, trial)
 }
 
-// plainBuild is s, a marked build, written without concurrently from the reader's reading of it:
-// its index and table, each name quoted (sqlName), and its definition as written.
 func plainBuild(s pgmigrate.IndexBuildStatement) string {
 	var unique, only string
 	if s.Unique {
@@ -813,9 +687,6 @@ func plainBuild(s pgmigrate.IndexBuildStatement) string {
 	return fmt.Sprintf("create %sindex if not exists %s on %s%s %s", unique, sqlName(s.Index), only, sqlName(s.Table), s.Definition)
 }
 
-// markedBuildBytes is the size the step compares with the bound for a marked build of table: one
-// above the bound for a table that counts as the base's, so its build is recorded owed as on a
-// deployed database, and its real size otherwise (tableBytes).
 func (r *addedRule) markedBuildBytes(ctx context.Context, q pgmigrate.Querier, table string) (int64, error) {
 	start := time.Now()
 	defer func() { r.reads += time.Since(start) }()
@@ -833,7 +704,6 @@ func (r *addedRule) markedBuildBytes(ctx context.Context, q pgmigrate.Querier, t
 	return tableBytes(ctx, q, table)
 }
 
-// buildForm writes s as a refusal names it, on table: create [unique] index [name] on [only] table.
 func buildForm(s pgmigrate.IndexBuildStatement, table string) string {
 	form := "create index"
 	if s.Unique {
@@ -848,8 +718,6 @@ func buildForm(s pgmigrate.IndexBuildStatement, table string) string {
 	return form + " on " + table
 }
 
-// pieceForm names a piece in a refusal: its first top-level statement's kind and written target
-// where the rule judges its kind, else the start of its text.
 func pieceForm(piece pgmigrate.Piece) string {
 	for _, placed := range piece.Placed {
 		if s, ok := placed.Statement.(pgmigrate.IndexBuildStatement); ok && !placed.InBody {
@@ -863,7 +731,6 @@ func pieceForm(piece pgmigrate.Piece) string {
 	return strconv.Quote(text)
 }
 
-// prefixed is s after prefix, or "" where s is empty.
 func prefixed(prefix, s string) string {
 	if s == "" {
 		return ""
