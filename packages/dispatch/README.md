@@ -1123,6 +1123,15 @@ Formats 3, 4 and 5 retain their original five Inbox server parts, so published r
 
 ### Page weight
 
+CI runs `//packages/dispatch:route_budget_test` against `//packages/dispatch:route_budget_web_dist`, which uses the production build inputs and adds only `--manifest`. The manifest is not shipped in the Envoy image.
+The test checks which chunks each route loads and reports the raw JavaScript bytes for each route, the entry and other chunks, plus the gzip-9 entry size. It compares raw bytes with `web/route-budgets.json`.
+To run the budget command from this directory on a build without test hooks:
+
+```sh
+env -u DISPATCH_TEST_HOOKS bun run build:web -- --manifest
+bun run check:bundle-budget
+```
+
 `bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
 It reads production through `dispatch proxy`, which carries reads alone, and sends no write.
 

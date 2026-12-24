@@ -15,7 +15,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  inboxQuery,
+  inboxRowSnapshotAt,
+  usersQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -987,6 +993,8 @@ function AnsweredShortRow({
   );
 }
 
+const askListRows = new WeakMap<InboxRow, InboxListRow>();
+
 const InboxShortRow = memo(function InboxShortRow({
   age,
   ordinalIndex,
@@ -1045,26 +1053,30 @@ const InboxShortRow = memo(function InboxShortRow({
  *   controls that defer or reroute the question. Too narrow a line wraps them as whole
  *   controls, and a refusal from Snooze or Assign to me is a full-width line inside the group.
  */
-function InboxCardRow({
+const InboxCardRow = memo(function InboxCardRow({
   ask,
   group: groupKey,
   marked,
   onAnswered,
   onMark,
   onRelease,
-  ordinal,
+  ordinalIndex,
+  ordinalTotal,
   row,
   section,
-  threadUpdatedAt,
   viewer,
-}: InboxRowProps & {
+}: Omit<InboxRowProps, "ordinal"> & {
   ask: InboxRow;
   onAnswered: AskAnswered;
-  /** Timestamp of the Inbox snapshot that supplied this row's initial thread. */
-  threadUpdatedAt: number;
+  ordinalIndex: number | undefined;
+  ordinalTotal: number | undefined;
   /** The signed-in person's lowercase email; "Assign to me" writes it. */
   viewer: string;
 }): ReactNode {
+  const ordinal =
+    ordinalIndex === undefined || ordinalTotal === undefined
+      ? undefined
+      : { index: ordinalIndex, total: ordinalTotal };
   const { name, reads } = useControlName(ask, ordinal);
   // The optimistic assignee takes the issue out of `isUnassigned` at the press, so the row draws
   // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
@@ -1111,12 +1123,12 @@ function InboxCardRow({
       <AskCard
         ask={ask}
         initialThread={{ ask, ...ask.thread }}
-        initialThreadUpdatedAt={threadUpdatedAt}
+        initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
         onAnswered={onAnswered}
       />
     </InboxRowShell>
   );
-}
+});
 
 /** A Reply or an Agent row where the question rows are cards: the row's mark over the card's
  *  shell, whose thread body - and whose **Dismiss** - is written elsewhere. */
@@ -2041,10 +2053,14 @@ function InboxBody({
     (): InboxListRow[] =>
       done
         ? []
-        : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
-            ask,
-            kind: "ask",
-          })),
+        : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => {
+            let row = askListRows.get(ask);
+            if (row === undefined) {
+              row = { ask, kind: "ask" };
+              askListRows.set(ask, row);
+            }
+            return row;
+          }),
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
@@ -5187,13 +5203,16 @@ function InboxBody({
       );
     }
     if (row.kind === "ask") {
+      const { ordinal, ...card } = shared;
       return (
         <InboxCardRow
-          {...shared}
+          {...card}
           ask={row.ask}
           key={id}
-          onAnswered={recordAnswered}
-          threadUpdatedAt={inbox.dataUpdatedAt}
+          onAnswered={answerDrawnRow}
+          onMark={markShortRow}
+          ordinalIndex={ordinal?.index}
+          ordinalTotal={ordinal?.total}
           viewer={viewer}
         />
       );

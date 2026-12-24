@@ -1,10 +1,9 @@
 diff --git a/packages/dispatch/web/src/api/query-refresh.ts b/packages/dispatch/web/src/api/query-refresh.ts
-index 79e6f16b79489..420c974b8d530 100644
 --- a/packages/dispatch/web/src/api/query-refresh.ts
 +++ b/packages/dispatch/web/src/api/query-refresh.ts
-@@ -630,7 +630,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
-           Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-         );
+@@ -634,7 +634,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
+     Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
+   );
    if (wait > 0) {
 -    driveAfter(state, queryClient, hash, wait);
 +    // Planted fault (e2e/planted-faults/b6): the scheduler loses the refresh the interval holds

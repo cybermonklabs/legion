@@ -32,6 +32,7 @@ import {
   specArtifact,
   stubDocumentBridge,
 } from "../features/margin/margin-fixture";
+import { issueMarginCommentsKey } from "../features/margin/useMarginItems";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
@@ -350,7 +351,7 @@ export function marginClient(comments: readonly Comment[]): QueryClient {
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], comments);
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
   return queryClient;
 }
 

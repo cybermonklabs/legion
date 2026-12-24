@@ -146,6 +146,7 @@ interface QueryRecord {
   failed?: number;
   /** The timer that will start a refresh the interval holds back. */
   timer?: number;
+  settled?: number;
   /** The checks waiting for the response of a fetch that is out (a first load or a refetch) to
    *  land. */
   deferred?: DeferredCheck;
@@ -387,6 +388,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       return;
     }
     const record = state.queries.get(hash);
+    if (
+      query.meta?.refreshAfterSettle === true &&
+      (action.type === "error" || (action.type === "success" && action.manual !== true))
+    ) {
+      recordOf(state, hash).settled = Date.now();
+    }
     if (action.type === "error") {
       if (record?.order !== undefined && !isCancelledError(action.error)) {
         record.order.refused = record.order.started;
@@ -620,15 +627,12 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     holdUntilShown(state, queryClient);
     return;
   }
-  const started = record?.started;
+  const lastRead = Math.max(record?.started ?? -Infinity, record?.settled ?? -Infinity);
   // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  const wait =
-    started === undefined
-      ? 0
-      : Math.min(
-          MIN_REFETCH_INTERVAL_MS,
-          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-        );
+  const wait = Math.min(
+    MIN_REFETCH_INTERVAL_MS,
+    Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
+  );
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
@@ -683,6 +687,19 @@ function driveAfter(
     if (record !== undefined) record.timer = undefined;
     drive(state, queryClient, hash);
   }, ms);
+}
+
+export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, delay: number): void {
+  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") return;
+  const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
+  const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
+  if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) return;
+  const state = schedulerFor(queryClient);
+  const hash = query.queryHash;
+  if (state.owed.has(hash)) return;
+  owe(state, query, nextTurn(state));
+  if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
 /**
