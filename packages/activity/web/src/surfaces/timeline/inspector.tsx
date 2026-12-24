@@ -12,6 +12,7 @@ import {
 import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
+import { changeEffectHref, mergedPullChange } from "../change-effect/link";
 import { markerTone } from "./plot";
 import {
   activeEffortLabel,
@@ -131,25 +132,36 @@ function Events({
         <EmptyState label="No events" message="No events were recorded in this window." />
       )}
       <ol className="event-list">
-        {rows.map((event) => (
-          <li key={event.id}>
-            <Row className="evidence-row">
-              <time dateTime={event.at}>{stamp(event.at)} UTC</time>
-              <div>
-                <span className="event-kind" data-tone={markerTone(event.kind)}>
-                  {words(event.kind)}
-                </span>
-                {event.href ? (
-                  <a className="text-link" href={event.href}>
-                    {event.label}
-                  </a>
-                ) : (
-                  <p>{event.label}</p>
-                )}
-              </div>
-            </Row>
-          </li>
-        ))}
+        {rows.map((event) => {
+          const change = mergedPullChange(event);
+          return (
+            <li key={event.id}>
+              <Row className="evidence-row">
+                <time dateTime={event.at}>{stamp(event.at)} UTC</time>
+                <div>
+                  <span className="event-kind" data-tone={markerTone(event.kind)}>
+                    {words(event.kind)}
+                  </span>
+                  {event.href ? (
+                    <a className="text-link" href={event.href}>
+                      {event.label}
+                    </a>
+                  ) : (
+                    <p>{event.label}</p>
+                  )}
+                  {change && (
+                    <a
+                      className="text-link mt-1 block w-fit"
+                      href={changeEffectHref(selection, change)}
+                    >
+                      Measure change effect
+                    </a>
+                  )}
+                </div>
+              </Row>
+            </li>
+          );
+        })}
       </ol>
       {query.hasNextPage && !query.isFetchNextPageError && (
         <Button pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
