@@ -1310,7 +1310,7 @@ test("an approval request whose second document's state is read after Approve pa
   );
   const ask = twoDocumentApproval();
   const watched = watchedOpen();
-  const { view } = renderPane({ ask, openTiming: watched.open });
+  const { client, view } = renderPane({ ask, openTiming: watched.open });
   view.container.id = "main-content";
   try {
     await questionDrawn(ask);
@@ -1333,6 +1333,7 @@ test("an approval request whose second document's state is read after Approve pa
           .map((item) => item.textContent)
       ).toEqual(["spec.md v4 · Awaiting approval", "verification.md v2 · Approved"])
     );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const late = (await taggedInView(ask)).filter((element) => !first.includes(element));
     act(() => watched.paint(firstPaints));
     expect(watched.mark).not.toHaveBeenCalled();
