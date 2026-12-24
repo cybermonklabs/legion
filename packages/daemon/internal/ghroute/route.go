@@ -26,7 +26,7 @@ type Target struct {
 	WritesNothing       bool
 	PrivateNames        bool
 	PrivateNamesGraphQL bool
-	FileArguments       []FileArgument
+	FileArguments       []leakguard.GhFileArgument
 	RewrittenArgs       []string
 	PrintsOnly          bool
 }
@@ -34,11 +34,6 @@ type Target struct {
 type TargetOptions struct {
 	PrivateNames bool
 	ReadBranch   func() (string, error)
-}
-
-type FileArgument struct {
-	Index int
-	Path  string
 }
 
 func printsOnly(command []string) Target {
@@ -226,11 +221,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	}
 	if privateNames || graphQL {
 		sent.AttachedText = parsed.attachedText
-		for i := range parsed.files {
-			parsed.files[i].Index += len(argv) - len(rest)
-		}
-	} else {
-		parsed.files = nil
+	}
+	for i := range parsed.files {
+		parsed.files[i].Index += len(argv) - len(rest)
 	}
 	var rewritten []string
 	if expandedEndpoint != "" {
@@ -299,7 +292,7 @@ type ghArgs struct {
 	positionals     []string
 	firstPositional int
 	values          map[string][]string
-	files           []FileArgument
+	files           []leakguard.GhFileArgument
 	attachedText    []string
 	booleans        map[string]bool
 	help            bool

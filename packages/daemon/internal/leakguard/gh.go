@@ -8,12 +8,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 type GhRequest struct {
 	Args                []string
+	FileArguments       []GhFileArgument
 	Stdin               io.Reader
 	Repo                string
 	PrivateNames        bool
@@ -22,6 +28,11 @@ type GhRequest struct {
 	Sent                *GhSent
 	WritesNothing       bool
 	ProvenCheck         string
+}
+
+type GhFileArgument struct {
+	Index int
+	Path  string
 }
 
 type StdinUse int
@@ -35,7 +46,8 @@ const (
 
 type GhAnswer struct {
 	Stdin []byte
-	Files map[string]string
+	Args  []string
+	Files []*os.File
 	Read  GhRead
 }
 
@@ -83,17 +95,37 @@ func (g *Guard) step(step Step) {
 
 const WhatGhCall = "the gh call"
 
-func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
-	var answer GhAnswer
+func (g *Guard) GhCall(ctx context.Context, req GhRequest) (answer GhAnswer, err error) {
 	g.step(StepCheck)
 	check, err := g.sharedCheck(WhatGhCall)
 	if err != nil {
 		return answer, err
 	}
 	defer check.remove()
+	call := readGhArgv(req.Args)
+	sent := req.Sent
+	if sent == nil && call.upload == "" {
+		sent = &call.sent
+	}
+	var kept ghKept
+	if check.path != "" || req.PrivateNames || req.PrivateNamesGraphQL || value(g.base(), RulesFileVar) != "" {
+		if kept, err = g.keepGhFiles(sent); err != nil {
+			return answer, err
+		}
+	}
+	defer kept.remove()
+	if answer.Args, answer.Files, err = kept.send(req); err != nil {
+		return answer, err
+	}
+	defer func() {
+		if err != nil {
+			closeGhFiles(answer.Files)
+			answer.Args, answer.Files = nil, nil
+		}
+	}()
 	if check.path != "" {
 		checkedOnly := req.WritesNothing && !req.PrivateNamesGraphQL && provenCheck(check, req.ProvenCheck)
-		if answer.Stdin, err = g.ghGuard(ctx, check, req); err != nil {
+		if answer.Stdin, err = g.ghGuard(ctx, check, kept.checked(req)); err != nil {
 			return answer, err
 		}
 		if checkedOnly {
@@ -130,22 +162,17 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		}
 	}
 	g.step(StepRules)
-	call := readGhArgv(req.Args)
 	if call.endpoint.kind == ghEndpointStoredAsSent && call.fieldsAsBody {
 		return answer, &SetupFailure{
 			What: WhatGhCall,
 			Why:  "GitHub stores the body of a call to " + shownText(call.endpoint.text) + " as gh sends it, and gh sends this call's fields as that body, one JSON document, which this guard reads one field at a time; send the asset's bytes with --input <file> or --input -",
 		}
 	}
-	sent := req.Sent
 	if sent == nil {
-		if call.upload != "" {
-			return answer, &SetupFailure{
-				What: WhatGhCall,
-				Why:  call.upload + " uploads the file it names, which this guard does not read, so the call sends nothing; write the text in --body or --body-file, which it reads",
-			}
+		return answer, &SetupFailure{
+			What: WhatGhCall,
+			Why:  call.upload + " uploads the file it names, which this guard does not read, so the call sends nothing; write the text in --body or --body-file, which it reads",
 		}
-		sent = &call.sent
 	}
 	endpointKind := call.endpoint.kind
 	if sent.API != nil {
@@ -165,22 +192,17 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		stdin := Record{Label: "the gh call's standard input", Text: stdinText}
 		records = append(records, stdinRecords(stdin, sent.stdinUse, sent.stdinFields, endpointKind)...)
 	}
-	if (privateNames != nil || req.PrivateNamesGraphQL) && len(sent.Files) != 0 {
-		answer.Files = make(map[string]string, len(sent.Files))
-	}
+	texts := make(map[string]string, len(sent.Files))
 	for _, named := range sent.Files {
-		text, held := answer.Files[named.Path]
+		text, held := texts[named.Path]
 		if !held {
-			text, err = readGhFile(named)
-			if err != nil {
+			if text, err = readGhFile(named, kept.paths[named.Path]); err != nil {
 				if req.PrivateNamesGraphQL {
 					return answer, unreadablePrivateGraphQL()
 				}
 				return answer, err
 			}
-			if answer.Files != nil {
-				answer.Files[named.Path] = text
-			}
+			texts[named.Path] = text
 		}
 		record := Record{Label: named.Path, Text: text}
 		switch {
@@ -197,7 +219,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		buffered = &stdinText
 	}
 	if req.PrivateNamesGraphQL {
-		if err := g.checkPrivateGraphQL(ctx, req, sent, buffered, answer.Files, records); err != nil {
+		if err := g.checkPrivateGraphQL(ctx, req, sent, buffered, texts, records); err != nil {
 			return answer, err
 		}
 	}
@@ -206,7 +228,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 			return answer, err
 		}
 		if sent.API != nil && sent.API.Content != "" {
-			decoded, err := privateNamesHistoryContent(sent.API, buffered, answer.Files)
+			decoded, err := privateNamesHistoryContent(sent.API, buffered, texts)
 			if err != nil {
 				return answer, err
 			}
@@ -266,20 +288,152 @@ const maxGhFile = 1 << 20
 
 const maxGhFileSaid = ", the most this guard reads of what a call sends"
 
-func readGhFile(named GhFile) (string, error) {
-	text, err := readBounded(named.Path, maxGhFile)
+func readGhFile(named GhFile, kept string) (string, error) {
+	text, err := readBounded(kept, maxGhFile)
 	var failed *boundedReadError
 	if !errors.As(err, &failed) {
 		return string(text), err
 	}
+	return "", ghFileFailure(named, failed, maxGhFileSaid)
+}
+
+func ghFileFailure(named GhFile, failed *boundedReadError, said string) error {
 	why := failed.phrase
 	if failed.longer {
-		why += maxGhFileSaid
+		why += said
 	}
-	return "", &SetupFailure{
+	return &SetupFailure{
 		What: WhatGhCall,
 		Why:  "the file " + shownText(named.Option) + " names, " + shownText(named.Path) + ", " + why,
 		Err:  failed.err,
+	}
+}
+
+const maxGhKept = 64 << 20
+
+const maxGhKeptSaid = ", the most the shared check reads of a file a call sends"
+
+type ghKept struct {
+	dir   string
+	paths map[string]string
+}
+
+func (g *Guard) keepGhFiles(sent *GhSent) (ghKept, error) {
+	if sent == nil || len(sent.Files) == 0 {
+		return ghKept{}, nil
+	}
+	kept := ghKept{paths: map[string]string{}}
+	unkept := func(err error) (ghKept, error) {
+		kept.remove()
+		return ghKept{}, &SetupFailure{What: WhatGhCall, Why: "the files the call sends could not be kept where only this role can reach them", Err: err}
+	}
+	under, err := copyBase(g.privateBase, g.privateFallback)
+	if err != nil {
+		return unkept(err)
+	}
+	if kept.dir, err = os.MkdirTemp(under, "gh-files-"); err != nil {
+		return unkept(err)
+	}
+	if err := os.Chmod(kept.dir, 0o700); err != nil {
+		return unkept(err)
+	}
+	for _, named := range sent.Files {
+		if _, held := kept.paths[named.Path]; held {
+			continue
+		}
+		path := filepath.Join(kept.dir, strconv.Itoa(len(kept.paths)))
+		if err := keepGhFile(named, path); err != nil {
+			kept.remove()
+			return ghKept{}, err
+		}
+		kept.paths[named.Path] = path
+	}
+	return kept, nil
+}
+
+func keepGhFile(named GhFile, path string) error {
+	source, err := os.Open(named.Path)
+	if err != nil {
+		return ghFileFailure(named, &boundedReadError{phrase: "could not be opened", err: withoutPath(err)}, maxGhKeptSaid)
+	}
+	defer source.Close()
+	copied, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return &SetupFailure{What: WhatGhCall, Why: "the file " + shownText(named.Option) + " names could not be kept", Err: err}
+	}
+	n, err := io.Copy(copied, io.LimitReader(source, maxGhKept+1))
+	if closed := copied.Close(); err == nil {
+		err = closed
+	}
+	switch {
+	case err != nil:
+		return ghFileFailure(named, &boundedReadError{phrase: "could not be kept", err: withoutPath(err)}, maxGhKeptSaid)
+	case n > maxGhKept:
+		return ghFileFailure(named, &boundedReadError{phrase: fmt.Sprintf("is longer than %d bytes", maxGhKept), longer: true}, maxGhKeptSaid)
+	}
+	return os.Chmod(path, 0o400)
+}
+
+func (k ghKept) remove() {
+	if k.dir != "" {
+		_ = rolefile.RemoveTree(k.dir)
+	}
+}
+
+func (k ghKept) checked(req GhRequest) GhRequest {
+	if len(req.FileArguments) == 0 {
+		return req
+	}
+	args := slices.Clone(req.Args)
+	for _, operand := range req.FileArguments {
+		if path, ok := k.paths[operand.Path]; ok && operand.Index < len(args) {
+			if prefix, cut := strings.CutSuffix(args[operand.Index], operand.Path); cut {
+				args[operand.Index] = prefix + path
+			}
+		}
+	}
+	req.Args = args
+	return req
+}
+
+func (k ghKept) send(req GhRequest) (_ []string, files []*os.File, err error) {
+	if len(req.FileArguments) == 0 || k.paths == nil {
+		return nil, nil, nil
+	}
+	defer func() {
+		if err != nil {
+			closeGhFiles(files)
+		}
+	}()
+	args := slices.Clone(req.Args)
+	fds := map[string]string{}
+	for _, operand := range req.FileArguments {
+		path, kept := k.paths[operand.Path]
+		prefix, cut := "", false
+		if operand.Index < len(args) {
+			prefix, cut = strings.CutSuffix(args[operand.Index], operand.Path)
+		}
+		if !kept || !cut {
+			return nil, files, &SetupFailure{What: WhatGhCall, Why: "a file the call sends has no kept copy", Err: fmt.Errorf("argument %d names %s", operand.Index, shownText(operand.Path))}
+		}
+		fd, held := fds[operand.Path]
+		if !held {
+			file, err := os.Open(path)
+			if err != nil {
+				return nil, files, &SetupFailure{What: WhatGhCall, Why: "the kept copy of a file the call sends could not be opened", Err: err}
+			}
+			fd = "/dev/fd/" + strconv.Itoa(3+len(files))
+			files = append(files, file)
+			fds[operand.Path] = fd
+		}
+		args[operand.Index] = prefix + fd
+	}
+	return args, files, nil
+}
+
+func closeGhFiles(files []*os.File) {
+	for _, file := range files {
+		file.Close()
 	}
 }
 
