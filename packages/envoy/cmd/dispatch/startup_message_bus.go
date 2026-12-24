@@ -136,6 +136,17 @@ func busCredential(c natscred.Credential) (bus.DialOption, error) {
 	return bus.WithCredential(option, keeper), nil
 }
 
+func subcommandBusCredential(env settingValues) (bus.DialOption, error) {
+	if err := refuseBlankFileSettings(env); err != nil {
+		return nil, err
+	}
+	credential, err := resolveNATSCredential(env)
+	if err != nil {
+		return nil, err
+	}
+	return busCredential(credential)
+}
+
 func busGitHubRate(client *bus.Client) githubRateStore {
 	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
 		ack, err := client.PublishGithubRate(ctx, envelope)

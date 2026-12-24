@@ -120,12 +120,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsCredential, err := resolveNATSCredential(env)
-	if err != nil {
-		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
-		return 1
-	}
-	credential, err := busCredential(natsCredential)
+	credential, err := subcommandBusCredential(env)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

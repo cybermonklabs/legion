@@ -828,3 +828,26 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 		t.Errorf("the status answer holds %+v, want %+v", answer.Statuses, want)
 	}
 }
+
+// ci-backfill reads NATS_NKEY_SEED_FILE through Dispatch's settings table: an empty seed file gets
+// the table's refusal, which names no path, before the backfill asks GitHub anything.
+// Mutant: the connection reads the environment's credential (the refusal names the file's path;
+// fails).
+func TestTheBackfillReadsTheSeedThroughTheSettingsTable(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.github.installation("acme", 7, 15000)
+	empty := writeFile(t, "empty.seed", "")
+	rig.env["NATS_NKEY_SEED_FILE"] = empty
+
+	code, out := rig.run("--steady-hour", "acme=10")
+	const want = "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"
+	if code == 0 || !strings.Contains(out, want) {
+		t.Fatalf("the backfill with an empty seed file exited %d, want non-zero and %q:\n%s", code, want, out)
+	}
+	if strings.Contains(out, empty) {
+		t.Errorf("ci-backfill wrote the seed file's path %q:\n%s", empty, out)
+	}
+	if requests := rig.github.seen(); len(requests) != 0 {
+		t.Errorf("the refused backfill asked GitHub %v", requests)
+	}
+}
