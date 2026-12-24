@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b2.WorkerMeter
+import Engine.Proofs.R9.QuietSample
 
 namespace Engine.V7.Proofs.R12b2
 
@@ -69,6 +70,50 @@ theorem workerExhaustionOfRecurringOffer {rules : Rules} (r : Runner rules) (inp
     exact ⟨m, later, _, t, rfl, step, urgent⟩)
   have exhausted := projectedAutonomousWorkerExhaustion r input m id label (fresh m later)
   exact ⟨m, later, exhausted, workerExhaustionFinishes r input (stillExact m later) exhausted⟩
+
+private theorem originalExhaustionOffer (s : RuleRunner.State) (limits : NativeTiming.Limits) (id : Nat)
+    (key : EscalationKey) (configured : s.native.limits = some limits)
+    (running : (world s).daemon.attempts id = some ⟨key, .worker, .running⟩)
+    (budget : limits.workerBudget key.issue ≤ s.native.spent id)
+    (mode : s.keepsMode s.fleet) (quiet : s.native.pendingInput = none) :
+    ∃ t, RuleRunner.Step Original s .daemon (.workerClock (.exhaust id)) t ∧
+      RuleRunner.NativeUrgency.permits Original s (.workerClock (.exhaust id)) := by
+  have keep : s.keepsMode (NativeWorker.endAttempt s.fleet id key) := by
+    intro issue attached
+    exact mode issue attached
+  have normal : Original.allowsNormal s.native := by
+    unfold RuleRunner.Rules.allowsNormal
+    rw [quiet]
+    trivial
+  exact ⟨_, .workerClock s limits configured (.exhaust _ _ id key running budget) keep, Or.inr (Or.inl normal)⟩
+
+private theorem spendNeverDecreases (r : Runner Original) (id : Nat) {n m : Nat} (later : n ≤ m) :
+    (r.state n).native.spent id ≤ (r.state m).native.spent id := by
+  induction later with
+  | refl => exact Nat.le_refl _
+  | @step k _ ih => exact Nat.le_trans ih (workerSpentNondecreasing r k id)
+
+/-- If no edge ends a spent worker, its autonomous handler stays available
+at quiet samples. Fairness must then take that exact handler. -/
+theorem persistentSpentWorkerExhausts (r : Runner Original) (input : InputTrace)
+    (fair : Temporal r) {n id : Nat} {key : EscalationKey} {limits : NativeTiming.Limits}
+    (configured : ∀ k, (r.state k).native.limits = some limits)
+    (budget : limits.workerBudget key.issue ≤ (r.state n).native.spent id)
+    (running : ∀ k ≥ n, (world (r.state k)).daemon.attempts id = some ⟨key, .worker, .running⟩)
+    (mode : ∀ k ≥ n, (r.state k).keepsMode (r.state k).fleet)
+    (fresh : ∀ k ≥ n, (r.state k).native.workers.exhausted id = none) :
+    ∃ m ≥ n, (project r input).workerExhausted m id ∧
+      (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩ := by
+  apply workerExhaustionOfRecurringOffer r input fair _ running fresh
+  intro k later
+  obtain ⟨m, after, quiet⟩ := Contracts.Proofs.R9.nextQuietSample r limits k configured
+  have past := Nat.le_trans later after
+  have spend := Nat.le_trans budget (spendNeverDecreases r id past)
+  obtain ⟨t, step, urgent⟩ := originalExhaustionOffer (r.state m) limits id key (configured m)
+    (running m past) spend (mode m past) quiet
+  exact ⟨m, after, t, step, urgent⟩
+
+#print axioms persistentSpentWorkerExhausts
 
 #print axioms workerExhaustionOfRecurringOffer
 
