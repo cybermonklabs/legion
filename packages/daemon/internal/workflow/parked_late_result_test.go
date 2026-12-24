@@ -74,3 +74,46 @@ func TestALateResultWhileParkedBeforeTheChecksBoundOpensItsLookAtTheResume(t *te
 		t.Fatalf("look starts of %s at its resume before its bound = %d, want %d", waitChild, got, looks+1)
 	}
 }
+
+func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing.T) {
+	t.Parallel()
+	lookBound := func(rig *waitRig, check record.ProductionCheck) {
+		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	}
+	for _, tc := range []struct {
+		name   string
+		result bool
+		ends   func(rig *waitRig, check record.ProductionCheck)
+	}{
+		{name: "its look bound ends it", ends: lookBound},
+		{name: "a result comes while it is open, then its look bound ends it", result: true, ends: lookBound},
+		{name: "its checker reports pending", ends: func(rig *waitRig, check record.ProductionCheck) {
+			rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := parkedCheckRig(t)
+			rig.lastLook(waitChild)
+			rig.controllerMoves("backlog", 2)
+			rig.stands(waitChild, phase.Verifying, "backlog")
+			if tc.result {
+				rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
+			}
+			check := rig.check(waitChild)
+			tc.ends(rig, check)
+			if got := rig.check(waitChild); !got.Open() || got.LookOpen || got.Looks != check.Looks {
+				t.Fatalf("the check of %s after its last look %d ended while parked = %+v, want it open with no look: the resume starts what is left", waitChild, check.Looks, got)
+			}
+			looks := len(rig.lookStarts(waitChild))
+			rig.controllerMoves("todo", 3)
+			rig.stands(waitChild, phase.Verifying, "testing")
+			if got := rig.check(waitChild); !got.LookOpen || got.Looks != check.Looks+1 || !got.Last || got.LastWakeKind != check.LastWakeKind {
+				t.Fatalf("the check of %s at its resume = %+v, want its last look %d open, woken as look %d was (%s)", waitChild, got, check.Looks+1, check.Looks, check.LastWakeKind)
+			}
+			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
+				t.Fatalf("look starts of %s at its resume = %d, want %d", waitChild, got, looks+1)
+			}
+		})
+	}
+}

@@ -53,3 +53,38 @@ func TestALookStartQueuedBeforeAParkOfAVerifyingIssueStartsNoChecker(t *testing.
 		})
 	}
 }
+
+func TestALookStartWhoseIssueIsParkedWhileItStoresItsClaimStartsNoChecker(t *testing.T) {
+	t.Parallel()
+	pool, records, issue := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	issue.Phase, issue.Status, issue.LingerUntil = phase.Verifying, "testing", nil
+	putOutboxIssue(t, pool, records, issue)
+	check := openCheck(issue, "a1b2c3d4")
+	check.Generation = issue.Generation
+	putProductionCheck(t, pool, records, check)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	parked := false
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		acts: outboxActs{provision: func(ctx context.Context, _ workspace.Request) (workspace.Workspace, error) {
+			if _, err := pool.Exec(ctx, `update issues set status = 'backlog' where key = $1`, issue.Key); err != nil {
+				return workspace.Workspace{}, err
+			}
+			parked = true
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue.Key}, nil
+		}}}
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Generation: issue.Generation,
+		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, time.Now())
+	start.ID = 58
+	if err := runner.execute(t.Context(), start); err != nil {
+		t.Fatalf("the look start of %s, parked while it stored its claim = %v, want finished without acting", issue.Key, err)
+	}
+	machine, found := sup.Machine(mustClaimToken(t, issue.Key, check.Role))
+	if !parked || !found {
+		t.Fatalf("the controller parked %s while the start stored its claim: %t; the claim is stored: %t; want both", issue.Key, parked, found)
+	}
+	if got := machine.Claim(); got.LastStartRow == start.ID || len(rt.CallsOf("Spawn")) != 0 || len(rt.CallsOf("Resume")) != 0 {
+		t.Fatalf("the checker of %s after a park that committed while its start stored the claim = %s with last start %d, %d spawns and %d resumes, want no start: the second look at the stored issue sees the park",
+			issue.Key, got.State, got.LastStartRow, len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")))
+	}
+}
