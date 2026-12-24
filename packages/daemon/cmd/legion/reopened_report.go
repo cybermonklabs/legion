@@ -15,37 +15,32 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/reopenreport"
 )
 
-// newReopenedReportCommand is `legion reopened-report`, the controller's read of the requests it
-// made for new work on merged issues (D17): for each issue --issue names, the row
-// reopenreport.Read reads from Dispatch with the controller's own Dispatch credential, which
-// --config's controller.yaml names. It writes nothing anywhere. A call with no --config, no
-// --issue, an --issue that is no issue key or a positional word is a usage error, and asks
-// Dispatch nothing.
 func newReopenedReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reopened-report --config <controller.yaml> --issue <KEY>...",
 		Short: "report, for each issue the controller reopened, whether its owner wrote checks or withdrew the request before the change ended",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	configPath := cmd.Flags().String("config", "", "path to the operator-side controller.yaml, whose Dispatch credential the report reads with (required)")
 	issues := cmd.Flags().StringArray("issue", nil, "an issue the controller reopened (repeat it for each issue, at least one)")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		if *configPath == "" {
-			return refuse(cmd, "--config is required")
+			return clicmd.Refuse(cmd, "--config is required")
 		}
 		if len(*issues) == 0 {
-			return refuse(cmd, "--issue is required: name each issue the controller reopened")
+			return clicmd.Refuse(cmd, "--issue is required: name each issue the controller reopened")
 		}
 		for _, key := range *issues {
 			if !legionclaim.IsIssueKey(key) {
-				return refuse(cmd, "--issue %q is no issue key", key)
+				return clicmd.Refuse(cmd, "--issue %q is no issue key", key)
 			}
 		}
 		return runReopenedReport(ctx, *configPath, *issues, os.Getenv, stdout, stderr)
@@ -53,16 +48,10 @@ func newReopenedReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// runReopenedReport reads each issue's row and prints the report (writeReopenedReport). It exits
-// 1 where a row could not be read, and 0 where every row could, a pending row among them. A file
-// it cannot read, or one that names no Dispatch credential it can use, reads nothing: the refusal
-// goes to stderr through the URL rule (printRefusal), and the report prints its unknown line with
-// every total UNKNOWN, so no total reads as a count of zero. getenv is the environment the broker
-// route reads this machine's identity from (reopenedReportReader).
 func runReopenedReport(ctx context.Context, configPath string, issues []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	reader, err := reopenedReportReader(configPath, getenv)
 	if err != nil {
-		printRefusal(stderr, "legion reopened-report", err)
+		redact.PrintRefusal(stderr, "legion reopened-report", err)
 		writeUnknownReopenedReport(stdout, "config")
 		return 1
 	}
@@ -79,14 +68,8 @@ func runReopenedReport(ctx context.Context, configPath string, issues []string, 
 	return 0
 }
 
-// reopenedReportReader is the Dispatch client of the controller's file at configPath, read as
-// `legion controller start` reads it (loadControllerConfig): the strict operator-side loader, and
-// then exactly one credential, the bearer `dispatch_token_file` points at, or this machine's own
-// identity traded at the secrets broker (`dispatch_token_broker`, reopenedReportBroker). A file
-// with no `dispatch_url`, or one that names neither credential, is refused: the report reads only
-// Dispatch. Its reads go over http.DefaultTransport, which both transports take for a nil base.
 func reopenedReportReader(configPath string, getenv func(string) string) (*dispatch.HTTPClient, error) {
-	cfg, err := loadControllerConfig(configPath, "")
+	cfg, err := clicmd.LoadControllerConfig(configPath, "")
 	if err != nil {
 		return nil, err
 	}
@@ -109,28 +92,15 @@ func reopenedReportReader(configPath string, getenv func(string) string) (*dispa
 	return nil, errors.New("dispatch_url is configured with no Dispatch credential: set dispatch_token_file, or dispatch_token_broker: true where this machine proves an identity of its own")
 }
 
-// reopenedReportBroker is the broker client of the controller's `dispatch_token_broker` route
-// (machineBrokerTrade), under a session name of the report's own, new on every run. Its token
-// transport trades at the first request and signs each request's proof
-// (cipherclient.NewTokenTransport).
 func reopenedReportBroker(getenv func(string) string) (*cipherclient.Client, error) {
-	trade, err := machineBrokerTrade(getenv, "legion-reopened-report-"+uuid.NewString(),
+	trade, err := clicmd.MachineBrokerTrade(getenv, "legion-reopened-report-"+uuid.NewString(),
 		"the report trades this machine's own identity", "the report's")
 	if err != nil {
 		return nil, err
 	}
-	return trade.client, nil
+	return trade.Client, nil
 }
 
-// writeReopenedReport prints rows, one fact a line, each line its name, then the issue, then its
-// values: `row` and the category; `start`, the accepted todo's seq= and at=; `change`, the
-// generation; `end`, `merged` with pull_request= and at=, `no_pull_request` with at=, or `open`
-// for a pending row; `version`, each version in the interval, with number=, the quoted actor=,
-// at= and checks=, each check block it changed as its quoted id:change, or none; `withdrawal`,
-// with request=, at= and the quoted reason=; and `unread`, each read that failed, quoted. A value
-// it did not read is UNKNOWN. Then `total` for each category, with its count and its issues, and
-// `assessed`, the count of ended rows that could be read, which the count of
-// instruction_not_followed is over.
 func writeReopenedReport(w io.Writer, rows []reopenreport.Row) {
 	for _, row := range rows {
 		writeReopenedRow(w, row)
@@ -149,22 +119,18 @@ func writeReopenedReport(w io.Writer, rows []reopenreport.Row) {
 	fmt.Fprintf(w, "assessed %d\n", assessed)
 }
 
-// writeReopenedRow prints one row's lines (writeReopenedReport). The actor, each check block's id
-// and the reason are Dispatch's text, so each is quoted (strconv.Quote), and none of them puts a
-// control character on the operator's terminal. What it read failing quotes Dispatch's own words,
-// which can name Dispatch's URL, so each passes the URL rule.
 func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	key := row.Issue
 	fmt.Fprintf(w, "row %s %s\n", key, row.Category)
 	if row.Start != nil {
 		fmt.Fprintf(w, "start %s seq=%d at=%s\n", key, row.Start.Seq, reportTime(row.Start.At))
 	} else {
-		fmt.Fprintf(w, "start %s %s\n", key, unknownCount)
+		_, _ = fmt.Fprintf(w, "start %s %s\n", key, clicmd.UnknownCount)
 	}
 	if row.Change != 0 {
 		fmt.Fprintf(w, "change %s %d\n", key, row.Change)
 	} else {
-		fmt.Fprintf(w, "change %s %s\n", key, unknownCount)
+		_, _ = fmt.Fprintf(w, "change %s %s\n", key, clicmd.UnknownCount)
 	}
 	switch {
 	case row.End != nil && row.End.PullRequest != 0:
@@ -174,7 +140,7 @@ func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	case row.Category == reopenreport.Pending:
 		fmt.Fprintf(w, "end %s open\n", key)
 	default:
-		fmt.Fprintf(w, "end %s %s\n", key, unknownCount)
+		_, _ = fmt.Fprintf(w, "end %s %s\n", key, clicmd.UnknownCount)
 	}
 	for _, version := range row.Versions {
 		checks := make([]string, 0, len(version.Checks))
@@ -195,18 +161,14 @@ func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	}
 }
 
-// writeUnknownReopenedReport is the report of a run that read nothing: its unknown line with the
-// code of what kept it from reading, every total UNKNOWN, and assessed UNKNOWN.
 func writeUnknownReopenedReport(w io.Writer, code string) {
 	fmt.Fprintf(w, "unknown %s\n", code)
 	for _, category := range reopenreport.Categories {
-		fmt.Fprintf(w, "total %s %s\n", category, unknownCount)
+		_, _ = fmt.Fprintf(w, "total %s %s\n", category, clicmd.UnknownCount)
 	}
-	fmt.Fprintf(w, "assessed %s\n", unknownCount)
+	_, _ = fmt.Fprintf(w, "assessed %s\n", clicmd.UnknownCount)
 }
 
-// reportTime is a moment as the report prints it: UTC, RFC 3339, with the fraction of a second
-// Dispatch gave and none where it gave none.
 func reportTime(at time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }

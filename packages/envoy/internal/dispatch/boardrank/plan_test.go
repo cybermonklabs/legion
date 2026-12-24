@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedBoard writes projects and issues straight into database: each card its key, rank and
-// creation time, the second ordinal of 2026.
 func seedBoard(t *testing.T, database *store.Store, cards ...[3]any) {
 	t.Helper()
 	ctx := context.Background()
@@ -56,12 +54,6 @@ func oneOrder(t *testing.T, database *store.Store) []string {
 
 var everyProject = access.VisibilityArgument(model.Viewer{All: true})
 
-// PlanMove of an issue between two neighbours of other projects that share a rank plans a move
-// between equal neighbours: the run is every issue of that rank from the second neighbour on, of
-// any project, whose owners join the writer's and whose projects' rank keys it tries. Allocate
-// then answers the run's new ranks and writes nothing, so the writer's transaction still has no
-// id; WriteRun writes them, and the issue lands between its neighbours, every other issue in its
-// place.
 func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -107,8 +99,6 @@ func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T)
 	}
 }
 
-// Allocate reads the plan's run again under the writer's locks and answers ErrPlanChanged where
-// an issue joined it after the plan, so the writer plans again and locks that issue too.
 func TestAllocateAnswersErrPlanChangedWhenTheRunChanged(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -126,10 +116,6 @@ func TestAllocateAnswersErrPlanChangedWhenTheRunChanged(t *testing.T) {
 	}
 }
 
-// A move that names one neighbour lands next to the issue on that neighbour's other side, which
-// it did not name: PlanMove names that issue among the owners the writer locks, and Allocate
-// answers ErrPlanChanged where another issue stands there under the locks, so the writer plans
-// again and locks that one instead.
 func TestALoneNeighbourLocksTheIssueOnItsOtherSide(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -161,8 +147,6 @@ func TestALoneNeighbourLocksTheIssueOnItsOtherSide(t *testing.T) {
 	}
 }
 
-// NewIssueRank ranks a new issue with no parent after its own project's last issue, as before the
-// one order.
 func TestNewIssueRankGoesAfterItsProjectsLastIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

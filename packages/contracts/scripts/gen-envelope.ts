@@ -10,8 +10,6 @@ type Property = {
   "x-go-type"?: string;
 };
 
-// The root's format is read as the format-first decoders read it: any whole number of at least its
-// minimum, so a higher format past Number.MAX_SAFE_INTEGER, which zod's int() refuses, is one too.
 function zodFormat(prop: Property): string {
   return `z.number().refine(Number.isInteger).min(${prop.minimum})`;
 }
@@ -96,9 +94,6 @@ function goShape(prop: Property): string {
   return fields.join(",\n");
 }
 
-// One traversal of envelopeWireShape, read by two sets of value rules: listenerwire's
-// DecodeEnvelope's legacy rules, and native's stated sender's, which are the generated TypeScript
-// EnvelopeSchema's.
 type ShapeReading = {
   method: string;
   enumValue: string;
@@ -126,10 +121,6 @@ const legacyReading: ShapeReading = {
   recordKeyCheck: "",
 };
 
-// zod's int() takes the double JSON.parse reads when it is whole and safe, at most JSONSequenceMax
-// (Number.MAX_SAFE_INTEGER) from zero, whatever the token's spelling; the reply takes only the
-// schema's literals; objects are read by JSON.parse's keys; and zod's record passes over a
-// __proto__ key, which JSON.parse keeps as an own key.
 const schemaReading: ShapeReading = {
   method: "admits",
   enumValue: `

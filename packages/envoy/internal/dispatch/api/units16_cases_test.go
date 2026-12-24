@@ -11,25 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
-// TestTheBlocksReadAndTheBodyCapCountTheUTF16Cases reads the shared UTF-16 cases
-// (packages/envoy/internal/dispatch/text/testdata/cases/units16.json, whose text is written as the
-// inside of a Go string literal) as the API counts a text: a block's offsets as a write range, and
-// a body's bounds in units.
-//
-// GET /api/v1/comments/{id}/blocks answers each block's offsets in UTF-16 units, counted from the
-// stored body's bytes. For each row whose write_units column is a count, a comment of three
-// paragraphs, "x", the row's text up to its byte offset, and "y", is read back with the paragraph
-// of that cut ending at 3 plus write_units units and "y" starting at 5 plus write_units, the units
-// of "x" and of the two blank lines added. A row whose write_units column says refused has a byte
-// offset inside a character or outside the text, which no block of a stored body starts or ends
-// at, since every block is cut between characters; and a cut that holds a byte that is not UTF-8
-// is no body the comment route stores (unstorableText). The text package's own test holds those
-// rows.
-//
-// A body is bounded in units on each of its blocks, and an ask's answer text on the whole of it:
-// a comment of one paragraph, contracts.DispatchBlockUnits-1 of "a" and a character whose UTF-16
-// form is a surrogate pair, is refused as that block one unit over (itemblocks.Check), and so is
-// an answer of contracts.DispatchEventBodyMax-1 of "a" and the same character.
 func TestTheBlocksReadAndTheBodyCapCountTheUTF16Cases(t *testing.T) {
 	t.Parallel()
 	cases := units16cases.Read(t, "../text/testdata/cases/units16.json")

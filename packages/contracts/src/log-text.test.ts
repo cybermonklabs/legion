@@ -11,9 +11,6 @@ import {
 const TAIL = "TAIL7c1e0b";
 const phrase = (setting: string) => `${setting} ${URL_NOT_PRINTED}`;
 
-// Only a plain http(s) URL prints, as written; every other configured value prints as its
-// setting's fixed phrase. A rule that took the user info, the query or the fragment out would print
-// a piece of a credential wherever the URL parser splits the text otherwise than its writer meant.
 describe("urlForText", () => {
   test.each([
     "https://dispatch.example",
@@ -27,11 +24,8 @@ describe("urlForText", () => {
     expect(urlForText(url, "THE_URL")).toBe(url);
   });
 
-  // Each is a credential the parser would split differently from its writer, or a place one sits.
   test.each([
-    // A password holding an '@' and naming no host: the parser reads the password's tail as one.
     [`https://user:p@ssw0rd${TAIL}`, "an '@' in a password, no host"],
-    // A token holding a '?': the parser reads its head as the host and the rest as a query.
     [`https://tok?en${TAIL}@broker.example`, "a '?' in user info"],
     [`https://tok#en${TAIL}@broker.example`, "a '#' in user info"],
     [`https://user:p%40ss${TAIL}@broker.example`, "an escape in user info"],
@@ -54,8 +48,6 @@ describe("urlForText", () => {
   });
 });
 
-// A request URL a client built from a clean base prints with the path and query the client wrote;
-// from any other base, as the base's phrase.
 describe("requestForText", () => {
   test.each([
     [
@@ -97,8 +89,6 @@ describe("isHttpUrl", () => {
   });
 });
 
-// A library's or the runtime's message repeats what it was handed: a resolver's names the host, a
-// URL parser's error holds the URL, a file read's names the path. Only the class is named.
 describe("errorClass", () => {
   const canary = "canary-7c1e0b";
 

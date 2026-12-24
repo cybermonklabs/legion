@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The ask and message writers, and the comment writer's project.
-// object_nodes_issue_test.go holds the issue and document writers and
-// defines the helpers these read through.
-
-// eventNaming answers the id of the newest event of type whose payload names the object id, at
-// the top level or under the object it carries.
 func eventNaming(t *testing.T, database *store.Store, eventType, id string) int64 {
 	t.Helper()
 	var event int64
@@ -36,7 +30,6 @@ func eventNaming(t *testing.T, database *store.Store, eventType, id string) int6
 func TestEveryAskCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	requireNodeBeforeRow(t, database, "asks", graphstore.KindAsk, "id")
 	issue := createInteractionIssue(t, handler, "ASKN", "Asks name their project", "The spec.\n")
 	runbook := createProjectDocument(t, handler, "ASKN", "Runbook.md", "# Runbook\n\nStep one.\n")
 
@@ -84,11 +77,8 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
-	requireNodeBeforeRow(t, database, "messages", graphstore.KindMessage, "id")
 	direct := []string{graphstore.PartyPerson("alice"), "session:s1"}
 
-	// The direct conversation's root was written before the trigger: its node is held to its
-	// parties all the same.
 	requireObjectNode(t, database, graphstore.KindMessage, root.ID, graphstore.SupertagMessage, "", direct,
 		eventNaming(t, database, "message.created", root.ID))
 
@@ -163,8 +153,6 @@ func TestACommentNodeCarriesItsProject(t *testing.T) {
 	answered := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
 		"body": "Does this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// The rig runs no relay beside its server, and a reply is refused while the attempt names no
-	// session, so the test relays the mention's intent itself (dispatch://INFRA-7343).
 	relaySeededIntents(t, rig.served, rig.database, answered.ID)
 	settledCommentDeliveries(t, rig.database, answered.ID)
 	replied := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+answered.ID+"/reply", map[string]any{

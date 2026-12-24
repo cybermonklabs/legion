@@ -17,8 +17,6 @@ func init() {
 	}
 }
 
-// mergeWindowDecisionEventFields is each member of an event of GET /api/v2/merge-window/decisions
-// with the JSON kind it answers, the contract the verdict-time checker reads.
 var mergeWindowDecisionEventFields = map[string]string{
 	"number": "number", "head": "string", "kind": "string", "source": "string", "source_id": "string",
 	"event_at": "string", "decided_at": "string", "verdict": "string", "changed": "bool",
@@ -42,7 +40,6 @@ type mergeWindowDecisionEventRead struct {
 	} `json:"holders"`
 }
 
-// jsonKindOf is the JSON kind of one encoded value, read from its first byte.
 func jsonKindOf(raw json.RawMessage) string {
 	switch trimmed := bytes.TrimSpace(raw); {
 	case len(trimmed) == 0:
@@ -66,7 +63,6 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice")
-	// Inserted out of event order, so an answer in id order lists the approval before the push.
 	seedExec(t, db, "merge window events", `insert into merge_window_events
 		(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable) values
 		('acme/widgets', 7, 'h7b', 'approved', 'github', '901', '2026-12-07T15:00:00Z', '2026-12-07T15:00:02Z', 'free', false, 'null', 'MERGEABLE'),
@@ -153,8 +149,6 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 			t.Errorf("event %d = %+v, want %+v", index, got, want)
 		}
 	}
-	// A row stored with no holders (the default) and one whose holders are JSON null both answer an
-	// empty list.
 	for _, index := range []int{2, 3} {
 		if holders := string(raw["events"][index]["holders"]); holders != "[]" {
 			t.Errorf("event %d answers holders %s, want []", index, holders)

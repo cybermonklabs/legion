@@ -1,17 +1,5 @@
 package delivery
 
-// ci_results.go is Dispatch's own read of a CI-results run: a completed run of
-// .github/workflows/ci-results-push.yaml on a push, or of .github/workflows/ci-results.yaml on a
-// schedule at main, of a project's default repository. Dispatch reads the run, its caller's file,
-// the spec files at its commit, its attempt's jobs and each reporting job's artifact with its own
-// GitHub App, holds the run to each condition of the read in one order, and writes every result of
-// the run in one transaction with the record of the read, or records the first condition it fails
-// as its refusal (specresults.RecordRead, specresults.RefuseRead). The intake, which hears of a run
-// from GitHub's workflow_run event, and the CI reconcile pass, which lists the runs no event
-// brought, read a run through CIResults.Read. The two workflow files, CIResultsPath and
-// CIResultsPushPath, are named once, in package contracts, whose GithubEnvelopes relays a run of
-// either.
-
 import (
 	"bytes"
 	"context"
@@ -39,19 +27,12 @@ import (
 )
 
 const (
-	// ciResultsBranch is the branch a scheduled run of CIResultsPath runs at, and ciResultsRef the
-	// ref a push run's call of CIResultsPath is taken at, as GitHub's referenced workflows name it.
-	ciResultsBranch = "main"
-	ciResultsRef    = "refs/heads/" + ciResultsBranch
-	// specReportPrefix starts the name of the artifact each job of CIResultsPath uploads its report
-	// as, spec-report--<job id>--<attempt> (specReportArtifact), and specReportFile is the one file
-	// of that artifact's zip: the job's go test -json report.
+	ciResultsBranch  = "main"
+	ciResultsRef     = "refs/heads/" + ciResultsBranch
 	specReportPrefix = "spec-report--"
 	specReportFile   = "report.jsonl"
 )
 
-// specReportArtifact is the name of the artifact job id of attempt uploads its report as:
-// spec-report--<job id>--<attempt>.
 func specReportArtifact(id string, attempt int64) string {
 	return fmt.Sprintf("%s%s--%d", specReportPrefix, id, attempt)
 }
@@ -87,18 +68,8 @@ type CIRunRead struct {
 type CIResults struct {
 	pool   *store.Pool
 	github *githubapp.Client
-	// clock is what every GitHub page read of a Read waits on between its tries (readGitHubPage):
-	// clock.Real, which NewCIResults gives it, or the intake's clock, which newIntake sets.
-	clock pageClock
-	reads specresults.Reads
-	// ignoreCallerShape turns the test of the caller's shape (callerShape) off: the negative
-	// control of the test that holds that rule sets it, and nothing else does.
-	ignoreCallerShape bool
-	// ignoreModelsJobs turns the rule for the report of a job whose checks are all models checks
-	// (modelsOfJob) off, so that every report holds the tests of its job's checks alone
-	// (aChecksTest): the negative control of the test that holds that rule sets it, and nothing
-	// else does.
-	ignoreModelsJobs bool
+	clock  pageClock
+	reads  specresults.Reads
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
@@ -107,14 +78,11 @@ func NewCIResults(pool *store.Pool, github *githubapp.Client) *CIResults {
 	return &CIResults{pool: pool, github: github, clock: clock.Real()}
 }
 
-// ciRunRefusal is the first condition of the read a run fails: its code and its words, which name
-// what GitHub's record of the run showed.
 type ciRunRefusal struct {
 	code  apicode.Code
 	words string
 }
 
-// refusedAs is the refusal of code, its words written from format and args.
 func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 	return &ciRunRefusal{code: code, words: fmt.Sprintf(format, args...)}
 }
@@ -235,9 +203,6 @@ func (c *CIResults) Read(ctx context.Context, project string, key specresults.Ru
 	return CIRunRead{Outcome: specresults.ReadRecorded, Results: len(results)}, nil
 }
 
-// judge holds run, attempt key.Attempt of run key.RunID of owner/name, completed, to the
-// conditions of Read in their order, and answers every result of its report, or the first
-// condition it fails, or an error that leaves the run to the next read.
 func (c *CIResults) judge(ctx context.Context, project string, key specresults.RunKey, owner, name string, run FetchedRun) ([]specresults.Row, *ciRunRefusal, error) {
 	if !strings.EqualFold(run.Repository, key.Repository) {
 		return nil, refusedAs(apicode.RepositoryNotTheProjects,
@@ -278,7 +243,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		if err != nil {
 			return nil, nil, err
 		}
-		if why != "" && !c.ignoreCallerShape {
+		if why != "" {
 			return nil, refusedAs(apicode.CallerShapeRefused,
 				"%s of %s at %s, the caller push run %d ran, %s. Dispatch requires one job with "+
 					"permissions: {contents: read}, uses: %s and optionally with: {depth: ci | deep}, with no other keys.",
@@ -330,12 +295,6 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	return rows, nil, nil
 }
 
-// calledMains is the commit a push run ran main's copy of CIResultsPath at, the commit Dispatch
-// reads the run's jobs at, or why the run's referenced workflows show none: the first of them that
-// calls CIResultsPath of the run's own repository (callsCIResults), at the ref refs/heads/main, at
-// a commit. The repository the path names is the run's, compared with GitHub's name of the run's
-// repository in any case, as GitHub reads a repository's owner and name, and never a literal
-// repository: the file a call names is the repository's own.
 func calledMains(run FetchedRun) (commit, why string) {
 	var named []string
 	for _, called := range run.ReferencedWorkflows {
@@ -353,25 +312,15 @@ func calledMains(run FetchedRun) (commit, why string) {
 		calls, run.Repository, contracts.CIResultsPath, ciResultsRef)
 }
 
-// callsCIResults reports whether path, a referenced workflow's `<owner>/<repo>/<file>@<ref>`, names
-// CIResultsPath of repository: the repository's owner and name in any case, then the file's path
-// exactly, then the "@" before the ref.
 func callsCIResults(path, repository string) bool {
 	return len(path) > len(repository) && strings.EqualFold(path[:len(repository)], repository) &&
 		strings.HasPrefix(path[len(repository):], "/"+contracts.CIResultsPath+"@")
 }
 
-// mainsCall is repository's CIResultsPath at main, for the one job's uses:.
-// Rule 19 (p) of .github/scripts/check-workflow-files.sh holds this repository's caller to
-// callerShape's shape with no with: mapping.
 func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }
 
-// readCaller reads CIResultsPushPath at run's commit with the App, as specresults reads a workflow
-// file, and returns the job id and refusal reason that callerShape found. A file over
-// notes.MaxFileSize, or one whose answer exceeds the response limit, is a fact of the file:
-// why says so. Any other failed read, including the App's 403 or 404, is an error.
 func (c *CIResults) readCaller(ctx context.Context, owner, name string, run FetchedRun) (job, why string, err error) {
 	token, err := c.github.RepositoryToken(ctx, owner, name)
 	if err != nil {
@@ -391,12 +340,6 @@ func (c *CIResults) readCaller(ctx context.Context, owner, name string, run Fetc
 	return job, why, nil
 }
 
-// callerShape returns the id of the first job that calls main's CIResultsPath and the reason
-// Dispatch refuses the caller, if any. Dispatch requires exactly one job with permissions:
-// {contents: read}, uses: mainsCall(repository), and optionally with: {depth: ci | deep}.
-// It compares the repository's owner and name without regard to case. It resolves aliases
-// in values, not keys. Extra or repeated keys, including merge keys, are not allowed in the job,
-// permissions or with mappings.
 func callerShape(content []byte, repository string) (job, why string) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(content, &document); err != nil {
@@ -430,7 +373,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	}
 	permissions, whyPermissions := onlyValue(called, "permissions", "job")
 	uses, whyUses := onlyValue(called, "uses", "job")
-	with, _ := onlyValue(called, "with", "job") // nil where absent or named twice
+	with, _ := onlyValue(called, "with", "job")
 	wantPairs := 2
 	if with != nil {
 		wantPairs++
@@ -462,7 +405,6 @@ func callerShape(content []byte, repository string) (job, why string) {
 	return id, ""
 }
 
-// callerKeys lists the keys of a refused mapping in file order, without resolving key aliases.
 func callerKeys(mapping *yaml.Node) string {
 	keys := make([]string, 0, len(mapping.Content)/2)
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
@@ -474,7 +416,6 @@ func callerKeys(mapping *yaml.Node) string {
 	return strings.Join(keys, ", ")
 }
 
-// callerValue describes a YAML node in a refusal without printing a list or mapping's contents.
 func callerValue(node *yaml.Node) string {
 	switch node.Kind {
 	case yaml.MappingNode:
@@ -496,8 +437,6 @@ func callerValue(node *yaml.Node) string {
 	}
 }
 
-// onlyValue is the value of the one key named key of mapping, what names the mapping in why, or
-// why there is no one such value: mapping is no mapping, holds no such key, or holds it twice.
 func onlyValue(mapping *yaml.Node, key, what string) (*yaml.Node, string) {
 	if mapping.Kind != yaml.MappingNode {
 		return nil, fmt.Sprintf("%s is no mapping of keys", what)
@@ -517,21 +456,16 @@ func onlyValue(mapping *yaml.Node, key, what string) (*yaml.Node, string) {
 	return value, ""
 }
 
-// isCallOf reports whether uses, a job's uses: value, is the string mainsCall(repository), the
-// repository's owner and name in any case and the rest exactly.
 func isCallOf(uses *yaml.Node, repository string) bool {
 	call := mainsCall(repository)
 	return isString(uses) && len(uses.Value) == len(call) &&
 		strings.EqualFold(uses.Value[:len(repository)], repository) && uses.Value[len(repository):] == call[len(repository):]
 }
 
-// isString reports whether node is a scalar YAML reads as a string.
 func isString(node *yaml.Node) bool {
 	return node.Kind == yaml.ScalarNode && node.Tag == "!!str"
 }
 
-// checksJobs is the jobs the checks of tree name, sorted and each once: the job id the test part
-// of each program check names, the jobs whose report the read looks for.
 func checksJobs(tree specgraph.Tree) []string {
 	jobs := map[string]bool{}
 	for _, check := range tree.Checks {
@@ -542,13 +476,6 @@ func checksJobs(tree specgraph.Tree) []string {
 	return slices.Sorted(maps.Keys(jobs))
 }
 
-// reportingJob is the job of the attempt's jobs whose check run GitHub names checkRun, the check
-// run of job id of CIResultsPath (`<caller job> / <job id>` on a push run, which calls the file,
-// and `<job id>` on a scheduled run), where that job reports: nil where the attempt has no job of
-// that name, a job of the run whose name no check names reports nothing, or where GitHub names its
-// conclusion skipped, since a job that its `if:` kept from running uploads no report and its checks
-// get no result from the run. Two jobs of the name are a refusal: the name does not say whose
-// report the one artifact of the job id is.
 func reportingJob(jobs []FetchedJob, checkRun, id string, key specresults.RunKey) (*FetchedJob, *ciRunRefusal) {
 	var named []FetchedJob
 	for _, job := range jobs {
@@ -568,11 +495,6 @@ func reportingJob(jobs []FetchedJob, checkRun, id string, key specresults.RunKey
 	return &named[0], nil
 }
 
-// judgedRun is what judge reads the report of each reporting job of a run with, the same for every
-// job: the reader of CI-results runs (ci), the reader of the run's repository (reader), the run's
-// owner and name, the project it is read for, the spec files at the run's commit (files) and their
-// checks as specresults.Files.Tree reads them (tree), and the run every row is of, but for its
-// check run (base).
 type judgedRun struct {
 	ci                   *CIResults
 	reader               *specresults.Repository
@@ -582,10 +504,6 @@ type judgedRun struct {
 	base                 oauthwire.Run
 }
 
-// readReport reads the report of job, the job of attempt r.base.Attempt of run r.base.ID of
-// r.owner/r.name whose job id is id, and answers a row for each outcome that gets a result, each a
-// result of the checks of r.tree that name the job, or the first condition of Read the job's
-// report fails, or an error that leaves the run to the next read.
 func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) ([]specresults.Row, *ciRunRefusal, error) {
 	if job.HeadSHA != r.base.SHA {
 		return nil, refusedAs(apicode.CheckRunNotTheRuns, "%s", specresults.CheckRunCommitRefusal(
@@ -614,7 +532,6 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 	}
 	planned := specreport.PlanReports(r.tree, id, ran)
 	models, modelsJob := modelsOfJob(r.tree, id)
-	modelsJob = modelsJob && !r.ci.ignoreModelsJobs
 	for _, outcome := range ran {
 		if aChecksTest(r.tree, id, outcome) {
 			continue
@@ -661,11 +578,6 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 	return rows, nil, nil
 }
 
-// listedReport is the artifact of job's report, spec-report--<id>--<attempt>, of run r.base.ID of
-// r.owner/r.name, or the refusal of a run whose listing shows none: GitHub lists no artifact of
-// the name (ARTIFACT_MISSING), names one of them an artifact of another run
-// (ARTIFACT_NOT_THE_RUNS), or lists the newest, the one of the highest id, which is the latest
-// upload, as expired (ARTIFACT_EXPIRED). A failed listing is an error.
 func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob) (FetchedArtifact, *ciRunRefusal, error) {
 	report, runID := specReportArtifact(id, r.base.Attempt), r.base.ID
 	listed, err := ListWorkflowRunArtifacts(ctx, r.ci.clock, r.ci.github, r.owner, r.name, runID, report)
@@ -697,8 +609,6 @@ func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob)
 	return *newest, nil, nil
 }
 
-// aChecksTest reports whether outcome, one test of the report of job id, is the test of a program
-// check of tree that names the job: a go check whose selector picks it (specgraph.MatchTests).
 func aChecksTest(tree specgraph.Tree, id string, outcome specgraph.TestOutcome) bool {
 	return slices.ContainsFunc(tree.Checks, func(check specgraph.Check) bool {
 		if !ofJob(check, id) {
@@ -709,25 +619,10 @@ func aChecksTest(tree specgraph.Tree, id string, outcome specgraph.TestOutcome) 
 	})
 }
 
-// ofJob reports whether check is a program check whose test part names job id.
 func ofJob(check specgraph.Check, id string) bool {
 	return check.Procedure == specgraph.ProcedureProgram && check.Test != nil && check.Test.Job == id
 }
 
-// modelsOfJob is the models that the program checks of tree naming job id name (a check whose
-// selector specgraph.ParseModelSelector refuses adds none), and whether job id is a models job,
-// one whose every program check has the runner models: nil and false at the first check of the
-// job with another runner, and false where no check names the job. A models job runs the models
-// command (tools/models), whose report holds a package models:<id> for each model it runs, with a
-// test for each property of the model whether or not a check names the property, and then the go
-// test events of each model's Go comparison under their own package and test names. So the read
-// takes a test of a package models:<id> where a check of the job names the model <id>, whatever
-// its property, and a test of any other package as the command's copy of a Go comparison, which
-// no models check reads; neither gets a result where no check's selector picks it
-// (specreport.PlanReports). A test of a model that no check of the job names is not taken: the
-// job runs the models its checks name. A job with a check of another runner, as go-checks with
-// its go checks, is no models job: its report is go test's, which holds the tests of its checks
-// alone (aChecksTest).
 func modelsOfJob(tree specgraph.Tree, id string) (models map[string]bool, modelsJob bool) {
 	for _, check := range tree.Checks {
 		if !ofJob(check, id) {
@@ -746,8 +641,6 @@ func modelsOfJob(tree specgraph.Tree, id string) (models map[string]bool, models
 	return models, modelsJob
 }
 
-// valueOf is what s points at, and "" for nil: GitHub's event or branch, which a run read names as
-// nil where GitHub sent none.
 func valueOf(s *string) string {
 	if s == nil {
 		return ""

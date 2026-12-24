@@ -1,5 +1,4 @@
-import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -100,27 +99,18 @@ export function processExists(pid: number): boolean {
   }
 }
 
-export const PS_OPTIONS = {
-  encoding: "utf8",
-  env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
-  timeout: 1_000,
-} as const
+export const processReads = {
+  hasProc: existsSync("/proc/self/stat"),
+  proc: "/proc",
+}
 
 export function procStarted(pid: number): string | undefined {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    const stat = readFileSync(`${processReads.proc}/${pid}/stat`, "utf8")
     return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
   } catch {
     return undefined
   }
-}
-
-export function processStarted(pid: number): string | undefined {
-  const started = procStarted(pid)
-  if (started !== undefined) return started
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], PS_OPTIONS)
-  const fromPs = ps.status === 0 ? ps.stdout.trim() : ""
-  return fromPs === "" ? undefined : `ps:${fromPs}`
 }
 
 export async function pruneStaleSessionHandoffs(stateDirectory: string): Promise<void> {

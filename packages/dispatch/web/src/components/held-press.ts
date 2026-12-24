@@ -1,63 +1,92 @@
-/**
- * The hold on a control that cannot be pressed now: while the write or the read its press started
- * is out, while its step has no page to go to, or while it has nothing to do, as Rename with no
- * new name (`SessionGroupsEditor`) and Move with no epic staged (`IssueTableSelection`). It holds
- * by `aria-disabled` and a press that does nothing (`heldPress`), by a read-only text field
- * (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
- * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
- * and `RefusableButton`'s `busy` holds by the same rule. The hold through a write's answer keeps
- * the armed hand-off of the press that started the write live while it is on (`holdHandOff`).
- * A control held with nothing to do keeps no press live (`armHandOff`).
- */
-import { useEffect, useState } from "react";
+import {
+  type ChangeEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { holdHandOff, type WritePress } from "./focus-place";
+import { takesText } from "../features/shell/keymap";
+import { inputMethodKey } from "../hooks/inputMethodKey";
+import { armHeldControl, holdHandOff, pressIsArmedOwn, type WritePress } from "./focus-place";
 
-/**
- * What a button spreads onto itself to be held while it cannot be pressed - its write is out,
- * its step has no page to go to, it has nothing to do - rather than disabled: `aria-disabled`,
- * and a press that does nothing then. The browser takes the focus off a control that disables
- * itself under the reader's press, dropping a keyboard reader onto the page, and a dialog the
- * press opened would hand the focus back to an opener that can no longer take it. Held, the
- * button keeps the focus and its Tab stop, and the `refused:` variant (`styles.css`) paints it
- * as it paints a disabled one.
- */
+export function armHeldClick(event: MouseEvent<HTMLElement>): void {
+  const { currentTarget, detail } = event;
+  const focused = document.activeElement;
+  if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
+  armHeldControl(currentTarget);
+}
+
 export function heldPress(
   held: boolean,
   press: () => void
-): { "aria-disabled": true | undefined; onClick: () => void } {
+): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
   return {
     "aria-disabled": held || undefined,
-    onClick: () => {
-      if (!held) press();
+    onClick: (event) => {
+      if (held) return;
+      armHeldClick(event);
+      press();
     },
   };
 }
 
-/**
- * What a text field spreads onto itself to be held while a write holds the form it is part of:
- * `aria-disabled`, and read-only, so it takes no typing. It is never disabled, so the field the
- * reader submitted from with Enter keeps the focus, as a held button does (`heldPress`).
- */
-export function heldField(held: boolean): {
+export function heldOrDisabled(
+  held: boolean,
+  idle: boolean
+): {
   "aria-disabled": true | undefined;
-  readOnly: boolean;
+  disabled: boolean;
+  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
 } {
-  return { "aria-disabled": held || undefined, readOnly: held };
+  return {
+    "aria-disabled": held || undefined,
+    disabled: !held && idle,
+    onClickCapture: held || idle ? undefined : armHeldClick,
+  };
 }
 
-/**
- * Whether a control whose press started a write is held: from the first render with `pending`
- * until the commit after `pending` turns false. So the pressed control stays focusable, and takes
- * no second press, while its write and the read after it are out. A list that holds the write
- * itself, as the Inbox does a row's snooze (`useAskSnoozeWrites`) and its Assign to me
- * (`AskAssignWritesProvider`), lets go of the row in the answer's own commit, while this hold is
- * still on. The hold keeps the armed hand-off of the press that started the write live while it
- * is on (`holdHandOff`). For a write that captured its press, the hold uses that press. Otherwise
- * it uses the press armed when the first commit drawing `pending` runs its effects.
- * A hand-off armed at a component's root (`armOnPress`) can then attribute a removal to that
- * press (`causedByReader`). With nothing armed, the hold arms nothing.
- */
+export function heldChoice(
+  held: boolean,
+  change: (event: ChangeEvent<HTMLInputElement>) => void
+): { "aria-disabled": true | undefined; onChange: (event: ChangeEvent<HTMLInputElement>) => void } {
+  return {
+    "aria-disabled": held || undefined,
+    onChange: (event) => {
+      if (held) return;
+      armHeldControl(event.currentTarget);
+      change(event);
+    },
+  };
+}
+
+export function heldField(held: boolean): {
+  "aria-disabled": true | undefined;
+  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
+  onKeyDownCapture: ((event: KeyboardEvent<HTMLElement>) => void) | undefined;
+  readOnly: boolean;
+} {
+  return {
+    "aria-disabled": held || undefined,
+    onClickCapture: held ? undefined : armHeldClick,
+    onKeyDownCapture: held
+      ? undefined
+      : ({ currentTarget, key, nativeEvent, ctrlKey, metaKey }) => {
+          if (inputMethodKey(nativeEvent)) return;
+          if (
+            (key === "Enter" &&
+              (currentTarget instanceof HTMLInputElement || ctrlKey || metaKey)) ||
+            ((key === "Enter" || key === " ") && !takesText(currentTarget))
+          ) {
+            armHeldControl(currentTarget);
+          }
+        },
+    readOnly: held,
+  };
+}
+
 export function useHeldThroughAnswer(pending: boolean, press?: WritePress): boolean {
   const [answering, setAnswering] = useState(false);
   useEffect(() => {
@@ -66,6 +95,11 @@ export function useHeldThroughAnswer(pending: boolean, press?: WritePress): bool
     return () => setAnswering(false);
   }, [pending]);
   const held = pending || answering;
-  useEffect(() => (held ? holdHandOff(press) : undefined), [held, press]);
+  const begunBefore = useRef(pending);
+  useLayoutEffect(() => {
+    if (!held) begunBefore.current = false;
+  }, [held]);
+  const holds = press !== undefined ? press : held && begunBefore.current ? null : undefined;
+  useEffect(() => (held ? holdHandOff(holds) : undefined), [held, holds]);
   return held;
 }

@@ -51,7 +51,6 @@ func ownerRowTable(owner Owner) (table, column string) {
 	return "projects", "key"
 }
 
-// ownerRowHeld probes the owner row from a separate session without waiting.
 func ownerRowHeld(t *testing.T, s *Store, owner Owner) bool {
 	t.Helper()
 	table, column := ownerRowTable(owner)
@@ -83,7 +82,6 @@ func holdOwnerRow(t *testing.T, s *Store, owner Owner) pgx.Tx {
 	return holder
 }
 
-// No read-phase owner lock takes an owner row, and neither a guarded read nor a try waits for one.
 func TestTheOwnerLockDoesNotTakeTheOwnerRow(t *testing.T) {
 	t.Parallel()
 	s, owners := openOwnerLockStore(t)

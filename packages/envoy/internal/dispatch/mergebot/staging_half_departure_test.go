@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// halfDeparture is the departure a split recorded for one pull request, and whether its issue was
-// told.
 type halfDeparture struct {
 	found              bool
 	reason, head, test string
@@ -35,8 +33,6 @@ func readHalfDeparture(t *testing.T, r *stagingRig, split uuid.UUID, number int)
 	return d
 }
 
-// requireHalfDeparture fails t unless split recorded a told not_ready departure of number at head
-// whose cause, its test, is want.
 func requireHalfDeparture(t *testing.T, r *stagingRig, split uuid.UUID, number int, head, want string) {
 	t.Helper()
 	if d := readHalfDeparture(t, r, split, number); !d.found || d.reason != mergebot.LeftNotReady || d.head != head || d.test != want || !d.told {
@@ -44,7 +40,6 @@ func requireHalfDeparture(t *testing.T, r *stagingRig, split uuid.UUID, number i
 	}
 }
 
-// halfChild is the staging started from a half of split, failing t if none started.
 func halfChild(t *testing.T, r *stagingRig, split uuid.UUID) mergebot.Staging {
 	t.Helper()
 	all := r.all(t)
@@ -72,9 +67,6 @@ func consumedHalves(t *testing.T, r *stagingRig, split uuid.UUID) []int {
 	return consumed
 }
 
-// recordBuiltGroup records the group Build makes of in, as the bot does after a window pass, with
-// the in-flight and pending staging members the store reads, and answers whether RecordGroup made
-// a row; r's group is the one it built.
 func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	t.Helper()
 	var now time.Time
@@ -102,8 +94,6 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	return recorded
 }
 
-// omitTwo is r's window pass in which the window gave #2 at head-2 a verdict of kind, with line
-// as #2's line, and did not admit #2.
 func omitTwo(r *stagingRig, kind mergewindow.VerdictKind, line string) mergebot.Input {
 	in := r.readiness
 	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 2 })
@@ -114,10 +104,6 @@ func omitTwo(r *stagingRig, kind mergewindow.VerdictKind, line string) mergebot.
 
 func notJudgedLine(unread string) string { return "#2 is not judged. Not read: " + unread + "." }
 
-// A half of a split starts without a member that the latest group holds no row for, because the
-// merge window did not admit it: it could not judge it, or it conflicts with main. That member
-// leaves the split, with the window's line for it at its head as the cause, and its issue is told
-// (R8). A member that merged meanwhile is not told.
 func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -157,9 +143,6 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 	}
 }
 
-// A member of a half turned back to a draft: the merge window gives a draft no verdict, so the
-// group records that snapshot fact for it. The member leaves the split naming the draft, not as a
-// pull request the window's read did not include, and its issue is told (R8).
 func TestStagingHalfTellsAMemberTurnedDraft(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -181,10 +164,6 @@ func TestStagingHalfTellsAMemberTurnedDraft(t *testing.T) {
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge window did not judge #2: it is a draft")
 }
 
-// A half that the group can no longer stage is retired with no staging of its own, and the next
-// half starts without a member. Each member dropped leaves the split with its own cause, and its
-// issue is told (R8): one the group holds no row for, one an unknown result holds, and one the
-// group leaves out at its head.
 func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -207,9 +186,6 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	requireHalfDeparture(t, r, split.ID, 3, "head-3", string(mergebot.LeftOutCIOKNotPassed))
 }
 
-// A half whose every member closed, merged or moved is retired (StagingHalfObsolete). A member
-// whose head moved leaves the split with its old and new heads, and its issue is told (R8); one
-// that merged is not told.
 func TestStagingRetiredObsoleteHalfTellsTheMovedMember(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -227,9 +203,6 @@ func TestStagingRetiredObsoleteHalfTellsTheMovedMember(t *testing.T) {
 	}
 }
 
-// A beyond-size member of a half is read again before the half starts. A read that fails drops it,
-// and it leaves the split, told (R8), with a plain cause; the raw error goes to the log, not to the
-// issue.
 func TestStagingHalfFreshReadFailureTellsItsCause(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -250,10 +223,6 @@ func TestStagingHalfFreshReadFailureTellsItsCause(t *testing.T) {
 	}
 }
 
-// A half whose every member is beyond size and unreadable falls back to the group's own members,
-// which is no consume: the half stays pending and records no departure, and the failed reads are
-// not told. When a later step reads the members again and one has a new head, the half starts
-// without it, and that member leaves the split with its old and new heads, told (R8).
 func TestStagingHalfFallbackLeavesTheHalfPendingUntilItIsConsumed(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -286,9 +255,6 @@ func TestStagingHalfFallbackLeavesTheHalfPendingUntilItIsConsumed(t *testing.T) 
 	}
 }
 
-// A recheck in which the window's line for a member of a pending half changed records a new
-// group, though the group holds and leaves out the same pull requests: the group keeps the
-// window's verdict of each pending half's members as evidence.
 func TestStagingGroupRecheckWithAChangedVerdictRecordsANewRow(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -303,9 +269,6 @@ func TestStagingGroupRecheckWithAChangedVerdictRecordsANewRow(t *testing.T) {
 	}
 }
 
-// The group keeps no evidence for an open pull request in no in-flight staging and no pending
-// half, so a pass in which only that pull request's line changed records no new group: lines that
-// change as checks run across every open pull request do not record a group at each pass.
 func TestStagingGroupLineChangeOutsideAPendingHalfRecordsNoRow(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -319,10 +282,6 @@ func TestStagingGroupLineChangeOutsideAPendingHalfRecordsNoRow(t *testing.T) {
 	}
 }
 
-// A half can be consumed with a group recorded before its split: a step may record no group
-// before it stages. The group recorded while the split staging was in flight keeps the window's
-// evidence for that staging's members, so a member of its half that the group omits leaves the
-// split with the window's line as its cause, with no new group recorded, and is told (R8).
 func TestStagingHalfOfASplitAfterTheGroupTellsTheVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -357,8 +316,6 @@ func TestStagingHalfOfASplitAfterTheGroupTellsTheVerdict(t *testing.T) {
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", line)
 }
 
-// The group keeps the snapshot fact, not a sentence naming the group, for a pull request the
-// window read but gave no verdict: two passes with nothing else changed record one group.
 func TestStagingGroupUnjudgedFactRecordsOneRow(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -375,9 +332,6 @@ func TestStagingGroupUnjudgedFactRecordsOneRow(t *testing.T) {
 	}
 }
 
-// Two builds of the same pass, which differ in their group id alone, hold the same evidence for a
-// pull request the window read and gave no verdict: the evidence names nothing of its pass, so
-// SameGroup answers true and RecordGroup writes one row.
 func TestMergeBotSameGroupIgnoresTheGroupIDInUnjudgedEvidence(t *testing.T) {
 	t.Parallel()
 	in := botInput(readyPulls(2), 4)
@@ -395,8 +349,6 @@ func TestMergeBotSameGroupIgnoresTheGroupIDInUnjudgedEvidence(t *testing.T) {
 	}
 }
 
-// A member of a half whose trunk is another branch gets no verdict from the window. The group
-// keeps that fact with the trunk and the default branch, and the member's cause names both.
 func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
 	t.Parallel()
 	in := botInput(readyPulls(2), 4)
@@ -413,9 +365,6 @@ func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
 	}
 }
 
-// A half retired with no staging of its own: one member's read fails and another's shows it
-// merged. The merged member is not told, whatever the other read did; the failed read leaves only
-// its own member unknown.
 func TestStagingHalfConsumeKeepsTheFactsThatWereRead(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)

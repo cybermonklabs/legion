@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestBoundedHeadReadKeepsTimeoutAndRefusalDistinct(t *testing.T) {
@@ -28,7 +27,7 @@ func TestBoundedHeadReadKeepsTimeoutAndRefusalDistinct(t *testing.T) {
 		{name: "present", present: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			parent, cancel := context.WithTimeout(testwait.Context(t), 2*bus.RequestTimeout)
+			parent, cancel := context.WithTimeout(t.Context(), 2*bus.RequestTimeout)
 			defer cancel()
 			parentDeadline, _ := parent.Deadline()
 			read := boundedHeadRead(func(ctx context.Context, _, _, _, head string) (State, bool, error) {

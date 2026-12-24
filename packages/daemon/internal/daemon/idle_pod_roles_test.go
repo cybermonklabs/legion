@@ -32,10 +32,6 @@ func (f podLacksFake) PodLacks(issue string, slot claim.Agent, role claim.Role) 
 
 var _ runtime.IssuePodRoles = podLacksFake{}
 
-// A standing hold needed only by roles without a recorded process reads as unused only when one
-// live pod was built without every one of those roles (podLacksAllRoles). If a pod is replaced
-// between two PodLacks calls so the first call names the old pod and the second names the new
-// one, no single live pod lacks every role, so podLacksAllRoles must answer false.
 func TestAHoldIsUnusedOnlyWhereOneLivePodLacksEveryRole(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
