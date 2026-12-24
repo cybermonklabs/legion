@@ -70,7 +70,7 @@ func require(t testing.TB, program, fail, skip string) {
 	if _, err := exec.LookPath(program); err == nil {
 		return
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
+	if os.Getenv("LEGION_MOVES_TYPESCRIPT_KEY") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
 		t.Fatal(fail)
 	}
 	t.Skip(skip)
