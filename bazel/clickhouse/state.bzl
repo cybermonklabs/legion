@@ -2,6 +2,8 @@ def _resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 1500}
 
 def _clickhouse_state_impl(ctx):
+    if ctx.attr.before and not ctx.attr.before.isdigit():
+        fail("%s: before is a migration version, all digits, not %r" % (ctx.label, ctx.attr.before))
     out = ctx.actions.declare_directory(ctx.label.name)
     args = ctx.actions.args()
     args.add("-launcher", ctx.file._launcher)
@@ -10,7 +12,8 @@ def _clickhouse_state_impl(ctx):
     args.add("-users", ctx.file._users)
     args.add("-fixture-config", ctx.file._fixture_config)
     args.add("-fixture-users", ctx.file._fixture_users)
-    args.add("-before", str(ctx.attr.before))
+    if ctx.attr.before:
+        args.add("-before", ctx.attr.before)
     args.add("-out", out.path)
     ctx.actions.run(
         executable = ctx.executable._tool,
@@ -21,9 +24,10 @@ def _clickhouse_state_impl(ctx):
             ctx.file._users,
             ctx.file._fixture_config,
             ctx.file._fixture_users,
-        ] + ctx.files.migrations,
+        ],
         tools = [ctx.file._clickhouse],
         outputs = [out],
+        env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
         mnemonic = "ClickHouseState",
@@ -34,8 +38,7 @@ def _clickhouse_state_impl(ctx):
 clickhouse_state = rule(
     implementation = _clickhouse_state_impl,
     attrs = {
-        "before": attr.int(default = 0),
-        "migrations": attr.label_list(allow_files = [".sql"], mandatory = True),
+        "before": attr.string(),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
         "_fixture_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),

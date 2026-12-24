@@ -34,8 +34,6 @@ go_library(
 #
 # Tests within a part are serial. They reuse one pair of servers and start
 # with fresh databases and streams; tests that use the reader start their own.
-# On a server that starts from a migrated state (clickhouse_migrated,
-# clickhouse_before_starting_state), the first test keeps that store.
 #
 # The stored timeline's case (timeline_stored_test.go) waits out the refresh's 10-second margin at
 # each of its steps, and the volume case (timeline_volume_test.go) fills a store of 7 million rows,
@@ -544,8 +542,5 @@ _PART_CASE_CAPS = {
 filegroup(
     name = "files_schema_all",
     srcs = glob(["schema/**"]),
-    visibility = [
-        "//bazel/clickhouse:__pkg__",
-        "//packages/envoy:__pkg__",
-    ],
+    visibility = ["//packages/envoy:__pkg__"],
 )
