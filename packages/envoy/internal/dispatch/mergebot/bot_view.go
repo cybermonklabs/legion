@@ -154,7 +154,8 @@ type ViewStore interface {
 // one makes the repository due with no read of the bucket. While that watch has not read every
 // record the facts are unread (BotFacts.Unread), even with no read of a pull request's results kept
 // yet: a first read can fold a record the watch has not seen. A snapshot read in the event serving
-// mode (eventSnapshot) reads no version: its reads fold none of those records.
+// mode (Snapshot.EventCIEvidence) reads no version, whatever pull requests it holds: its reads fold
+// none of those records.
 func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
 	if v.Bot.Modes.Of(s.Repo) == ModeOff {
 		return nil, nil
@@ -200,18 +201,11 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	}
 	if v.Takes != nil {
 		v.Takes.forgetClosed(s)
-		if v.Records != nil && !eventSnapshot(s) && !v.readRecordVersions(s, facts) {
+		if v.Records != nil && !s.EventCIEvidence && !v.readRecordVersions(s, facts) {
 			facts.Unread = recordRevisionsUnread
 		}
 	}
 	return facts, nil
-}
-
-// eventSnapshot is whether s was read in the event serving mode. That mode is one for all of
-// Dispatch at a read (ci_lane_serving), so a single pull request whose CI evidence is the event-fed
-// record (PullRequest.EventCIEvidence) tells it; one with no facts read is false in either mode.
-func eventSnapshot(s mergewindow.Snapshot) bool {
-	return slices.ContainsFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.EventCIEvidence })
 }
 
 func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotFacts) bool {
@@ -250,8 +244,8 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // read every fact is kept in Takes, and given again while its digest stands (takeDigest) and the CI
 // records its read folded keep their version (Records), unless a check the listener's CI record
 // could not decide decided it (IssueResults.RecordUndecided). A read in the event serving mode
-// (PullRequest.EventCIEvidence) folds none of those records, so Records neither keeps nor fences
-// its answer.
+// (Snapshot.EventCIEvidence) folds none of those records, so Records neither keeps nor fences its
+// answer.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
@@ -264,7 +258,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	digest, cached := v.takeDigest(s, pr)
 	cached = cached && v.Takes != nil
 	records := v.Records
-	if pr.EventCIEvidence {
+	if s.EventCIEvidence {
 		records = nil
 	}
 	var settled func(keys []string) (string, bool)

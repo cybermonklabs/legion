@@ -254,9 +254,12 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 
 // A view whose CI record watch has not attached completes no pass, though it has learned no record
 // a read folded yet: the first read of #1 cannot tell which records it would fold, so the pass
-// waits for the watch and retries. A snapshot read in the event serving mode, whose reads fold none
-// of the listener's records, waits for no watch: with it detached the pass completes, takes #1 and
-// keeps that answer for the next judging pass.
+// waits for the watch and retries. A view given records reads each snapshot as the legacy serving
+// mode does (takesWindow), though the harness serves events. A snapshot read in the event serving
+// mode, whose reads fold none of the listener's records, waits for no watch: with it detached the
+// pass completes, takes #1 and keeps that answer for the next judging pass. The snapshot itself
+// carries that mode (Snapshot.EventCIEvidence), so the pass completes too where it holds no pull
+// request, or none whose facts were read.
 func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 	t.Parallel()
 	w, revisions := takesWindow(t, foldedRecord)
@@ -265,18 +268,11 @@ func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 	requirePending(t, w, "a view whose record watch had not attached completed a pass with no record learned")
 
 	t.Run("event-snapshot", func(t *testing.T) {
-		w, _ := takesWindow(t)
-		view := w.h.Evaluator.Bot.(mergebot.View)
-		view.Records = &fakeRevisions{unwatched: true}
-		w.h.Evaluator.Bot = view
+		w := detachedTakesWindow(t)
 		var event bool
 		var verdict mergewindow.PullRequestVerdict
 		w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
-			for _, pr := range s.PullRequests {
-				if pr.Number == 1 {
-					event = pr.EventCIEvidence
-				}
-			}
+			event = s.EventCIEvidence
 			for _, head := range e.Heads {
 				for _, pr := range head.PullRequests {
 					if pr.Number == 1 {
@@ -288,16 +284,9 @@ func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 		}
 		w.h.Pass()
 		if !event {
-			t.Fatal("precondition: the harness serves events, so the window reads #1 in the event serving mode; it read #1 in legacy")
+			t.Fatal("precondition: the harness serves events, so the window reads in the event serving mode; it read in legacy")
 		}
-		var completed string
-		var retryAt *time.Time
-		if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retryAt); err != nil {
-			t.Fatal(err)
-		}
-		if completed == "" || retryAt != nil {
-			t.Fatalf("the detached record watch held an event snapshot's pass: completed %q, retry at %v; want it completed", completed, retryAt)
-		}
+		requireCompleted(t, w, "the detached record watch held an event snapshot's pass")
 		if verdict.Number != 1 || verdict.Kind != mergewindow.Free {
 			t.Fatalf("the event snapshot left #1 %+v; want it free, taken by the bot", verdict)
 		}
@@ -310,12 +299,31 @@ func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 			t.Errorf("two judging passes of an event snapshot read #1's results %d times; want 1, the answer kept with the record watch detached", reads)
 		}
 	})
+
+	for _, row := range []struct {
+		name, edit string
+	}{
+		{"event-snapshot-without-facts", `delete from pull_request_window_facts where repo = $1 and number = 1`},
+		{"event-snapshot-without-pull-requests", `update pull_request_heads set state = 'closed' where lower(repo) = lower($1) and number = 1`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := detachedTakesWindow(t)
+			w.h.Exec(row.edit, mergewindowtest.Repo)
+			s, err := w.h.Evaluator.Load(t.Context(), mergewindowtest.Repo, w.h.Clock.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			factsRead := slices.ContainsFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.EventCIEvidence })
+			if !s.EventCIEvidence || factsRead {
+				t.Fatalf("precondition: an event snapshot with no pull request facts; got EventCIEvidence %t over %d pull requests, one with facts read %t",
+					s.EventCIEvidence, len(s.PullRequests), factsRead)
+			}
+			w.h.Pass()
+			requireCompleted(t, w, "the detached record watch held the pass of an event snapshot with no pull request facts")
+		})
+	}
 }
 
-// takesWindow is a window whose bot view keeps its answers. With records, the view watches them
-// and every read folds them, as a read in the legacy serving mode does, so each snapshot is read in
-// that mode: the harness serves events (cieventstest.ServeForTest), and the window's own facts
-// stay the event view's.
 func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
 	t.Helper()
 	w := newBotWindow(t, mergebot.ModePrint)
@@ -334,6 +342,7 @@ func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
 	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
 		if len(records) > 0 {
+			s.EventCIEvidence = false
 			for i := range s.PullRequests {
 				s.PullRequests[i].EventCIEvidence = false
 			}
@@ -343,17 +352,37 @@ func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
 	return w, revisions
 }
 
-func requirePending(t *testing.T, w *botWindow, what string) time.Time {
+func detachedTakesWindow(t *testing.T) *botWindow {
 	t.Helper()
-	var completed string
-	var retryAt *time.Time
+	w, _ := takesWindow(t)
+	view := w.h.Evaluator.Bot.(mergebot.View)
+	view.Records = &fakeRevisions{unwatched: true}
+	w.h.Evaluator.Bot = view
+	return w
+}
+
+func passRecord(t *testing.T, w *botWindow) (completed string, retryAt *time.Time) {
+	t.Helper()
 	if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retryAt); err != nil {
 		t.Fatal(err)
 	}
+	return completed, retryAt
+}
+
+func requirePending(t *testing.T, w *botWindow, what string) time.Time {
+	t.Helper()
+	completed, retryAt := passRecord(t, w)
 	if completed != "" || retryAt == nil {
 		t.Fatalf("%s: completed %q, retry at %v; want pending with a retry until the watch catches up", what, completed, retryAt)
 	}
 	return *retryAt
+}
+
+func requireCompleted(t *testing.T, w *botWindow, what string) {
+	t.Helper()
+	if completed, retryAt := passRecord(t, w); completed == "" || retryAt != nil {
+		t.Fatalf("%s: completed %q, retry at %v; want it completed with no retry", what, completed, retryAt)
+	}
 }
 
 type fakeRevisions struct {
