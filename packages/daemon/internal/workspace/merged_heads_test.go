@@ -306,7 +306,7 @@ func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)
 	for _, read := range mergedReads {
-		for _, bad := range []string{"", "main", "all()", head[:39], head + "a", strings.ToUpper(head), head[:38] + ")|", head[:20] + " " + head[:19]} {
+		for _, bad := range []string{"", "main", "all()", head[:39], head + "a", strings.Repeat("a", 63), strings.Repeat("a", 65), strings.ToUpper(head), head[:38] + ")|", head[:20] + " " + head[:19]} {
 			ran := 0
 			_, _, _, err := read.read(func(...string) (string, error) {
 				ran++
@@ -315,6 +315,21 @@ func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), `"`+bad+`" is not a commit id`) || ran != 0 {
 				t.Errorf("%s given the merged head %q: %v after %d commands, want it refused by name before any", read.name, bad, err, ran)
 			}
+		}
+	}
+}
+
+func TestAReadTakesASHA256MergedHeadAsACommitID(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("5d", 32)
+	for _, read := range mergedReads {
+		ran := 0
+		_, _, _, err := read.read(func(...string) (string, error) {
+			ran++
+			return "", nil
+		}, "jj", "/legion/workspaces/acme/widgets/widgets-42", "", []string{head})
+		if err != nil && strings.Contains(err.Error(), "is not a commit id") || ran == 0 {
+			t.Errorf("%s given the SHA-256 merged head %q: %v after %d commands, want it read as a commit id", read.name, head, err, ran)
 		}
 	}
 }
