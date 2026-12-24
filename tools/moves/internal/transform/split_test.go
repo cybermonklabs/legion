@@ -34,17 +34,13 @@ func besideMap() manifest.Manifest {
 	return splittest.Beside(splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs", "^entry "), "docs/entry-*")
 }
 
-// A file_split runs the map's splitter from the map's registry directory on the tree's copy of
-// the shared file: each entry lands at its own path, the skeleton replaces the shared file, and
-// every other path is left as it was. Applied again, it changes nothing, and a tree with no shared
-// file is left as it is.
 func TestSplitTransform(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("split", func(t *testing.T) {
+		t.Parallel()
 		r, dir, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "README.md": "readme\n"})
-		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
+		tree, m := splittest.WithRegistry(t, r, tree, splittest.SourceMap("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry "))
 		got, err := transform.Apply(ctx, r, tree, m)
 		if err != nil {
 			t.Fatal(err)
@@ -71,6 +67,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("split again by a map with a joiner", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "README.md": "readme\n"})
 		tree, m := splittest.WithRegistry(t, r, tree, splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry "))
 		got, err := transform.Apply(ctx, r, tree, m)
@@ -87,6 +84,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("no shared file", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{"README.md": "readme\n"})
 		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
 		got, err := transform.Apply(ctx, r, tree, m)
@@ -114,6 +112,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("occupied destination", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{
 			"docs/guide.md":               splitGuide,
 			"docs/guide/entry-alpha":      "the branch's own alpha\n",
@@ -133,6 +132,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("a destination holding a file the split does not write", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "docs/guide/notes.yaml": "# notes\nkey: value\n"})
 		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
 		_, err := transform.Apply(ctx, r, tree, m)
@@ -143,6 +143,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("a glob destination beside the directory's other files", func(t *testing.T) {
+		t.Parallel()
 		others := map[string]string{"README.md": "readme\n", "docs/index.md": "index\n", "docs/entry-notes/a.md": "notes\n"}
 		files := maps.Clone(others)
 		files["docs/guide.md"] = splitGuide
@@ -177,6 +178,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("a file a glob destination selects that the split does not write", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "docs/index.md": "index\n", "docs/entry-zeta": "the branch's own zeta\n"})
 		tree, m := splittest.WithRegistry(t, r, tree, besideMap())
 		_, err := transform.Apply(ctx, r, tree, m)
@@ -188,6 +190,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("an entry outside a glob destination", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 		tree, m := splittest.WithRegistry(t, r, tree, splittest.Beside(besideMap(), "docs/entry-a*"))
 		_, err := transform.Apply(ctx, r, tree, m)
@@ -199,6 +202,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("a join of the files a glob destination selects", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{
 			"docs/guide.md":    "# The guide.\n\n@entry docs/entry-alpha\n",
 			"docs/entry-alpha": splitAlpha,
@@ -216,6 +220,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("bad map", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 		tree, good := splittest.WithRegistry(t, r, tree, splitMap())
 		for _, tc := range []struct {
@@ -255,6 +260,7 @@ func TestSplitTransform(t *testing.T) {
 	})
 
 	t.Run("no registry tree", func(t *testing.T) {
+		t.Parallel()
 		r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 		m := splitMap()
 		_, err := transform.Apply(ctx, r, tree, m)
@@ -265,13 +271,9 @@ func TestSplitTransform(t *testing.T) {
 	})
 }
 
-// A joiner names a start for each run of an entry: an entry of several runs names its path once
-// per run, in ascending line order, and the join gives back every start. Starts of one path out of
-// that order, a path the starts name again after another path, and a start after the shared file's
-// last line fail the join.
 func TestJoinNamesAStartForEachRun(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 	const whole = "entry alpha\nentry beta\nentry alpha, again\n"
 	records := []transform.Record{
@@ -321,8 +323,7 @@ func TestJoinNamesAStartForEachRun(t *testing.T) {
 }
 
 func TestSplitRunsTheGoRunCommandWithoutPrograms(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	realGo, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatal(err)
@@ -367,8 +368,7 @@ func TestSplitRunsTheGoRunCommandWithoutPrograms(t *testing.T) {
 }
 
 func TestSplitRunsPrebuiltPrograms(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	joined := func(t *testing.T) (*gitx.Repo, string, string, manifest.Manifest) {
 		r, dir, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
 		tree, m := splittest.WithRegistry(t, r, tree, splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry "))
