@@ -582,10 +582,10 @@ func TestReviewResumesAnUnansweredBaseMergeReadAfterReopen(t *testing.T) {
 	}
 }
 
-func TestAReviewBaseMergeReadCanFinishWhileTheReviewIsHeld(t *testing.T) {
+func TestAReviewBaseMergeReadCanFinishAfterTheOwnerStopsTheTask(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("lint"))
+	pool := plannedConflictIssue(t, phase.Reviewing, settledGreen("lint"), "implementer", "reviewer")
 	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleReviewer, Claim: reviewClaim, Entry: 1,
 		Decision: &record.ReviewDecision{State: "approved", Head: conflictHead}})
 	pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
@@ -593,8 +593,15 @@ func TestAReviewBaseMergeReadCanFinishWhileTheReviewIsHeld(t *testing.T) {
 	if before == nil || !forwardReadOwed(t, pool, before.ForwardMergeRead) {
 		t.Fatalf("the reviewed branch push did not queue a read: %+v", before)
 	}
-	heldByFailure(t, pool, readsAfter(2*time.Minute), issue, claim.RoleReviewer, "")
-	assertPhase(t, pool, phase.Held)
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), ownersStop(t, storedIssue(t, pool, issue), "a"))
+	assertStoppedReview := func() {
+		t.Helper()
+		got := storedIssue(t, pool, issue)
+		if got.Phase != phase.Held || got.Hold == nil || got.Hold.Reason != record.HoldTaskStopped || got.Hold.From != phase.Reviewing {
+			t.Fatalf("issue now stands in %s, hold %+v; want the owner's stop from reviewing", got.Phase, got.Hold)
+		}
+	}
+	assertStoppedReview()
 	if !forwardReadOwed(t, pool, before.ForwardMergeRead) {
 		t.Fatal("holding the review discarded the only pending read of the base merge")
 	}
@@ -603,7 +610,7 @@ func TestAReviewBaseMergeReadCanFinishWhileTheReviewIsHeld(t *testing.T) {
 		Answer: dispatch.ForwardMergeAnswer{Read: true, Base: headEarlier, From: conflictHead, To: forwardHead,
 			ForwardMergeOnly: true, ConflictMerges: []string{}},
 	})
-	assertPhase(t, pool, phase.Held)
+	assertStoppedReview()
 	if pr := recordedPR(t, pool, issue); !classify.ApprovalStands(pr, conflictHead) {
 		t.Fatalf("the held review did not record the clean answer: %+v", pr.ForwardRead)
 	}

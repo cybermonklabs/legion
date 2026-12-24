@@ -107,7 +107,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 			t.Parallel()
 			opened := map[string]bool{}
 			for _, o := range c.start.Owed {
-				opened[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
+				opened[episodeOf(ObligationStep, SubjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
 			}
 			for _, w := range c.start.AgentWaiters {
 				if w.Episode != 0 {
@@ -865,16 +865,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a report naming no task from a claim that runs none is read on the task held for its children whose step is its role's",
-			control: "the scope reads no task held for its children",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }),
-			steps: []step{
-				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }), 1),
-					[]Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
-						"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
-			},
-		},
-		{
 			name:    "a late report of a run whose fail returned its task, a stale attempt, is refused, telling no one",
 			control: "the stale attempt is taken as current, unspent, or tells the owner",
 			start:   atTesting(),
@@ -886,25 +876,6 @@ func sequences() []sequence {
 				{NewReport(400, testerPass()), spent(with(atTesting(), func(s *State) { sentBack(s, 200) }), 5, testerPass()), []Effect{
 					refuse(5, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase implementing of LEG-7; this completion changed nothing"),
 				}},
-			},
-		},
-		{
-			name:    "a report of a step held for another cause than its children stands at no phase: it is refused as of no current phase and moves nothing",
-			control: "a held task reads as running; or a held task stands at no phase the words name",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
-			steps: []step{
-				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1, testerPass()), []Effect{
-					refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase held of LEG-7; this completion changed nothing"),
-				}},
-			},
-		},
-		{
-			name:    "a report naming no task from a claim that runs none is read on the held task whose step is its role's",
-			control: "the scope reads no held task",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
-			steps: []step{
-				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
-					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
 			},
 		},
 		{
@@ -1050,26 +1021,6 @@ func sequences() []sequence {
 				s.Tasks[1].State = TaskRunning
 				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 4, ClaimAgent: cReviewer}}
 			}), resumedReviewerEffects()}},
-		},
-		{
-			name:    "a parent held before a retro beside its merge still reserves its implementation agent",
-			control: "the fallback running-step read ignores the held retro beside the merge",
-			start: with(freedReviewer(), func(s *State) {
-				s.Tasks[0].Line[3].Agent = "shared"
-				s.AgentWaiters[0].Agent = "shared"
-				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
-					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
-					{Phase: Merging, Role: Merger, Claim: cMerger},
-				}}
-			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
-				s.Tasks[0].Line[3].Agent = "shared"
-				s.AgentWaiters[0].Agent = "shared"
-				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
-					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
-					{Phase: Merging, Role: Merger, Claim: cMerger},
-				}}
-			}), nil}},
 		},
 		{
 			name:    "the oldest core-owned waiter starts first and holds the shared agent against the next waiter",

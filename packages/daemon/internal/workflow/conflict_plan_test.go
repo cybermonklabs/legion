@@ -128,40 +128,23 @@ func completesImplementingAt(t *testing.T, pool *pgxpool.Pool) {
 		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
 }
 
-func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) {
+func TestAParentMovedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	for _, tc := range []struct {
-		name  string
-		child bool
-	}{
-		{name: "held before its retro, then released into it", child: true},
-		{name: "control: nothing beneath it, into its retro at once"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
-			seedTreeLifecycle(t, pool, key)
-			if tc.child {
-				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
-			}
-			confirmsConflict(t, pool)
-			completesImplementingAt(t, pool)
-			if tc.child {
-				assertPhase(t, pool, phase.Held)
-				childLeavesDone(t, pool, readsAfter(3*time.Minute))
-			}
-			assertPhase(t, pool, phase.Retro)
+	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
+	seedTreeLifecycle(t, pool, key)
+	confirmsConflict(t, pool)
+	completesImplementingAt(t, pool)
+	assertPhase(t, pool, phase.Retro)
 
-			applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: key,
-				Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
-			assertPhase(t, pool, phase.Merging)
-			if pr := recordedPR(t, pool, key); pr.ConflictingHead != conflictHead {
-				t.Fatalf("after the retro, conflict = %q, want %s", pr.ConflictingHead, conflictHead)
-			}
-			if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "sjawhar/legion#42") {
-				t.Fatalf("the merger's task = %q, want the conflicting pull request", task)
-			}
-		})
+	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: key,
+		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
+	assertPhase(t, pool, phase.Merging)
+	if pr := recordedPR(t, pool, key); pr.ConflictingHead != conflictHead {
+		t.Fatalf("after the retro, conflict = %q, want %s", pr.ConflictingHead, conflictHead)
+	}
+	if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "sjawhar/legion#42") {
+		t.Fatalf("the merger's task = %q, want the conflicting pull request", task)
 	}
 }
 

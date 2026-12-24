@@ -419,7 +419,7 @@ Its pod comes back at the next start of a claim of that issue, and that start bu
 There are four such starts.
 An operator's `legion claims retry` of a failed claim resumes the role's recorded session from the session database, or starts a new one once supervise's `forgetSession` has dropped it.
 The same retry with `--fresh-session` forgets that session first and starts a new one.
-A start the daemon queues for a phase worker itself does as the first does: a phase start, a backward move, a retry after the architect's `retry_or_escalate`, and that same retry made by a `todo` written on a held root, which releases the hold and starts the held phase's worker.
+A start the daemon queues for a phase worker also keeps the session: a phase start, a backward move, or a restart of the current entry after a worker fails.
 The claim records which agent its session is (`supervise.Claim.SessionAgent`), so where a start names another agent than the one the claim records, such as a new agent a later version of the plan gave a stopped task's name, the machine leaves that session behind and starts the new agent in a session of its own.
 A start the daemon queues for a child's own architect does as the first does too: the child's first phase start queues one, and each later phase start of the child queues one for an architect that failed, the move into `accepting` among them (`childArchitectStart` and `reviveArchitect`, `internal/workflow`).
 Such a release arms no backstop, and it leaves the issue's wake marks and the open backstops of an earlier release as it found them.

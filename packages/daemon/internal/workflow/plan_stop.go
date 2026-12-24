@@ -27,7 +27,8 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 	}
 	passed := s.walk.State == record.TaskPassed
-	from, waited := s.standsAt(), s.walk.Wait
+	at, waited := s.standsAt(), s.walk.Wait
+	from := at
 	if passed {
 		from = s.workPhase()
 	}
@@ -43,7 +44,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 		return e.endStoppedRun(ctx, tx, s, step)
 	}
-	if s.placedAt() != from {
+	if at != from {
 		place, ok := s.walk.PlaceOf(from)
 		if !ok {
 			return nil, fmt.Errorf("stop task %s of %s: its line %v holds no place of %s", s.walk.Task, s.issue.Key, s.walk.Line, from)
@@ -137,21 +138,6 @@ func stopRefusal(s TaskScope) *intake.Refusal {
 			issue.Key, task)).Refusal
 	}
 	return nil
-}
-
-func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
-	issue, w, at := s.issue, s.walk, s.at()
-	place, _ := w.placeIn(at)
-	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
-	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	refusal, err := e.stopTask(ctx, tx, s, why, said, end, false)
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: at, Reason: said})
 }
 
 func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskStopped) (intake.Result, error) {

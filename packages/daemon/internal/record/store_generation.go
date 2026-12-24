@@ -450,8 +450,9 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 	if len(cleared) > 0 {
 		noteRecordWrite(ctx)
 	}
+	steps := DesignSteps()
 	slices.SortFunc(cleared, func(a, b DesignGate) int {
-		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(DesignSteps, a.Step), slices.Index(DesignSteps, b.Step)))
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(steps, a.Step), slices.Index(steps, b.Step)))
 	})
 	state := s.state.Load()
 	emptied := make([]string, 0, len(cleared))
