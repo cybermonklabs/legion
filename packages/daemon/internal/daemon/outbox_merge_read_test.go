@@ -1173,7 +1173,7 @@ func TestAKnownMergeReadThatKeepsFailingEndsAtItsBound(t *testing.T) {
 	}
 }
 
-func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
+func TestAMergeReadThatCannotTellKeepsTheControllerNoticeWithoutAnAsk(t *testing.T) {
 	t.Parallel()
 	for _, tickFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("tick-first=%t", tickFirst), func(t *testing.T) {
@@ -1217,17 +1217,10 @@ func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
 					t.Fatal("the merge read produced no terminal fact to apply after the tick")
 				}
 			}
-			questions := asks(mergeReadIssue)
-			if len(questions) != 1 {
-				t.Fatalf("person asks = %q, want one", questions)
-			}
-			for _, text := range []string{"issue.updated: todo", "acme/widgets#70", "link the merged pull request", "backlog", "todo"} {
-				if !strings.Contains(strings.ToLower(questions[0]), text) {
-					t.Errorf("person ask %q omits %q", questions[0], text)
-				}
+			if got := asks(mergeReadIssue); len(got) != 0 {
+				t.Fatalf("the unread merge queued person asks: %q", got)
 			}
 			r.toldWhatTheRecordLacks()
-			r.exec("delete from outbox where kind = 'person_ask'")
 			const newRoot = "ACME-2"
 			putOutboxIssue(t, r.pool, r.records, record.Issue{Key: newRoot, Tree: newRoot, Project: "ACME", Title: newRoot,
 				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", Repo: "acme/widgets",
@@ -1245,8 +1238,8 @@ func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
 			r.queue()
 			r.runner.handlers = []intake.Handler{r.handler, r.runner.engine}
 			r.drain(5)
-			if got := asks(newRoot); len(got) != 1 {
-				t.Fatalf("a new read of the same generation queued asks on the new root %q, want one", got)
+			if got := append(asks(mergeReadIssue), asks(newRoot)...); len(got) != 0 {
+				t.Fatalf("a new unread merge after a change of tree queued asks: %q", got)
 			}
 		})
 	}
