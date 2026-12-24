@@ -1552,7 +1552,7 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     controller on its role topic before you act; your own resume or delivery lifts that suspension
     too, since the operator's outranks it.
 
-- **`retry`** (a failed architect): while its issue runs, the daemon queues a start of a failed root architect
+- **`retry`** (a failed architect): while the daemon runs a root's tree, it queues a start of that root's failed architect
   and retries it on its backoff. Wait for that start rather than sending a second task.
   To retry by hand, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
