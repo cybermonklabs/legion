@@ -112,6 +112,14 @@ import {
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
+import {
+  canWrite,
+  RECORD_SOCKET,
+  requestSave,
+  SAVE_WAIT_MS,
+  saveLine,
+  virtualWorkspace,
+} from "../src/vws-save";
 
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
@@ -464,6 +472,25 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("tool_result", async (event, context) => {
     if (subagentEvent(context)) return;
     stallWatch?.resultDelivered(event);
+  });
+  // In a virtual workspace, each call that can write, a subagent's too, is saved off the pod
+  // before its result returns, and the result says how far the save got (R4.1).
+  pi.on("tool_result", async (event, context) => {
+    const workspacePath = virtualWorkspace(process.env);
+    if (workspacePath === undefined || !canWrite(event.toolName)) return;
+    const answer = await requestSave(
+      RECORD_SOCKET,
+      {
+        sessionId: process.env.LEGION_SESSION_ID ?? context.sessionManager.getSessionId(),
+        toolCallId: event.toolCallId,
+        waitMs: SAVE_WAIT_MS,
+        workspacePath,
+      },
+      SAVE_WAIT_MS + 500
+    );
+    return {
+      content: [...event.content, { type: "text" as const, text: `\n${saveLine(answer)}` }],
+    };
   });
   pi.on("turn_end", async (_event, context) => {
     if (subagentEvent(context)) return;

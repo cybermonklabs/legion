@@ -131,12 +131,24 @@ export interface ToolCallEvent {
   readonly input: Record<string, unknown>;
 }
 
+/** One block of a tool's result as the model sees it. */
+export type ToolResultContent =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly data: string; readonly mimeType: string };
+
 export interface ToolResultEvent {
   readonly toolName: string;
   readonly toolCallId: string;
   readonly input: Record<string, unknown>;
+  readonly content: readonly ToolResultContent[];
   readonly details: unknown;
   readonly isError: boolean;
+}
+
+/** A tool_result handler's patch: omp merges each field it sets over the earlier handlers'. */
+export interface ToolResultEventResult {
+  readonly content?: readonly ToolResultContent[];
+  readonly additionalContext?: string;
 }
 
 export interface AgentEndMessage {
@@ -291,7 +303,7 @@ export interface PiEventContract {
     readonly result: SessionStopEventResult;
   };
   readonly tool_call: { readonly event: ToolCallEvent; readonly result: ToolCallEventResult };
-  readonly tool_result: { readonly event: ToolResultEvent; readonly result: undefined };
+  readonly tool_result: { readonly event: ToolResultEvent; readonly result: ToolResultEventResult };
   readonly tool_execution_start: {
     readonly event: ToolExecutionStartEvent;
     readonly result: undefined;

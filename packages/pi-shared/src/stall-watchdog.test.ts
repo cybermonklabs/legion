@@ -245,6 +245,7 @@ const CLOSERS: readonly { readonly name: string; readonly close: (w: StallWatchd
         toolName: "bash",
         toolCallId: "toolu_1",
         input: {},
+        content: [],
         details: {},
         isError: false,
       }),
