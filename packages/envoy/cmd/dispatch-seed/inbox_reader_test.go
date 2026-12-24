@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	// leaves out the three steps that write only those; every row a check reads is written as the
 	// command writes it.
 	if code := runLeavingOut(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
-		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr,
+		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, io.MultiWriter(&stdout, &stepLog{log: t.Log, prefix: t.Name() + ": "}), &stderr,
 		"search table", "term statistics", "vacuum"); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}

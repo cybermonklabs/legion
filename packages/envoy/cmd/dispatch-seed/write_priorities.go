@@ -57,12 +57,15 @@ func (r *seedRun) writePriorities(ctx context.Context) error {
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
 				priority := priorities[index]
-				if err := prioritystore.Create(ctx, tx, priority.ID, prioritystore.Attributes{
+				traced, end := traceStatement(ctx, "P1", "S")
+				err := prioritystore.Create(traced, tx, priority.ID, prioritystore.Attributes{
 					Title:       priority.Title,
 					Description: priority.Description,
 					Owner:       priority.Owner,
 					Rank:        priority.Rank,
-				}, seedAuthor, priority.MadeAt); err != nil {
+				}, seedAuthor, priority.MadeAt)
+				end()
+				if err != nil {
 					return err
 				}
 			}
@@ -87,7 +90,9 @@ func (r *seedRun) writePriorities(ctx context.Context) error {
 					Asserted:    true,
 				})
 			}
-			return prioritystore.Write(ctx, tx, nil, tuples)
+			traced, end := traceStatement(ctx, "P2", "S;W@commit")
+			defer end()
+			return prioritystore.Write(traced, tx, nil, tuples)
 		})
 }
 

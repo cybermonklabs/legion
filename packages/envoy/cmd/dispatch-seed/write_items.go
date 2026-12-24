@@ -27,6 +27,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 	return r.inBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		batch := make([]askRow, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)
+		end := traceGo(ctx, "A0")
 		for index := from; index < to; index++ {
 			row, err := r.drawAsk(index)
 			if err != nil {
@@ -37,14 +38,21 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				owners = append(owners, *owner)
 			}
 		}
-		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		end()
+		traced, end := traceStatement(ctx, "A1", "W")
+		err := store.LockOwners(traced, tx, owners...)
+		end()
+		if err != nil {
 			return fmt.Errorf("the asks' owners: %w", err)
 		}
 		nodes, tuples, marked, err := r.askStoreWrite(batch)
 		if err != nil {
 			return err
 		}
-		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		traced, end = traceStatement(ctx, "A2", "W")
+		err = graphstore.Write(traced, tx, nodes, tuples)
+		end()
+		if err != nil {
 			return fmt.Errorf("the asks' nodes: %w", err)
 		}
 		mentions := newMentionRows("ask")
@@ -88,14 +96,17 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				resolutionJSON = string(encoded)
 			}
 			nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked[position])
-			if _, err := tx.Exec(ctx, `
+			traced, end := traceStatement(ctx, "A3", "W")
+			_, err = tx.Exec(traced, `
 				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
 				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id,
 				                  node_kind, node_address)
 				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13,
 				        $14, $15)
 			`, ask.ID, issueKey, artifactID, seedActor, row.question, string(optionsJSON), row.anchor, ask.State,
-				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, nodeKind, nodeAddress); err != nil {
+				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, nodeKind, nodeAddress)
+			end()
+			if err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(row.question, seedOrigins)), ask.CreatedAt)
@@ -136,7 +147,10 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			}
 			stored := opening
 			stored.State, stored.Answer = ask.State, row.answer
-			if err := indexAskParts(ctx, tx, stored, ask.CreatedAt); err != nil {
+			traced, end = traceStatement(ctx, "A4", "S")
+			err = indexAskParts(traced, tx, stored, ask.CreatedAt)
+			end()
+			if err != nil {
 				return err
 			}
 			windowed = append(windowed, ask.ID)
@@ -145,20 +159,34 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				"ask.opened", seedActor, payload, false, ask.CreatedAt, ask.CreatedAt,
 			})
 		}
-		if err := refs.WriteItemsWindows(ctx, tx, refs.ItemAsk, windowed); err != nil {
+		traced, end = traceStatement(ctx, "A5", "W(held)")
+		err = refs.WriteItemsWindows(traced, tx, refs.ItemAsk, windowed)
+		end()
+		if err != nil {
 			return fmt.Errorf("the asks' windows: %w", err)
 		}
-		if err := writeFollowerNodes(ctx, tx, followerNodes, followedBy); err != nil {
+		traced, end = traceStatement(ctx, "A6", "W")
+		err = writeFollowerNodes(traced, tx, followerNodes, followedBy)
+		end()
+		if err != nil {
 			return err
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"ask_followers"},
-			[]string{"ask_id", "session_id", "since", "node_kind", "node_address"}, pgx.CopyFromRows(followers)); err != nil {
+		traced, end = traceStatement(ctx, "A7", "F")
+		_, err = tx.CopyFrom(traced, pgx.Identifier{"ask_followers"},
+			[]string{"ask_id", "session_id", "since", "node_kind", "node_address"}, pgx.CopyFromRows(followers))
+		end()
+		if err != nil {
 			return fmt.Errorf("ask followers: %w", err)
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(opened)); err != nil {
+		traced, end = traceStatement(ctx, "A8", "F")
+		_, err = tx.CopyFrom(traced, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(opened))
+		end()
+		if err != nil {
 			return fmt.Errorf("ask opening events: %w", err)
 		}
-		return mentions.write(ctx, tx)
+		traced, end = traceStatement(ctx, "A9", "S")
+		defer end()
+		return mentions.write(traced, tx)
 	})
 }
 
@@ -387,8 +415,13 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		return fmt.Errorf("the seed's author %s names nobody the store can name", seedAuthor.ID)
 	}
 	return r.inBatches(ctx, "comments", len(r.plan.comments), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+		end := traceGo(ctx, "C0")
 		nodes, tuples := r.commentStoreWrite(from, to)
-		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		end()
+		traced, end := traceStatement(ctx, "C1", "W")
+		err := graphstore.Write(traced, tx, nodes, tuples)
+		end()
+		if err != nil {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
 		}
 		var rows commentRows
@@ -397,7 +430,9 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		var edited []editedComment
 		for index := from; index < to; index++ {
 			comment := r.plan.comments[index]
+			end := traceGo(ctx, "C2")
 			body, beforeEdit, anchor := r.drawComment(comment)
+			end()
 			var issueKey, artifactID, repliesTo, askID *string
 			var editedAt *time.Time
 			if comment.Issue >= 0 {
@@ -458,23 +493,37 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		if hasAnswers {
 			arguments = append(arguments, rows.answers)
 		}
-		if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
+		traced, end = traceStatement(ctx, "C3", "W")
+		_, err = tx.Exec(traced, insert, arguments...)
+		end()
+		if err != nil {
 			return fmt.Errorf("the comments rows: %w", err)
 		}
-		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		traced, end = traceStatement(ctx, "C4", "S")
+		err = store.RunWrite(traced, tx, func(b *store.WriteBatch) error {
 			return refs.QueueNewItems(b, indexings)
-		}); err != nil {
+		})
+		end()
+		if err != nil {
 			return fmt.Errorf("index the comments: %w", err)
 		}
 		for _, comment := range edited {
-			if err := comment.index(ctx, tx); err != nil {
+			traced, end := traceStatement(ctx, "C5", "S")
+			err := comment.index(traced, tx)
+			end()
+			if err != nil {
 				return err
 			}
 		}
-		if err := refs.WriteItemsWindows(ctx, tx, refs.ItemComment, rows.ids); err != nil {
+		traced, end = traceStatement(ctx, "C6", "W")
+		err = refs.WriteItemsWindows(traced, tx, refs.ItemComment, rows.ids)
+		end()
+		if err != nil {
 			return fmt.Errorf("the comments' windows: %w", err)
 		}
-		return mentions.write(ctx, tx)
+		traced, end = traceStatement(ctx, "C7", "S")
+		defer end()
+		return mentions.write(traced, tx)
 	})
 }
 
@@ -568,15 +617,23 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			nodes = append(nodes, graphstore.MessageNode(message.ID, r.itemProject(message.Issue, -1), nil, seedAuthor, message.CreatedAt))
 			owners = append(owners, store.IssueOwner(r.plan.issues[message.Issue].Key))
 		}
-		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		traced, end := traceStatement(ctx, "M1", "W")
+		err := store.LockOwners(traced, tx, owners...)
+		end()
+		if err != nil {
 			return fmt.Errorf("the messages' owners: %w", err)
 		}
-		if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
+		traced, end = traceStatement(ctx, "M2", "S")
+		err = graphstore.Write(traced, tx, nodes, nil)
+		end()
+		if err != nil {
 			return fmt.Errorf("the messages' nodes: %w", err)
 		}
 		for index := from; index < to; index++ {
 			message := r.plan.messages[index]
+			end := traceGo(ctx, "M3.draw")
 			body, beforeReindex := r.drawMessage(message)
+			end()
 			var inReplyTo, repliesTo *string
 			if message.InReplyTo >= 0 {
 				inReplyTo = &r.plan.messages[message.InReplyTo].ID
@@ -585,33 +642,50 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "message/" + r.plan.messages[message.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
-			if _, err := tx.Exec(ctx, `
+			traced, end := traceStatement(ctx, "M3", "W/R")
+			_, err := tx.Exec(traced, `
 				insert into messages (id, issue_key, author, body, created_at, in_reply_to, replies_to_block)
 				values ($1, $2, $3::jsonb, $4, $5, $6, $7)
 			`, message.ID, r.plan.issues[message.Issue].Key, seedActor, body, message.CreatedAt,
-				inReplyTo, repliesTo); err != nil {
+				inReplyTo, repliesTo)
+			end()
+			if err != nil {
 				return fmt.Errorf("message %s: %w", message.ID, err)
 			}
 			if message.Reindexed {
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, beforeReindex, seedOrigins,
-					message.CreatedAt, text.ExtractAt(beforeReindex, seedOrigins), nil); err != nil {
+				traced, end = traceStatement(ctx, "M4", "S")
+				_, err = refs.IndexItem(traced, tx, refs.ItemMessage, message.ID, beforeReindex, seedOrigins,
+					message.CreatedAt, text.ExtractAt(beforeReindex, seedOrigins), nil)
+				end()
+				if err != nil {
 					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
 				}
 			}
 			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
-				message.CreatedAt, located, nil); err != nil {
+			traced, end = traceStatement(ctx, "M5", "S")
+			_, err = refs.IndexItem(traced, tx, refs.ItemMessage, message.ID, body, seedOrigins,
+				message.CreatedAt, located, nil)
+			end()
+			if err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)
 			}
-			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemMessage, message.ID); err != nil {
+			traced, end = traceStatement(ctx, "M6", "W(held)")
+			_, err = refs.WriteItemWindows(traced, tx, refs.ItemMessage, message.ID)
+			end()
+			if err != nil {
 				return fmt.Errorf("write the windows of message %s: %w", message.ID, err)
 			}
 			mentions.add(message.ID, text.Refs(located), message.CreatedAt)
 		}
-		if err := mentions.write(ctx, tx); err != nil {
+		traced, end = traceStatement(ctx, "M7", "S")
+		err = mentions.write(traced, tx)
+		end()
+		if err != nil {
 			return err
 		}
-		return r.writeSessionMention(ctx, tx, from, to)
+		traced, end = traceStatement(ctx, "M8", "F")
+		defer end()
+		return r.writeSessionMention(traced, tx, from, to)
 	})
 }
 

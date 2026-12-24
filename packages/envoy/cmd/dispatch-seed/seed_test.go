@@ -46,9 +46,13 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	failures := make([]error, len(databases))
 	var seeds sync.WaitGroup
 	for index, database := range databases {
+		log := &stepLog{log: t.Log, prefix: t.Name() + ": "}
+		if len(databases) > 1 {
+			log.prefix = fmt.Sprintf("%s seed %d of %d: ", t.Name(), index+1, len(databases))
+		}
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), log)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})

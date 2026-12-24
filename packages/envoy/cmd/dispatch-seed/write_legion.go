@@ -313,10 +313,15 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 }
 
 func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, legion.ObservationsLockKey); err != nil {
+	traced, end := traceStatement(ctx, "G1", "W")
+	_, err := tx.Exec(traced, `select pg_advisory_xact_lock($1, 0)`, legion.ObservationsLockKey)
+	end()
+	if err != nil {
 		return fmt.Errorf("take the Legion observations' lock: %w", err)
 	}
-	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
+	traced, end = traceStatement(ctx, "G2", "S")
+	_, err = tx.CopyFrom(traced, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
+	end()
 	return err
 }
 
@@ -567,10 +572,15 @@ func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]le
 					}
 				}
 			}
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_nodes"}, workflowNodeColumns, pgx.CopyFromRows(nodes)); err != nil {
+			traced, end := traceStatement(ctx, "G3", "F")
+			_, err := tx.CopyFrom(traced, pgx.Identifier{"workflow_nodes"}, workflowNodeColumns, pgx.CopyFromRows(nodes))
+			end()
+			if err != nil {
 				return err
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"workflow_tuples"}, workflowTupleColumns, pgx.CopyFromRows(tuples))
+			traced, end = traceStatement(ctx, "G4", "S")
+			_, err = tx.CopyFrom(traced, pgx.Identifier{"workflow_tuples"}, workflowTupleColumns, pgx.CopyFromRows(tuples))
+			end()
 			return err
 		})
 	return counts, err
@@ -676,7 +686,9 @@ func (r *seedRun) writeLegionFacts(ctx context.Context, project string, tuples [
 				}
 				rows = append(rows, row)
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_facts"}, legionFactsColumns, pgx.CopyFromRows(rows))
+			traced, end := traceStatement(ctx, "G5", "S")
+			_, err := tx.CopyFrom(traced, pgx.Identifier{"issue_facts"}, legionFactsColumns, pgx.CopyFromRows(rows))
+			end()
 			return err
 		}); err != nil {
 		return err
@@ -759,7 +771,9 @@ func (r *seedRun) writeLegionFilings(ctx context.Context, project string) error 
 		})
 	}
 	return r.inBatches(ctx, "legion filings", len(rows), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_filings"}, legionFilingColumns, pgx.CopyFromRows(rows[from:to]))
+		traced, end := traceStatement(ctx, "G6", "S")
+		_, err := tx.CopyFrom(traced, pgx.Identifier{"issue_filings"}, legionFilingColumns, pgx.CopyFromRows(rows[from:to]))
+		end()
 		return err
 	})
 }

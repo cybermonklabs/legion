@@ -366,7 +366,9 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 					false, event.createdAt, event.createdAt,
 				})
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(rows))
+			traced, end := traceStatement(ctx, "E1", "F;W@commit")
+			_, err := tx.CopyFrom(traced, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(rows))
+			end()
 			return err
 		}); err != nil {
 		return err

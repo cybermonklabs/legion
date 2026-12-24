@@ -126,6 +126,7 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
 		nodes := make([]graphstore.Node, 0, to-from)
+		end := traceGo(ctx, "I0")
 		for index := from; index < to; index++ {
 			issue := issues[index]
 			project := r.plan.projects[issue.Project].Key
@@ -148,13 +149,19 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			})
 			nodes = append(nodes, graphstore.IssueNode(issue.Key, project, seedAuthor, issue.CreatedAt))
 		}
-		if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
+		end()
+		traced, end := traceStatement(ctx, "I1", "S")
+		err := graphstore.Write(traced, tx, nodes, nil)
+		end()
+		if err != nil {
 			return fmt.Errorf("the issues' nodes: %w", err)
 		}
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{
+		traced, end = traceStatement(ctx, "I2", "R")
+		_, err = tx.CopyFrom(traced, pgx.Identifier{"issues"}, []string{
 			"key", "project_key", "number", "title", "status", "parent_key", "created_by",
 			"created_at", "updated_at", "closed_at", "rank", "repo", "priority",
 		}, pgx.CopyFromRows(rows))
+		end()
 		return err
 	})
 }
@@ -169,8 +176,10 @@ func (r *seedRun) writeIssueLinks(ctx context.Context) error {
 				r.plan.issues[link[0]].CreatedAt,
 			})
 		}
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_links"},
+		traced, end := traceStatement(ctx, "L1", "W")
+		_, err := tx.CopyFrom(traced, pgx.Identifier{"issue_links"},
 			[]string{"issue_key", "kind", "target_key", "created_at"}, pgx.CopyFromRows(rows))
+		end()
 		return err
 	})
 }
@@ -233,13 +242,18 @@ func (r *seedRun) writeIssueComponents(ctx context.Context) error {
 				members = append(members, []any{issue.Key, project.Key, component})
 			}
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_components"},
+		traced, end := traceStatement(ctx, "K1", "W@commit")
+		_, err := tx.CopyFrom(traced, pgx.Identifier{"issue_components"},
 			[]string{"issue_key", "mode", "reason", "created_at", "updated_at"},
-			pgx.CopyFromRows(owners)); err != nil {
+			pgx.CopyFromRows(owners))
+		end()
+		if err != nil {
 			return err
 		}
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_component_members"},
+		traced, end = traceStatement(ctx, "K2", "F")
+		_, err = tx.CopyFrom(traced, pgx.Identifier{"issue_component_members"},
 			[]string{"issue_key", "project_key", "component_id"}, pgx.CopyFromRows(members))
+		end()
 		return err
 	})
 }

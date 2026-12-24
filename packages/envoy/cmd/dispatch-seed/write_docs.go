@@ -99,6 +99,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		return created.Add(time.Duration(number-1) * versionStep)
 	}
 	rows := make([][]any, 0, document.Versions)
+	end := traceGo(ctx, "D0")
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
 		row, err := r.form.CopyRow(
 			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
@@ -111,21 +112,31 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		rows = append(rows, row)
 		return nil
 	})
+	end()
 	if err != nil {
 		return err
 	}
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", seedAuthor, created)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+	traced, end := traceStatement(ctx, "D1", "S")
+	err = graphstore.Write(traced, tx, []graphstore.Node{node}, nil)
+	end()
+	if err != nil {
 		return fmt.Errorf("artifact node: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
+	traced, end = traceStatement(ctx, "D2", "S")
+	_, err = tx.Exec(traced, `
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
 		values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
 	`, document.ID, issueKey, projectKey, document.Slug,
-		drawn.title, document.Primary, seedActor, created); err != nil {
+		drawn.title, document.Primary, seedActor, created)
+	end()
+	if err != nil {
 		return fmt.Errorf("artifact row: %w", err)
 	}
-	if err := r.form.CopyVersions(ctx, tx, rows); err != nil {
+	traced, end = traceStatement(ctx, "D3", "S")
+	err = r.form.CopyVersions(traced, tx, rows)
+	end()
+	if err != nil {
 		return fmt.Errorf("version rows: %w", err)
 	}
 
@@ -136,28 +147,39 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		if rendered.number == document.Versions {
 			citations = located
 		}
-		_, won, blockWrite, err := refs.IndexBlocks(ctx, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
+		traced, end := traceStatement(ctx, "D4", "S")
+		_, won, blockWrite, err := refs.IndexBlocks(traced, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
 			rendered.markdown, rendered.blocks, citations, nil, seedOrigins, refs.TypedFacts{})
+		end()
 		if err != nil {
 			return fmt.Errorf("index blocks: %w", err)
 		}
 		if !won {
 			return fmt.Errorf("block index refused version %d", rendered.number)
 		}
-		if err := graphstore.Caused(ctx, tx, blockWrite, graphstore.NoEvent); err != nil {
+		traced, end = traceStatement(ctx, "D5", "S")
+		err = graphstore.Caused(traced, tx, blockWrite, graphstore.NoEvent)
+		end()
+		if err != nil {
 			return fmt.Errorf("record what the block index stated: %w", err)
 		}
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, document.ID, latest.markdown, latest.blocks); err != nil {
+	traced, end = traceStatement(ctx, "D6", "S")
+	err = refs.WriteDocumentWindows(traced, tx, document.ID, latest.markdown, latest.blocks)
+	end()
+	if err != nil {
 		return fmt.Errorf("write the document's windows: %w", err)
 	}
 	latestAt := versionAt(document.Versions)
-	replacement, err := refs.PlanReplace(ctx, tx, "artifact", document.ID, text.Refs(located), &latestAt)
+	traced, end = traceStatement(ctx, "D7", "F")
+	replacement, err := refs.PlanReplace(traced, tx, "artifact", document.ID, text.Refs(located), &latestAt)
+	end()
 	if err != nil {
 		return fmt.Errorf("index references: %w", err)
 	}
 	excerpts := refs.MentionExcerpts(latest.markdown, latest.blocks, located, seedOrigins)
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	traced, end = traceStatement(ctx, "D8", "S")
+	err = store.RunWrite(traced, tx, func(b *store.WriteBatch) error {
 		replacement.SettlingForms().Queue(b)
 		switch {
 		case !r.excerptFreshness:
@@ -168,15 +190,19 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 			refs.QueueRecordExcerpts(b, document.ID, document.Versions, excerpts)
 		}
 		return nil
-	}); err != nil {
+	})
+	end()
+	if err != nil {
 		return fmt.Errorf("index references: %w", err)
 	}
 	if document.Primary {
+		traced, end = traceStatement(ctx, "D9", "F")
 		if r.taskProgressRules {
-			err = docs.RecordTaskProgress(ctx, tx, document.ID, drawn.latestTree)
+			err = docs.RecordTaskProgress(traced, tx, document.ID, drawn.latestTree)
 		} else {
-			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, drawn.latestTree)
+			err = recordTaskProgressBeforeRules(traced, tx, document.ID, document.Versions, drawn.latestTree)
 		}
+		end()
 		if err != nil {
 			return fmt.Errorf("record task progress: %w", err)
 		}

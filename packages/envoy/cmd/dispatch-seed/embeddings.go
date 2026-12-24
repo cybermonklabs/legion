@@ -52,6 +52,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	if err := r.inBatches(ctx, "embeddings", len(ids), embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			literal = literal[:0]
+			end := traceGo(ctx, "B0")
 			for index := from; index < to; index++ {
 				centre := centres[index%embeddingCentres]
 				if index < embeddingCentres {
@@ -60,27 +61,40 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				}
 				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
 			}
+			end()
 			if copies {
-				if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_update`); err != nil {
+				traced, end := traceStatement(ctx, "B1", "W")
+				_, err := tx.Exec(traced, `alter table public.embeddings disable trigger meaning_vectors_update`)
+				end()
+				if err != nil {
 					return fmt.Errorf("turn off the per-row copy into meaning_vectors for the batch: %w", err)
 				}
 			}
-			if _, err := tx.Exec(ctx, `
+			traced, end := traceStatement(ctx, "B2", "S")
+			_, err := tx.Exec(traced, `
 				update embeddings e
 				   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
 				       embedded_at = $2, pending_since = $2, next_attempt_at = $2, attempt_count = 0
 				  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
 				 where e.kind = v.kind and e.id = v.id
-			`, embeddingModel, at, kinds[from:to], ids[from:to], literal); err != nil {
+			`, embeddingModel, at, kinds[from:to], ids[from:to], literal)
+			end()
+			if err != nil {
 				return err
 			}
 			if !copies {
 				return nil
 			}
-			if _, err := tx.Exec(ctx, meaningVectorCopies, kinds[from:to], ids[from:to]); err != nil {
+			traced, end = traceStatement(ctx, "B3", "S")
+			_, err = tx.Exec(traced, meaningVectorCopies, kinds[from:to], ids[from:to])
+			end()
+			if err != nil {
 				return fmt.Errorf("copy the batch's vectors into meaning_vectors: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_update`); err != nil {
+			traced, end = traceStatement(ctx, "B4", "W")
+			_, err = tx.Exec(traced, `alter table public.embeddings enable trigger meaning_vectors_update`)
+			end()
+			if err != nil {
 				return fmt.Errorf("turn the per-row copy into meaning_vectors on again: %w", err)
 			}
 			return nil

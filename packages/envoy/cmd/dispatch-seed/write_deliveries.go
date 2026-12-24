@@ -223,12 +223,17 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 					}
 				}
 			}
-			if err := store.LockOwners(ctx, tx, owners...); err != nil {
+			traced, end := traceStatement(ctx, "V1", "W")
+			err := store.LockOwners(traced, tx, owners...)
+			end()
+			if err != nil {
 				return fmt.Errorf("the answered and declined asks' owners: %w", err)
 			}
 			rows := make([][]any, 0, to-from)
 			for _, planned := range deliveries[from:to] {
-				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
+				traced, end := traceStatement(ctx, "V2", "W/R")
+				payload, err := r.deliveryPayload(traced, tx, planned, hasAnswers)
+				end()
 				if err != nil {
 					return err
 				}
@@ -247,10 +252,15 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 					string(encoded), true, planned.at, planned.at, destinations,
 				})
 			}
-			if err := refs.WriteItemsWindows(ctx, tx, refs.ItemAsk, settled); err != nil {
+			traced, end = traceStatement(ctx, "V3", "W(held)")
+			err = refs.WriteItemsWindows(traced, tx, refs.ItemAsk, settled)
+			end()
+			if err != nil {
 				return fmt.Errorf("the answered and declined asks' windows: %w", err)
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
+			traced, end = traceStatement(ctx, "V4", "F")
+			_, err = tx.CopyFrom(traced, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
+			end()
 			return err
 		}); err != nil {
 		return err

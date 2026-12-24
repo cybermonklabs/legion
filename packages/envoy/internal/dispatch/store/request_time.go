@@ -55,15 +55,37 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+// WithTracer returns ctx with tracer, which hears each query sent with ctx beside the store's own
+// tracers, and each pipeline and COPY too where it implements pgx.BatchTracer and pgx.CopyFromTracer.
+func WithTracer(ctx context.Context, tracer pgx.QueryTracer) context.Context {
+	return context.WithValue(ctx, contextTracerKey{}, tracer)
+}
+
+type contextTracerKey struct{}
+
+func contextTracer(ctx context.Context) pgx.QueryTracer {
+	tracer, _ := ctx.Value(contextTracerKey{}).(pgx.QueryTracer)
+	return tracer
+}
+
+func (requestTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if tracer := contextTracer(ctx); tracer != nil {
+		ctx = tracer.TraceQueryStart(ctx, conn, data)
+	}
 	return startTimed(ctx, 1)
 }
 
-func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+func (requestTimer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	endStatements(ctx)
+	if tracer := contextTracer(ctx); tracer != nil {
+		tracer.TraceQueryEnd(ctx, conn, data)
+	}
 }
 
-func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (requestTimer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if tracer, ok := contextTracer(ctx).(pgx.BatchTracer); ok {
+		ctx = tracer.TraceBatchStart(ctx, conn, data)
+	}
 	statements := 0
 	if data.Batch != nil {
 		statements = data.Batch.Len()
@@ -71,18 +93,31 @@ func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 	return startTimed(ctx, statements)
 }
 
-func (requestTimer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (requestTimer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
-	endStatements(ctx)
+func (requestTimer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if tracer, ok := contextTracer(ctx).(pgx.BatchTracer); ok {
+		tracer.TraceBatchQuery(ctx, conn, data)
+	}
 }
 
-func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
+func (requestTimer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	endStatements(ctx)
+	if tracer, ok := contextTracer(ctx).(pgx.BatchTracer); ok {
+		tracer.TraceBatchEnd(ctx, conn, data)
+	}
+}
+
+func (requestTimer) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if tracer, ok := contextTracer(ctx).(pgx.CopyFromTracer); ok {
+		ctx = tracer.TraceCopyFromStart(ctx, conn, data)
+	}
 	return startTimed(ctx, 1)
 }
 
-func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
+func (requestTimer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
 	endStatements(ctx)
+	if tracer, ok := contextTracer(ctx).(pgx.CopyFromTracer); ok {
+		tracer.TraceCopyFromEnd(ctx, conn, data)
+	}
 }
 
 func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
