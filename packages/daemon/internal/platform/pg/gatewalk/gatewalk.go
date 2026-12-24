@@ -49,6 +49,15 @@ var expected = map[string][]string{
 
 func RequiredPackages() []string { return slices.Sorted(maps.Keys(expected)) }
 
+func Receipt() string {
+	var receipt strings.Builder
+	receipt.WriteString(Analyzer.Name + " validated\n")
+	for _, dir := range RequiredPackages() {
+		receipt.WriteString("packages/daemon/" + dir + "\n")
+	}
+	return receipt.String()
+}
+
 func run(pass *analysis.Pass) (any, error) {
 	dir, ok := strings.CutPrefix(pass.Pkg.Path(), Module+"/")
 	if !ok {

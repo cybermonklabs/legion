@@ -331,6 +331,7 @@ go_test(
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/daemon/barriercensus",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/envlisting",
@@ -475,6 +476,7 @@ go_test(
         "@org_golang_google_api//option",
         "@org_golang_x_net//websocket",
         "@org_golang_x_sync//errgroup",
+        "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/packages",
         "@org_uber_go_goleak//:goleak",
     ] + select({
@@ -493,24 +495,22 @@ go_test(
 # keep
 go_test_part(
     name = "daemon_barrier_census_test",
+    size = "small",
+    timeout = "short",
     of = "daemon_test",
     args = [
         "-test.run",
         anchored(_BARRIER_CENSUS),
     ],
-    data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
-    ],
-    env = _DAEMON_TEST_ENV,
+    data = ["//packages/daemon/internal/daemon/barriercensus:validation"],
+    deadline = 60,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        LEGION_BARRIER_CENSUS_VALIDATION = "$(rlocationpath //packages/daemon/internal/daemon/barriercensus:validation)",
+    ),
     services = [],
     shared = True,
     tags = ["x86_64"],
-    tools = [
-        "go",
-        "jj",
-        "source_tree_git",
-    ],
 )
 
 # keep
