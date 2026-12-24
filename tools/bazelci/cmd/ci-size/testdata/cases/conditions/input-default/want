@@ -1,3 +1,0 @@
-exit 0
-PASS	ci.yaml:lint>called.yaml:check/defaulted	('quick' == 'full')	-
-PASS	ci.yaml:lint>called.yaml:check/empty	('' != '')	-

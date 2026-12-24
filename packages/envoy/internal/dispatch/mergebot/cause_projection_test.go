@@ -69,7 +69,6 @@ func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) 
 const (
 	bazelBuildFailureStart = `{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"build"}}
 `
-	// Bazel omits success when false, as in the captured TargetCompleted in tools/bazelci/bep.
 	bazelFailedCompletion = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"k8"}}},"children":[{"actionCompleted":{"label":"//:bad","primaryOutput":"bad.out"}}],"completed":{"failureDetail":{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}
 `
 	bazelBuildFailureFinish = `{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}
@@ -238,8 +237,6 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 			if file != nil {
 				file.OOMKills = &OOMKills{Machine: new(0)}
 			}
-			// The GitHub artifact adapter supplies no file when the stream is cut. A file
-			// without inputs must not cause either route to call Changes on this reader.
 			reads := bazelRunFailures{failures: RunFailures{Jobs: []FailedJob{{
 				Name: CICheck, Evidence: FailedTargetEvidence{File: file},
 			}}}}
