@@ -254,7 +254,7 @@ FROM numbers(8000)`
 // request's head queues at 10:05, starts at 10:10 and ends at 10:20, and the CI refresh stores it:
 // the control is the stored cut before the segment refresh runs again, still with no ci time; once
 // it runs, ci holds the job's 900 s. In each read the visit's segments sum to its visit_seconds, and
-// the last span ends where visit_seconds does, at the read, not at the cut's 2200-01-01.
+// the last span ends where visit_seconds does, at the read, not at the end the cut gives an open visit.
 func TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)

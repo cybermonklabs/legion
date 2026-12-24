@@ -4,8 +4,8 @@
 -- the issue's two stored rows, through six levels of array sweeps under a join of the CI rows: on
 -- production, as a legion_reader login, one issue's public read took 109 to 361 ms, and 116 to
 -- 144 ms for an issue with no row, so most of it was ClickHouse's analysis and planning of the cut.
--- On a local 26.8 store of 6,000 issues, the public read of one issue took 118 to 143 ms, about
--- 35 to 58 ms of it analysis and 48 to 74 ms planning, whether or not the issue had a row.
+-- On a local 26.8 store of 6,000 issues, the public read of one issue took 104 to 274 ms over two
+-- runs, about 35 to 58 ms of it analysis and 48 to 74 ms planning, whether or not the issue had a row.
 --
 -- events.visit_segment_rows holds each issue's cut: for each visit with a start and each segment,
 -- the visit's columns and the segment's spans, as the cut of 20261223060000_stored_ci_segments
@@ -19,9 +19,10 @@
 -- and 58 to 88 MiB, one that found none 71 ms (92 ms of CPU, most of it analysis) and 4 MiB, and
 -- one of all 6,000 issues 2.1 s and 208 MiB.
 --
--- An open visit is cut to no end (2200-01-01), and the read cuts its spans at now, so its
--- segments run to now at the read, as before: the claims that start after now and the ends after
--- now change no piece before now. Its visit_seconds runs to now as before. private_repo_count is
+-- An open visit is cut to the last instant a DateTime64(3) holds (2299-12-31 23:59:59.999), and the
+-- read cuts its spans at now, so its segments run to now at the read, as before, for any now: the
+-- claims that start after now and the ends after now change no piece before now, and a claim open to
+-- 2200-01-01 ends there as before. Its visit_seconds runs to now as before. private_repo_count is
 -- read at the read, as before: the private repositories now among the stored repositories, and those
 -- of the issue's credited pull requests now (events.pull_request_credits), so no ordering of the
 -- three refreshes shows a private repository's CI or queue time.
@@ -52,12 +53,12 @@ SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory =
 -- where it has none), is not the one its newest stored cut was made from, or it has no stored cut.
 -- Each stale issue gets a row, with no segment where its timeline row holds no visit with a start,
 -- so no issue stays stale for ever. A visit's pieces, runs and spans are the cut of
--- 20261223060000_stored_ci_segments, the visit's end an open visit's no_end.
+-- 20261223060000_stored_ci_segments, the end of an open visit open_end.
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.visit_segment_rows_refresh
 REFRESH EVERY 10 SECOND APPEND TO events.visit_segment_rows
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds,
-    toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
+    toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC') AS open_end,
     (SELECT groupArray((p, k)) FROM (
         SELECT t.project AS p, t.issue_key AS k
         FROM (SELECT project, issue_key, max(computed_at) AS computed_at FROM events.issue_timeline_rows GROUP BY project, issue_key) AS t
@@ -109,7 +110,7 @@ FROM (
                             SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at,
                                 v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, computed_at, ci_computed_at, repos,
                                 assumeNotNull(v.started_at) AS t0,
-                                greatest(t0, ifNull(v.ended_at, no_end)) AS t1,
+                                greatest(t0, ifNull(v.ended_at, open_end)) AS t1,
                                 arrayConcat(arrayMap(c -> (c.from_at, c.to_at, toUInt8(1)), ci_claims), segment_claims) AS claims
                             FROM (
                                 SELECT t.project AS project, t.issue_key AS issue_key,
