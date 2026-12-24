@@ -2,19 +2,6 @@
 
 In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
-## Checking planted faults
-
-Run `bazel test --config=ci //packages/dispatch:e2e_planted_faults_apply` from
-the repository root. Every patch under `e2e/planted-faults/` gets its own test
-and cache result. The test applies the patch without fuzz, type-checks the app
-with `tsc -p`, and reverses the patch. It starts from the compiler's incremental
-record of the already-checked clean app, not another fault's tree.
-
-To check one patch, use its path under `e2e/planted-faults/` with the extension
-removed and `/` replaced by `_`. For example, `task_form/text-paste-pastes-nothing.patch`
-has the target `//packages/dispatch:e2e_planted_fault_task_form_text-paste-pastes-nothing`.
-This check does not run the browser row that the patch is meant to fail.
-
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
@@ -522,6 +509,10 @@ That id appears on the matching `/_proxy/requests` entry.
 The proxy sets this test-only header after the upstream answers; neither a proxy-owned response nor an unreachable upstream gets one.
 A row that must read every Dispatch answer whole, also one the browser drops unread, arms the proxy's answer capture (`POST /_proxy/answers/start`), reads it from `GET /_proxy/answers` and disarms it when it ends (`POST /_proxy/answers/stop`): the token scans of `e2e/github-account-link.multiprocess.e2e.ts` do, since the GitHub link's relay page leaves without reading the completion's answer.
 While armed, the proxy answers each request only once its upstream has ended the answer, so an event stream does not stream; each answer it captures carries the same header, and its record the same `id`.
+The proxy accepts a browser's websocket upgrade before it opens the upstream, so an upgrade the upstream refuses reaches the page as a socket that opened and then closed.
+A row that judges a refused upgrade as production's browser meets it sets the passthrough handshake (`POST /_proxy/handshake/passthrough`): the proxy opens the upstream first and answers a refused upgrade with the upstream's own status, `Content-Type` and body, which the browser reports as a failed handshake, and lists it at `GET /_proxy/refused-upgrades`.
+`POST /_proxy/handshake/eager` and the reset before each row put the default back.
+Each `/_proxy/sockets` record also names the close the upstream sent the page (`closed`, its code and reason), where the upstream closed first.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`), at `POST /stop/{a|b}`, `/kill/{a|b}`, `/start/{a|b}` and `/restore`.
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
 `startProcess` can start a process on another web dist (the `/start` body's `webDist`) or on another envoy-dispatch (its `binary`, which run-server.sh runs as `DISPATCH_E2E_SERVER_BIN`), each an absolute path.
@@ -935,7 +926,7 @@ Browser resource timing is not server time; a one-stack run writes the server's 
 
 ## The concurrent-edit witness
 
-`e2e/concurrent-witness.multiprocess.e2e.ts` runs two signed-in editors on separate Dispatch processes while a PostgreSQL document lock prevents their changes from reaching storage. Each process's room sees its own editor's change before release. After release, both edits and the held API write must reach both rooms, storage and a fresh reader of each process.
+`e2e/concurrent-witness.multiprocess.e2e.ts` runs two signed-in editors on separate Dispatch processes while a PostgreSQL document lock prevents their changes from reaching storage. Each process's room sees its own editor's change before release, as shown by its waiting append; neither observer receives it while it is unstored. Release the lock within the 10-second hold. Both edits and the held API write must then reach both rooms, storage and a fresh reader of each process.
 
 From the repository root, run:
 
@@ -1222,6 +1213,7 @@ The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run f
 The launcher accepts a commit that contains `.github/scripts/dispatch-browser-runtime-inputs.sh`, and the Job runs that script.
 Without the script, the commit must define `func browser()` in `tools/bazelci/cmd/runtime-inputs/main.go`, which provides lane-free `runtime-inputs browser` (on main, `688f1614` or later).
 The Job runs the launcher's copy in that case; the launcher refuses any other commit before it starts a Job.
+The Job keeps its `--cache` archive in the build I/O bucket of the cluster that runs it (`BUILD_IO_BUCKET`, which that cluster sets in the pod), so each later run there reads the cache in its own region. When that bucket has no copy yet, the Job reads the launcher's bucket once; a `--cache-read-only` run then puts what it read into its own cluster's bucket, only if no copy is there yet. `bash e2e/tools/job/pod.test.sh` checks these reads with a stand-in for the storage API.
 `bun e2e/tools/lane-cost.ts --population <json> --records <dir>` counts fresh browser rows from the run's target outputs and Bazel `TestResult` events. A merged `--report` without records is diagnostic only; it cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
 With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.
 Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).

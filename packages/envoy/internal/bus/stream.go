@@ -536,6 +536,23 @@ func DeliverSubject(sessionID string) string {
 // none.
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
+// The replies a session sends on a relay frame's reply subject, each exactly one ASCII word: the
+// listener's session relay reads them (cmd/listener's sessionRelays.onReply), and every session
+// client and stand-in answers with them. Beside them a session may send two replies that are no
+// word, a refusal's class and a refusal summary (cmd/listener's parseRelayRefusedClass and
+// parseRelayRefusalSummary); the relay socket passes on no other body.
+const (
+	// RelayReplyReceived: the frame decoded, before any host work. The receipt.
+	RelayReplyReceived = "received"
+	// RelayReplyProgress: the frame is held unwritten; its ack wait starts again.
+	RelayReplyProgress = "progress"
+	// RelayReplyDone: the frame is written (or skipped); the message is acked. Also a receipt.
+	RelayReplyDone = "done"
+	// RelayReplyNak: the session cannot take the frame; the server delivers it again after the
+	// delay the message's own delivery count earns (cmd/listener's relayNakDelayFor).
+	RelayReplyNak = "nak"
+)
+
 // SessionReplySubject is the reply subject of one request made of session sessionID,
 // <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), or an
 // edge listener's receipt family and a nuid (RelayReplyPrefix), then the session's id, then a
@@ -1038,8 +1055,20 @@ func consumerFilterSubjects(subjects []string) []string {
 	})
 }
 
-func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) error {
-	for name := range js.ConsumerNames(Stream) {
+// migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
+// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
+// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
+// ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
+// any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
+// legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
+// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+// fails the migration with its error.
+func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
+	names, err := listConsumerNames(ctx, pages)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
 		info, err := js.ConsumerInfo(Stream, name)
 		if err != nil {
 			return err
@@ -1057,11 +1086,14 @@ func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) e
 	return nil
 }
 
-func migrateRoleLanesOffStream(js nats.JetStreamContext, oldConfig, newConfig *nats.StreamConfig) error {
+// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
+// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
+// which lists them through pages within ctx), then the purge of the role lanes' messages.
+func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil
 	}
-	if err := migrateLegacyConsumerFilters(js, newConfig.Subjects); err != nil {
+	if err := migrateLegacyConsumerFilters(ctx, js, pages, newConfig.Subjects); err != nil {
 		return err
 	}
 	return purgeLegacyRoleMessages(js)
@@ -1172,7 +1204,7 @@ const (
 	atReconnect
 )
 
-func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
+func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
@@ -1258,7 +1290,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
-	if err := written("migrate", func() error { return migrateRoleLanesOffStream(js, &info.Config, &desired) }); err != nil {
+	if err := written("migrate", func() error { return migrateRoleLanesOffStream(ctx, js, pages, &info.Config, &desired) }); err != nil {
 		return nil, err
 	}
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {

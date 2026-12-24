@@ -7,7 +7,7 @@
 +++ b/packages/envoy/natsgrant/natsgrant.go
 @@ -1461,7 +1461,7 @@
  		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
- 		jsAPI+"CONSUMER.NAMES."+bus.Stream,
+ 		bus.StreamConsumerNamesSubject,
  		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
 -		jsAPI+"STREAM.INFO."+measureStream,
 +		jsAPI+"STREAM.INFO."+measureStream, bus.NotificationsHoldBarrier,

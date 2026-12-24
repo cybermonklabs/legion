@@ -521,24 +521,32 @@ The daemon publishes on its own NATS connection, the one its intake uses, throug
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
 `notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. Each pass first reads ClickHouse's durable
+receives the stream's acknowledgements on `_INBOX.>`. Each message stays in an in-memory buffer
+until the stream acknowledges it. Each pass first reads ClickHouse's durable
 `clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a filter
-covers `notifications.envoy.github_rate.>`, it buffers each minute's message in memory, then
-publishes the buffered messages with their original read times and sequence numbers when the
-durable reads the lane. The buffer holds at most 1,024 messages and 16 MiB of accounted data; when
-full, it drops the oldest messages, logs one WARN and leaves their sequence numbers as gaps. On a
+covers `notifications.envoy.github_rate.>`, it buffers each minute's message, then publishes the
+buffered messages in order with their original read times and sequence numbers when the durable
+reads the lane. A message the stream does not take stays buffered with every message after it, and
+the next pass sends it again under the same message id, so the stream keeps one copy even where it
+stored the first send and its acknowledgement was lost. The buffer holds at most 1,024 messages and
+16 MiB of accounted data; when full, it drops the oldest messages and leaves their sequence numbers
+as gaps. It logs one WARN when it starts dropping (`github rate message buffer full; dropped
+messages leave gaps in their seq`), and one WARN with the count once the buffer is empty again or
+the daemon stops (`github rate messages dropped from a full buffer; each is a gap in its seq`). On a
 normal stop the daemon keeps publishing until its API has drained and its workflow's loops have
 ended, so the GitHub calls they make are in its last messages. It then waits up to five seconds
 for the durable, and no later than the end of its stop budget, 10 seconds after the stop began,
-and publishes the buffered messages and a final `leaving` message for each live scope. If the
-durable is still not ready at that bound, it logs how many buffered and `leaving` messages it did
-not send and exits without publishing.
+and publishes the buffered messages and a final `leaving` message for each live scope, sending
+again once a second what the stream does not take. If the durable is still not ready at that
+bound, it logs how many buffered and `leaving` messages it did not send and exits without
+publishing; a message the stream still has not taken at that bound is counted in one WARN
+(`github rate shutdown could not deliver all messages`).
 The daemon logs one WARN when it starts waiting (`github rate messages buffered until their reader
 reads them`) and one INFO when it publishes. A hub whose `ENVOY_NOTIFICATIONS` does not carry
 `notifications.envoy.github_rate.>` stores nothing, and one whose daemon grant lacks that
-subject refuses each publish. A message the stream does not take is not sent again; the daemon logs one WARN when its
-messages start failing (`github rate messages not published; each is a gap in its seq`) and one
-INFO when they are taken again (`github rate messages published again`). Calls counted under a
+subject refuses each publish. The daemon logs one WARN when its messages start failing (`github
+rate messages not published; they stay buffered and are sent again`) and one INFO when they are
+taken again (`github rate messages published again`). Calls counted under a
 scope outside the set are in no message: each pass lets them go, and the daemon names each such
 scope once at WARN (`github rate calls of a scope outside the process's set are not published`).
 
@@ -1307,10 +1315,12 @@ What each part is for:
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
   name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
-  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  `step-implementing`, `step-step`, or any other of the 41 moves back a task's line can make, such
-  as `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
-  `any`, which is also what a hook that leaves the key out takes.
+  but where a step runs again at its own place (`testing-implementing`, `reviewing-implementing`,
+  `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
+  line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
+  step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
+  implementation step before it, which runs that step again, and `implementing-implementing`), or
+  the word `any`, which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
@@ -2729,6 +2739,36 @@ of its workflow within 15 minutes, which may be the run itself. Each `claim-writ
 microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
 number the old store used, and the created_at gives each of its alerts a line of its own on the
 same day.
+
+A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
+`launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
+replay of the facts no daemon applied, for a cause of the fact's own. The daemon goes on without
+the fact, so one bad fact does not stop the project at every start, and holds back every later
+fact of that claim for the rest of the boot (`legion daemon held back a claim's fact behind an
+earlier one it left unapplied`), so none overtakes it. The next boot applies the fact again only
+while the store still holds it: a launch row with no applied fact, in generation order, or the
+claim's stored ready or failure at that launch. A ready the claim has moved past by then is not
+applied again. A launch row whose fact fails at every boot holds its claim at every boot, until a
+release that fixes the defect, or a change of the state the fact reads, lets that row apply. The
+daemon logs each such failure at ERROR (`legion daemon left a claim's terminal
+fact unapplied`, or `... launch fact ...`, with `claim`, `launch` and `error`). It raises one
+alert of each fact for each boot, keyed by the fact's event id alone
+(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`), so the sink posts it
+once a day, for the first ten facts of each kind; then one alert keyed `<kind>/more` says more
+were left, and the ERROR lines name each. A fact that fails at each boot is a defect of the daemon:
+file it with the alert's text and the daemon's log.
+
+A failure that is the store's and not the fact's is not one of these. One the store may clear (a
+failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows
+never reached the server) is tried again live until it lands, and each failed attempt is logged
+(`legion daemon's attempt to apply a claim's fact failed`, with `claim`, `event`, `attempt` and
+`error`; at WARN for the first three attempts and at ERROR after them). A lost connection (a
+refused dial or a rotated password, a `*pgconn.ConnectError`; a reset or a close after the
+statement was sent), a commit whose outcome the store could not say, a schema the binary is ahead
+of (`42703`, `42P01`), or a retry the daemon's stop ended, stops the daemon (`legion daemon could
+not apply a claim's fact: the store refused it, and the daemon stops`), and in a boot's replay
+ends the boot, as every failed fact did before. A fact past its budget, or the daemon's stop,
+also ends a replay.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,

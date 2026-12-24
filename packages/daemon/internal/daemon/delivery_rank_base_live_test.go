@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"golang.org/x/sync/errgroup"
 )
 
 const rankFixtureSpan = testwait.Span(30 * time.Minute)
@@ -49,27 +51,40 @@ func rankRunLong(t *testing.T, dir string, argv ...string) string {
 
 func rankRunWithin(t *testing.T, spans []testwait.Span, dir string, argv []string) string {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t, spans...), argv[0], argv[1:]...)
+	out, err := rankRunIn(testwait.Context(t, spans...), dir, argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func rankRunIn(ctx context.Context, dir string, argv []string) (string, error) {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
+		return "", fmt.Errorf("%s: %v\n%s", strings.Join(argv, " "), err, out)
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), nil
 }
 
 func rankGo(t *testing.T, dir string, env []string, args ...string) {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t, rankFixtureSpan), "go", args...)
+	if err := rankGoIn(testwait.Context(t, rankFixtureSpan), dir, env, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rankGoIn(ctx context.Context, dir string, env []string, args ...string) error {
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	if _, err := testgo.Output(cmd); err != nil {
-		t.Fatal(err)
-	}
+	_, err := testgo.Output(cmd)
+	return err
 }
 
 func rankWriteFile(t *testing.T, name, body string) string {
@@ -85,9 +100,8 @@ func (p *deliveryRankProof) buildBase() {
 	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
 }
 
-func (p *deliveryRankProof) buildBaseAt(rev string) {
+func (p *deliveryRankProof) resolveBase(rev string) string {
 	t := p.t
-	started := time.Now()
 	if rev == "" {
 		main := "refs/remotes/origin/main"
 		shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"
@@ -111,21 +125,18 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 			rev = added + "^1"
 		}
 	}
-	rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
-	work := t.TempDir()
-	p.baseRoot = filepath.Join(work, "base")
-	if err := os.Mkdir(p.baseRoot, 0700); err != nil {
-		t.Fatal(err)
-	}
-	rankRun(t, p.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
-		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
-	p.base.legion = filepath.Join(work, "legion")
-	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankGo(t, filepath.Join(p.baseRoot, "packages/daemon"), nil, "build", "-o", p.base.legion, "./cmd/legion")
-	rankGo(t, filepath.Join(p.baseRoot, "packages/envoy"), nil, "build", "-tags", "testhooks", "-o", p.baseDispatch, "./cmd/dispatch")
-	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, work)
-	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
-	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
+	return rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+}
+
+func (p *deliveryRankProof) buildBaseAt(rev string) {
+	t := p.t
+	asked := time.Now()
+	a := p.archives.await(t, p.resolveBase(rev))
+	p.baseRoot, p.baseDispatch = a.root, a.dispatch
+	p.base.legion, p.base.contract = a.legion, a.contract
+	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, t.TempDir())
+	p.note("archived %s: its legion and Dispatch built in %s, ready %s after this step asked", a.commit,
+		a.took.Round(time.Millisecond), time.Since(asked).Round(time.Millisecond))
 }
 
 func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
@@ -147,6 +158,85 @@ func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, see
 
 type rankDaemonBuild struct {
 	legion, contract, standin, seedRepo, seedSHA string
+}
+
+type rankArchives struct {
+	ctx       context.Context
+	root, dir string
+	mu        sync.Mutex
+	builds    map[string]*rankArchive
+}
+
+type rankArchive struct {
+	commit                           string
+	done                             chan struct{}
+	err                              error
+	took                             time.Duration
+	root, legion, dispatch, contract string
+}
+
+func newRankArchives(t *testing.T, root string) *rankArchives {
+	s := &rankArchives{root: root, dir: t.TempDir(), builds: map[string]*rankArchive{}}
+	t.Cleanup(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, a := range s.builds {
+			<-a.done
+		}
+	})
+	s.ctx = testwait.Context(t, rankFixtureSpan)
+	return s
+}
+
+func (s *rankArchives) start(commit string) *rankArchive {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.builds[commit]; a != nil {
+		return a
+	}
+	work := filepath.Join(s.dir, commit)
+	a := &rankArchive{commit: commit, done: make(chan struct{}), root: filepath.Join(work, "base"),
+		legion: filepath.Join(work, "legion"), dispatch: filepath.Join(work, "dispatch")}
+	s.builds[commit] = a
+	go func() {
+		defer close(a.done)
+		started := time.Now()
+		a.err = s.build(a)
+		a.took = time.Since(started)
+	}()
+	return a
+}
+
+func (s *rankArchives) await(t *testing.T, commit string) *rankArchive {
+	t.Helper()
+	a := s.start(commit)
+	<-a.done
+	if a.err != nil {
+		t.Fatalf("archived %s: %v", commit, a.err)
+	}
+	return a
+}
+
+func (s *rankArchives) build(a *rankArchive) error {
+	if err := os.MkdirAll(a.root, 0o700); err != nil {
+		return err
+	}
+	if _, err := rankRunIn(s.ctx, s.root, []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
+		`git archive "$1" | tar -xf - -C "$2"`, "archive", a.commit, a.root}); err != nil {
+		return err
+	}
+	var g errgroup.Group
+	g.Go(func() error {
+		return rankGoIn(s.ctx, filepath.Join(a.root, "packages/daemon"), nil, "build", "-trimpath", "-o", a.legion, "./cmd/legion")
+	})
+	g.Go(func() error {
+		return rankGoIn(s.ctx, filepath.Join(a.root, "packages/envoy"), nil, "build", "-trimpath", "-tags", "testhooks", "-o", a.dispatch, "./cmd/dispatch")
+	})
+	g.Go(func() (err error) {
+		a.contract, err = rankRunIn(s.ctx, a.root, []string{"bash", "scripts/daemon-contract.sh"})
+		return err
+	})
+	return g.Wait()
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {
