@@ -16,7 +16,6 @@ type (
 	factK struct{}
 )
 
-// An unowned fact is refused without opening a transaction or writing its processed mark.
 func TestAnUnownedFactIsRefusedAtBootAndAtRunTime(t *testing.T) {
 	t.Parallel()
 	x := engine.KindOf(factX{})
@@ -77,7 +76,6 @@ func TestAnUnownedFactIsRefusedAtBootAndAtRunTime(t *testing.T) {
 	}
 }
 
-// A kind listed under two owners is refused at boot, naming the kind and both owners.
 func TestAFactWithTwoOwnersIsRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	k := engine.KindOf(factK{})
@@ -95,8 +93,6 @@ func TestAFactWithTwoOwnersIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
-// A row whose kind the vocabulary does not name, or with no repeat policy, is refused at boot,
-// naming its kind; a full table checks each kind it lists.
 func TestAnOwnerRowOutsideTheVocabularyOrWithoutAPolicyIsRefused(t *testing.T) {
 	t.Parallel()
 	x, k := engine.KindOf(factX{}), engine.KindOf(factK{})

@@ -31,6 +31,7 @@ go_test(
         "stall_test.go",
         "worker_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/conflicts/conflicts_test.tsv",
     embed = [":conflicts"],
     tools = ["git"],
     deps = [

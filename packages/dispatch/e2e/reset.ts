@@ -49,6 +49,7 @@ const tables = [
   "ci_receipt_debts",
   "ci_loss_recovery",
   "ci_loss_interior_scan",
+  "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
   "task_progress_owed",

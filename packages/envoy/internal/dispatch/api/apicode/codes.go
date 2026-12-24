@@ -993,7 +993,9 @@ var (
 	// PositionInvalid refuses a log's after beyond its last written position, or an after or
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
-	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	PositionInvalid           = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
+	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).
