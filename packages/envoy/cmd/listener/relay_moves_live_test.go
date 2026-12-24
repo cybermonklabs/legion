@@ -121,7 +121,11 @@ func requireStandbyBeforeBind(t *testing.T, listener *listenertest.Listener) {
 func bindWithoutReceiveLease(t *testing.T, publisher *bus.Client, machine string) (*natsgo.Subscription, *natsgo.ConsumerInfo) {
 	t.Helper()
 	durable := bus.ListenerDurable(machine)
-	binding, err := publisher.JS().Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, durable), natsgo.ManualAck())
+	info, err := publisher.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read %s before binding it without the receive lease: %v", durable, err)
+	}
+	binding, err := publisher.JS().Subscribe(info.Config.FilterSubject, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, durable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind %s without the receive lease: %v", durable, err)
 	}
