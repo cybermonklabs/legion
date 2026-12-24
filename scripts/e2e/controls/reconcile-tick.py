@@ -46,11 +46,6 @@ def skip_child_close(source: str) -> str:
 
 def skip_blocker_reread(source: str) -> str:
     # Leave child discovery and all tick handlers running; no blocker links supply read keys.
-    source = replace_once(
-        source,
-        "\tissues, rows, facts, line, err := waitedOnJudgement(",
-        "\tissues, _, facts, _, err := waitedOnJudgement(",
-    )
     return replace_once(
         source,
         "\tfor _, blocked := range Blocked(rows, issues, line, facts) {\n"

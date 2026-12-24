@@ -20,7 +20,8 @@ The daemon's store keeps one row for each pause (`project_pauses`): when it bega
 Who is the controller, with the session it acted from, or the operator.
 A project has at most one open pause, and either caller may end a pause that the other made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
-Read the open or most recently ended pause in `legion state`. Neither action sends a controller notice.
+Read the open or most recently ended pause in `legion state`.
+Neither action sends a controller notice.
 
 **What the pause holds.**
 Four gates hold the project's work:
