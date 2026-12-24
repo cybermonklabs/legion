@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,6 +97,12 @@ func TestAnArchitectClosesItsStartedRootFoldedIntoItsCarrier(t *testing.T) {
 	}{
 		{name: "an open carrier", status: "in_progress", read: branchesRead("legion/LEGION-208"),
 			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof at 4abc85b2"},
+		{name: "a carrier in backlog whose linger after its own run ended", status: "backlog", arrange: func(t *testing.T, pool *pgxpool.Pool) {
+			seedIssue(t, pool, record.Issue{Key: startedCarrier, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: startedCarrier,
+				Project: "LEGION", Title: "carrier", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "W", LastDispatchSeq: 1,
+				LingerUntil: new(stepClock.Add(-time.Hour))})
+		}, read: branchesRead("legion/LEGION-208"),
+			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof at 4abc85b2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -111,6 +118,10 @@ func TestAnArchitectClosesItsStartedRootFoldedIntoItsCarrier(t *testing.T) {
 				intake.CloseRoot{Issue: root.Key, Reason: "LEGION-300 carries the proof at 4abc85b2", Carrier: startedCarrier, Branches: tc.read}))
 
 			assertClosedByItsArchitect(t, pool, engine, root.Key, tc.posts)
+			told := "dispatch://LEGION-208 was closed by its architect, folded into this issue, which carries its requirement now: LEGION-300 carries the proof at 4abc85b2"
+			if got := dispatchMessages(t, pool, startedCarrier); !slices.Equal(got, []string{told}) {
+				t.Fatalf("the comments the close posts on its carrier = %q, want %q", got, told)
+			}
 		})
 	}
 }
@@ -207,6 +218,12 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 		{name: "its carrier closed folded into it, and Dispatch's copy lags", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 			seedClosedCarrier(t, pool)
 		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the daemon records the carrier LEGION-300 as done, closed or leaving the workflow"},
+		{name: "its carrier left the workflow for backlog and still lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			mirrorIssue(t, pool, startedCarrier, "backlog")
+			seedIssue(t, pool, record.Issue{Key: startedCarrier, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: startedCarrier,
+				Project: "LEGION", Title: "carrier", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "W", LastDispatchSeq: 1,
+				LingerUntil: new(stepClock.Add(time.Hour))})
+		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the daemon records the carrier LEGION-300 as backlog, closed or leaving the workflow"},
 		{name: "an open issue is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "LEGION-400", Project: "LEGION", Seq: 1,
@@ -224,6 +241,21 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 			})
 		}, carrier: startedCarrier, code: "CLOSE_DEPENDENTS_OPEN",
 			says: "LEGION-400 is blocked_by LEGION-208"},
+		{name: "an open issue of another project is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-7", Project: "OTHR", Seq: 1,
+					Status: record.Carry("todo"), Blockers: record.Carry([]string{root.Key})})
+			})
+		}, carrier: startedCarrier, code: "CLOSE_DEPENDENTS_OPEN",
+			says: "OTHR-7 is blocked_by LEGION-208, and the done of LEGION-208 would start them before LEGION-300, the issue it folds into, is done"},
+		{name: "its carrier is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: startedCarrier, Project: "LEGION", Seq: 2,
+					Blockers: record.Carry([]string{root.Key})})
+			})
+		}, carrier: startedCarrier, code: "CLOSE_DEPENDENTS_OPEN",
+			says: "The carrier LEGION-300 is blocked_by LEGION-208, so close_root changed nothing. " +
+				"Remove the carrier's own blocker rather than move it, since Dispatch refuses an issue blocked by itself: dispatch issue blocker remove --issue LEGION-300 --blocked-by LEGION-208; then close again"},
 		{name: "its branch holds work main lacks",
 			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 1, Head: headOne}}},
 			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 1 commit its base lacks, at " + headOne + ", which the close would leave behind"},

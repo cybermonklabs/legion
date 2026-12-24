@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -43,10 +44,10 @@ func (s *server) branchesRead(w http.ResponseWriter, r *http.Request, recorded r
 		return nil, false
 	}
 	var mergedHeads []string
-	if recorded.Merge.Merged() && recorded.Merge.Head != "" {
+	if recorded.Merge.Merged() && commitid.Valid(recorded.Merge.Head) {
 		mergedHeads = append(mergedHeads, recorded.Merge.Head)
 	}
-	if record.IssueMerged(pr) && pr.HeadSHA != "" {
+	if record.IssueMerged(pr) && commitid.Valid(pr.HeadSHA) && !slices.Contains(mergedHeads, pr.HeadSHA) {
 		mergedHeads = append(mergedHeads, pr.HeadSHA)
 	}
 	unread := func(err error) (*intake.BranchesRead, bool) {
@@ -90,7 +91,9 @@ func (s *server) branchesRead(w http.ResponseWriter, r *http.Request, recorded r
 			if shown.Head, err = ghbranch.Head(ctx, github, repository, branch); err != nil {
 				return unread(fmt.Errorf("read the head of %s in %s: %w", branch, repository, err))
 			}
-			shown.InBase = slices.Contains(mergedHeads, shown.Head)
+			if shown.InBase, err = mergedHeadHolds(ctx, github, repository, mergedHeads, shown.Head); err != nil {
+				return unread(err)
+			}
 		}
 		if shown.Ahead > 0 && !shown.InBase && len(comparison.Files) < githubrest.MaxComparedFiles {
 			shown.InBase = len(comparison.Files) == 0
@@ -117,6 +120,18 @@ func (s *server) branchesRead(w http.ResponseWriter, r *http.Request, recorded r
 		read.Branches = append(read.Branches, shown)
 	}
 	return read, true
+}
+
+func mergedHeadHolds(ctx context.Context, github githubrest.Client, repository ghrepo.Repository, mergedHeads []string, head string) (bool, error) {
+	if slices.Contains(mergedHeads, head) {
+		return true, nil
+	}
+	for _, merged := range mergedHeads {
+		if held, err := ghbranch.Holds(ctx, github, repository, merged, head); err != nil || held {
+			return held, err
+		}
+	}
+	return false, nil
 }
 
 func changesHeld(branch, base []githubrest.ComparedFile) bool {

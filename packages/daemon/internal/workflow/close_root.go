@@ -38,6 +38,11 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 	if err := e.enqueue(ctx, tx, root.Key, record.CloseStatusWrite("done", root.Status, fact.Message(when), root.Generation)); err != nil {
 		return intake.Result{}, err
 	}
+	if fact.Carrier != "" {
+		if err := e.enqueue(ctx, tx, fact.Carrier, record.MessagePost{Body: fact.CarrierMessage()}); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	root.Status = "done"
 	return intake.Result{}, e.leave(ctx, tx, *root, "done", "its root architect (close_root)")
 }
@@ -102,14 +107,12 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		return refusal.Refusal, "", nil
 	}
 	if fact.Carrier != "" {
-		dependents, err := e.store.OpenDependents(ctx, tx, root.Project, root.Key)
+		dependents, err := e.store.OpenDependents(ctx, tx, root.Key)
 		if err != nil {
 			return nil, "", err
 		}
 		if len(dependents) > 0 {
-			return refused("CLOSE_DEPENDENTS_OPEN", fmt.Sprintf("%s is blocked_by %s, and the done of %s would start them before %s, the issue it folds into, is done, so close_root changed nothing. "+
-				"Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by %s, then dispatch issue blocker remove --issue <dependent> --blocked-by %s; then close again",
-				strings.Join(dependents, ", "), root.Key, root.Key, fact.Carrier, fact.Carrier, root.Key)).Refusal, "", nil
+			return dependentsOpen(root.Key, fact.Carrier, dependents), "", nil
 		}
 	}
 	if !started {
@@ -261,10 +264,28 @@ func (e *Engine) carrierRefusal(ctx context.Context, tx pgx.Tx, root record.Issu
 	if err != nil || recorded == nil {
 		return nil, err
 	}
-	if recorded.Lingers() || record.OutOfWorkflow(recorded.Status) || recorded.Status == record.DoneStatus || record.AcceptedStatus(recorded.Status) {
+	if record.Lingering(*recorded, e.now()) || record.AcceptedStatus(recorded.Status) {
 		return invalid("the daemon records the carrier %s as %s, closed or leaving the workflow, so it is not open: name an open issue", carrier, recorded.Status), nil
 	}
 	return nil, nil
+}
+
+func dependentsOpen(root, carrier string, dependents []string) *intake.Refusal {
+	others := slices.DeleteFunc(slices.Clone(dependents), func(key string) bool { return key == carrier })
+	var held, steps []string
+	if len(others) > 0 {
+		held = append(held, fmt.Sprintf("%s is blocked_by %s, and the done of %s would start them before %s, the issue it folds into, is done",
+			strings.Join(others, ", "), root, root, carrier))
+		steps = append(steps, fmt.Sprintf("Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by %s, then dispatch issue blocker remove --issue <dependent> --blocked-by %s",
+			carrier, root))
+	}
+	if len(others) < len(dependents) {
+		held = append(held, fmt.Sprintf("the carrier %s is blocked_by %s", carrier, root))
+		steps = append(steps, fmt.Sprintf("Remove the carrier's own blocker rather than move it, since Dispatch refuses an issue blocked by itself: dispatch issue blocker remove --issue %s --blocked-by %s",
+			carrier, root))
+	}
+	words := strings.Join(held, ", and ")
+	return refused("CLOSE_DEPENDENTS_OPEN", strings.ToUpper(words[:1])+words[1:]+", so close_root changed nothing. "+strings.Join(steps, ". ")+"; then close again").Refusal
 }
 
 func treeKeys(root record.Issue, members []record.Issue) []string {

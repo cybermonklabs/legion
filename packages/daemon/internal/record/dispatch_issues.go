@@ -237,9 +237,9 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 	return has, nil
 }
 
-func (s *Postgres) OpenDependents(ctx context.Context, tx pgx.Tx, project, blocker string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select key from dispatch_issues where project = $1 and $2 = any(blockers) and status <> all($3)
-		order by key collate "C"`, project, blocker, []string{DoneStatus, "icebox"})
+func (s *Postgres) OpenDependents(ctx context.Context, tx pgx.Tx, blocker string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select key from dispatch_issues where $1 = any(blockers) and status <> all($2)
+		order by key collate "C"`, blocker, []string{DoneStatus, "icebox"})
 	if err != nil {
 		return nil, fmt.Errorf("read the open issues blocked by %s: %w", blocker, err)
 	}

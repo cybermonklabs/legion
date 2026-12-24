@@ -1358,8 +1358,19 @@ func (f CloseRoot) Message(when string) string {
 	return "Closed by its architect " + when + ": " + f.Reason
 }
 
-// LongestMessage is at least as long as every Message the close can post.
-func (f CloseRoot) LongestMessage() string { return f.Message(ClosedWithNoPullRequest) }
+// CarrierMessage is the comment a close that names a carrier posts on the carrier.
+func (f CloseRoot) CarrierMessage() string {
+	return "dispatch://" + f.Issue + " was closed by its architect, folded into this issue, which carries its requirement now: " + f.Reason
+}
+
+// LongestMessage is at least as long as every comment the close can post.
+func (f CloseRoot) LongestMessage() string {
+	longest := f.Message(ClosedWithNoPullRequest)
+	if carried := f.CarrierMessage(); f.Carrier != "" && len(carried) > len(longest) {
+		return carried
+	}
+	return longest
+}
 
 type ClaimFailed struct {
 	Issue string

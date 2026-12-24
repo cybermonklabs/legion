@@ -1329,7 +1329,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact := intake.CloseRoot{Issue: req.Issue, Reason: req.Reason, Carrier: req.Carrier}
-	if s.closeReasonRefused(w, r, fact.Message(intake.ClosedBeforeFirstPhase)) {
+	if s.closeReasonRefused(w, r, fact.Message(intake.ClosedBeforeFirstPhase)) || fact.Carrier != "" && s.closeReasonRefused(w, r, fact.CarrierMessage()) {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
