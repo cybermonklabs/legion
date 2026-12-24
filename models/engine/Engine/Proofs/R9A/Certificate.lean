@@ -5,6 +5,7 @@ import Engine.Proofs.R9A.StartProgress
 import Engine.Proofs.R9A.WorkSubmission
 import Engine.Proofs.R9AReady.Service
 import Engine.Proofs.R9ADelivery.CertifiedFresh
+import Engine.Proofs.R9ADelivery.CertifiedLive
 import Engine.Proofs.R9ARecovery.Certified
 
 namespace Engine.V7.Contracts.Proofs.R9A
@@ -24,5 +25,11 @@ theorem r9AOfLiveDelivery (live : CertifiedOriginal Temporal LiveDelivery) : Eng
     Ownership.releaseSafe r, R9ARecovery.certifiedRecoveryRecords r input boot causal temporal⟩
 
 #print axioms r9AOfLiveDelivery
+
+/-- R9A for every fair run of the Original engine. -/
+theorem certifiedR9A : Engine.V7.Contracts.R9A :=
+  r9AOfLiveDelivery R9ADelivery.certifiedLiveDelivery
+
+#print axioms certifiedR9A
 
 end Engine.V7.Contracts.Proofs.R9A
