@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,7 +96,13 @@ type WriterConfig struct {
 // time, and takes only an acknowledgement that is not a duplicate. A deposed leader's older answer,
 // a "no message" answer while the subject holds one among them, fails the marker's expectation, and
 // the writer reads and stores again, so the term's first write names a predecessor the leader
-// checked. The marker holds no data and decides nothing, so it gives up the fence's condition.
+// checked. A marker whose publish got no answer (a timeout, a reconnect, no responders) may still
+// reach the stream later, so the writer keeps its Nats-Msg-Id until the mailbox has a tip, and its
+// next read takes the subject's last message at the leader as the tip, storing no other marker,
+// where that message is such a marker under the writer's identity. Every marker expects the last
+// message its read found, never a marker the writer sent unanswered, so once one of those markers
+// is stored the stream refuses the others: a lost answer adds no term marker to the mailbox. The
+// marker holds no data and decides nothing, so it gives up the fence's condition.
 type CopyWriter struct {
 	owner  *Owner
 	js     jetstream.JetStream
@@ -129,7 +136,8 @@ type CopyWriter struct {
 	held map[string]uint64
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
-	tips map[string]mailboxTip
+	tips       map[string]mailboxTip
+	unanswered map[string][]string
 
 	foreignDuplicates     atomic.Uint64
 	unconfirmedDuplicates atomic.Uint64
@@ -150,7 +158,7 @@ func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, 
 	if cfg.TTL != 0 && cfg.TTL < time.Second {
 		return nil, fmt.Errorf("store: a copy writer's TTL is %s, below the second a stream takes", cfg.TTL)
 	}
-	w := &CopyWriter{owner: o, js: o.h.js, client: o.h.client, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records}
+	w := &CopyWriter{owner: o, js: o.h.js, client: o.h.client, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records, unanswered: map[string][]string{}}
 	if w.records == nil {
 		w.records = StreamRecords(o.h.client)
 	}
@@ -573,16 +581,20 @@ func (w *CopyWriter) tipOf(ctx context.Context, mw mailboxWrite) (mailboxTip, er
 			w.tips = map[string]mailboxTip{}
 		}
 		w.tips[mw.mailbox] = tip
+		delete(w.unanswered, mw.mailbox)
 		return tip, nil
 	}
 	return mailboxTip{}, fmt.Errorf("%w: the term marker on %s proved no tip in %d attempts", ErrUndecided, mw.mailbox, maxAttempts)
 }
 
 // storeTermMarker reads mw's mailbox subject's last message at the stream's leader, at Q (0 where
-// the leader holds none), and stores a term marker there expecting Q, under a fresh nonce,
-// naming Q and its stored time, and answers the marker as the mailbox's tip, at the writer's clock
-// when its acknowledgement arrived. The read follows the guard's reader rule (readLast), so a
-// mailbox the leader lists and cannot read stores no marker and answers ErrKeyUnavailable. A
+// the leader holds none). Where Q is a term marker the writer sent there with no answer
+// (unansweredMarker), the stream stored it, and it is the tip, at its stored time. Otherwise it
+// stores a term marker there expecting Q, under a fresh nonce, naming Q and its stored time, and
+// answers the marker as the mailbox's tip, at the writer's clock when its acknowledgement arrived;
+// a publish with no answer keeps the marker's Nats-Msg-Id for the next read. The read follows the
+// guard's reader rule (readLast), so a mailbox the leader lists and cannot read stores no marker
+// and answers ErrKeyUnavailable. A
 // refused expectation, a wrong last sequence (JetStream 10071 or 10164), does not prove that
 // another write landed, so the mailbox is read again: where its last message is this marker, under
 // its own Nats-Msg-Id, the stream stored it and it is the tip, at its stored time; otherwise, and
@@ -593,6 +605,8 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	switch {
 	case err != nil:
 		return mailboxTip{}, fmt.Errorf("store: read the last message on %s for its term marker: %w", mw.mailbox, err)
+	case found && w.unansweredMarker(mw.mailbox, last):
+		return mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}, nil
 	case found:
 		expected = mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}
 	}
@@ -616,6 +630,10 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
 	published := w.owner.clock.Now()
 	ack, err := w.js.PublishMsg(ctx, pub)
+	var answered *jetstream.APIError
+	if err != nil && !errors.As(err, &answered) {
+		w.unanswered[mw.mailbox] = append(w.unanswered[mw.mailbox], h.Get(jetstream.MsgIDHeader))
+	}
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
@@ -637,6 +655,11 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 		return mailboxTip{}, fmt.Errorf("%w: answered as a duplicate at %d", errTermMarkerRefused, ack.Sequence)
 	}
 	return w.acknowledgedTip(ack.Sequence, published), nil
+}
+
+func (w *CopyWriter) unansweredMarker(mailbox string, msg bus.SubjectMessage) bool {
+	h := nats.Header(msg.Header)
+	return h.Get(native.HeaderMailboxStreamID) == w.identity && slices.Contains(w.unanswered[mailbox], h.Get(jetstream.MsgIDHeader))
 }
 
 // readAfterHold reads the chains of recovery records, ENVOY_MAILBOXES' identity and
