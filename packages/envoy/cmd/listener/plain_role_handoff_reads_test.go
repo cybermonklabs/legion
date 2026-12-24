@@ -73,7 +73,7 @@ func TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead(t *testing.T) {
 				}
 			}
 			reads := countLeaderReads(t, d)
-			calls := watchJetStreamAPI(t, testnats.URL(t), d.client.Conn, "$JS.API.CONSUMER.>", "$JS.API.STREAM.INFO.>")
+			calls, scans := watchJetStreamAPI(t, testnats.URL(t), d.client.Conn, "$JS.API.CONSUMER.>", "$JS.API.STREAM.INFO.>"), forced1541FollowScans(t, testnats.URL(t), jetStreamInboxPrefix(t, d.client.Conn))
 
 			recorder, _ := publishThrough(d, `{"topic":"`+contracts.RoleTopicPrefix+tc.role+`","source":"agent","message":"who holds this?","keep":false}`)
 			if recorder.Code != http.StatusNotFound {
@@ -85,7 +85,7 @@ func TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead(t *testing.T) {
 			case tc.reads && got == 0:
 				t.Errorf("control: a publish to the Legion role %s with no live holder made no read from a bucket stream's leader, want its confirmation's: the count does not see them", tc.role)
 			}
-			switch scanned := legionRegistryConsumerCalls(calls.callsBeforeControl(t, d.client.JS())); {
+			switch scanned := legionRegistryConsumerCalls(scans.required(t, tc.reads, calls.callsBeforeControl(t, d.client.JS()))); {
 			case !tc.reads && scanned != 0:
 				t.Errorf("a publish to %s with no live holder made %d consumer calls on the Legion agent registry, want no scan of it: no Legion agent's daemon can be handed its message", tc.role, scanned)
 			case tc.reads && scanned == 0:
@@ -93,4 +93,5 @@ func TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead(t *testing.T) {
 			}
 		})
 	}
+	t.Log("FORCED 1541")
 }
