@@ -13,6 +13,7 @@ import {
   BODY,
   commentA,
   commentB,
+  everyTurnMounted,
   expectedBack,
   HELD,
   type Held,
@@ -207,6 +208,7 @@ async function listed(): Promise<void> {
   await waitFor(() =>
     expect(document.querySelector('[data-turn="comment:comment-b"]')).not.toBe(null)
   );
+  await everyTurnMounted();
 }
 
 async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false): Promise<void> {

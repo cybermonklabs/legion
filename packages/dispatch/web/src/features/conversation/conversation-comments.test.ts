@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
-import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
+import { mountedTurn, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import type { Comment } from "../../api/types";
@@ -330,9 +330,8 @@ test("an open thread keeps its reply field across a page boundary and a failed n
   );
 
   try {
-    const body = await screen.findByText(oldest.body);
-    const card = body.closest<HTMLElement>("[data-turn]");
-    if (card === null) throw new Error("expected the oldest thread's card");
+    await screen.findByText(oldest.body);
+    const card = await mountedTurn(`comment:${oldest.id}`);
     await user.click(within(card).getByRole("button", { name: "Expand thread" }));
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     await user.clear(field);
@@ -402,9 +401,8 @@ test("a carried-only thread receives corrections and loses deleted words even wh
     tab({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
   );
   try {
-    const body = await screen.findByText(root.body);
-    const card = body.closest<HTMLElement>("[data-turn]");
-    if (card === null) throw new Error("expected the retained thread");
+    await screen.findByText(root.body);
+    const card = await mountedTurn(`comment:${root.id}`);
     await user.click(within(card).getByRole("button", { name: "Expand thread" }));
     const field = await within(card).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     await user.clear(field);

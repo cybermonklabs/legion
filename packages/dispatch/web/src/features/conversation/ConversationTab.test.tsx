@@ -2076,6 +2076,7 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
 
   try {
     await screen.findByText("Comment A");
+    await everyTurnMounted();
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -2358,7 +2359,9 @@ function phoneOverCommentA(
       restoreViewport();
     },
     turn: () => {
-      const element = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+      const element = view.container.querySelector<HTMLElement>(
+        '[data-turn="comment:comment-a"]:not([data-turn-deferred])'
+      );
       if (element === null) throw new Error("expected comment-a's turn");
       return element;
     },
@@ -2721,7 +2724,7 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
   });
   const phone = phoneOverCommentA(createComment, queryClient);
   try {
-    await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
     const dialog = await screen.findByRole("dialog", { name: "Thread" });
     await within(dialog).findByText(stoppedText);
@@ -3979,7 +3982,8 @@ test("the composer's quote of a message deleted while the draft is open reads as
   const composer = () => screen.getByRole("form", { name: "Comment composer" });
 
   try {
-    const turn = (await screen.findByText("Alpha.")).closest("[data-turn]") as HTMLElement;
+    await screen.findByText("Alpha.");
+    const turn = await mountedTurn("message:message-1");
     await user.click(within(turn).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(composer().textContent).toContain("Replying to alice — Alpha."));
 
@@ -4057,7 +4061,8 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
     within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
 
   try {
-    const turn = (await screen.findByText("Alpha.")).closest("[data-turn]") as HTMLElement;
+    await screen.findByText("Alpha.");
+    const turn = await mountedTurn("message:message-1");
     await user.click(within(turn).getByRole("button", { name: "Reply" }));
     await user.click(field());
     await user.keyboard("{Control>}a{/Control}");
@@ -4162,6 +4167,7 @@ async function drawAskCards(point: "button" | "textbox", carrier: "column" | "pa
   };
   try {
     await screen.findByText(reading.question);
+    await everyTurnMounted();
     const above = view.container.querySelector<HTMLElement>('[data-turn="ask:newest-ask"]');
     const row = view.container.querySelector<HTMLElement>('[data-turn="ask:reading-ask"]');
     const root = screen.getByRole("region", { name: "Conversation" });
