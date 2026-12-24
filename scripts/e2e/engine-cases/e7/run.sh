@@ -4,13 +4,14 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd -P)
 case_name=$1
 shift
-source_root='' head='' kit='' row='' control_source='' control_kit='' cutover_control=''
+source_root='' head='' kit='' row='' control_source='' control_kit='' cutover_control='' cutover_tier=dispatch
 while [[ $# -gt 0 ]]; do
   case $1 in
     --help)
       printf 'Usage: engine-cases.sh %s --source CHECKOUT --head SHA [--kit DIR] [--row ROW] [--control-source CHECKOUT] [--control-kit DIR]\n' "$case_name"
-      [ "$case_name" != v-blocker-cutover ] || printf '%s\n' 'Full cutover: omit --row and --kit; --control premature|intermediate selects a failing control.'
+      [ "$case_name" != v-blocker-cutover ] || printf '%s\n' 'Full cutover: add --launch and omit --row and --kit. --control premature|intermediate selects a failing control.'
       exit 0 ;;
+    --launch) cutover_tier=launch; shift ;;
     --source|--head|--kit|--row|--control-source|--control-kit|--control)
       [[ $# -ge 2 && -n $2 ]] || exit 2
       case $1 in
@@ -26,8 +27,8 @@ while [[ $# -gt 0 ]]; do
     *) printf 'Unknown case option: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
-if [[ -n $cutover_control && $case_name:$row != v-blocker-cutover: ]]; then
-  printf '%s\n' '--control applies only to the full blocker cutover.' >&2
+if [[ ( -n $cutover_control || $cutover_tier = launch ) && $case_name:$row != v-blocker-cutover: ]]; then
+  printf '%s\n' '--launch and --control apply only to v-blocker-cutover without --row.' >&2
   exit 2
 fi
 unknown() { printf 'UNKNOWN: %s\n' "$*"; exit 3; }
@@ -90,10 +91,17 @@ case $case_name:$row in
   v-tree-stop:)
     unknown 'tree-stop needs a second project daemon and a taken-over descendant; --row local-tree runs the local subtree row only' ;;
   v-blocker-cutover:)
-    [[ -z $kit ]] || unknown 'the Dispatch cutover row builds its test driver from --source; omit --kit'
+    [[ -z $kit ]] || unknown 'the cutover builds its test driver from --source; omit --kit'
     . "$root/scripts/e2e/engine-cases/e7/dispatch.sh"
-    dispatch_case=$(e7_cutover_case "$cutover_control")
-    exec env ENGINE_CASE_SOURCE="$source_root" ENGINE_CASE_HEAD="$head" ENGINE_CASE_LABEL="v-blocker-cutover (Dispatch row${cutover_control:+, $cutover_control control})" \
+    dispatch_case=$(e7_cutover_case "$cutover_control" "$cutover_tier")
+    cutover_label=v-blocker-cutover
+    if [[ $cutover_tier = dispatch ]]; then
+      cutover_label+=" (Dispatch row only)"
+    fi
+    if [[ -n $cutover_control ]]; then
+      cutover_label+=" ($cutover_control control)"
+    fi
+    exec env ENGINE_CASE_SOURCE="$source_root" ENGINE_CASE_HEAD="$head" ENGINE_CASE_LABEL="$cutover_label" \
       bash "$root/scripts/e2e/engine-cases/dispatch/engine-contract.sh" "$dispatch_case" ;;
   v-engine-admission-grant:)
     unknown 'choose a specific grant row: grant-boundary, one-slot, status-only, stop-at-receipt, or boot-repair' ;;

@@ -194,7 +194,11 @@ live_rig_proof() {
   esac
   if [ -n "$live_rig_dispatch_case" ]; then
     choice=none
-    note 'Dispatch-only proof: no daemon, panes or model'
+    case $live_rig_dispatch_case in
+      blocker-cutover-launch|blocker-cutover-launch-premature|blocker-cutover-launch-intermediate)
+        note 'Cutover launch proof: real Dispatch and daemon, fake runtime, no panes or model' ;;
+      *) note 'Dispatch-only proof: no daemon, panes or model' ;;
+    esac
   else
     if ! choice=$(live_rig_model "$wanted" 2>&1); then
       refuse "$choice"

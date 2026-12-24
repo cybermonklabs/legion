@@ -1,11 +1,15 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -177,7 +186,7 @@ func (d e7Delivery) checkProtectedDelivery() {
 }
 
 func e7ProtectedDelivery(t *testing.T) {
-	e7BlockerCutover(t, "")
+	e7BlockerCutover(t, "", false)
 }
 
 func (d e7Delivery) assertSavedEligibility(want engineevent.EngineSnapshotIssue) {
@@ -290,7 +299,194 @@ func (f e7Dispatch) issueState(key string) e7IssueState {
 	return e7Decode[e7IssueState](f.t, f.call(http.MethodGet, "/api/v1/issues/"+key, nil, signedInAsThePerson, http.StatusOK))
 }
 
-func e7BlockerCutover(t *testing.T, fault string) {
+type e7Launch struct {
+	reservation, request string
+	revision, epoch      int64
+	err                  error
+}
+
+type e7CutoverRuntime struct {
+	*fake.Runtime
+	db       *store.Pool
+	clock    *waveClock
+	mu       sync.Mutex
+	launches map[string][]e7Launch
+}
+
+func (r *e7CutoverRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return r.launch(ctx, spec, func() (runtime.Locator, error) { return r.Runtime.Spawn(ctx, spec) })
+}
+
+func (r *e7CutoverRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return r.launch(ctx, spec, func() (runtime.Locator, error) { return r.Runtime.Resume(ctx, previous, spec) })
+}
+
+func (r *e7CutoverRuntime) launch(ctx context.Context, spec runtime.SpawnSpec, start func() (runtime.Locator, error)) (runtime.Locator, error) {
+	if spec.Role != claim.RoleArchitect {
+		return start()
+	}
+	var got e7Launch
+	got.err = r.db.QueryRow(ctx, `select reservation_id::text,request_id::text,grant_revision,run_epoch
+		from slot_reservations where project=$1 and issue=$2 and state='committed' and route='grant'`,
+		spec.Project, spec.Issue).Scan(&got.reservation, &got.request, &got.revision, &got.epoch)
+	locator, err := start()
+	if got.err == nil {
+		got.err = err
+	}
+	r.mu.Lock()
+	r.launches[spec.Issue] = append(r.launches[spec.Issue], got)
+	r.mu.Unlock()
+	return locator, err
+}
+
+func (r *e7CutoverRuntime) launchesOf(key string) []e7Launch {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.launches[key])
+}
+
+func (d e7Delivery) bootCutoverRuntime() *e7CutoverRuntime {
+	t := d.t
+	t.Helper()
+	cfg := testConfig(t)
+	cfg.Project = "LEGION"
+	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	cfg.NatsURLs, cfg.NatsDaemonNkeySeedFile = []string{d.nats.url}, d.nats.daemonSeedFile
+	cfg.DispatchURL, cfg.DispatchTokenBroker = d.dispatch.base, true
+	cfg.EnvoyURL, cfg.EnvoyTokenFile = d.listener.BaseURL(), d.listener.TokenFile(t)
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	cfg.AdmissionCap = 12
+	cfg.WorkerBootTimeout, cfg.ProbeInterval = 7*24*time.Hour, 7*24*time.Hour
+	rt := &e7CutoverRuntime{Runtime: fake.NewRuntime(), clock: newWaveClock(), launches: make(map[string][]e7Launch)}
+	rt.InPod, rt.Now = true, rt.clock.Now
+	db, err := store.Open(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	rt.db = db.Pool()
+	var schema bool
+	if err := rt.db.QueryRow(t.Context(), `select to_regclass('slot_reservations') is not null
+		and to_regclass('engine_issues') is not null and to_regclass('engine_watermarks') is not null`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	if !schema {
+		t.Skip("UNKNOWN: full cutover needs the integrated daemon's slot_reservations, engine_issues and engine_watermarks")
+	}
+	o := fakeRuntime(rt, &built{})
+	o.clock, o.controllerTicks = rt.clock, make(chan time.Time)
+	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, d.github.url
+	log, err := os.Create(os.Getenv(liveDaemonLogEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	startDaemonLogging(t, cfg, o, slog.New(slog.NewTextHandler(log, nil)))
+	return rt
+}
+
+func (d e7Delivery) startDependent(rt *e7CutoverRuntime, pair e7Dependency, before engineevent.EngineSnapshot) {
+	d.t.Helper()
+	if rt == nil {
+		d.admit(pair)
+		return
+	}
+	d.awaitLaunch(rt, pair.dependent, before.Watermark)
+}
+
+func (d e7Delivery) awaitLaunch(rt *e7CutoverRuntime, key string, after int64) {
+	t := d.t
+	t.Helper()
+	var launches []e7Launch
+	testwait.WithinPolling(t, 60*time.Second, testwait.Poll, "architect to reach the fake runtime for "+key, func() bool {
+		launches = rt.launchesOf(key)
+		return len(launches) != 0
+	})
+	launch := launches[0]
+	if len(launches) != 1 || launch.err != nil || launch.reservation == "" || launch.request == "" {
+		t.Fatalf("%s reached the runtime without exactly one committed grant reservation: %+v", key, launches)
+	}
+	var start []json.RawMessage
+	for _, wire := range d.matching("issue.status_changed", key, after) {
+		if e7Decode[engineevent.IssueStatusChangedEngine](t, wire).Payload.NewStatus == "in_progress" {
+			start = append(start, wire)
+		}
+	}
+	if len(start) != 1 {
+		t.Fatalf("%s did not start exactly once in Dispatch: %s", key, start)
+	}
+	e := e7Decode[engineevent.IssueStatusChangedEngine](t, start[0])
+	if e.Payload.OldStatus != "todo" || e.Payload.Reason != "admission_grant" || e.Payload.RequestID == nil ||
+		*e.Payload.RequestID != launch.request || e.Revision != launch.revision || e.RunEpoch != launch.epoch {
+		t.Fatalf("%s: status fact %s does not match the reservation read before runtime launch: %+v", key, start[0], launch)
+	}
+	id := e7Decode[e7EventHeader](t, start[0]).ID
+	d.tap.await("notifications.dispatch.engine.LEGION."+key+".issue.status_changed", id)
+	var answerID string
+	for _, wire := range d.matching("request.answered", key, after) {
+		reply := e7Decode[engineevent.RequestAnsweredEngine](t, wire)
+		if reply.Payload.RequestKind != "admission_grant" {
+			continue
+		}
+		if answerID != "" || reply.Payload.RequestID != launch.request || reply.Payload.Answer != "committed" || reply.Payload.Reason != nil {
+			t.Fatalf("%s: unexpected admission answer %s for reservation %+v", key, wire, launch)
+		}
+		result := e7Decode[engineevent.EngineRequestAdmissionGrantResult](t, reply.Payload.Result)
+		if result.Revision != launch.revision {
+			t.Fatalf("%s: admission result revision %d does not match the reserved grant revision %d", key, result.Revision, launch.revision)
+		}
+		answerID = reply.EventID
+	}
+	if answerID == "" {
+		t.Fatalf("%s: authenticated replay did not carry grant answer %s", key, launch.request)
+	}
+	d.tap.await("notifications.dispatch.engine.LEGION."+key+".request.answered", answerID)
+	t.Logf("%s: real daemon launched with committed reservation %s and Dispatch grant %s, event %s", key, launch.reservation, launch.request, id)
+}
+
+func (d e7Delivery) assertDependentHeld(rt *e7CutoverRuntime, pair e7Dependency, before engineevent.EngineSnapshot) {
+	t := d.t
+	t.Helper()
+	if rt == nil {
+		d.refuseAdmission(pair, before)
+		return
+	}
+	d.waiting(pair, before)
+	snapshot := d.snapshot(pair.dependent)
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "daemon to apply Dispatch replay through the waiting observation", func() bool {
+		var seq int64
+		err := rt.db.QueryRow(t.Context(), `select coalesce((select event_seq from engine_watermarks where project='LEGION'),0)`).Scan(&seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq >= snapshot.Watermark
+	})
+	var revision int64
+	var eligible, reserved bool
+	err := rt.db.QueryRow(t.Context(), `select eligibility_revision,eligible,
+		exists(select from slot_reservations where project='LEGION' and issue=$1)
+		from engine_issues where project='LEGION' and issue_key=$1`, pair.dependent).Scan(&revision, &eligible, &reserved)
+	if err != nil || revision != d.row(snapshot, pair.dependent).EligibilityRevision || eligible || reserved ||
+		len(rt.launchesOf(pair.dependent)) != 0 || len(d.matching("issue.status_changed", pair.dependent, before.Watermark)) != 0 {
+		t.Fatalf("%s started or was not read in the daemon while blocked: revision=%d eligible=%t reserved=%t (%v)",
+			pair.name, revision, eligible, reserved, err)
+	}
+	for _, call := range rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == pair.dependent {
+			t.Fatalf("%s reached the fake runtime while blocked: %s", pair.name, call.Method)
+		}
+	}
+}
+
+func (r *e7CutoverRuntime) nextDay(t *testing.T) {
+	if r != nil {
+		before := r.clock.Now()
+		r.clock.advance(24 * time.Hour)
+		t.Logf("test clock advanced from %s to %s without a controller tick", before, r.clock.Now())
+	}
+}
+
+func e7BlockerCutover(t *testing.T, fault string, launch bool) {
 	d := newE7Delivery(t)
 	deploy := d.pair("D1 deploy-only start hold", e7Pull{1, "main"})
 	d.call(http.MethodPost, "/api/v1/issues/"+deploy.dependent+"/comments",
@@ -298,6 +494,14 @@ func e7BlockerCutover(t *testing.T, fault string) {
 		signedInAsThePerson, http.StatusCreated)
 	link := d.pair("D2 plain code link", e7Pull{2, "main"})
 	carry := d.pair("already waiting at activation", e7Pull{4, "main"})
+	var rt *e7CutoverRuntime
+	if launch {
+		rt = d.bootCutoverRuntime()
+		control := d.issue("Unblocked launch control", "legion")
+		before := d.snapshot(control)
+		d.patch(control, map[string]any{"status": "todo"})
+		d.awaitLaunch(rt, control, before.Watermark)
+	}
 	start := d.snapshot(deploy.dependent, link.dependent, carry.dependent)
 	for _, pair := range []e7Dependency{deploy, link, carry} {
 		d.waiting(pair, start)
@@ -311,18 +515,22 @@ func e7BlockerCutover(t *testing.T, fault string) {
 	d.merge(deploy, 0)
 	if fault == "premature" {
 		d.eligible(deploy, start, "premature activation did not take effect")
-		d.admit(deploy)
+		d.startDependent(rt, deploy, start)
+		if launch {
+			t.Fatalf("premature-cutover: %s launched at merge with the deploy-only hold still present", deploy.dependent)
+		}
 		t.Fatalf("premature-cutover: %s admitted at merge with the deploy-only hold still present", deploy.dependent)
 	}
 	d.merge(link, 0)
 	d.merge(carry, 0)
+	rt.nextDay(t)
 	for _, pair := range []e7Dependency{deploy, link, carry} {
-		d.refuseAdmission(pair, start)
+		d.assertDependentHeld(rt, pair, start)
 	}
 	for _, pair := range []e7Dependency{deploy, link} {
 		d.closeProducer(pair)
 		d.eligible(pair, start, "legacy close")
-		d.admit(pair)
+		d.startDependent(rt, pair, start)
 	}
 
 	obsolete := d.pair("invalidated protected delivery set", e7Pull{8, "main"})
@@ -347,8 +555,8 @@ func e7BlockerCutover(t *testing.T, fault string) {
 		return d.row(d.snapshot(carry.dependent), carry.dependent).Eligible
 	})
 	d.eligible(carry, beforeRestart, "activation-recompute")
-	d.refuseAdmission(obsolete, beforeRestart)
-	d.admit(carry)
+	d.assertDependentHeld(rt, obsolete, beforeRestart)
+	d.startDependent(rt, carry, beforeRestart)
 	if d.issueState(carry.producer).Status != "in_progress" {
 		t.Fatal("activation test closed the already-delivered producer")
 	}
@@ -367,16 +575,17 @@ func e7BlockerCutover(t *testing.T, fault string) {
 	d.merge(undone, 0)
 	d.cancelProducer(cancelled)
 	for _, pair := range []e7Dependency{invalid, unknown, undone, cancelled} {
-		d.refuseAdmission(pair, before)
+		d.assertDependentHeld(rt, pair, before)
 	}
 	d.merge(shipping, 0)
 	if fault == "intermediate" {
-		d.refuseAdmission(shipping, before)
+		d.assertDependentHeld(rt, shipping, before)
 	}
 	d.eligible(shipping, before, "qualifying-delivery")
-	d.admit(shipping)
+	d.startDependent(rt, shipping, before)
 	if d.issueState(shipping.producer).Status != "in_progress" {
 		t.Fatal("D3 did not admit while B3 was open")
 	}
+	rt.nextDay(t)
 	d.closeProducer(shipping)
 }

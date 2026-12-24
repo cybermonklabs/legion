@@ -30,9 +30,12 @@ func init() {
 	registerEngineContractCase("overdue-child-premise", e7OverdueChildPremise)
 	registerEngineContractCase("unplanned-custody", e7UnplannedCustody)
 	registerEngineContractCase("protected-delivery", e7ProtectedDelivery)
-	registerEngineContractCase("blocker-cutover", func(t *testing.T) { e7BlockerCutover(t, "") })
-	registerEngineContractCase("blocker-cutover-premature", func(t *testing.T) { e7BlockerCutover(t, "premature") })
-	registerEngineContractCase("blocker-cutover-intermediate", func(t *testing.T) { e7BlockerCutover(t, "intermediate") })
+	registerEngineContractCase("blocker-cutover", func(t *testing.T) { e7BlockerCutover(t, "", false) })
+	registerEngineContractCase("blocker-cutover-premature", func(t *testing.T) { e7BlockerCutover(t, "premature", false) })
+	registerEngineContractCase("blocker-cutover-intermediate", func(t *testing.T) { e7BlockerCutover(t, "intermediate", false) })
+	registerEngineContractCase("blocker-cutover-launch", func(t *testing.T) { e7BlockerCutover(t, "", true) })
+	registerEngineContractCase("blocker-cutover-launch-premature", func(t *testing.T) { e7BlockerCutover(t, "premature", true) })
+	registerEngineContractCase("blocker-cutover-launch-intermediate", func(t *testing.T) { e7BlockerCutover(t, "intermediate", true) })
 }
 
 type e7Dispatch struct {

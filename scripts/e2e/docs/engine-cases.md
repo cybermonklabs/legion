@@ -83,3 +83,9 @@ Run the Dispatch-only cutover controls first with `v-blocker-cutover --source "$
 The first gives Dispatch the merge setting before removing the hold; the second replaces the qualifying merge with an intermediate merge.
 Read the named failure in each `proof.log` before running the same command without `--control`.
 The Dispatch row proves admission through the authenticated grant route; it does not start an architect on a daemon.
+
+For the full `v-blocker-cutover` check, add `--launch` to both controls and the positive run.
+The full check starts the daemon with a fake runtime, a GitHub stand-in and a test clock.
+It verifies that the daemon holds a committed reservation when the runtime starts the architect, and matches that reservation to the grant in Dispatch replay and JetStream.
+The early control must fail at `premature-cutover`; the intermediate control must fail at `qualifying-delivery`.
+Use a source revision with the daemon's admission runner and its committed reservation projection; the Dispatch-only row is not a substitute.

@@ -1,9 +1,14 @@
 # shellcheck shell=bash disable=SC2034
 
 e7_cutover_case() {
+  local tier=${2:-dispatch} stem=blocker-cutover
+  case $tier in
+    dispatch) ;;
+    launch) stem+=-launch ;;
+    *) return 2 ;;
+  esac
   case $1 in
-    '') printf '%s\n' blocker-cutover ;;
-    premature|intermediate) printf 'blocker-cutover-%s\n' "$1" ;;
+    ''|premature|intermediate) printf '%s%s\n' "$stem" "${1:+-$1}" ;;
     *) return 2 ;;
   esac
 }

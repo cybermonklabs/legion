@@ -18,13 +18,13 @@ for name in v-unplanned-takeover v-start-once v-tree-stop v-blocker-cutover \
   printf '%s: %s (exit %s)\n' "$name" "$got" "$status"
 done
 
-for name in eligibility rank admission-grant issue-machine; do
+for name in eligibility rank admission-grant issue-machine blocker-cutover-launch blocker-cutover-launch-premature blocker-cutover-launch-intermediate; do
   status=0
   got=$(env -u ENGINE_CASE_HEAD bash "$runner" "dispatch/$name" 2>&1) || status=$?
   [[ $status == 3 && $got == "UNKNOWN: dispatch/$name needs ENGINE_CASE_HEAD"* ]] ||
     { printf 'FAIL: dispatch/%s gave exit %s and %s without a pinned build\n' "$name" "$status" "$got" >&2; exit 1; }
 done
-printf '%s\n' 'Dispatch tier: all four E7 cases refused an unpinned build'
+printf '%s\n' 'Dispatch harness: E7 rows and full cutover controls refused an unpinned build'
 
 # shellcheck source=../e7/single-node.sh
 . "$(dirname "$runner")/engine-cases/e7/single-node.sh"
@@ -43,12 +43,17 @@ printf '%s\n' 'Atomic stop: rejected split transactions, missing members and nul
 for control in '' premature intermediate; do
   got=$(e7_cutover_case "$control")
   [[ $got == "blocker-cutover${control:+-$control}" ]]
+  got=$(e7_cutover_case "$control" launch)
+  if [[ $got != "blocker-cutover-launch${control:+-$control}" ]]; then
+    printf 'FAIL: full cutover selected a Dispatch-only row: %s\n' "$got" >&2
+    exit 1
+  fi
 done
 if e7_cutover_case unknown; then
   printf '%s\n' 'FAIL: an unknown cutover control resolved to a runnable case' >&2
   exit 1
 fi
-printf '%s\n' 'Cutover routing: success and both fault inputs select different fixtures'
+printf '%s\n' 'Cutover routing: Dispatch rows and full launch fixtures are separate for success and both faults'
 
 key=$(e7_driver_key source-a head-a fixture-a go-a)
 [[ $key =~ ^[0-9a-f]{64}$ ]]
