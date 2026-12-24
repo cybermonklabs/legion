@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -117,5 +118,56 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 	}
 	if lines := linesIn(rig.listeners[0].harness.logs.String(), "listener kept role sweep could not read the kept copies", nil); len(lines) != 0 {
 		t.Fatalf("the first pass logged %v, want every read it made to answer", lines)
+	}
+}
+
+// TestALaneOverTheScanBoundEndsEachCopyInOrder seeds a lane holding two stuck copies with a scan
+// bound of one, so the sweep names the first copy and keeps the rest of the lane open. A drain
+// that read the open stretch first would start past the named copy and pass it unended.
+func TestALaneOverTheScanBoundEndsEachCopyInOrder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		cold bool
+	}{
+		{name: "the drain reads the pass's index"},
+		{name: "the drain of another listener reads the record", cold: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHourRig(t)
+			role := "sweep-over-bound"
+			if row.cold {
+				role += "-cold"
+			}
+			lane := keptLane{role: role}
+			first := rig.keep(role, outboxCopy(role, "", "the copy the seed names"))
+			second := rig.keep(role, outboxCopy(role, "", "the copy past the scan bound"))
+			seeding := rig.listeners[0].cfg
+			seeding.keptScanMax = 1
+			if row.cold {
+				sweepAgain(t, seeding, newKeptRoleSweep())
+				rig.moveClock(roleKeepWindow + time.Minute)
+				drain := rig.listeners[1].cfg
+				head, err := readKeptLaneHead(rig.ctx, rig.client(), lane)
+				if err != nil {
+					t.Fatalf("read role %s's lane head: %v", role, err)
+				}
+				if _, err := walkKeptRole(rig.ctx, drain, lane, "", session.SessionEntry{}, head, drain.now, func(func()) {}); err != nil {
+					t.Fatalf("drain role %s's lane: %v", role, err)
+				}
+			} else {
+				rig.moveClock(roleKeepWindow + time.Minute)
+				sweepAgain(t, seeding, newKeptRoleSweep())
+			}
+			rig.waitPassed(role, second.sequence)
+			notices := rig.expiryNotices(role)
+			at := func(seq uint64) int {
+				return slices.IndexFunc(notices, func(n storedNotice) bool { return n.notice.Sequence == seq })
+			}
+			if a, b := at(first.sequence), at(second.sequence); a < 0 || b < 0 || a > b {
+				t.Fatalf("role %s's expiry notices are %+v, want one for the copy at %d and then one for the copy at %d", role, notices, first.sequence, second.sequence)
+			}
+		})
 	}
 }
