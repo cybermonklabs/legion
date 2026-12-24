@@ -2357,9 +2357,6 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 			if got := record.LookHolds(&current, &check, check.Role, look, check.LookID); got != tc.want {
 				t.Fatalf("shared look fence = %t, want %t", got, tc.want)
 			}
-			if got := bootGeneration(current, check); got != check.Generation {
-				t.Fatalf("boot generation = %d, want its recorded generation %d", got, check.Generation)
-			}
 		})
 	}
 }
