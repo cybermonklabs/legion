@@ -132,6 +132,8 @@ func RunSourcesSeen(ctx context.Context, q store.Queryer, id string, who model.A
 	return access.SeesItems(ctx, q, viewer, items)
 }
 
+var betweenInteractionReads func()
+
 // interactionFrames is the frames of the run whose uuid is id, for who, which a read of the run's
 // own address answers as the node's Frames (Node): its `frame` value tuples
 // (graphstore.FrameTuple), in the order of their sequence, each value the text
@@ -162,6 +164,9 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	seen, err := RunSourcesSeen(ctx, q, id, who)
 	if err != nil {
 		return nil, fmt.Errorf("check the sources of interaction %s: %w", id, err)
+	}
+	if betweenInteractionReads != nil {
+		betweenInteractionReads()
 	}
 	var frames *string
 	err = q.QueryRow(ctx, `
