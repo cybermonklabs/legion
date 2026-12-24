@@ -9,7 +9,13 @@ import { targetedListeners } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
-import { Supervisor, startCheck, startRefusal, watchOutput } from "./local-instance-support";
+import {
+  announceWait,
+  Supervisor,
+  startCheck,
+  startRefusal,
+  watchOutput,
+} from "./local-instance-support";
 import { withDatabase } from "./pg-url";
 import { dropDatabase, openPsql, type PsqlConnection, sqlAt } from "./psql";
 
@@ -131,7 +137,14 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
         const check = startCheck(watched, supervisor, "the fake push service", (reason) =>
           startRefusal(watched, `the fake push service ${reason}`)
         );
-        while (pushPort === undefined) await check("report its port");
+        if (pushPort === undefined) {
+          const waited = announceWait("e2e/push-rig.ts", "the fake push service reports its port");
+          try {
+            while (pushPort === undefined) await check("reported its port");
+          } finally {
+            waited();
+          }
+        }
         const push = `http://127.0.0.1:${pushPort}`;
         const vapid = createECDH("prime256v1");
         const publicKey = vapid.generateKeys();

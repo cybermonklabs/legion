@@ -119,36 +119,36 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
 		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "y", "x")
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
-	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)
-	first := newestTaskStart(t, pool, root.Key, "y")
-
-	fail := testerReportOf(t, pool, root, "y", "fail", "tests fail on y")
-	result, err := selfReturnApply(t, pool, engine, "y-tester-fail", fail)
-	if err != nil {
-		t.Fatalf("y's tester's failure was not applied: %v", err)
-	}
-	mustTake(t, "y's tester's failure", result)
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
-	if waited := newestTaskStart(t, pool, root.Key, "y"); waited.Entry != first.Entry {
-		t.Fatalf("y's tester's newest start after its failure is of entry %d, want its first (%d): the start again waits for k", waited.Entry, first.Entry)
+	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
+	first := newestTaskStart(t, pool, root.Key, "x")
+
+	fail := testerReportOf(t, pool, root, "x", "fail", "tests fail on x")
+	result, err := selfReturnApply(t, pool, engine, "x-tester-fail", fail)
+	if err != nil {
+		t.Fatalf("x's tester's failure was not applied: %v", err)
+	}
+	mustTake(t, "x's tester's failure", result)
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)
+	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
+	if waited := newestTaskStart(t, pool, root.Key, "x"); waited.Entry != first.Entry {
+		t.Fatalf("x's tester's newest start after its failure is of entry %d, want its first (%d): the start again waits for k", waited.Entry, first.Entry)
 	}
 
-	pass := testerReportOf(t, pool, root, "x", "pass", "tests pass on x")
-	if result, err = selfReturnApply(t, pool, engine, "x-tester-pass", pass); err != nil {
-		t.Fatalf("x's tester's pass, which frees k for y's kept start, was not applied: %v", err)
+	pass := testerReportOf(t, pool, root, "y", "pass", "tests pass on y")
+	if result, err = selfReturnApply(t, pool, engine, "y-tester-pass", pass); err != nil {
+		t.Fatalf("y's tester's pass, which frees k for x's kept start, was not applied: %v", err)
 	}
-	mustTake(t, "x's tester's pass", result)
-	assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitNone)
-	again := newestTaskStart(t, pool, root.Key, "y")
-	if again.Entry <= first.Entry || !strings.Contains(again.Task, "Handoff commit: head-y.") || !strings.Contains(again.Task, "Tester's verdict: fail.") {
-		t.Fatalf("y's tester's newest start once k is free = %+v, want a start after entry %d, told its own failure at head-y", again, first.Entry)
+	mustTake(t, "y's tester's pass", result)
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", stepPlace(1), record.StepWaitNone)
+	again := newestTaskStart(t, pool, root.Key, "x")
+	if again.Entry <= first.Entry || !strings.Contains(again.Task, "Handoff commit: head-x.") || !strings.Contains(again.Task, "Tester's verdict: fail.") {
+		t.Fatalf("x's tester's newest start once k is free = %+v, want a start after entry %d, told its own failure at head-x", again, first.Entry)
 	}
 }
 
