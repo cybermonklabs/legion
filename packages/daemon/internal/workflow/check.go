@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
@@ -968,13 +969,10 @@ func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	for i := range checks {
 		check := &checks[i]
 		switch {
-		case check.LookOpen && (check.Last || now.Before(check.BoundAt)):
 		case check.LookOpen:
-			if err := e.enqueue(ctx, tx, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}); err != nil {
+			if err := e.resumeOpenLook(ctx, tx, issue, check, now); err != nil {
 				return err
 			}
-			e.logOnCommit(ctx, "workflow: the issue resumed with a look open past the check's bound; the bound its park dropped is due now",
-				"issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
 		case check.Last:
 			if err := e.startLook(ctx, tx, issue, check, wakeResult,
 				fmt.Sprintf("recorded at sequence %d while the issue was parked, after the check closed as not run", check.RelookSeq), true); err != nil {
@@ -995,4 +993,55 @@ func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	return nil
+}
+
+func (e *Engine) resumeOpenLook(ctx context.Context, tx pgx.Tx, issue record.Issue, check *record.ProductionCheck, now time.Time) error {
+	if !check.Last && !now.Before(check.BoundAt) {
+		if err := e.enqueue(ctx, tx, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: the issue resumed with a look open past the check's bound; the bound its park dropped is due now",
+			"issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
+	}
+	runs, err := e.lookHasChecker(ctx, tx, issue, *check)
+	if err != nil || runs {
+		return err
+	}
+	checks, unread, target, err := e.lookChecks(ctx, tx, issue, *check)
+	if err != nil {
+		return err
+	}
+	start, err := e.lookStart(ctx, tx, issue, *check, checks, unread, target)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: the issue resumed with a look open and no checker on it; the look's start is queued again",
+		"issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks, "role", check.Role)
+	return nil
+}
+
+func (e *Engine) lookHasChecker(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (bool, error) {
+	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
+	if err != nil {
+		return false, err
+	}
+	for _, start := range starts {
+		if record.LookHolds(&issue, &check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
+			return true, nil
+		}
+	}
+	worker, err := checkWorker(ctx, e.store, tx, issue, check)
+	if err != nil || worker == "" {
+		return false, err
+	}
+	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{worker})
+	if err != nil {
+		return false, err
+	}
+	held := claims[worker]
+	return held != nil && !held.RunsNothing() && held.Pending != nil &&
+		record.LookHolds(&issue, &check, held.Role, held.Pending.CheckLook, held.Pending.LookID), nil
 }
