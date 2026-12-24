@@ -2,9 +2,9 @@ package mergebot
 
 import (
 	"context"
-	"github.com/sjawhar/envoy/cievidence"
 	"slices"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 

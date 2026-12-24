@@ -28,6 +28,8 @@ import (
 // repository private: false where it found it public or no read recorded it, so the check run
 // writes rank text for every reader of a public repository (rankText). Bot is the merge bot's
 // facts of a repository whose bot mode is not off (BotView.Facts), nil for any other; the
+// evaluator fills it too. RunningHolderLimit is the repository's running-holder limit
+// (RunningHolderLimits.Apply; 0 for none, which makes no running holder).
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string

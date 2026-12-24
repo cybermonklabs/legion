@@ -63,6 +63,11 @@ type PullStack struct {
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). ReviewDecision is
+// GitHub's review decision (APPROVED, CHANGES_REQUESTED or REVIEW_REQUIRED; "" answers none).
+// MoreReviewPages leaves the reviews incomplete by answering no pull request for their next page.
+// Body and Commits, the messages of its commits in order, are what the REST reads of it answer
+// (ServePullReads).
 type Pull struct {
 	Number                              int
 	Head, HeadRef, BaseRef, Title, Body string

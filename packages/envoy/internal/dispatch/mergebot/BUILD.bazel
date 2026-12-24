@@ -140,6 +140,7 @@ go_test(
         "run_cause_record_test.go",
         "size_journal_test.go",
         "size_test.go",
+        "snapshot_checks_test.go",
         "stack_build_test.go",
         "stack_land_test.go",
         "stack_red_group_test.go",
