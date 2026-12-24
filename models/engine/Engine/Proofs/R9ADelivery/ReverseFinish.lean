@@ -707,9 +707,12 @@ private theorem onlyRootIssue (merge : OpaqueMerge.State) (n issue : Nat) {row :
   by_cases h : issue = 0
   · subst issue
     exact ⟨rfl, (Option.some.inj found).symm⟩
-  · change (put (put (put (put (put (put (put (fun _ => none) 0 (some _)) 0 (some _)) 0 (some _))
-      0 (some _)) 0 (some _)) 0 (some _)) 0 (some _)) issue = some row at found
-    simp [put, h] at found
+  · have missing : (world (tailSample merge n)).dispatch.issues issue = none := by
+      repeat' first
+      | rfl
+      | (change put _ 0 _ issue = none; simp only [put, h, ite_false])
+    rw [missing] at found
+    cases found
 
 private theorem onlyEndedAttempt (merge : OpaqueMerge.State) (n id : Nat) {a : Attempt}
     (found : (world (tailSample merge n)).daemon.attempts id = some a) :
@@ -920,6 +923,467 @@ private theorem noTimedOffer (merge : OpaqueMerge.State) (n : Nat) {p event labe
         ∃ cursor, s.gap = some cursor := by cases move; exact ⟨_, by assumption⟩
     obtain ⟨_, found⟩ := gap step
     cases found
+
+private theorem drainGuard {s t : NativeDrain.State} {f g p e}
+    (step : NativeDrain.Step s f p e t g) :
+    match e with
+    | .cancelStart issue _ | .authorizeStartCancellation issue _ => NativeDrain.InDrain s f issue
+    | .finishSwitch issue _ target => ∃ old, (s.ledger f issue).phase = .draining old target
+    | .abortSwitch issue _ => ∃ old target, (s.ledger f issue).phase = .draining old target
+    | .boot issue => (s.ledger f issue).process = .crashed
+    | _ => True := by
+  cases step <;> first | exact True.intro | assumption | exact ⟨_, by assumption⟩ | exact ⟨_, _, by assumption⟩
+
+private theorem stepGap {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p (.gap e) t) :
+    ∃ cursor, s.gap = some cursor := by cases step; exact ⟨_, by assumption⟩
+private theorem stepRequest {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p (.request e) t) :
+    ∃ cursor, s.request = some cursor := by cases step; exact ⟨_, by assumption⟩
+private theorem stepMode {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p (.mode e) t) :
+    ∃ i, s.modeIssue = some i := by cases step; exact ⟨_, by assumption⟩
+private theorem recoverSaved {s t : RuleRunner.State} {p id}
+    (step : RuleRunner.Step Original s p (.recoverReady id) t) : ∃ frame, s.native.savedReady id = some frame := by
+  cases step; exact ⟨_, by assumption⟩
+private theorem retireSaved {s t : RuleRunner.State} {p id}
+    (step : RuleRunner.Step Original s p (.retireReady id) t) : ∃ frame, s.native.savedReady id = some frame := by
+  cases step; exact ⟨_, by assumption⟩
+
+private theorem workerClockRunning {s t : RuleRunner.State} {p id event}
+    (step : RuleRunner.Step Original s p (.workerClock event) t)
+    (chosen : (∃ since, event = .due id since) ∨ event = .exhaust id) :
+    ∃ key, (world s).daemon.attempts id = some ⟨key, .worker, .running⟩ := by
+  rcases chosen with ⟨since, rfl⟩ | rfl <;> cases step <;> cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
+    exact ⟨_, by assumption⟩
+
+private theorem workerSourceRunning {s t : RuleRunner.State} {p id since owed}
+    (step : RuleRunner.Step Original s p (.workerDueSource (.commit id since owed)) t) :
+    ∃ key, (world s).daemon.attempts id = some ⟨key, .worker, .running⟩ := by
+  cases step
+  cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+  exact ⟨_, by assumption⟩
+
+private theorem sessionFailure {s t : RuleRunner.State} {p id seq owed}
+    (step : RuleRunner.Step Original s p (.duties (.session id seq owed)) t) :
+    ∃ key, s.native.duties.failures id = some ⟨key, seq⟩ := by
+  cases step
+  cases ‹NativeDuties.Step _ _ _ _ _ _ _›
+  exact ⟨_, by assumption⟩
+
+private theorem finalizedOutcome {s t : RuleRunner.State} {p key result owed}
+    (step : RuleRunner.Step Original s p (.duties (.finalized key result owed)) t) :
+    s.native.finalization.outcomes key = some result := by
+  cases step
+  case duties =>
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _›
+    cases ‹NativeFinalization.Step _ _ _ _ _ _›
+    assumption
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+  case dropFinalization => cases ‹Original.fleet = .dropsFinalizationRecord›
+
+private theorem publishRecorded {s t : RuleRunner.State} {p key result}
+    (step : RuleRunner.Step Original s p (.finalization (.publish key result)) t) :
+    s.native.finalization.recorded key = some result := by
+  cases step
+  cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+  assumption
+
+private theorem noNativeOffer (merge : OpaqueMerge.State) (n : Nat) {part selects}
+    (need : NativeNeed part selects) {e next} (selected : selects e)
+    (step : RuleRunner.Step Original (tailSample merge n) part e next) : False := by
+  cases need with
+  | daemonTimed e tagged => exact noTimedOffer merge n (Or.inl tagged) selected step
+  | dispatchTimed e tagged => exact noTimedOffer merge n (Or.inr (Or.inl tagged)) selected step
+  | start key =>
+    obtain ⟨id, label⟩ := selected
+    exact noTimedOffer merge n (Or.inr (Or.inr (Or.inl ⟨key, id, rfl⟩))) label step
+  | enqueue duty =>
+    obtain ⟨id, label⟩ := selected
+    exact noTimedOffer merge n (Or.inr (Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩)))) label step
+  | commitAsk id => exact noTimedOffer merge n (Or.inr (Or.inr (Or.inr (Or.inl ⟨id, rfl⟩)))) selected step
+  | endObsolete id => subst e; obtain ⟨_, found⟩ := stepGap step; cases found
+  | retry id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases found
+  | receive id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases found
+  | publishReply id => subst e; obtain ⟨_, found⟩ := stepRequest step; cases found
+  | reconnect => obtain ⟨_, rfl⟩ := selected; obtain ⟨_, found⟩ := stepGap step; cases found
+  | expire id =>
+    subst e
+    obtain ⟨_, _, pending, _, _, _⟩ := step.queueExpiry
+    exact tailNoPending merge n id _ pending
+  | workerDue id since =>
+    subst e
+    obtain ⟨_, running⟩ := workerClockRunning step (Or.inl ⟨since, rfl⟩)
+    cases (onlyEndedAttempt merge n id running).2
+  | workerExhaust id =>
+    subst e
+    obtain ⟨_, running⟩ := workerClockRunning step (Or.inr rfl)
+    cases (onlyEndedAttempt merge n id running).2
+  | workerSource id since =>
+    obtain ⟨_, rfl⟩ := selected
+    obtain ⟨_, running⟩ := workerSourceRunning step
+    cases (onlyEndedAttempt merge n id running).2
+  | session id seq => obtain ⟨_, rfl⟩ := selected; obtain ⟨_, found⟩ := sessionFailure step; cases found
+  | silent id attempt =>
+    subst e
+    obtain ⟨owed, _, _, _, _, _, _, _, _, read, _, _⟩ := step.replacedDeliveredDuty
+    change (none : Option EscalationKey) = some owed.key at read
+    cases read
+  | cancel issue id =>
+    subst e
+    obtain ⟨_, _, _, phase⟩ := drainGuard step.drainEffect
+    exact tailNotDraining merge n issue phase
+  | authorizeCancel issue id =>
+    subst e
+    obtain ⟨_, _, _, phase⟩ := drainGuard step.drainEffect
+    exact tailNotDraining merge n issue phase
+  | retire id =>
+    subst e
+    obtain ⟨_, attempt, _, found, _, _, live, _⟩ := step.retireOlderEffect
+    rw [(onlyEndedAttempt merge n id found).2] at live
+    exact live rfl
+  | recoverReady id => subst e; obtain ⟨_, found⟩ := recoverSaved step; cases found
+  | retireReady id => subst e; obtain ⟨_, found⟩ := retireSaved step; cases found
+  | carriedWorkerNudge attempt owed =>
+    subst e
+    have enabled {s t : RuleRunner.State} {p} (move : RuleRunner.Step Original s p (.applyCarriedWorkerNudge attempt owed) t) :
+        ∃ stamp, s.carriedWorkerNudgeEnabled attempt owed stamp := by cases move; exact ⟨_, by assumption⟩
+    obtain ⟨_, _, found, _⟩ := enabled step
+    cases found
+  | finalized key result => obtain ⟨_, rfl⟩ := selected; cases finalizedOutcome step
+  | publishFinal key result => subst e; cases publishRecorded step
+  | drainBoot issue => subst e; exact tailNotDown merge n issue (drainGuard step.drainEffect)
+  | attachedBoot => subst e; obtain ⟨_, found⟩ := stepMode step; cases found
+  | choice key =>
+    obtain ⟨_, rfl⟩ := selected
+    have idle {s t : RuleRunner.State} {p owed} (move : RuleRunner.Step Original s p (.openChoice key owed) t) :
+        NativeChoice.idleScope s.fleet key := by cases move <;> first | assumption | contradiction
+    have scope := idle step
+    obtain ⟨row, found, eq, _⟩ := scope.1
+    obtain ⟨issue, rfl⟩ := onlyRootIssue merge n key.issue found
+    have actual : key = root := eq.trans (by rw [issue]; rfl)
+    subst key
+    exact scope.2.2.1 6 ask rfl rfl rfl
+
+private theorem noScopedOffer (merge : OpaqueMerge.State) (n : Nat) {selects}
+    (need : ScopedNeed selects) {e next} (selected : selects (tailSample merge n) e)
+    (step : RuleRunner.Step Original (tailSample merge n) .dispatch e next) : False := by
+  cases need with
+  | conclusion issue epoch =>
+    change (∃ target, e = .drain (.finishSwitch issue epoch target)) ∨ e = .drain (.abortSwitch issue epoch) ∨ _ at selected
+    rcases selected with ⟨_, rfl⟩ | rfl | ⟨attached, _⟩
+    · obtain ⟨_, phase⟩ := drainGuard step.drainEffect
+      exact tailNotDraining merge n issue phase
+    · obtain ⟨_, _, phase⟩ := drainGuard step.drainEffect
+      exact tailNotDraining merge n issue phase
+    · cases attached
+  | nativeDisposition issue epoch address source =>
+    obtain ⟨⟨_, _, phase⟩, _⟩ := selected
+    exact tailNotDraining merge n issue phase
+  | attachedDisposition issue epoch source => cases selected.1
+  | dutyDisposition issue epoch duty =>
+    obtain ⟨_, _, _, _, _, _, _, phase, _⟩ := selected
+    exact tailNotDraining merge n issue phase
+  | preTicketCancellation issue attempt source =>
+    obtain ⟨_, _, ⟨_, _, _, phase⟩, _⟩ := selected
+    exact tailNotDraining merge n issue phase
+  | rejectDecision obligation decision => exact absent rfl selected.1.2.1
+
+private theorem noSettledSender {s : RuleRunner.State} {before next : RuleRunner.SenderState}
+    {p action} (step : RuleRunner.SenderStep s before p action next)
+    (idle : ∀ req, before.offered req = none) (noneExpired : ∀ req, before.expired req = none)
+    (completed : ∀ req, (∀ id, req ≠ .work id) → RuleRunner.RequestRecorded s req → before.reply req ≠ none) :
+    match action with
+    | .offer _ | .arrive _ | .receive _ | .retry _ => False
+    | _ => True := by
+  cases step <;> try exact True.intro
+  case offer => expose_names; exact completed req nonWork recorded fresh
+  case arrive => expose_names; cases (idle req).symm.trans offered
+  case receive => expose_names; cases (idle req).symm.trans offered
+  case retry => expose_names; cases (noneExpired req).symm.trans expired
+
+private theorem noSenderOffer (merge : OpaqueMerge.State) (n : Nat) {p action}
+    (need : SenderNeed p action) {next}
+    (step : RuleRunner.SenderStep (tailSample merge n) received p action next) : False := by
+  have idle (req : RuleRunner.RequestRef) : received.offered req = none := by
+    by_cases eq : req = grantRef <;> simp [received, offered, arrived, put, eq]
+  have noneExpired (req : RuleRunner.RequestRef) : received.expired req = none := by
+    by_cases eq : req = grantRef <;> simp [received, offered, arrived, put, eq]
+  have completed (req : RuleRunner.RequestRef) (nonWork : ∀ id, req ≠ .work id)
+      (recorded : RuleRunner.RequestRecorded (tailSample merge n) req) : received.reply req ≠ none := by
+    cases req with
+    | work id => exact (nonWork id rfl).elim
+    | terminal id => exact (recorded rfl).elim
+    | parent id => exact (recorded rfl).elim
+    | grant id =>
+      by_cases eq : id = 3
+      · subst id; intro fresh; cases fresh
+      · exfalso
+        apply recorded
+        change put (fun _ => none) 3 (some heldSlot) id = none
+        simp [put, eq]
+  cases need <;> exact noSettledSender step idle noneExpired completed
+
+private theorem noDutyOffer (merge : OpaqueMerge.State) (n : Nat) (duty : NativeDuties.Duty) (id : Nat) :
+    ¬ DutyDeliveryEnabled (waitTail merge) n duty id := by
+  rintro ⟨⟨_, _, _, step, _, _⟩, _⟩
+  obtain ⟨_, _, key, _, _, actual, _, _, rfl, _⟩ := step.deliveryExactly
+  rw [NativeDuties.deliver_current] at actual
+  exact tailNoReader merge n id key actual
+
+private theorem waitTailFair (merge : OpaqueMerge.State) : Temporal (waitTail merge) := by
+  apply temporalOfServices
+  · intro part selects need n repeats
+    obtain ⟨m, _, _, _, picked, actual, _⟩ := repeats n (Nat.le_refl _)
+    have original : (waitTail merge).policy m = Original := by simp [Runner.policy]
+    rw [original] at actual
+    exact (noNativeOffer merge m need picked actual).elim
+  · intro selects need n repeats
+    obtain ⟨m, _, _, _, picked, actual, _⟩ := repeats n (Nat.le_refl _)
+    have original : (waitTail merge).policy m = Original := by simp [Runner.policy]
+    rw [original] at actual
+    exact (noScopedOffer merge m need picked actual).elim
+  · intro part action need n repeats
+    obtain ⟨m, _, _, actual, _⟩ := repeats n (Nat.le_refl _)
+    exact (noSenderOffer merge m need actual).elim
+  · intro duty id n repeats
+    obtain ⟨m, _, enabled⟩ := repeats n (Nat.le_refl _)
+    exact (noDutyOffer merge m duty id enabled).elim
+  · intro n; rfl
+  · intro n deadline
+    refine ⟨n + deadline, Nat.le_add_right .., ?_⟩
+    change deadline ≤ (acceptedUnanswered merge).fleet.now + (n + deadline)
+    omega
+  · intro n episode active _
+    change Fleet.Release.ready 0 = .active episode at active
+    cases active
+
+private theorem reverseTemporal (merge : OpaqueMerge.State) : Temporal (reverseRun merge) := by
+  apply (reversePrefix merge).temporalJoin (waitTail merge) rfl rfl rfl _ (waitTailFair merge)
+  intro n early episode active _
+  change (fleet (tapeState merge n)).release = .active episode at active
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    first | omega | cases active
+
+private theorem runEventBefore (merge : OpaqueMerge.State) (n : Nat) (early : n < 35) :
+    (reverseRun merge).event n = tapeEvent n :=
+  ((joinedPrefix merge).2 n early).2.1
+
+private theorem workNineFirst (merge : OpaqueMerge.State) :
+    FirstExecutable (reverseRun merge) 28 root (.work 9) := by
+  constructor
+  · rw [runStateBefore merge 28 (by decide)]
+    refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨reversedRow, rfl, rfl, Or.inl rfl⟩,
+      ⟨heldSlot, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+    rintro ⟨id, _, accepted, _, _, unanswered⟩
+    have eq : id = 5 := (Option.some.inj accepted).symm
+    subst id
+    cases unanswered
+  · intro n early
+    rw [runStateBefore merge n (by omega)]
+    by_cases unchanged : n ≤ 17
+    · simp only [tapeState, unchanged, if_true]
+      exact (lateReverseTapeFirstExecutable merge).2 n (by omega)
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 18 ≤ n by omega)
+      rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | extra <;> first | omega |
+        (intro executable; exact executable.2.2.2.1 ⟨5, ask, rfl, rfl, rfl, rfl⟩)
+
+private theorem rootAndOpenWorkPersist (merge : OpaqueMerge.State) (n : Nat) (after : 28 ≤ n) :
+    DutyOpen ((reverseRun merge).state n) root (.work 9) ∧ ¬ IssueReplaced (reverseRun merge) n root := by
+  have frame (s : RuleRunner.State) (opened : DutyOpen s root (.work 9))
+      {row : Issue} (found : (world s).dispatch.issues 0 = some row)
+      (key : row.key 0 = root) (closed : row.closed = none) (stopped : row.stopped = none) :
+      DutyOpen s root (.work 9) ∧ ¬ ∃ x, (world s).dispatch.issues 0 = some x ∧
+        (x.closed = some root ∨ (∃ stop, x.stopped = some stop ∧ stop.stopped = root) ∨ root ≠ x.key 0) := by
+    refine ⟨opened, ?_⟩
+    rintro ⟨x, saved, ended⟩
+    have eq := Option.some.inj (saved.symm.trans found)
+    subst x
+    rcases ended with done | ⟨stop, halted, _⟩ | replaced
+    · rw [closed] at done; cases done
+    · rw [stopped] at halted; cases halted
+    · exact replaced key.symm
+  unfold IssueReplaced
+  change DutyOpen ((reverseRun merge).state n) root (.work 9) ∧
+    ¬ ∃ x, (world ((reverseRun merge).state n)).dispatch.issues 0 = some x ∧ _
+  by_cases tail : 35 ≤ n
+  · rw [(joinedTail merge n tail).1]
+    exact frame _ ⟨_, rfl, rfl, rfl⟩ rfl rfl rfl rfl
+  · rw [runStateBefore merge n (by omega)]
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+    rcases k with _ | _ | _ | _ | _ | _ | _ | extra <;> first | omega |
+      exact frame _ ⟨_, rfl, rfl, rfl⟩ rfl rfl rfl rfl
+
+private theorem finishAt29 (merge : OpaqueMerge.State) :
+    CutoverConclusion (reverseRun merge) 29 0 2 .a1 .a2 false :=
+  R9.nativeSelectedCutoverRecords _ (reverseBoots merge) 29 0 2 .a1 .a2 false rfl rfl rfl
+
+private theorem forwardFinishAt25 (merge : OpaqueMerge.State) :
+    CutoverConclusion (reverseRun merge) 25 0 1 .a2 .a1 false :=
+  R9.nativeSelectedCutoverRecords _ (reverseBoots merge) 25 0 1 .a2 .a1 false rfl rfl rfl
+
+private theorem onlyFence (merge : OpaqueMerge.State) {n issue : Nat} {target : OpaqueModeDrain.Mode}
+    (label : IssueFenceEvent (reverseRun merge) issue n target) : issue = 0 ∧ (n = 17 ∨ n = 26) := by
+  by_cases early : n < 35
+  · rcases label with native | ⟨_, attached⟩
+    · rw [runEventBefore merge n early] at native
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        first | omega | (cases native; exact ⟨rfl, by decide⟩)
+    · rw [runEventBefore merge n early] at attached
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        first | omega | cases attached
+  · rcases label with native | ⟨_, attached⟩
+    · rw [(joinedTail merge n (by omega)).2.2.1] at native
+      cases native
+    · rw [(joinedTail merge n (by omega)).2.2.1] at attached
+      cases attached
+
+private theorem reverseCoverage (merge : OpaqueMerge.State) : R9ARecovery.AdmittedFenceCoverage (reverseRun merge) := by
+  intro fence epoch key old target _ actual _ survives
+  obtain ⟨issue, rfl | rfl⟩ := onlyFence merge actual.1
+  · exact (survives 25 (by decide) (Or.inl ⟨1, .a1, by rw [issue]; rfl⟩)).elim
+  · exact (survives 29 (by decide) (Or.inl ⟨2, .a2, by rw [issue]; rfl⟩)).elim
+
+private theorem noWorkNineEvents (merge : OpaqueMerge.State) (n : Nat) :
+    (∀ attempt, (reverseRun merge).event n ≠ .dutyInput (.work 9) attempt) ∧
+    (∀ old record, (reverseRun merge).event n ≠ .dutyDrain 0 old (.work 9) record) := by
+  by_cases early : n < 35
+  · rw [runEventBefore merge n early]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+      _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | omega | exact ⟨fun _ eq => by cases eq, fun _ _ eq => by cases eq⟩
+  · rw [(joinedTail merge n (by omega)).2.2.1]
+    constructor
+    · intro attempt eq; cases eq
+    · intro old record eq; cases eq
+
+private theorem noReaderAfterDeparture (merge : OpaqueMerge.State) (n : Nat) (after : 29 ≤ n) (id : SessionId) :
+    ¬ (world ((reverseRun merge).state n)).currentArchitect root id := by
+  by_cases tail : 35 ≤ n
+  · rw [(joinedTail merge n tail).1]
+    exact tailNoReader merge (n-35) id root
+  · rw [runStateBefore merge n (by omega)]
+    intro live
+    have exactId : id = 3 := (Option.some.inj live.1).symm
+    subst id
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+    rcases k with _ | _ | _ | _ | _ | _ | extra <;> first | omega | cases live.2
+
+private theorem notDepartedAtReverse (merge : OpaqueMerge.State) :
+    ¬ DepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
+  rintro ⟨leave, after, outcome⟩
+  by_cases was : leave = 28
+  · subst leave
+    refine noReverseDrainDepartureSuccessor (reverseRun merge) _ (by rfl)
+      (noReaderAfterDeparture merge 29 (by decide)) ?_ outcome
+    rintro id ⟨_, _, _, _, accepted, _⟩
+    have same : id = 5 := (Option.some.inj accepted).symm
+    subst id
+    intro unanswered
+    cases unanswered
+  · exact noReaderAfterDeparture merge leave (by omega) 3 outcome.1.1
+
+private theorem notLateAtReverse (merge : OpaqueMerge.State) :
+    ¬ LateDutyCutover (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) := by
+  rintro ⟨old, fence, source, settled, _, _, _, owner, target, ordered, earlier, endAt, exactFence, _, _,
+    _, _, absentBefore, _, window, _⟩
+  rcases (onlyFence merge exactFence.2.2).2 with rfl | rfl
+  · have active := exactFence.1
+    rw [runStateBefore merge 17 (by decide)] at active
+    have same : owner = .a2 := by cases active; rfl
+    subst owner
+    have draining := (window 28 (by decide) endAt).2.1
+    unfold IssueDrainPhase at draining
+    rw [runStateBefore merge 28 (by decide)] at draining
+    cases draining
+  · have actual : source = 27 := by omega
+    subst source
+    rw [runStateBefore merge 27 (by decide)] at absentBefore
+    cases absentBefore
+
+private theorem notCarriedAtReverse (merge : OpaqueMerge.State) :
+    ¬ LegacyCarriedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) := by
+  rintro ⟨fence, _, old, _, _, _, _, _, exactFence, _, snapshot, _⟩
+  rcases (onlyFence merge exactFence.2.2).2 with rfl | rfl
+  · have epoch := exactFence.2.1
+    rw [runStateBefore merge 17 (by decide)] at epoch
+    have zero : old = 0 := epoch.symm
+    subst old
+    rw [runStateBefore merge 18 (by decide)] at snapshot
+    cases snapshot
+  · have active := exactFence.1
+    rw [runStateBefore merge 26 (by decide)] at active
+    cases active
+
+private theorem staysOpenWithoutOutcome (merge : OpaqueMerge.State) :
+    let r := reverseRun merge
+    let b := project r (reverseInputs merge)
+    ¬ (DeliveryOutcome r b 28 root (.work 9) ∨ DepartedDuty r b 28 root (.work 9) 3 ∨
+      DutyModeDisposition r 28 root (.work 9) ∨ LateDutyCutover r b 28 root (.work 9) ∨
+      LegacyCarriedDuty r b 28 root (.work 9)) := by
+  have noRead (n id : Nat) :
+      ¬ AccountableReadDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge))
+        n (.work 9) root id := by
+    intro read
+    exact (noWorkNineEvents merge n).1 id
+      ((projectedDutyIntake (reverseRun merge) (reverseInputs merge) n (.work 9) id).mp read.1.2.2).1
+  rintro (delivery | departure | typed | late | carry)
+  · rcases delivery with ⟨cut, _, id, read, _⟩ | ⟨cut, after, outcome⟩
+    · exact noRead cut id read
+    · rcases outcome with ⟨id, _, read⟩ | replaced | closed
+      · exact noRead cut id read
+      · exact (rootAndOpenWorkPersist merge cut after).2 replaced
+      · exact closed (rootAndOpenWorkPersist merge cut after).1
+  · exact notDepartedAtReverse merge departure
+  · obtain ⟨old, _, _, cut, _, _, record, label, _⟩ := typed
+    exact (noWorkNineEvents merge cut).2 old record label
+  · exact notLateAtReverse merge late
+  · exact notCarriedAtReverse merge carry
+
+/-- The exact reverse finishes in A2, but the only reader left before that
+installation. The accepted unanswered registration arrives only afterwards. -/
+theorem reverseFinishRefutesLiveDelivery (merge : OpaqueMerge.State) :
+    let r := reverseRun merge
+    let input := reverseInputs merge
+    Boots r ∧ CausalInputs r input ∧ Temporal r ∧ R9ARecovery.AdmittedFenceCoverage r ∧
+      FirstExecutable r 28 root (.work 9) ∧ (world (r.state 28)).currentArchitect root 3 ∧
+      ¬ LegacyOwnsDeliveryDuty r (project r input) 28 root (.work 9) ∧
+      IssueDrainPhase (r.state 28) root.issue .a1 .a2 ∧
+      (∃ fence settled old res, fence < 28 ∧ 28 ≤ settled ∧ IssueFenceAt r root.issue old fence .a1 .a2 ∧
+        CutoverRunAt (r.state fence) root old res ∧
+        (∀ k, fence < k → k ≤ settled → CutoverRunAt (r.state k) root (old+1) res ∧
+          IssueDrainPhase (r.state k) root.issue .a1 .a2 ∧
+          ((r.state k).native.drain.ledger (timed (r.state k)) root.issue).epoch = old+1 ∧
+          (timed (r.state k)).current root) ∧
+        CutoverConclusion r settled root.issue (old+1) .a1 .a2 false ∧
+        CutoverRunAt (r.state (settled+1)) root (old+1) res ∧
+        (timed (r.state (settled+1))).current root ∧
+        (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state (settled+1))).grantReplies res.id = some (.committed grant)) ∧
+        (∀ k ≥ 28, DutyOpen (r.state k) root (.work 9) ∧ ¬ IssueReplaced r k root)) ∧
+      ¬ LiveDelivery r (project r input) := by
+  let r := reverseRun merge
+  let input := reverseInputs merge
+  have first := workNineFirst merge
+  have reader : (world (r.state 28)).currentArchitect root 3 := ⟨rfl, rfl⟩
+  have notLegacy : ¬ LegacyOwnsDeliveryDuty r (project r input) 28 root (.work 9) := by
+    apply reverseFinishExcludesLegacyOwner r (project r input) (by decide : 28 ≤ 29) _ (finishAt29 merge)
+    intro k lower upper
+    have cases : k = 28 ∨ k = 29 := by omega
+    rcases cases with rfl | rfl <;> rfl
+  refine ⟨reverseBoots merge, reverseCausal merge, reverseTemporal merge, reverseCoverage merge, first,
+    reader, notLegacy, rfl, ?_, ?_⟩
+  · refine ⟨26, 29, 1, heldSlot, by decide, by decide, ⟨rfl, rfl, Or.inl rfl⟩,
+      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, finishAt29 merge,
+      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩, Or.inr ⟨⟨0, 2⟩, rfl⟩,
+      rootAndOpenWorkPersist merge⟩
+    intro k lower upper
+    have cases : k = 27 ∨ k = 28 ∨ k = 29 := by omega
+    rcases cases with rfl | rfl | rfl <;>
+      exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩⟩
+  · intro live
+    exact staysOpenWithoutOutcome merge (live 28 root (.work 9) 3 first reader notLegacy)
+
+#print axioms reverseFinishRefutesLiveDelivery
 
 end
 
