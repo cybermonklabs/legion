@@ -343,6 +343,26 @@ async function drawsEveryCardInBounds(
       await expect(target).not.toHaveAttribute("data-turn-deferred", "");
       await expect(target).toContainText(phrase);
       await expect(target).toBeInViewport();
+      await expect
+        .poll(
+          () =>
+            target.evaluate((turn, text) => {
+              const allText = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
+              for (let node = allText.nextNode(); node !== null; node = allText.nextNode()) {
+                const start = node.textContent?.indexOf(text) ?? -1;
+                if (start < 0) continue;
+                const range = document.createRange();
+                range.setStart(node, start);
+                range.setEnd(node, start + text.length);
+                return [...range.getClientRects()].some(
+                  (rect) => rect.bottom > 0 && rect.top < window.innerHeight
+                );
+              }
+              return false;
+            }, phrase),
+          { message: "the found phrase stays in view after the card mounts" }
+        )
+        .toBe(true);
     }
     const last = page
       .getByRole("list", { name: "Conversation turns" })

@@ -7,8 +7,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
+import { flushSync } from "react-dom";
 import { keyedListeners } from "../../lib/keyed-listeners";
+
+import { moveTheBox, whatScrolls } from "../doc/readers-place";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 
 export const FIRST_CARDS = 20;
@@ -46,6 +48,28 @@ function nearCardsStore(): NearCardsStore {
       let screen: IntersectionObserver | undefined;
       const pending = new Map<Element, string>();
       let frame: number | undefined;
+      let foundTurn: string | undefined;
+      const turn = (id: string) => list.querySelector(`[${idAttribute}="${CSS.escape(id)}"]`);
+      const findAnchor = () => {
+        const selection = window.getSelection();
+        const node = selection?.isCollapsed === false ? selection.anchorNode : null;
+        const selected = (node instanceof Element ? node : node?.parentElement)?.closest(
+          "[data-turn-deferred]"
+        );
+        if (selected?.parentElement === list)
+          foundTurn = selected.getAttribute(idAttribute) ?? undefined;
+        if (foundTurn === undefined) return;
+        const scroller = root ?? whatScrolls(list);
+        const box = scroller?.getBoundingClientRect();
+        const viewportTop = Math.max(0, box?.top ?? 0);
+        const viewportBottom = Math.min(window.innerHeight, box?.bottom ?? window.innerHeight);
+        const before = turn(foundTurn)?.getBoundingClientRect();
+        if (before === undefined || before.bottom <= viewportTop || before.top >= viewportBottom) {
+          foundTurn = undefined;
+          return;
+        }
+        return { id: foundTurn, scroller, top: Math.max(before.top, viewportTop) };
+      };
       const clearPending = () => {
         pending.clear();
         if (frame !== undefined) cancelAnimationFrame(frame);
@@ -55,14 +79,34 @@ function nearCardsStore(): NearCardsStore {
         if (frame !== undefined || pending.size === 0) return;
         frame = requestAnimationFrame(() => {
           frame = undefined;
-          let remaining = DEFERRED_TURNS_PER_FRAME;
-          for (const [element, id] of pending) {
-            pending.delete(element);
-            if (element.parentElement !== list || near.has(id)) continue;
-            screen?.unobserve(element);
-            comeNear(id);
-            remaining -= 1;
-            if (remaining === 0) break;
+          const anchor = findAnchor();
+          const upgrade = () => {
+            let remaining = DEFERRED_TURNS_PER_FRAME;
+            if (anchor !== undefined) {
+              const selected = turn(anchor.id);
+              if (selected !== null && pending.delete(selected)) {
+                screen?.unobserve(selected);
+                comeNear(anchor.id);
+                remaining -= 1;
+              }
+            }
+            for (const [element, id] of pending) {
+              pending.delete(element);
+              if (element.parentElement !== list || near.has(id)) continue;
+              screen?.unobserve(element);
+              comeNear(id);
+              remaining -= 1;
+              if (remaining === 0) break;
+            }
+          };
+          if (anchor === undefined) {
+            upgrade();
+          } else {
+            // Find selected the plain text. Keep its position through this batch and any
+            // following batches even after the browser loses the replaced selection node.
+            flushSync(upgrade);
+            const after = turn(anchor.id)?.getBoundingClientRect();
+            if (after !== undefined) moveTheBox(anchor.scroller, after.top - anchor.top);
           }
           schedule();
         });

@@ -41,7 +41,13 @@ function List({
           first={index < FIRST_CARDS}
           id={id}
           key={id}
-          offscreen={deferBodies ? <li data-turn={id} data-turn-deferred="" /> : undefined}
+          offscreen={
+            deferBodies ? (
+              <li data-turn={id} data-turn-deferred="">
+                {id}
+              </li>
+            ) : undefined
+          }
         >
           <Card id={id} />
         </HeldUntilNear>
@@ -153,6 +159,46 @@ test("a jump does not mount every newly near deferred body in one frame", async 
     view.unmount();
     request.mockRestore();
     cancel.mockRestore();
+    control.restore();
+  }
+});
+
+test("upgrading a found turn keeps that turn at its previous viewport offset", async () => {
+  const control = installIntersectionObserver();
+  const id = `card-${FIRST_CARDS}`;
+  let scrollTop = 0;
+  const scroll = spyOn(window, "scrollBy").mockImplementation((_x, y) => {
+    if (typeof y === "number") scrollTop += y;
+  });
+  const bounds = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return new DOMRect(
+      0,
+      (this.hasAttribute("data-turn-deferred") ? 220 : 95) - scrollTop,
+      440,
+      60
+    );
+  });
+  const view = render(<List ids={DRAWN} deferBodies />);
+  const selection = window.getSelection();
+  try {
+    await act(async () => {});
+    const slot = card(id);
+    const range = document.createRange();
+    range.selectNodeContents(slot);
+    selection?.addRange(range);
+    expect(selection?.toString()).toBe(id);
+    const originalTop = slot.getBoundingClientRect().top;
+    act(() => control.show(slot));
+    await screen.findByTestId(id);
+    expect(card(id).getBoundingClientRect().top).toBe(originalTop);
+    expect(scroll).toHaveBeenCalledWith(0, -125);
+  } finally {
+    selection?.removeAllRanges();
+    view.unmount();
+    scroll.mockRestore();
+    bounds.mockRestore();
     control.restore();
   }
 });
