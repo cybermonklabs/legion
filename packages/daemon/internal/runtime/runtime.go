@@ -207,7 +207,7 @@ type PlanSlotsDrift interface {
 }
 
 type WorkerImageReader interface {
-	WorkerImageReference(issue string) (image string, found bool)
+	WorkerImageReference(loc Locator) (image string, found bool)
 }
 
 type IssuePodReviewCommits interface {

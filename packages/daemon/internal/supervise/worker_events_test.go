@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -239,21 +240,22 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 
 type imageRuntime struct {
 	*fake.Runtime
-	images map[string]string
+	images map[claim.Token]string
 }
 
-func (r imageRuntime) WorkerImageReference(issue string) (string, bool) {
-	image, found := r.images[issue]
+func (r imageRuntime) WorkerImageReference(loc runtime.Locator) (string, bool) {
+	image, found := r.images[loc.Claim]
 	return image, found
 }
 
 func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		images map[string]string
+		images map[claim.Token]string
 		want   string
 	}{
-		{"read", map[string]string{"LEGION-209": "worker:v1"}, "worker:v1"},
+		{"read", map[claim.Token]string{testToken: "worker:v1"}, "worker:v1"},
+		{"another claim's pod", map[claim.Token]string{rootToken: "worker:v1"}, ""},
 		{"unread", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
