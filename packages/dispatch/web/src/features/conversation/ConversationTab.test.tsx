@@ -2403,6 +2403,7 @@ test("Comment hands the focus on once its write lands", async () => {
   const phone = phoneOverCommentA(create);
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "A reply");
     const field = within(dialog).getByRole("textbox", { name: "Comment" });
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -2431,6 +2432,7 @@ test("on a phone, a thread reply refused is posted as a new comment from the doc
 
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "Reply meant for A");
     await user.click(within(dialog).getByRole("button", { name: "Send" }));
     await within(dialog).findByText(refusedText);
@@ -2466,6 +2468,7 @@ test("on a phone, a thread reply never sent is the docked composer's draft after
 
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "Reply never sent");
 
     await user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
@@ -2496,6 +2499,7 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
 
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const docked = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(docked);
@@ -2559,6 +2563,7 @@ for (const held of ["typed", "refused", "stopped"] as const) {
 
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       let dialog: HTMLElement;
       if (held === "stopped") {
         dialog = await reply();
@@ -2603,6 +2608,7 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
     const phone = phoneOverCommentA(createComment, queryClient);
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       let dialog: HTMLElement;
       if (stopped) {
         await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
@@ -2636,6 +2642,7 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
   const phone = phoneOverCommentA(createComment);
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
     let dialog = await screen.findByRole("dialog", { name: "Thread" });
     await user.click(within(dialog).getByRole("button", { name: "Back" }));
@@ -2684,6 +2691,7 @@ test("on a phone, the thread composer's Retry pressed from the keyboard hands th
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     await screen.findByText("Comment A");
+    await mountedTurn("comment:comment-a");
     const dialog = await writeInThread(user, phone.turn(), "A reply sent again");
     await user.click(within(dialog).getByRole("button", { name: "Send" }));
     const retry = await within(dialog).findByRole("button", { name: "Retry" });
@@ -2761,6 +2769,7 @@ test.each(["Escape in the field", "Cancel reply"] as const)(
     const phone = phoneOverCommentA(createComment);
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       const composer = screen.getByRole("form", { name: "Comment composer" });
       const docked = within(composer).getByRole<HTMLTextAreaElement>("textbox", {
         name: "Comment",
@@ -2806,6 +2815,7 @@ for (const held of ["typed", "refused", "stopped"] as const) {
 
     try {
       await screen.findByText("Comment A");
+      await mountedTurn("comment:comment-a");
       let dialog = await openThread();
       const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
       if (held === "stopped") {
