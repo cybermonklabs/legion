@@ -13,6 +13,8 @@ busy_relaunch_live_test.go 4 pending
 check_states_live_ci_results_test.go 4 pending
 check_states_live_github_test.go 1 pending
 check_states_live_listener_test.go 1 pending
+check_states_live_serial_test.go 3 pending
+check_states_live_tester_test.go 2 pending
 child_adoption_live_test.go 4 pending
 claim_compaction_live_test.go 4 pending
 clean_session_stop_test.go 2 convertible INFRA-7828: 2 waits: TestSessionStopsInFlightTakesAStopStartedFromZeroBesideTheFinalWait (synctest): sessionStopsInFlight is pure in-memory Go with no external I/O; synctest.Test preserves the unsynchronized start/wait ordering for -race while eliminating both real-clock sleeps.; TestSessionStopsInFlightTakesAStopStartedFromZeroBesideTheFinalWait (synctest): Runs in the same pure-memory synctest.Test bubble as :588, keeping zero synchronization edges between stops.start() and stops.wait() while eliminating real wall-clock wait.
