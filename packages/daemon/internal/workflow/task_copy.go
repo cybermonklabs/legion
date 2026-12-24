@@ -62,9 +62,6 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	if pull.legacy {
-		pull = decidedPull(pull.row)
-	}
 	return e.startWith(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh}, pull)
 }
 

@@ -112,7 +112,7 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
-	return e.started(ctx, tx, s, role, sent, entry, pull.snapshot(), marks)
+	return e.started(ctx, tx, s, role, sent, entry, pull.snapshot().WithCurrent(pull.row), marks)
 }
 
 type stepAgents struct{ claim, planned claim.Agent }

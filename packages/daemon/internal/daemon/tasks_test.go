@@ -290,6 +290,15 @@ func TestAMigratedLaterReviewerPreparesItsSavedBranch(t *testing.T) {
 				row := r.taskRows()["join"]
 				return row.position == 2 && row.open
 			})
+			if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				run, found, err := r.records.RunOfClaim(ctx, tx, r.key, 1, reviewer)
+				if err == nil && (!found || run.Entry.GivenPull != (record.PullRequestSnapshot{})) {
+					t.Fatalf("the carried review's recorded pull selection = %+v (run found: %t), want unknown", run.Entry.GivenPull, found)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
 			var launch runtime.SpawnSpec
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the migrated step-2 reviewer to launch", func() bool {
 				for _, call := range r.rt.Calls() {
@@ -444,7 +453,6 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 			joinBranch, r.taskDir(joinBranch), title, r.key)
 		begin := record.WaitedStart{StartTask: saved, StepWaitFrom: phase.Reviewing}
 		if bound {
-			begin.StartPull = record.PullRequestSnapshot{Known: true, Repo: liveRepo, Number: pull.Number}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: r.key, Generation: 1, Task: "join",
 				Repo: liveRepo, Number: pull.Number, Branch: joinBranch, Base: "main", State: record.PullRequestOpen,
 				HeadSHA: input, MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {

@@ -56,8 +56,9 @@ func (r *outbox) needsBranchPreparationLaunch(ctx context.Context, issue record.
 		if err != nil || planned == nil {
 			return err
 		}
-		relaunch = preparationOfRun(planned, after) != held.SessionRun.PrepareBranch
-		return nil
+		branch, err := preparationOfRun(ctx, tx, r.records, planned, after)
+		relaunch = branch != held.SessionRun.PrepareBranch
+		return err
 	})
 	return relaunch, err
 }

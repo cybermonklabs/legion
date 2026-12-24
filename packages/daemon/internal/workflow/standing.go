@@ -428,12 +428,20 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if given != nil {
 		snapshot = *given
 	}
+	current := pull.row
+	if !snapshot.Known && !pull.legacy && given != nil && s.taskID != (record.TaskID{}) {
+		current, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+		if err != nil {
+			return Standing{}, err
+		}
+	}
+	snapshot = snapshot.WithCurrent(current)
 	told, err := planToldOf(issue, s.plan, w.Task, place, snapshot)
 	if err != nil {
 		return Standing{}, err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
-	told.hasOwnPull = hasOwnPullAt(snapshot, pull.row)
+	told.hasOwnPull = snapshot.Number > 0
 	pr := pull.row
 	if pull.first {
 		pr = nil
@@ -504,15 +512,7 @@ func (pull taskPull) snapshot() record.PullRequestSnapshot {
 	if !pull.read || pull.legacy || pull.first && !pull.decided {
 		return record.PullRequestSnapshot{}
 	}
-	saved := record.PullRequestSnapshot{Known: true}
-	if pull.row != nil {
-		saved.Repo, saved.Number = pull.row.Repo, pull.row.Number
-	}
-	return saved
-}
-
-func hasOwnPullAt(given record.PullRequestSnapshot, current *record.PullRequest) bool {
-	return given.Number > 0 || !given.Known && current != nil
+	return (record.PullRequestSnapshot{}).WithCurrent(pull.row)
 }
 
 func (e *Engine) savedPull(ctx context.Context, tx pgx.Tx, s TaskScope, saved record.PullRequestSnapshot) (taskPull, error) {

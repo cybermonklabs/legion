@@ -97,6 +97,18 @@ type PullRequestSnapshot struct {
 	Number int
 }
 
+// WithCurrent uses a successful task pull request read only when the saved selection is unknown.
+func (s PullRequestSnapshot) WithCurrent(current *PullRequest) PullRequestSnapshot {
+	if s.Known {
+		return s
+	}
+	s = PullRequestSnapshot{Known: true}
+	if current != nil {
+		s.Repo, s.Number = current.Repo, current.Number
+	}
+	return s
+}
+
 func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
 }

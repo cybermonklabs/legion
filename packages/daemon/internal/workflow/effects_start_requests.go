@@ -149,6 +149,14 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
+	if !givenPull.Known && record.OnNextChange(s.issue) && s.walk.Place.Kind == record.PlaceStep &&
+		(s.walk.Branch == "" || s.walk.Branch == claim.IssueBranch(s.issue.Key)) && s.taskID != (record.TaskID{}) {
+		current, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+		if err != nil {
+			return err
+		}
+		givenPull = givenPull.WithCurrent(current)
+	}
 	start.StartAt = startAtOf(s, role, givenPull)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }

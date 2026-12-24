@@ -137,15 +137,21 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 			var own *record.PullRequest
 			branch := active.BranchOf(issue.Key)
 			given := run.Entry.GivenPull
-			switch {
-			case place.Kind == record.PlaceStep && branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue) &&
-				stored.PreparesAt(taskID, place, given) == place.Position:
-				own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
-			case place.Kind == record.PlaceStep && !given.Known && stepplan.RunsAs(string(run.Role)) == phase.Step:
-				own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)
-			}
-			if err != nil {
-				return "", err
+			if place.Kind == record.PlaceStep {
+				if !given.Known {
+					own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)
+					if err != nil {
+						return "", err
+					}
+					given = given.WithCurrent(own)
+				}
+				if branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue) &&
+					stored.PreparesAt(taskID, place, given) == place.Position && (own == nil || own.Branch != branch) {
+					own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
+					if err != nil {
+						return "", err
+					}
+				}
 			}
 			task, err = workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, place, given, own, task)
 			if err != nil {

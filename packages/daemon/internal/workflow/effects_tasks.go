@@ -53,12 +53,13 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		return text, nil
 	}
 	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
+	givenPull = givenPull.WithCurrent(own)
 	told, err := planToldOf(issue, stored, taskID, place, givenPull)
 	if err != nil {
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
-	told.hasOwnPull = hasOwnPullAt(givenPull, own)
+	told.hasOwnPull = givenPull.Number > 0
 	if !told.prepares() {
 		merging, _ := stored.MergingTask()
 		w.Merges = taskID == merging

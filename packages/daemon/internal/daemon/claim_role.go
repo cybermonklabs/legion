@@ -115,24 +115,36 @@ func branchPreparationOf(st *store.Store) runtime.BranchPreparation {
 				return err
 			}
 			planned, err := records.Plan(ctx, tx, issue, held.Generation)
-			if err == nil {
-				branch = preparationOfRun(planned, run)
+			if err != nil {
+				return err
 			}
+			branch, err = preparationOfRun(ctx, tx, records, planned, run)
 			return err
 		})
 		return branch, err
 	}
 }
 
-func preparationOfRun(planned *record.StoredPlan, run record.Run) string {
+func preparationOfRun(ctx context.Context, tx pgx.Tx, records record.Store, planned *record.StoredPlan, run record.Run) (string, error) {
 	if planned == nil || run.Ref.Kind() != record.PlaceStep {
-		return ""
+		return "", nil
 	}
 	task := run.Ref.Task().String()
-	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
-	if planned.Implements(task) || planned.PreparesAt(task, place, run.Entry.GivenPull) != place.Position {
-		return ""
+	row, ok := planned.TaskOf(task)
+	if !ok || planned.Implements(task) {
+		return "", nil
 	}
-	row, _ := planned.TaskOf(task)
-	return row.Branch
+	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
+	given := run.Entry.GivenPull
+	if !given.Known && place.Position > 1 {
+		current, err := records.PullRequestRowOfTask(ctx, tx, run.Ref.Task())
+		if err != nil {
+			return "", err
+		}
+		given = given.WithCurrent(current)
+	}
+	if planned.PreparesAt(task, place, given) != place.Position {
+		return "", nil
+	}
+	return row.Branch, nil
 }

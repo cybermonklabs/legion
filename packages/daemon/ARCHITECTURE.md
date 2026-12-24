@@ -110,6 +110,7 @@ The daemon is one pipeline, and each stage has one home:
   the issue's phase sums up where its tasks stand rather than naming one task its only work.
   The daemon pins a task's input revisions and names them in the branch preparation brief. An implementation step prepares its task's branch.
   In a task without implementation that merges or joins several inputs, step 1 prepares, as does a later step whose recorded start found no pull request.
+  When a saved start predates the recorded pull-request selection, Legion uses the task's current pull request to decide what to prepare, without changing the saved selection.
   That step prepares the branch on origin, merges those revisions and opens the pull request.
   In a task without implementation that neither merges nor joins several inputs, a custom check reads its pinned input in the issue's working copy without preparing a task branch.
   An input's own last pass lets a dependent task start but does not make the input done.
