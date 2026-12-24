@@ -135,11 +135,12 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 
 // A dot joins the parts of a qualified name with the space PostgreSQL allows around it, and never the
 // text of a quoted part: "a . b" and "a.b" name two indexes, and a quoted part keeps its spaces, dots
-// and commas.
+// and commas. Only the words drop index and alter index start a name, so a quoted identifier that
+// holds those words starts none.
 func TestIndexMatchesJoinsOnlyTheDotsBetweenNameParts(t *testing.T) {
 	t.Parallel()
-	code, _ := matchedTouches(`drop index if exists "a . b"; drop index public . "a.b"; alter index private /* x */ . i rename to j; drop index "x, y";`)
-	if got, want := indexMatches(code), []string{`"a . b"`, `"a.b"`, `"x, y"`, "private.i"}; !slices.Equal(got, want) {
+	code, _ := matchedTouches(`drop index if exists "a . b"; drop index public . "a.b"; alter index private /* x */ . i rename to j; drop index "x, y"; select 1 as "drop index "; drop index things_kind; select 1 as "later";`)
+	if got, want := indexMatches(code), []string{`"a . b"`, `"a.b"`, "private.i", `"x, y"`, "things_kind"}; !slices.Equal(got, want) {
 		t.Errorf("indexMatches = %q, want %q", got, want)
 	}
 }

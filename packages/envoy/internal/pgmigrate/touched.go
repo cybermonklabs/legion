@@ -116,13 +116,6 @@ func readLockName(r *headReader) string {
 	return ""
 }
 
-const indexNameForm = `(?:"(?:[^"]|"")*"|\w+)(?:\.(?:"(?:[^"]|"")*"|\w+))*`
-
-var touchedIndexPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?(` + indexNameForm + `)`),
-	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?(` + indexNameForm + `)`),
-}
-
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above ACCESS
 // SHARE: the targets of alter table, create index … on, drop table, truncate, create trigger … on,
 // drop trigger … on, update (with or without an alias), delete from, insert into and lock table,
@@ -207,12 +200,28 @@ func (c *scrubbedCode) token(text string) {
 }
 
 func indexMatches(code string) []string {
+	var tokens []sqlToken
+	scanSQL(code, func(token sqlToken) error {
+		if token.kind != sqlSpace && token.kind != sqlComment {
+			tokens = append(tokens, token)
+		}
+		return nil
+	})
 	var out []string
-	for _, pattern := range touchedIndexPatterns {
-		for _, match := range pattern.FindAllStringSubmatch(code, -1) {
-			if name := TableName(match[1]); name != "" {
-				out = append(out, name)
-			}
+	for at := range tokens {
+		r := headReader{sql: code, tokens: tokens, at: at}
+		drop := r.keyword("drop")
+		if !drop && !r.keyword("alter") || !r.keyword("index") {
+			continue
+		}
+		if drop {
+			r.keyword("concurrently")
+		}
+		if r.keyword("if") && !r.keyword("exists") {
+			continue
+		}
+		if name := readLockName(&r); name != "" {
+			out = append(out, name)
 		}
 	}
 	return out
