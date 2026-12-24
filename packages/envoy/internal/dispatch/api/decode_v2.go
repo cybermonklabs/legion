@@ -845,7 +845,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	}
 	if d.delegation != "" && delegatedRequest(r) {
 		if json.Unmarshal(data, &decoded.members) == nil {
-			if err := delegationBodyRefusal(d.delegation, d.delegationState, decoded.members, data); err != nil {
+			if err := delegationBodyRefusal(apiRoute{Delegation: d.delegation, DelegationState: d.delegationState}, decoded.members, data); err != nil {
 				return err
 			}
 		}
