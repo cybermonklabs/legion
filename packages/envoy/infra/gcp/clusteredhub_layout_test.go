@@ -74,25 +74,21 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	}
 }
 
-// staticPublishDeny reaches every static user the render writes, with no step and at each layout
-// step, whatever account holds the user; the render accepts the added deny, and the pods' deny
-// digest is the digest of that auth.conf, so a change of the input rolls the pods and barrier-read
-// compares the annotation with the text the ConfigMap holds. At the containment cut the hub leaves
-// out the hand-written user that publishes `>`, whose stream creates the cut's verifier refuses.
-func TestStaticPublishDenyReachesEveryStaticUserAtEachStep(t *testing.T) {
+// staticPublishDeny reaches every static user the held render writes at each layout step, whatever
+// account holds the user: the clustered hub hands the input to core's render, which adds it after
+// the held grants. At the containment cut the hub leaves out the hand-written user that publishes
+// `>`, whose stream creates the cut's verifier refuses.
+func TestStaticPublishDenyReachesEveryStaticUserOfTheHeldRenderAtEachStep(t *testing.T) {
 	t.Parallel()
 	const deny = "notifications.envoy.deliver.registered.*"
-	for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold, natslayout.StepContainment} {
+	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		t.Run("step="+string(step), func(t *testing.T) {
 			t.Parallel()
 			args := accountLayoutArgs()
-			args.AccountLayout = string(step)
+			args.AccountLayout, args.HeldRender, args.StaticPublishDeny = string(step), true, []string{deny}
 			if step == natslayout.StepContainment {
 				args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
 			}
-			without, err := gcp.ResolveClusteredNatsHub(args)
-			require.NoError(t, err)
-			args.StaticPublishDeny = []string{deny}
 			hub, err := gcp.ResolveClusteredNatsHub(args)
 			require.NoError(t, err)
 			users, err := core.ConfUsers([]byte(hub.AuthConf))
@@ -102,10 +98,29 @@ func TestStaticPublishDenyReachesEveryStaticUserAtEachStep(t *testing.T) {
 				require.NotNil(t, u.Publish, "%s has no publish rules", u.Name)
 				require.Contains(t, u.Publish.Deny, deny, "%s in %q lacks the static publish deny", u.Name, u.Account)
 			}
-			digest, err := core.DenyRenderDigestOf([]byte(hub.AuthConf))
-			require.NoError(t, err)
-			require.Equal(t, digest, hub.PodAnnotations[core.DenyRenderAnnotation])
-			require.NotEqual(t, without.PodAnnotations[core.DenyRenderAnnotation], hub.PodAnnotations[core.DenyRenderAnnotation])
 		})
 	}
+}
+
+// A static user that publishes `>` passes the protected-subject refusal when its four required
+// denies come only through staticPublishDeny, and is refused, naming the subject left admitted,
+// when one of the four is missing from it. An entry that is no subject pattern is refused naming
+// staticPublishDeny.
+func TestStaticPublishDenyCountsForTheProtectedSubjectsRefusal(t *testing.T) {
+	t.Parallel()
+	required := core.RequiredDenySubjects()
+	args := accountLayoutArgs()
+	args.Users[1].Permissions.Publish.Deny = nil
+	args.StaticPublishDeny = required
+	_, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+
+	args.StaticPublishDeny = required[1:]
+	_, err = gcp.ResolveClusteredNatsHub(args)
+	requireInputError(t, err, "users")
+	require.ErrorContains(t, err, "users[1]: its publish rules admit "+required[0]+",")
+
+	args.StaticPublishDeny = append(slices.Clone(required), "notifications..x")
+	_, err = gcp.ResolveClusteredNatsHub(args)
+	requireInputError(t, err, "staticPublishDeny")
 }

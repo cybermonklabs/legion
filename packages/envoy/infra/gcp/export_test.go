@@ -46,7 +46,7 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 // listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
 // tests of each user's kind and of how the refusal names the hub's own users.
 func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
-	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false)
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil)
 }
 
 // RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a

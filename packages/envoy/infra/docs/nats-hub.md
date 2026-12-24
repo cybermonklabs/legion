@@ -1422,10 +1422,8 @@ Static users, the auth service's own among them, keep their connections while th
 The chart's own checksum annotation, which would restart the pods on any change to the ConfigMap, is off.
 
 `staticPublishDeny` adds publish-only subject denies to every resolved static user, including the
-seeded listener and the anonymous session user. It leaves subscriptions and the grants to
-clients admitted by the auth callout unchanged. With the same users and keys, changing this
-input rewrites `auth.conf` and changes the deny digest, so it rolls the pods (the fourth
-exception, below).
+seeded listener and the anonymous session user, and in the held render to each held grant too. It
+leaves subscriptions and the grants to clients admitted by the auth callout unchanged.
 
 The session user is the exception. nats-server 2.15.4 refuses a whole reload that sets or changes
 `no_auth_user`, logging `config reload not supported for NoAuthUser`, and keeps the users it had
@@ -1497,7 +1495,8 @@ proves neither that every server took a new deny, since a refused reload leaves 
 file while the ConfigMap holds the new one, nor that a callout connection took a new grant, since
 it keeps the grant it was given (above). So a render that adds or drops a deny of any user, or
 renames a user that has one, rolls the pods, by the same depends-on order, and each pod restarts on
-that render, its callout clients reconnecting through the auth service. The digest holds no
+that render, its callout clients reconnecting through the auth service; a change of
+`staticPublishDeny` is such a render. The digest holds no
 account, no step and no held marker: the step rides the callout annotation (above) and the held
 marker its own (below), so a step's render, which moves the users into accounts, or the held marker
 alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
