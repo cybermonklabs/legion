@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/identitykey.go
-
 package helper
 
 import (
@@ -15,39 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/fileowner"
 )
 
-// identityKeyPEMType is the PEM block a P-256 key is kept in, the one `agent-secrets keygen`
-// writes a session key as, so one reader of a PKCS#8 PEM reads either.
 const identityKeyPEMType = "PRIVATE KEY"
 
-// IdentityKeyNamed is how every message names the identity key file: where it lives under HOME,
-// never by its path, since the file holds the key this machine's launcher credential is bound to.
 const IdentityKeyNamed = "the helper's identity key (~/.config/agent-secrets/identity-key.pem under HOME)"
 
-// LoadOrMakeIdentityKey is the key a machine that proves an identity of its own trades with: the
-// one its launcher credential is bound to, and the one the broker names that credential by, since
-// a machine's subject carries the RFC 7638 thumbprint of the key its proof presented
-// (google.MachineSubject). It answers the key kept at path, or makes one and keeps it there,
-// and made says which.
-//
-// The key is kept because the subject is what makes a restart move the machine's one credential
-// instead of adding another. A helper that made a new key every start would, on each restart,
-// leave the credential its sessions were enrolled under behind until that credential's own
-// expiry: the sessions it re-pins could not revoke their old enrollments under the new credential
-// (enroll.Service.Revoke answers ErrNotEnrollingCredential), and a box enrolled through
-// `enroll-session-key`, whose renewer cannot enrol again, would be refused ENROLLMENT_NOT_LIVE
-// once the old credential lapsed. Keeping it, the restarted helper trades the same subject, the
-// broker moves that one credential's expiry (enroll.Service.TokenLogin), and every enrollment
-// under it keeps renewing.
-//
-// It is written 0600 in a directory made 0700, as the machine login beside it is (MachineFile),
-// which is the storage a person already chose for the key a machine logs in with. A key file
-// that others may read, or that another user owns, is refused naming the fix, and so is one that
-// is not a P-256 PKCS#8 key: the cure is to remove it, after which this makes a new one. Every
-// error names the file as IdentityKeyNamed, and none holds path or the key parser's words.
-//
-// The file is made by linking a finished temporary file into place, which never overwrites, so
-// two helpers starting at once settle on one key rather than each holding one the other wrote
-// over.
 func LoadOrMakeIdentityKey(path string) (key *ecdsa.PrivateKey, made bool, err error) {
 	key, err = loadIdentityKey(path)
 	switch {
@@ -66,13 +35,10 @@ func LoadOrMakeIdentityKey(path string) (key *ecdsa.PrivateKey, made bool, err e
 	case kept:
 		return key, true, nil
 	}
-	// Another helper linked its key in between: that one is this machine's.
 	key, err = loadIdentityKey(path)
 	return key, false, err
 }
 
-// loadIdentityKey reads the key kept at path. A file that is not there answers an error matching
-// os.ErrNotExist, which is a machine that has not traded here yet.
 func loadIdentityKey(path string) (*ecdsa.PrivateKey, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -103,8 +69,6 @@ func loadIdentityKey(path string) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-// keepIdentityKey writes key at path and reports whether this call is the one that put it there:
-// false, with no error, where a file is already at path, which is another helper's key.
 func keepIdentityKey(path string, key *ecdsa.PrivateKey) (kept bool, err error) {
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {

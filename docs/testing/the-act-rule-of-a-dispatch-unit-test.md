@@ -30,7 +30,3 @@ Each `web/src/` path in this section is under `packages/dispatch`.
 - Bun drops the frame of an arrow whose whole body is the call that sets the state, as in `setTimeout(() => setValue(next), ms)`:
   JavaScriptCore runs that call as a tail call.
   The act rule then names the component and no frame of `web/src`, so look in that component's own hooks for a timer or a promise that ends in such a call.
-
-- `web/src/__tests__/act-warnings.test.ts` runs the act rule's five fixtures, `web/src/__tests__/act-rule*.fixture.tsx`.
-  Four draw React's act messages.
-  `act-rule-final-hook.fixture.tsx` proves that a row that the network report and the act check both fail fails with one report naming both, and that every reset and restore of the preload still runs after it, so the next row starts with nothing that row left.

@@ -4,13 +4,6 @@ import { decodeEnvelope, UnsupportedEnvelopeFormatError } from "./envelope";
 import { publicationDigest, sourcePublicationId, statedSender } from "./envoy-native-digest";
 import { textBytes } from "./envoy-native-text";
 
-/**
- * A stated-sender vector's body as wire bytes and, where it has one, as a string. The body is the
- * row's own, or the shared base body with `with`'s members put in place of the base's or after
- * them, each a key as it stands between the quotes and a value's JSON text, so an escape reaches
- * the reader unread. `nest` then puts that many arrays opened and closed in place of its marker,
- * and `splice` raw bytes, which a string can hold only as the UTF-16 units it names, if any.
- */
 function senderBodies(row: (typeof vectors.senders)[number]): (string | Uint8Array)[] {
   let text = row.body ?? "";
   if (row.with) {

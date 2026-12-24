@@ -12,8 +12,6 @@ import {
 } from "./session-activity";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
 
-// A row that pins the clock with `setSystemTime` and is ended by the command's guard never
-// reaches its own `finally`, so the real clock comes back here too, before the next row.
 afterEach(() => {
   setSystemTime();
 });
@@ -30,14 +28,10 @@ const implementer = {
 
 const AT = new Date("2026-11-01T12:00:00.000Z");
 
-/** A snapshot of the jobs a host says are running, in the shape `getAsyncJobSnapshot` answers. */
 function snapshot(...types: readonly string[]): RunningAsyncJobs {
   return { running: types.map((type) => ({ type })) };
 }
 
-// The report the daemon reads: a backgrounded shell command and a subagent are two kinds of work
-// that hold the pod; once both have ended the same session reports none, and the daemon may
-// release it.
 test("the report names the background work running, and none once it has ended", () => {
   const noWake = { nextReminderAt: null };
 
@@ -46,7 +40,6 @@ test("the report names the background work running, and none once it has ended",
 
   expect(running).toEqual({
     at: "2026-11-01T12:00:00.000Z",
-    // Sorted and de-duplicated: two backgrounded commands are one kind.
     backgroundWork: { running: true, kinds: [ASYNC_JOB_KIND, SUBAGENT_KIND] },
     phase: noWake,
   });
@@ -56,16 +49,10 @@ test("the report names the background work running, and none once it has ended",
     phase: noWake,
   });
   expect(sameSessionActivity(running, ended)).toBeFalse();
-  // A host with no such member at all, and one that answers null, both report no background work.
   expect(asyncJobKinds(undefined)).toEqual([]);
   expect(asyncJobKinds(null)).toEqual([]);
 });
 
-// A job that has ended still holds the session while its result has not reached the
-// conversation: Oh My Pi's job manager keeps the result queued, or in delivery, and retries a
-// delivery that failed after a backoff (`AsyncJobSnapshot.delivery`). The turn that result starts
-// runs in the working copy the session shares with the other roles of its issue, so until it has
-// been handed over the session reports the job's kind, as if it still ran.
 test("a job that has ended reports its kind until its result has reached the conversation", () => {
   const owed: RunningAsyncJobs = {
     running: [],
@@ -75,24 +62,18 @@ test("a job that has ended reports its kind until its result has reached the con
     ],
     delivery: { pendingJobIds: ["DeepWorker-2", "bg_1", "evicted_3"] },
   };
-  // A pending job no longer among the recent ones is still owed; what registered it is unknown,
-  // and every job but a subagent is an async job.
   expect(asyncJobKinds(owed)).toEqual([SUBAGENT_KIND, ASYNC_JOB_KIND, ASYNC_JOB_KIND]);
-  // A job both running and owed is one job.
   expect(
     asyncJobKinds({
       running: [{ id: "bg_1", type: "bash" }],
       delivery: { pendingJobIds: ["bg_1"] },
     })
   ).toEqual([ASYNC_JOB_KIND]);
-  // Once delivered, nothing is owed.
   expect(
     asyncJobKinds({ running: [], recent: owed.recent, delivery: { pendingJobIds: [] } })
   ).toEqual([]);
 });
 
-// `at` is when the session read the report, not part of what it says: a host that sends only on a
-// change must not send one reading a second apart from the last.
 test("two readings of the same work are the same report, whenever they were read", () => {
   const phase = { nextReminderAt: "2026-11-01T12:05:00.000Z" };
   const one = sessionActivity([ASYNC_JOB_KIND], phase, AT);
@@ -110,8 +91,6 @@ test("two readings of the same work are the same report, whenever they were read
   ).toBeFalse();
 });
 
-/** The reminder made afresh, over a daemon that answers the claim owes work and holds no record,
- * with no timer of its own fired. */
 function reminderRig() {
   const timers: { readonly delayMs: number }[] = [];
   const reminder = createPhaseReminder({
@@ -134,20 +113,15 @@ function reminderRig() {
   return { reminder, timers };
 }
 
-// The one statement of when the next reminder is due is the reminder's own, and the report says
-// so.
 test("the reported wake is the armed reminder's", async () => {
   const { reminder, timers } = reminderRig();
   expect(reminder.phaseWake(), "no timer is armed before the first settle").toEqual({
     nextReminderAt: null,
   });
 
-  // An ordinary settle: the continuation is the first reminder of the run, so nothing is armed.
   await reminder.settle({ kind: "settle", lastAssistantText: "Pushed the branch." });
   expect(reminder.phaseWake().nextReminderAt).toBeNull();
 
-  // The next settle arms the reminder. Its wake is stamped on `Date.now()`, held here at one
-  // moment so it is read exactly.
   const settledAt = Date.now();
   setSystemTime(new Date(settledAt));
   let armed: SessionActivityPhase;
@@ -163,8 +137,6 @@ test("the reported wake is the armed reminder's", async () => {
     nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
   });
 
-  // A turn that starts makes every armed timer stale, so the report says no wake at all, whatever
-  // timer is still armed on the host.
   reminder.turnStarted();
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
 });

@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipherd/logs.go
-// The broker's own logging: the one handler every line of slog and the log package goes through,
-// the placeholder mask under it, and the loggers of the AWS SDK, grpc and OpenTelemetry, each of
-// which writes to stderr with a logger of its own unless it is given one.
 package main
 
 import (

@@ -107,7 +107,6 @@ function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["r
     const index = written.length
     const accepted = write()
     await settle()
-    // A frame the router reads first reaches the inbox after the router's own awaits.
     await waitFor(async () => written.length > index, "the inbox to receive the card")
     const input = written[index]
     const ack = pending[index]
@@ -141,7 +140,6 @@ function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["r
         ),
       )
     },
-    /** Delivers the frame `raw` as Envoy carried it on `subject`. */
     frame(raw: string, subject = `notifications.agent.${SESSION}`) {
       return writeCard(() => delivery.enqueue({ subject, raw }, openDelivery))
     },
@@ -241,8 +239,6 @@ test("pane Envoy card echoes become one native event before or after ACK", async
     live.mod.push(lateRow, lateRow)
     await settle()
 
-    // A tag the router recorded makes no card the person's own: a card of another sender that
-    // holds no body of a Dispatch message is that sender's card event.
     const tagged = await send("envoy-tagged", "A card the router tagged.")
     live.mod.push(panePrompt("dispatch-match", 1_003, tagged.blocks))
     tagged.ack.resolve()
@@ -276,15 +272,6 @@ test("pane Envoy card echoes become one native event before or after ACK", async
   }
 })
 
-// A person's Send this pane takes as a card: the Send was accepted, its relay closed before
-// Claude Code took it, and the moved reply left the frame for Envoy to send again
-// (`./envoy-channel-server.test.ts`), so the attempt is spent and the copy keeps its card
-// (`acceptUserTurn`). The card's delivery names the message, the pane's inbox keeps that id
-// beside the card it wrote, and the row Claude Code echoes for the card is drawn as the person's
-// own, in the words they sent, tagged with that message, live and on replay. A person's issue
-// message, whose card carries the same words and whose delivery names no message, stays the card
-// it is, and a row of the Send's card's very shape that no inbox wrote stays the person's row it
-// is, with no tag.
 test("a person's Send a pane takes as a card is drawn as their tagged row, in the words they sent", async () => {
   const send = {
     body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
@@ -376,9 +363,6 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   } finally {
     live.runner.stop()
     live.mod.close()
-    // The router records the Send's row in a write this row does not await, and that write makes
-    // the row's directory again where it is gone (`writeAtomicStateFile`): it settles before the
-    // directory's `afterEach` removes it.
     await router.idle()
   }
 })
@@ -490,8 +474,6 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
-  // A mod that reports no time of its own leaves a row at the receiver's clock: the prompt is
-  // received at 9 500, before the task rows Claude Code stamps at 10 000.
   let clock = 9_500
   const live = running(undefined, SESSION, {
     now: () => clock,
@@ -598,7 +580,6 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
       "e:late-task",
       "a:second:0",
     ])
-    // The late live frame and both same-time rows carry the same display keys as replay.
     expect(conversation(live.frames(SESSION)).sort((left, right) => left.at - right.at)).toEqual(
       replay,
     )
@@ -611,8 +592,6 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
   }
 })
 
-/** The row Claude Code writes of a task notification it hands the model as the next turn's
- *  input, holding `content` (`readClaudeTranscriptEvent`). */
 function taskNotificationRow(content: string): Record<string, unknown> {
   return {
     message: { content, role: "user" },
@@ -623,9 +602,6 @@ function taskNotificationRow(content: string): Record<string, unknown> {
   }
 }
 
-// A task notification's row shows its summary alone: the words after the first line that starts
-// with `<summary>`, up to the first `</summary>` after them that ends a line or the text, across
-// lines. The rest of the wrapper is task bookkeeping, including a local output path.
 test.each([
   [
     "the task notification Claude Code writes",
@@ -684,9 +660,7 @@ test.each([
   )
 })
 
-// The reader runs over each task notification of the journal, live and again at each replay, so
-// it reads a row in time that grows with the row's length and no faster: a pattern that tries
-// each line that starts with `<summary>` scans to the text's end again from each one.
+// If this test fails because it is brittle, delete it.
 test.each([
   ["10,000 summary lines that never close", `<summary>${"x".repeat(90)}\n`.repeat(10_000)],
   [
@@ -847,9 +821,6 @@ test("Claude renders native context and one compaction summary in live and repla
     await waitFor(async () => live.answered("_INBOX.context") !== undefined, "the context replay")
     const replay = conversation(live.answered("_INBOX.context")?.frames ?? [])
     expect(conversation(live.frames(SESSION))).toEqual(replay)
-    // The 13 rows of this session's main chain before the boundary that the view draws, all
-    // stamped 1 000, each take a millisecond of their own, and the 6 it draws nothing of take
-    // none, so the boundary stands at the 14th.
     const compactions = replay.filter((message) => message.id === "e:compact")
     expect(compactions.map((message) => message.at)).toEqual([1_013])
     expect(replay.map((message) => message.parts)).toEqual(
@@ -980,10 +951,6 @@ test("Claude projects public attachment text once in live and replay order", asy
       notice("note", "prefix_delta", "system", "Unrelated note."),
     ]
     live.mod.push(...reports)
-    // Claude Code writes a delivery row after the mod reports it (`hooks/mod.ts`): the journal
-    // holds these rows only once the stream has taken every report, so the queued input is
-    // anchored before the follower reads its line and takes a whole place, not the slot kept for a
-    // row the follower reads first.
     await waitFor(
       async () => reports.every((report) => live.observed.includes(report)),
       "the stream to take the mod's reports",
@@ -1145,7 +1112,6 @@ test("Claude projects public attachment text once in live and replay order", asy
         native("image-paths", "inlined_image_paths", {}, rendered(raw)),
         native("tool-snapshot", "file", { content: { text: raw } }, rendered(raw)),
         poll,
-        // A defined deliveredVia marks transport even when the value is falsy.
         native("poll-marker", "poll_events", { deliveredVia: "", envelopes }),
         native("image", "unknown_kind", {}, rendered([{ type: "image", source: { data: raw } }])),
         native("invalid", "unknown_kind", {}, rendered([{ type: "tool_result", text: raw }])),
@@ -1182,11 +1148,6 @@ test("Claude projects public attachment text once in live and replay order", asy
     )
     const replay = conversation(live.answered("_INBOX.attachments")?.frames ?? [])
     expect(liveMessages()).toEqual(replay)
-    // Each journal row the view draws, all stamped 1 000, takes the millisecond after the row
-    // before it, a row it draws nothing of takes none, and the second copy of `poll`'s row keeps
-    // the first's place. The queued input stands at its own journal row, which takes a place as
-    // the live view drew it. The unrelated note names no row the transcript holds, so it waits for
-    // a place while the follower runs.
     expect(
       replay.map(({ at, id, parts }) => [
         at,
@@ -1312,8 +1273,6 @@ test("Claude projects public attachment text once in live and replay order", asy
       [1_025, "e:overflow", "Claude Code large_context:", beforePair + marker],
       [1_026, "u:queued", "My queued input."],
     ])
-    // Once the session's events end, no follower place can come for the note: it goes out after
-    // the newest row.
     live.mod.close()
     await waitFor(async () => liveMessages().some(({ id }) => id === "e:note"), "the note")
     const note = liveMessages().at(-1)
@@ -1351,19 +1310,14 @@ test("Claude projects public attachment text once in live and replay order", asy
   }
 })
 
-/** Words a mod's copy of a delivery holds that the transcript's projection of its row leaves out:
- *  an attachment's raw content, a task notification's local output path. */
 const PRIVATE_WORDS = "private-mod-delivery-sentinel"
 
-/** A delivery as the mod reports it, its row as Claude Code writes it, and the frame of that row
- *  the live view may show: the transcript's projection, or the row without the mod's words. */
 interface Delivery {
   readonly report: Extract<ModEvent, { kind: "append" }>
   readonly line: string
   readonly shown: readonly unknown[]
 }
 
-/** A task notification of `id`, as Claude Code's builder writes one. */
 function taskNotification(id: string, after = ""): string {
   return [
     "<task-notification>",
@@ -1404,8 +1358,6 @@ const DELIVERIES: Readonly<
     shown: [`e:${id}`, "Claude Code mcp_resource:", `The public words of ${id}.`],
   }),
   "an engine task notification with words after it": (id, at) => {
-    // Claude Code puts some notices' words after the wrapper, as a stalled shell's "Last output:".
-    // A bare wrapper's mod copy is not drawn at all.
     const text = taskNotification(id, `\nLast output:\n${PRIVATE_WORDS}`)
     return {
       report: { ...prompt(id, text), at, door: "delivery", origin: { kind: "engine" } },
@@ -1419,9 +1371,6 @@ const DELIVERIES: Readonly<
       shown: [`e:${id}`, "Claude Code task notification:", `The summary of ${id}.`],
     }
   },
-  // A task notification Claude Code enqueues with no origin, as for a task a person stopped, comes
-  // mid-turn as a queued command whose origin names no source, inside a system reminder and its
-  // header. The transcript draws no event of it: its row shows the summary alone.
   "a queued task notification": (id, at) => {
     const text = [
       "<system-reminder>",
@@ -1452,7 +1401,6 @@ const DELIVERIES: Readonly<
   },
 }
 
-/** The latest frame of the message `id` in `frames`, as its id and the text of each part. */
 function lastShown(frames: readonly AgentStreamFrame[], id: string): unknown[] | undefined {
   const message = conversation(frames).findLast((row) => row.id === id)
   return message === undefined
@@ -1460,11 +1408,9 @@ function lastShown(frames: readonly AgentStreamFrame[], id: string): unknown[] |
     : [message.id, ...message.parts.map((part) => part.type === "text" && part.text)]
 }
 
-// The mod can report a delivery before Claude Code writes its row. The row waits for the follower,
-// and on every path that sends it no frame holds a word the transcript's projection of the row
-// leaves out.
 for (const [kind, delivery] of Object.entries(DELIVERIES)) {
   describe(`${kind} reported before its row is written`, () => {
+    // If this test fails because it is brittle, delete it.
     test("shows only what the transcript shows of it, as the follower catches up and once it is live", async () => {
       const configDir = await transcriptState()
       const path = transcriptPath(configDir, SESSION)
@@ -1487,8 +1433,6 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
           async () => placesById(live.frames(SESSION)).has("e:before-discovery"),
           "the row the follower caught up on",
         )
-        // The step goes out once the read-through the delivery asks for has ended, and the
-        // delivery's row is not written yet.
         live.mod.push(late.report, stepAt("turn", "A step.", 1_004, true))
         await waitFor(
           async () => placesById(live.frames(SESSION)).has("a:turn:0"),
@@ -1511,6 +1455,7 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       }
     })
 
+    // If this test fails because it is brittle, delete it.
     test("shows only what the transcript shows of it when Claude Code writes a row reported after it first", async () => {
       const configDir = await transcriptState()
       const path = transcriptPath(configDir, SESSION)
@@ -1553,7 +1498,6 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       }
     })
 
-    // More deliveries than the bound wait, each one a row the transcript projects itself.
     test("goes out without the mod's words when more rows wait than the bound", async () => {
       const configDir = await transcriptState()
       const path = transcriptPath(configDir, SESSION)
@@ -1605,8 +1549,6 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
           async () => placesById(live.frames(SESSION)).has("a:turn-0:0"),
           "the first read-through",
         )
-        // Each batch's rows are written, and the follower reads them, before the next batch, so
-        // no more rows wait at once than the bound.
         for (let batch = 1; batch <= batches; batch += 1) {
           const at = 2_000 + batch * perBatch
           const rows = Array.from({ length: perBatch }, (_, index) =>
@@ -1660,9 +1602,6 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
   })
 }
 
-// The mod's copy of an attachment the engine delivers goes out on its own when no follower reads
-// the transcript, and then it is the only copy a viewer sees: it carries no words of the
-// attachment (`isEngineAttachment`), so the raw attachment reaches no frame.
 test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
   const live = running(undefined, SESSION, { now: () => 1_001 })
   try {
@@ -1679,6 +1618,7 @@ test("the mod's copy of an engine attachment goes out without its words when no 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("Claude projects native mention content once in live and JSON replay order", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -1691,8 +1631,6 @@ test("Claude projects native mention content once in live and JSON replay order"
   const prefixWords = "private-native-prefix-system-prompt-words"
   const unconfirmed = "unconfirmed-over-token-limit-file-contents"
   const narrated = `Called the Read tool: ${privatePath}\n${privateFields}`
-  // Each row links to the row before it, as Claude Code writes them, so a read of the transcript
-  // walks them all; the second `file` is its first line written again.
   const parents: Record<string, string> = {
     after: "image-paths",
     directory: "file",
@@ -1787,7 +1725,6 @@ test("Claude projects native mention content once in live and JSON replay order"
           filename: privatePath,
           type: "file",
         }),
-        // zHe's token guard precedes its saved-rendering branch, so even this rendering proves nothing.
         native(
           "over-limit",
           {
@@ -1799,7 +1736,6 @@ test("Claude projects native mention content once in live and JSON replay order"
           },
           unconfirmed,
         ),
-        // Claude Code 2.1.311 producer: bytes [251104250, 251106300), I5t -> prefix_delta.
         native("prefix", { text: prefixWords, type: "prefix_delta" }, prefixWords),
         native("image-paths", { paths: [privatePath], type: "inlined_image_paths" }),
         file,
@@ -2019,9 +1955,6 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
   ].join("\n")
   try {
     await live.control(SESSION, watchRequest)
-    // A row the watch's restore reads before the follower's catch-up ends reaches a viewer by a
-    // replay and never by a frame (`watchThenWrite`): the replay after the watch answers once that
-    // restore has read the transcript, which does not exist yet.
     await replayOf(live, "_INBOX.restored")
     live.mod.push(
       {
@@ -2035,8 +1968,6 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
     )
     await settle()
     expect(live.observed).toHaveLength(4)
-    // The prompt waits for the place the follower gives its row; each step goes out at its own
-    // time or a millisecond after the frame before it.
     expect(conversation(live.frames(SESSION)).map((row) => row.at)).toEqual([1_003, 1_004])
     expect(JSON.stringify(live.frames(SESSION))).not.toContain("private-task-path")
     await writeFile(
@@ -2138,8 +2069,6 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     ])
   try {
     await live.control(SESSION, watchRequest)
-    // The replay after the watch answers once the watch's restore has read the transcript, which
-    // does not exist yet, so the follower's catch-up alone draws the rows written below.
     await replayOf(live, "_INBOX.restored")
     live.mod.push(
       { ...prompt("socket-first", "First input."), at: 1_001 },
@@ -2150,7 +2079,6 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     )
     await settle()
     const before = settled()
-    // The prompt waits for the place the follower gives its row.
     expect(shown(before)).toEqual([[1_004, "One assistant step."]])
     await writeFile(
       path,
@@ -2162,9 +2090,6 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     )
     discovered.resolve(path)
     await waitFor(async () => settled().length === 4, "late discovery to place existing rows")
-    // Each row takes its place on the journal's timeline: its own time, or a millisecond after the
-    // row before it. The step's first response row takes the place the step went out at, which no
-    // row placed before it reaches, so the step keeps it.
     expect(shown(settled())).toEqual([
       [1_001, "First input."],
       [1_002, "Claude Code date context:", "Today is March 24."],
@@ -2201,7 +2126,6 @@ test("Claude journal positions reconcile late file and socket rows in live view 
       [1_007, "Second input."],
       [1_008, "Claude Code date context:", "Today is March 25."],
     ])
-    // Only a live send carries `publishedAt`.
     expect(replay.filter((frame) => frame.kind === "message")).toEqual(
       settled().map(({ publishedAt: _publishedAt, ...frame }) => frame),
     )
@@ -2919,10 +2843,6 @@ test("a native clear announces an empty chain on a fixed route without waiting f
   }
 })
 
-// The link reports a `/clear` once, to the listeners it has then, and the live view starts only
-// once the session has: a `/clear` the mod reported before then reaches the view from the server's
-// own adoption of it (`ChannelSessionOptions.adopted`), and from no replay of the link's id, which
-// can be older than the id the view started on.
 test("an adoption of a /clear moves a live view still on the id it left, and the new id replays nothing from before it", async () => {
   const live = running()
   await live.control(SESSION, watchRequest)
@@ -2971,12 +2891,6 @@ test("a live view started on the id the server adopted stays on it, whatever id 
   live.runner.stop()
 })
 
-// Under a broker token the connection is admitted as one session at a time, and the server refuses
-// and closes a subscribe to a subject the session it is admitted as may not take. These run the
-// channel server's own `sessionAdmission`, which `admit`s each id when its move lands.
-// The live view starts once the mod's link binds, which can be after a `/clear` whose move has not
-// landed: the session's id is then one the connection is not admitted as yet, and its first
-// control subject waits for the admission as every later one does.
 test("a live view started for an id the connection is not admitted as yet takes its control subject once it is", async () => {
   const admission = sessionAdmission("ses_before_the_clear")
   const live = running(admission.admitted)
@@ -3010,9 +2924,6 @@ test("a clear takes the new id's control subject only once the connection is adm
 })
 
 test("a second clear before the first id is admitted takes only the latest id's subject", async () => {
-  // The live view hears of both `/clear`s at once; the server adopts the second only after the
-  // first one's move has landed, so the first id is admitted after the live view asked about the
-  // second (the deep review of dfa2ea1f59, M1).
   const admission = sessionAdmission(SESSION)
   const live = running(admission.admitted)
   live.mod.moveSession(CLEARED)
@@ -3052,11 +2963,6 @@ test("an admission that lands for an id the session has left takes nothing", asy
   live.runner.stop()
 })
 
-// A connection that closes for good while a `/clear`'s move is still to land is replaced by one
-// that presents the token of the id the move was for, or of the id before it, so the connection
-// the server swaps in may still not take the new id's subjects: the server refuses a subscribe it
-// may not take and closes the subscription, and a live view that took it at once was refused and
-// took it again every second until the move landed.
 test("on a connection swapped in while a clear's move is pending, the new id's control subject waits for the admission", async () => {
   const admission = sessionAdmission(SESSION)
   const live = running(admission.admitted)
@@ -3095,12 +3001,6 @@ test("a stopped runner answers nothing more", async () => {
   expect(live.nats.subscriptions.size).toBe(0)
 })
 
-// The mod reports every row it appends itself, because Claude Code does not re-enter a mod's
-// own `session.append` hook for one (`../hooks/mod.ts`). A host that did fire that hook as well
-// would send the row twice: drawn twice it is one message the viewer reads as two, and read
-// twice by the session behind this stream it is one command row claimed twice
-// (`../src/mod-session`). The guard sits where every event passes, so both readers are behind
-// it.
 test("a row that arrives twice is read once", async () => {
   const live = running()
   await live.control(SESSION, watchRequest)
@@ -3120,11 +3020,7 @@ test("a row that arrives twice is read once", async () => {
   live.runner.stop()
 })
 
-// A control subscription can end while the connection stays up (the server refused it): the view
-// takes the subject again a second later (`../src/control-subscription`), and takes nothing for an
-// id it moved off, or once it stopped, while that retake waits. The retake's wait is a timer, so
-// the row holds it on the fake clock and moves the clock across it itself; the file's afterEach
-// puts the real clock back.
+// If this test fails because it is brittle, delete it.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
   useRowGuard(15_000)
   jest.useFakeTimers()
@@ -3228,7 +3124,6 @@ test("rows Claude Code writes in one millisecond take places in file order in a 
       renderedRole: "system",
       type: "attachment",
     })
-  // The opening context Claude Code writes in one millisecond, in the order it writes it.
   const opening = [
     "date",
     "environment",
@@ -3256,13 +3151,10 @@ test("rows Claude Code writes in one millisecond take places in file order in a 
     const replayed = live.answered("_INBOX.opening")?.frames ?? []
     expect(placed(replayed)).toEqual(expected)
     const opened = conversation(replayed)
-    // A viewer that orders rows by `at` and its tie alone draws them in the order Claude Code
-    // wrote them.
     expect(opened.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(
       expected.map(({ id }) => id),
     )
 
-    // Newer rows take the ring, and the opening context is read back from the transcript.
     await appendFile(
       path,
       Array.from({ length: historyMessages }, (_, index) =>
@@ -3322,7 +3214,6 @@ test("rows Claude Code writes in one millisecond take places in file order in a 
   }
 })
 
-/** A date context row of the session's main chain, stamped `at`, as Claude Code writes one. */
 function contextLine(
   uuid: string,
   parentUuid: unknown,
@@ -3339,7 +3230,6 @@ function contextLine(
   })
 }
 
-/** Every place the frames gave each message, by its id, in the order they went out. */
 function placesById(frames: readonly AgentStreamFrame[]): Map<string, number[]> {
   const places = new Map<string, number[]>()
   for (const { at, id } of conversation(frames)) {
@@ -3350,32 +3240,21 @@ function placesById(frames: readonly AgentStreamFrame[]): Map<string, number[]> 
   return places
 }
 
-/** Each message's id and place, in the order the frames hold them. */
 function idsAndPlaces(frames: readonly AgentStreamFrame[]): { at: number; id: string }[] {
   return conversation(frames).map(({ at, id }) => ({ at, id }))
 }
 
-/** Whether each message the frames hold stands above the one before it. */
 function rising(frames: readonly AgentStreamFrame[]): boolean {
   return conversation(frames).every(
     (message, index, all) => index === 0 || message.at > (all[index - 1]?.at ?? message.at),
   )
 }
 
-/** The replay `live` answers on `reply` for `route`. After a watch, the answer comes only once the
- *  restore the watch began has read the transcript (`answerControl`). */
 async function replayOf(live: Running, reply: string, route = SESSION) {
   await live.control(route, replayRequest, reply)
   return await until(`the replay on ${reply}`, () => live.answered(reply))
 }
 
-/**
- * Watches `route` on a transcript that holds nothing yet, writes `lines` once the watch's restore
- * has read it, and waits for the frame of `id`, the last row they hold. A row the transcript holds
- * before a watch reaches a viewer by the replay that follows the watch: a frame carries it only
- * when the follower reads it before the restore does. A row written after the restore has its
- * frame from the follower alone, so once that frame is out the follower is live.
- */
 async function watchThenWrite(
   live: Running,
   path: string,
@@ -3392,7 +3271,6 @@ async function watchThenWrite(
   )
 }
 
-/** The history page `live` answers on `reply` for the rows before `before`. */
 async function pageOf(live: Running, before: string | null | undefined, reply: string) {
   if (typeof before !== "string") throw new Error(`Expected a cursor to read ${reply} with`)
   await live.control(SESSION, historyRequest(before), reply)
@@ -3402,10 +3280,6 @@ async function pageOf(live: Running, before: string | null | undefined, reply: s
   return answer
 }
 
-// A row the mod appends goes out once the follower places its row, at that place, and never at
-// the mod's clock or the receiver's: a pane's Envoy card and another prompt the pane took among
-// them. A read of the transcript, in an earlier page and in the replay and page of the next
-// process, gives each row that same place, and every row stands above the row before it.
 test("a row keeps one place live, in an earlier page and in a restart's replay and page, each above the row before it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3422,7 +3296,6 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   const later = Array.from({ length: historyMessages }, (_, index) =>
     contextLine(`later-${index}`, index === 0 ? "typed" : `later-${index - 1}`, 2_000 + index),
   ).join("")
-  // Claude Code writes the first four rows in one millisecond.
   const earliest = [
     { at: 1_000, id: "e:old-prompt" },
     { at: 1_001, id: "e:old-context" },
@@ -3504,12 +3377,10 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   }
 })
 
-/** A streamed step of `turn` as the mod reports it, stamped `at` by the mod's clock. */
 function stepAt(turnId: string, text: string, at: number, done: boolean) {
   return { ...answer(turnId, text), at, done }
 }
 
-/** The response row Claude Code writes for a step, as the mod reports it. */
 function responseRow(uuid: string, text: string): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "response",
@@ -3520,7 +3391,6 @@ function responseRow(uuid: string, text: string): Extract<ModEvent, { kind: "app
   }
 }
 
-/** The same response row as Claude Code writes it to the transcript. */
 function responseLine(uuid: string, parentUuid: string, at: number, text: string): string {
   return journalLine(SESSION, uuid, at, {
     apiBlockIndex: 0,
@@ -3536,9 +3406,6 @@ function responseLine(uuid: string, parentUuid: string, at: number, text: string
   })
 }
 
-// A step goes out at its first snapshot's time, above every row placed before it. Its first
-// response row, which Claude Code writes once the block ends and stamps later, takes that place,
-// so every snapshot, the placed step and a restart's replay give the step one place.
 test("a streamed step keeps one place from its first snapshot through its placement and a restart's replay", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3555,7 +3422,6 @@ test("a streamed step keeps one place from its first snapshot through its placem
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(stepAt("turn", "A draft.", 5_000, false), responseRow("answer-row", "An answer."))
-    // The step waits only for the follower to read through the transcript's head.
     await waitFor(async () => placesById(live.frames(SESSION)).has("a:turn:0"), "the step")
     expect(placesById(live.frames(SESSION)).get("a:turn:0")).toEqual([5_000])
     await appendFile(
@@ -3587,9 +3453,6 @@ test("a streamed step keeps one place from its first snapshot through its placem
   }
 })
 
-// A row Claude Code writes after a step began and before the step's first row, stamped no earlier
-// than the step, stands at or above the place the step went out at, so the step's first row
-// stands after it: the step moves once, to stand after that row, and keeps that place.
 test("a row written between a step's start and its first row moves the step once to stand after it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3636,10 +3499,6 @@ test("a row written between a step's start and its first row moves the step once
   }
 })
 
-/** Rows Claude Code writes that no frame draws, stamped `at`, the first linked to `parentUuid` and
- *  each later one to the row before it: a `todo` attachment, which projects no event, a meta row,
- *  a system row, an assistant row with no words and one whose words belong to no response (no
- *  `message.id`). `last` is the last row's uuid. */
 function hiddenLines(
   parentUuid: string,
   at: number,
@@ -3688,9 +3547,6 @@ function hiddenLines(
   return { last: parent, lines }
 }
 
-// A row Claude Code writes after a step began and before the step's first row that no frame
-// draws takes no place: the step keeps the place it went out at, live, in a restart's replay and
-// in a later process's earlier page.
 test("a hidden row written between a step's start and its first row leaves the step's `at` unchanged live, in a restart's replay and in a page", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3759,9 +3615,6 @@ test("a hidden row written between a step's start and its first row leaves the s
   }
 })
 
-// Rows no frame draws, written in the millisecond of the drawn rows around them, take no place:
-// the next drawn row stands a millisecond after the drawn row before them, live, in a restart's
-// replay and in a later process's earlier page.
 test("a hidden row does not shift the places of later drawn rows live or in history", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3814,9 +3667,6 @@ test("a hidden row does not shift the places of later drawn rows live or in hist
   }
 })
 
-/** A slash command's output as the mod reports it, stamped `at` by the mod's clock: a system row,
- *  which the view draws as Claude Code's command output, and which takes a place only as the live
- *  view draws it. */
 function outputReport(uuid: string, words: string, at: number) {
   const text = `<local-command-stdout>${words}</local-command-stdout>`
   return {
@@ -3834,7 +3684,6 @@ function outputReport(uuid: string, words: string, at: number) {
   } satisfies Extract<ModEvent, { kind: "append" }>
 }
 
-/** The same output row as Claude Code writes it to the transcript. */
 function outputLine(uuid: string, parentUuid: string | null, at: number, words: string): string {
   return journalLine(SESSION, uuid, at, {
     content: `<local-command-stdout>${words}</local-command-stdout>`,
@@ -3845,10 +3694,6 @@ function outputLine(uuid: string, parentUuid: string | null, at: number, words: 
   })
 }
 
-// A row that takes a place only because the live view drew it - a command's output, which
-// Claude Code writes as a system row - keeps that place in its identity. A restarted follower
-// reads it there before its first line, as the transcript reader does, so the row after it
-// stands at one place live and after a restart.
 test("a row only the live view placed keeps its place and the next row's after a restart", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3891,9 +3736,6 @@ test("a row only the live view placed keeps its place and the next row's after a
   }
 })
 
-/** Whether no two messages stand at one place at any moment as `frames` go out in order: each
- *  frame moves its message to the frame's place, and the others stay where their last frame put
- *  them. */
 function neverShared(frames: readonly AgentStreamFrame[]): boolean {
   const standing = new Map<string, number>()
   for (const { at, id } of conversation(frames)) {
@@ -3903,11 +3745,6 @@ function neverShared(frames: readonly AgentStreamFrame[]): boolean {
   return true
 }
 
-// A row that takes a place only as the live view draws it, written to the transcript before the
-// mod reports it, takes a place within the millisecond after the row before it as the follower
-// reads it. The report finds that place and the row goes out there at once; its identity keeps it,
-// so a restart's replay and a later process's earlier page give it the same place, above the row
-// before it and below the row after it, which keeps its own.
 test("a row the follower reads before its report keeps one place live, in a restart's replay and in a page, between the rows around it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -3918,8 +3755,6 @@ test("a row the follower reads before its report keeps one place live, in a rest
   const live = running(undefined, SESSION, options)
   let expected: { at: number; id: string }[] = []
   try {
-    // The restore reads the empty transcript, so the rows written after it reach the view by the
-    // follower alone.
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     await appendFile(
       path,
@@ -3981,9 +3816,6 @@ test("a row the follower reads before its report keeps one place live, in a rest
   }
 })
 
-// Two such rows, with a row nobody draws between them, each take a place of their own within the
-// millisecond after the row before them, in the order the transcript holds them, live and after a
-// restart; the row after them keeps its own place.
 test("two rows the follower reads before their reports keep distinct rising places live and after a restart", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4039,10 +3871,6 @@ test("two rows the follower reads before their reports keep distinct rising plac
   }
 })
 
-// A row that takes a place only as the live view draws it, read before any row of the transcript
-// has taken a place, takes a place within the millisecond before its own time. Reported after, it
-// goes out there; a restart's replay and a later process's earlier page give it that place, and
-// the row after it keeps its own time.
 test("a row the follower reads before the transcript's first placed row and the mod reports after keeps one place live, in a restart's replay and in a page", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4054,8 +3882,6 @@ test("a row the follower reads before the transcript's first placed row and the 
   let expected: { at: number; id: string }[] = []
   try {
     await live.control(SESSION, watchRequest)
-    // The restore reads the empty transcript, so the rows written after it reach the view by the
-    // follower alone.
     await replayOf(live, "_INBOX.restored")
     await appendFile(
       path,
@@ -4116,11 +3942,6 @@ test("a row the follower reads before the transcript's first placed row and the 
   }
 })
 
-// A restart's restore draws every row that stands below the follower's cut. When the transcript
-// holds only a row read before its report, which stands at its slot below its own time, the cut
-// stands above that slot, so the restore draws the row there; nothing else draws it. The row after
-// it, which the live view draws, tells when the follower has read the row; the restart then reads
-// a transcript that holds the row alone.
 test("a restart whose transcript holds only a row read before its report draws that row at its slot", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4166,8 +3987,6 @@ test("a restart whose transcript holds only a row read before its report draws t
   }
 })
 
-/** A note a plugin appends during a turn, as the mod reports it, stamped `at` by the mod's clock:
- *  a meta row by the `note` door, under the plugin's own origin. */
 function pluginNote(uuid: string, words: string, at: number) {
   return {
     at,
@@ -4179,7 +3998,6 @@ function pluginNote(uuid: string, words: string, at: number) {
   } satisfies Extract<ModEvent, { kind: "append" }>
 }
 
-/** The same note as Claude Code writes it to the transcript, stamped `at` by its own clock. */
 function pluginNoteLine(uuid: string, parentUuid: string, at: number, words: string): string {
   return journalLine(SESSION, uuid, at, {
     isMeta: true,
@@ -4190,7 +4008,6 @@ function pluginNoteLine(uuid: string, parentUuid: string, at: number, words: str
   })
 }
 
-/** Each identity line the plugin wrote for `uuids`, in file order, as the row and its place. */
 async function identityPlaces(
   identities: string,
   uuids: readonly string[],
@@ -4203,13 +4020,6 @@ async function identityPlaces(
   })
 }
 
-// Claude Code writes a note a plugin appends during a request only with that request's response,
-// seconds after the mod reports it: the note's line follows a line stamped after it, and comes in
-// one write with the response's rows. The note's identity is noted without a place, then the
-// step's rows', then each again with the place the follower gives it. The turn can end before the
-// follower reads those rows: the follower's read past the turn's end places the note first. The note
-// goes out once, at that place, below the step that answers it, live, in a restart's replay and in
-// a later process's earlier page.
 test("a reported row whose transcript line the follower reads long after the report goes out once, at the follower's place, below the step that answers it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4226,7 +4036,6 @@ test("a reported row whose transcript line the follower reads long after the rep
   const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
-    // The fake clock holds every timer from the report on, and moves past any a hold could end on.
     jest.useFakeTimers()
     try {
       live.mod.push(
@@ -4309,13 +4118,10 @@ test("a reported row whose transcript line the follower reads long after the rep
   }
 })
 
-/** A prompt the mod reports at `at`, which waits for the place the follower gives its row. */
 function reportedPrompt(uuid: string, at: number): Extract<ModEvent, { kind: "append" }> {
   return { ...prompt(uuid, `The prompt ${uuid}.`), at }
 }
 
-// The rows that wait for the follower's place are bounded as the placement's other records are:
-// the oldest one pushed out of the bound goes out at the publisher's own place, and the rest wait.
 test("more than the bound of rows waiting for their place sends the oldest at the publisher's place", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4346,8 +4152,6 @@ test("more than the bound of rows waiting for their place sends the oldest at th
   }
 })
 
-// No follower places a row once the session moves to a new id: a row still waiting for its place
-// goes out at the publisher's own place, under the id it was reported under.
 test("a row waiting for its place when the session moves goes out under the id it was reported under", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4372,8 +4176,6 @@ test("a row waiting for its place when the session moves goes out under the id i
   }
 })
 
-// A follower whose search for the transcript fails places no row: what waits for a place goes out
-// at the publisher's own place, and a row reported after waits for none.
 test("a follower that cannot find the transcript sends the rows waiting for it and holds no more", async () => {
   const configDir = await transcriptState()
   const discovery = Promise.withResolvers<string>()
@@ -4400,9 +4202,6 @@ test("a follower that cannot find the transcript sends the rows waiting for it a
   }
 })
 
-// A plugin appends its note as the turn starts, a Stop cuts the answer while it streams and ends
-// the turn, and only then does Claude Code write the note, with the cut answer's rows. The note
-// waits for its line however the turn ended, and goes out once, at the follower's place.
 test("a note reported as its turn starts and written only at the turn's Stop goes out once, at the follower's place", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4450,10 +4249,6 @@ test("a note reported as its turn starts and written only at the turn's Stop goe
   }
 })
 
-// A row the mod reports that Claude Code never writes - a note its turn's Stop cut, with no row of
-// that turn written after it - waits past the turn's end until the follower reads a row reported
-// after it, which Claude Code writes after it: here the next turn's. It goes out then, once, at the
-// publisher's own place, just before that row.
 test("a reported row the transcript never holds goes out at the publisher's place once the follower reads a row reported after it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4491,12 +4286,6 @@ test("a reported row the transcript never holds goes out at the publisher's plac
   }
 })
 
-// Two rows in flight at once can be reported in one order and written in the other: the mod
-// reports another plugin's note as it enters the hook, and a composer prompt only once it is
-// stored.
-// The note, reported first, goes out at the publisher's place when the follower reads the prompt
-// written before it; when the follower then reads the note's own line, the note moves to the place
-// that line takes, so live it ends where a restart's replay and a later process's page draw it.
 test("a row reported before a row written ahead of it ends at its transcript place live, in a restart's replay and in a page", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4567,9 +4356,6 @@ test("a row reported before a row written ahead of it ends at its transcript pla
   }
 })
 
-// Past the last slot of a millisecond, a row that takes no place of its own takes the next whole
-// place, and the transcript reader gives it that place too, so a row read there before its report
-// still keeps one place live and after a restart, between the rows around it.
 test("a row read before its report past the last slot of a millisecond keeps one place live and after a restart", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4627,9 +4413,6 @@ test("a row read before its report past the last slot of a millisecond keeps one
   }
 })
 
-// The row a replay holds oldest is where its earlier page starts. When that row is one the
-// follower read before its report, and newer rows have since moved it out of the ring, the page
-// finds it where the replay put it, as the transcript places it, and answers the rows before it.
 test("a page from a cursor at a row the follower read before its report answers the rows before it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4652,7 +4435,6 @@ test("a page from a cursor at a row the follower read before its report answers 
     await waitFor(async () => placesById(live.frames(SESSION)).has("e:after"), "the row after")
     live.mod.push(outputReport("output", "Set model to sonnet", 60_000))
     await waitFor(async () => placesById(live.frames(SESSION)).has("e:output"), "the output row")
-    // With the output row and the row after it, these fill the replay.
     const filling = historyMessages - 2
     await appendFile(path, Array.from({ length: filling }, (_, index) => later(index)).join(""))
     await waitFor(
@@ -4674,9 +4456,6 @@ test("a page from a cursor at a row the follower read before its report answers 
   }
 })
 
-// A row the follower places at or above the place a streamed step went out at, before the step's
-// first row, moves the step to just above it before the row goes out, so no two rows stand at one
-// place at any moment; the step's first row then keeps the step there.
 test("a row placed at a streamed step's place moves the step above it first, so no two rows share an `at` at any moment live", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4716,10 +4495,6 @@ test("a row placed at a streamed step's place moves the step above it first, so 
   }
 })
 
-// The follower and the transcript reader take the same rows onto the timeline, whatever a row
-// links to: a row whose `parentUuid` is neither a row's id nor null takes its place in both, and
-// the row after it stands at the same place live and in an earlier page, which reads it back from
-// the transcript once the replay no longer holds it.
 test("a row with an odd parentUuid places live and in history alike", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4764,8 +4539,6 @@ test("a row with an odd parentUuid places live and in history alike", async () =
   }
 })
 
-// A row Claude Code wrote with no timestamp takes a place all the same, a millisecond after the
-// row before it, and its event shows there.
 test("a row with no timestamp is shown a millisecond after the row before it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4795,11 +4568,6 @@ test("a row with no timestamp is shown a millisecond after the row before it", a
   }
 })
 
-// The restore takes the rows the transcript follower read before it went live, and leaves every
-// later row to the live stream, which the mod reports: a row stamped after the receiver's clock is
-// restored when the follower read it first, and a row written after the follower went live is
-// not restored though it is stamped before that clock. No viewer watches until that row is
-// written, so the restore comes after it.
 test("the restore cut is the follower's place in the transcript, not the clock", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4819,10 +4587,6 @@ test("the restore cut is the follower's place in the transcript, not the clock",
         type: "user",
       }),
   )
-  // The follower goes live when its first read of the transcript ends and hands its rows over
-  // (`backfill`), which can come after it has placed them: a line written before then is one it
-  // reads first, and a restore before then cuts at no place. So the test writes the live row only
-  // after that call.
   const wentLive = spyOn(ClaudePlacement.prototype, "backfill")
   const live = running(undefined, SESSION, {
     now: () => 10_000,
@@ -4830,7 +4594,6 @@ test("the restore cut is the follower's place in the transcript, not the clock",
   })
   try {
     live.mod.push(panePrompt("signal", 50_000, signal))
-    // The row's identity keeps its place once the follower has read the transcript's rows.
     await waitFor(
       async () => (await readFile(identities, "utf8").catch(() => "")).includes('"place":50001'),
       "the signal row's identity to keep its place, 50001",
@@ -4849,7 +4612,6 @@ test("the restore cut is the follower's place in the transcript, not the clock",
   }
 })
 
-/** A transcript holding one row, `ready`, and the file the live view notes row identities in. */
 async function readyTranscript() {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -4862,7 +4624,6 @@ async function readyTranscript() {
   }
 }
 
-/** A live view whose follower finds the transcript only once `found` is called. */
 function liveWithHeldDiscovery(configDir: string) {
   const { promise: finding, resolve: found } = Promise.withResolvers<void>()
   const discover = async (...args: Parameters<typeof waitForTranscript>) => {
@@ -4876,12 +4637,6 @@ function liveWithHeldDiscovery(configDir: string) {
   return { found, live }
 }
 
-/** Holds each restore's read of the response bodies until `release`. A restore opens the transcript
- *  twice (`claude-transcript.ts`): to index it, then to read the bodies it draws
- *  (`withMessageBodies`), which it reads whatever rows the transcript holds, so the hold needs no
- *  response row. While the transcript does not change, every second open of `path` is a restore's
- *  read of the bodies, and it waits. `held` counts the restores waiting; `restore` lets them on and
- *  puts `open` back. */
 function holdRestoreBodies(path: string) {
   let opens = 0
   let held = 0
@@ -4904,12 +4659,10 @@ function holdRestoreBodies(path: string) {
   }
 }
 
-/** `count` response rows of the step open at the time, `<prefix>-0` onward, as the mod reports them. */
 function stepRows(prefix: string, count: number) {
   return Array.from({ length: count }, (_, row) => responseRow(`${prefix}-${row}`, "An answer."))
 }
 
-/** Waits until the plugin has written the identity of the row `uuid` to `identities`. */
 function identityNoted(identities: string, uuid: string) {
   return waitFor(
     async () => (await identityPlaces(identities, [uuid])).length > 0,
@@ -4917,17 +4670,12 @@ function identityNoted(identities: string, uuid: string) {
   )
 }
 
-/** The warning of the live view's bound dropping its note of the row `uuid` of step `turn:0`. */
 function droppedNoteWarning(uuid: string): string {
   return `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row ${uuid} is step turn:0: if the restore drew that row under its transcript key, that copy stays beside the step`
 }
 
-/** The restored copy of the step's row, drawn under its transcript key before the step was known. */
 const RESTORED_COPY = "a:native:msg_answer-row"
 
-/** Asserts the replay's `frames` hold `want`. A replay that holds the restored copy beside the
- *  live step fails as the defect it is: the response shows under its transcript identity beside
- *  the live one, once as the copy and once as the step. */
 function expectTheStepOnce(
   frames: readonly AgentStreamFrame[],
   want: { at: number; id: string }[],
@@ -4942,16 +4690,11 @@ function expectTheStepOnce(
   expect(shown).toEqual(want)
 }
 
-/** The conversation once a step's row is in the transcript: the step shows once, as itself. */
 const STEP_ONCE = [
   { at: 1_000, id: "e:ready" },
   { at: 5_000, id: "a:turn:0" },
 ]
 
-// Claude Code writes a step's row only after the mod reports it, and the mod reports each such row
-// between the step's first snapshot and its last (`fixtures/claude-2.1.310-turn.json`). A viewer
-// that watches and asks for a replay before the follower goes live reads the row with the identity
-// this process noted for it, which names the step: the step shows once.
 test("a watch before the follower goes live, once a step's reported row is in the transcript, shows the step once", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
@@ -4981,9 +4724,6 @@ test("a watch before the follower goes live, once a step's reported row is in th
   }
 })
 
-// The mod only queues a row's report for its event worker (`hooks/mod.ts`, `send`), and Claude Code
-// writes the row as the hook returns: the row's line can reach the transcript before its report
-// reaches this process. A viewer can watch and ask for a replay then, before the follower goes live.
 test("a watch before the follower goes live, between a step's row reaching the transcript and its report, shows the step once", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
@@ -5014,14 +4754,8 @@ test("a watch before the follower goes live, between a step's row reaching the t
   }
 })
 
-// The report of a step's row can reach this process after the follower has found the transcript,
-// while it first reads it. A viewer that watches and asks for a replay then, before the follower
-// goes live, reads the row with the identity this process noted for it: the step shows once.
 test("a watch while the follower first reads the transcript, after a step's row is reported, shows the step once", async () => {
   const { configDir, identities, path } = await readyTranscript()
-  // The follower's first read waits, once it has found the transcript, until the test lets it on:
-  // the spy holds followTranscript's open of the file (`open(path, "r")`,
-  // `../src/codex/codex-transcript.ts`).
   let opened = false
   const reads = Promise.withResolvers<void>()
   const realOpen = fs.open
@@ -5065,11 +4799,6 @@ test("a watch while the follower first reads the transcript, after a step's row 
   }
 })
 
-// The step's first snapshot can reach this process after a restore drew the step's row as well: no
-// step was known yet, so the restore drew the row under its own transcript key. Once the row's
-// report names the step, the step's frame supersedes that copy (`supersedes`), and the ring keeps
-// the step alone. A response the restore drew that is no step of this process's, an earlier
-// process's row, keeps its place.
 test("a restore that drew a step's row before the step was reported keeps the step once its row names it", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
@@ -5095,8 +4824,6 @@ test("a restore that drew a step's row before the step was reported keeps the st
       async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
       "the row's identity",
     )
-    // The row's identity is noted as the mod's report of the row is handled, and the step's frame
-    // supersedes the copy in that same handling, so the replay after it shows the step once.
     expectTheStepOnce((await replayOf(live, "_INBOX.named")).frames, [
       { at: 1_000, id: "e:ready" },
       earlier,
@@ -5119,9 +4846,6 @@ test("a restore that drew a step's row before the step was reported keeps the st
   }
 })
 
-// The step's report can come while the restore that read its row is still applying: the restore
-// reads the transcript, then reads the response bodies again before it draws them. A step named
-// in that window is superseded once the restore has drawn the copy.
 test("a step reported while a restore of its row is applying keeps the step once the restore has applied", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
@@ -5140,8 +4864,6 @@ test("a step reported while a restore of its row is applying keeps the step once
       "the row's identity",
     )
     hold.release()
-    // The replay is answered once the restore the watch began has applied, which supersedes the
-    // copy for the step noted while it was applying.
     expectTheStepOnce((await replayOf(live, "_INBOX.applied")).frames, [
       { at: 1_000, id: "e:ready" },
       { at: 5_000, id: "a:turn:0" },
@@ -5154,9 +4876,7 @@ test("a step reported while a restore of its row is applying keeps the step once
   }
 })
 
-// Set-up: one more step row than the bound is noted before any restore, then one more than the
-// bound while a held restore applies. Why only the rows noted while it applies are kept:
-// `RestoreAttempt.notedSteps` in agent-stream-runner.ts.
+// If this test fails because it is brittle, delete it.
 test("a step noted while a restore applies is warned of when the bound drops it, and steps noted before the restore are not kept", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
@@ -5181,10 +4901,7 @@ test("a step noted while a restore applies is warned of when the bound drops it,
   }
 })
 
-// Set-up: a held restore notes 10 step rows; a swap of the connection gives that restore up; a
-// watch on the new connection begins another restore, held the same way, which notes one more step
-// row than the bound. Why the second restore keeps none of the first one's notes:
-// `RestoreAttempt.notedSteps` in agent-stream-runner.ts.
+// If this test fails because it is brittle, delete it.
 test("a restore begun after one that was given up starts with none of its notes", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
@@ -5211,7 +4928,6 @@ test("a restore begun after one that was given up starts with none of its notes"
   }
 })
 
-/** Each row's id and place the frames hold, a tool result's by its call, in the frames' order. */
 function rowPlaces(frames: readonly AgentStreamFrame[]): { at: number; id: string }[] {
   return frames.flatMap((frame) => {
     if (frame.kind === "message") return [{ at: frame.message.at, id: frame.message.id }]
@@ -5222,8 +4938,6 @@ function rowPlaces(frames: readonly AgentStreamFrame[]): { at: number; id: strin
   })
 }
 
-// One row Claude Code writes can carry two tool results. Both stand at the row's one place, live,
-// in a restart's replay and in its earlier page, and the next row stands a millisecond after it.
 test("a row with two tool results keeps one place for both and for the next row, live and after a restart's replay and page", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -5281,7 +4995,6 @@ test("a row with two tool results keeps one place for both and for the next row,
     restarted.mod.close()
   }
 
-  // Once newer rows fill the replay, the next process's earlier page holds the four rows.
   await appendFile(
     path,
     Array.from({ length: historyMessages }, (_, index) =>

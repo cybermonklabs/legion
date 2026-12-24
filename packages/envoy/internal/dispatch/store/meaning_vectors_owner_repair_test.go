@@ -27,8 +27,6 @@ func repairRun(t *testing.T, db *Store, limit, want int) {
 	}
 }
 
-// The source starts after enqueue but before commit; using the enqueue's horizon
-// instead of the first visible observation would repair too early.
 func TestMeaningVectorOwnerRepairObservesAfterEnqueueCommit(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

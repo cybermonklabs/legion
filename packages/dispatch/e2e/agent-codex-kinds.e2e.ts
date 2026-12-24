@@ -33,35 +33,22 @@ const FRAMES_FILE = new URL(
   "../../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json",
   import.meta.url
 );
-/** The committed file's bytes, read once: the row parses them, and hashes the same bytes where it
- *  holds a host's evidence to them. */
 const FRAMES_BYTES = readFileSync(FRAMES_FILE);
 const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("utf8"));
 
-/** A runtime event's id starts with this: `AGENT_STREAM_EVENT_ID_PREFIX` in
- *  `packages/contracts/src/agent-stream.ts`. Spelled out rather than imported, since the case's
- *  negative control runs this file in a checkout of main, whose contracts lack the constant. */
 const EVENT_ID_PREFIX = "e:";
 
-/** What a tool call's card says, word for word: `ToolCall` in
- *  `web/src/features/agent-view/AgentThread.tsx`. */
 const TOOL_DONE = "done";
 const TOOL_RUNNING = "running…";
 const TOOL_FAILED = "failed";
 const NO_ARGUMENTS = "(no arguments)";
 
-/** A tool call's card, opened: its header (the tool's name and how the call stands), the
- *  arguments it shows, and the output of the result that names the call. */
 interface ToolCard {
   readonly args: string | null;
   readonly header: string;
   readonly output: string | null;
 }
 
-/** A row of the thread, by the component that draws it (its `data-testid`). An event shows its
- *  source heading and its body as written, so both are read exactly. A person's turn and the
- *  model's render as Markdown, so their words are read as a reader sees them, each run of white
- *  space as one space. */
 type Row =
   | {
       readonly body: string | null;
@@ -79,10 +66,8 @@ type Row =
       readonly words: string;
     };
 
-/** A row the page draws: one of `Row`'s kinds, or a row of any other kind, read for its words. */
 type ShownRow = Row | { readonly id: string; readonly kind: string; readonly words: string };
 
-/** A row the frames call for, and the name a failure gives it: its id and what sent it. */
 interface Expected {
   readonly label: string;
   readonly row: Row;
@@ -109,12 +94,6 @@ function toolCard(
   };
 }
 
-/** The row one message must draw as: the model's turn for an assistant message; for a user
- *  message, a runtime event (an `e:` id) under the source heading its first text part carries,
- *  with its later text parts as the body, or else a person's turn. A turn tagged with the
- *  Dispatch message it delivered is a person's turn too: this row stores no Dispatch message, and
- *  cannot, since the host's tags name messages this Dispatch never made, so the page has nothing
- *  to attribute the turn to and draws the streamed turn as it is. Its label names the tag. */
 function expectedOf(
   message: AgentStreamMessage,
   results: ReadonlyMap<string, AgentStreamToolResult>
@@ -170,8 +149,6 @@ function expectedOf(
   };
 }
 
-/** The rows the thread must hold once `frames` are in, in order: one per message, where its
- *  first frame put it and as its last frame says, each tool call with the result naming it. */
 function expectedRows(frames: readonly AgentStreamFrame[]): Expected[] {
   const messages = new Map<string, AgentStreamMessage>();
   const results = new Map<string, AgentStreamToolResult>();
@@ -182,8 +159,6 @@ function expectedRows(frames: readonly AgentStreamFrame[]): Expected[] {
   return [...messages.values()].map((message) => expectedOf(message, results));
 }
 
-/** The id of the row `frame` changes: its message, or the turn holding the call its result
- *  names. A frame that changes no row (the session's settings) has none. */
 function changedRow(frame: AgentStreamFrame, before: readonly AgentStreamFrame[]): string | null {
   if (frame.kind === "message") return frame.message.id;
   if (frame.kind !== "tool-result") return null;
@@ -200,7 +175,6 @@ function changedRow(frame: AgentStreamFrame, before: readonly AgentStreamFrame[]
   throw new Error(`the result of ${frame.result.toolCallId} names no call published before it`);
 }
 
-/** What each of `rows` shows, read as `ShownRow`s. */
 function readRows(rows: Locator): Promise<ShownRow[]> {
   return rows.evaluateAll((elements) => {
     const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -221,13 +195,11 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
         };
       }
       if (kind === "agent-message-assistant") {
-        // The turn's text parts are the row's children that are none of its marked parts.
         const words = [...row.children].filter((child) => !child.hasAttribute("data-testid"));
         return {
           id,
           kind,
           model: part("agent-message-model")?.textContent ?? null,
-          // The words alone, without the fold control `openFolds` pressed to draw them.
           reasoning: parts("agent-reasoning").map((reasoning) =>
             collapse(reasoning.querySelector<HTMLElement>(".dispatch-markdown")?.innerText ?? "")
           ),
@@ -244,17 +216,12 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
   });
 }
 
-/** The id of each of `rows`, in the order the page draws them. */
 function rowIds(rows: Locator): Promise<string[]> {
   return rows.evaluateAll((elements) =>
     elements.map((element) => (element as HTMLElement).dataset.messageId ?? "")
   );
 }
 
-/** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview,
- *  a settled turn's reasoning and each tool call's arguments and result. Called once the rows are
- *  drawn, since a row draws its controls in the render that draws it, and counted once two reads
- *  agree. `what` names the rows, for the failure. */
 async function openFolds(rows: Locator, what: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
   const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
@@ -263,16 +230,11 @@ async function openFolds(rows: Locator, what: string): Promise<void> {
 
 const softly = expect.configure({ soft: true });
 
-/** The row `expected` names, in the live view `view`, is drawn as the frames say. Each row is its
- *  own soft failure, so a page that draws several kinds wrongly names each one. */
 async function expectRow(view: Locator, expected: Expected, when: string): Promise<void> {
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
   await openFolds(row, label);
-  // A row of its own kind is read until it is drawn as the frames say, since a later frame, such
-  // as a tool call's result, redraws it. A row of another kind never becomes one, so it is read
-  // once two reads agree rather than for the whole wait.
   const own = view.locator(
     `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
   );
@@ -288,14 +250,8 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
   }
 }
 
-/** The variable that names the evidence a run of the host test wrote of what its host published
- *  for the committed rollout (`CODEX_KIND_FRAME_EVIDENCE` in
- *  `packages/claude-envoy/tests/codex-conversation-kinds.test.ts`). */
 const HOST_FRAMES = "CODEX_BROWSER_HOST_FRAMES";
 
-/** What a Codex host published for the committed rollout, as its run's evidence holds it: the
- *  frames it published live, in order, and those of the replay it answered after a restart, each
- *  as the host sent it, and which host that was. */
 interface HostFrames {
   readonly file: string;
   readonly host: string;
@@ -303,15 +259,12 @@ interface HostFrames {
   readonly replay: readonly AgentStreamFrame[];
 }
 
-/** `value` as a JSON object, or undefined where it is none. */
 function wireObject(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
 }
 
-/** `value` as frames where it is a list of frames, each of a kind and, for a message, of a
- *  message with an id, that holds a message at all; undefined for anything else. */
 function conversationFrames(value: unknown): readonly AgentStreamFrame[] | undefined {
   if (!Array.isArray(value)) return undefined;
   let messages = 0;
@@ -324,10 +277,6 @@ function conversationFrames(value: unknown): readonly AgentStreamFrame[] | undef
   return messages > 0 ? (value as AgentStreamFrame[]) : undefined;
 }
 
-/** The evidence `CODEX_BROWSER_HOST_FRAMES` names, or undefined where it names none. Evidence
- *  that does not read, that names no host or no rollout, that holds no conversation live or in
- *  its replay, or whose host was held to other committed frames than the ones this row expects
- *  is no proof of what that host publishes, so the row refuses it before it starts. */
 function hostFrames(): HostFrames | undefined {
   const file = process.env[HOST_FRAMES];
   if (file === undefined) return undefined;
@@ -362,16 +311,11 @@ function hostFrames(): HostFrames | undefined {
   };
 }
 
-/** What the page's live sockets carried for its view of one session, in the order it came: each
- *  `agent` event by its name and its data, and each end or refusal of that view. */
 interface AgentTransport {
   readonly events: { readonly data: unknown; readonly event: string }[];
   readonly ends: LiveServerFrame[];
 }
 
-/** Records what the page's live sockets carry for its view of `sessionId` from here on, which a
- *  row calls before the page opens one: a subscription is the session's by the subscribe frame
- *  the page sent for it. */
 function watchAgentTransport(page: Page, sessionId: string): AgentTransport {
   const transport: AgentTransport = { ends: [], events: [] };
   page.on("websocket", (socket) => {
@@ -397,9 +341,6 @@ function watchAgentTransport(page: Page, sessionId: string): AgentTransport {
   return transport;
 }
 
-/** The data of each `event` the page's live sockets carried for its view from entry `from` of
- *  `transport` on, as the session published it: Dispatch stamps each frame of output with the
- *  time it relayed it (`relayedAt`), which this takes off again. */
 function carried(transport: AgentTransport, event: string, from: number): unknown[] {
   return transport.events.slice(from).flatMap((taken) => {
     if (taken.event !== event) return [];
@@ -409,25 +350,16 @@ function carried(transport: AgentTransport, event: string, from: number): unknow
   });
 }
 
-/** The id of each message `frames` carry, once each and sorted: what a page that took them draws
- *  a row of, whatever that row shows. */
 function messageIds(frames: readonly AgentStreamFrame[]): string[] {
   const ids = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []));
   return [...new Set(ids)].sort();
 }
 
-/** What the thread `rows` show once the page has drawn what its live socket carried: one row of
- *  each of `carriedIds`, the messages the transport carried, and of no other, every fold open, no
- *  body still waiting for its parse, and two reads a poll apart agreeing. The ids are what the
- *  page took, never what it should show: a page that draws no row of a message it took, two rows
- *  of one, or a row of one no frame carried, leaves in doubt what it took, which is no proof and
- *  ends the row. */
 async function settledThread(
   rows: Locator,
   carriedIds: readonly string[],
   when: string
 ): Promise<ShownRow[]> {
-  // Every row's id as drawn, so a message drawn twice is two ids against its one.
   const drawnIds = async () => (await rowIds(rows)).sort();
   const undrawn = `invalid proof, ${when}: the rows are not one of each message the page took`;
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
@@ -437,11 +369,6 @@ async function settledThread(
   return settledValue(`${when}: the thread`, () => readRows(rows));
 }
 
-/** How the page drew the row of the committed frames `expected`, of which it drew `drawn`:
- *  `shown` where it drew the row once as the frames say, and otherwise what it drew. A row it
- *  drew under no id the committed frames hold (`others`) that is otherwise the expected row is
- *  named as drawn under that id, since an older host can key the same row its own way; that
- *  verdict is only a report, and the row's soft check still fails. */
 function verdictOf(drawn: readonly ShownRow[], expected: Row, others: readonly ShownRow[]): string {
   const [row, ...more] = drawn;
   if (row === undefined) {
@@ -455,11 +382,6 @@ function verdictOf(drawn: readonly ShownRow[], expected: Row, others: readonly S
   return isDeepStrictEqual(row, expected) ? "shown" : "drawn otherwise";
 }
 
-/** Holds `shown`, the thread as the page drew it once it settled, to `all`, the rows of the
- *  committed frames: each row is a soft failure of its own, so every row the host never sent
- *  fails by its own name beside every other, and then their order and the whole thread do. Each
- *  row's verdict, beside `facts` of what the transport carried, is attached to the report as
- *  `codex host frames, <when>`. */
 async function expectThread(
   shown: readonly ShownRow[],
   all: readonly Expected[],
@@ -488,12 +410,6 @@ async function expectThread(
   });
 }
 
-/** The row on a host's own frames, `host`, rather than the committed file's: it publishes the
- *  frames the host published live, one at a time, then answers the reloaded view's replay with
- *  the frames of the host's own replay, each exactly as the host sent it, and holds the page to
- *  the committed file's rows both times. Before it reads a row, it shows that the page's live
- *  socket carried those frames and that replay unchanged and nothing that ended the view, and
- *  that the page drew what it took: a run that shows less is no proof, and fails saying so. */
 async function showHostFrames(
   page: Page,
   view: Locator,
@@ -540,7 +456,6 @@ async function showHostFrames(
 }
 
 // SLOW(>=2s): every frame of the committed file is published live one at a time and its row
-// read as it lands, then the whole file is replayed into a reloaded page and read again.
 test("a Codex session's live view shows each kind of its conversation under its sender, in the host's order, live and after a reload", async ({
   browser,
 }) => {
@@ -565,22 +480,18 @@ test("a Codex session's live view shows each kind of its conversation under its 
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  // A host's own frames are proved by what the page's live socket carries, so the socket is
-  // watched before the page opens it.
   const hosted = host && { host, transport: watchAgentTransport(page, codex.session_id) };
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
   try {
     await page.goto(`/agents/${codex.session_id}/live`);
     const view = frontLiveView(page);
-    // The empty replay has reached the view, so the view is subscribed and a live frame reaches it.
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
     if (hosted !== undefined) {
       await showHostFrames(page, view, hosted, codex.session_id, replay);
       expect(errors, "invalid proof: uncaught errors on the page").toEqual([]);
       return;
     }
-    // The thread's rows, in the order the page draws them.
     const rows = view.locator("[data-message-id]");
 
     for (const [index, frame] of FRAMES.entries()) {
@@ -600,7 +511,6 @@ test("a Codex session's live view shows each kind of its conversation under its 
       all.map((expected) => expected.row)
     );
 
-    // A reload asks the session for its replay, which now holds the same frames.
     await publishAgentStreamFrame(codex.session_id, replay(FRAMES), "replay");
     await page.reload();
     await expect(rows, "after a reload: every row is drawn").toHaveCount(all.length);

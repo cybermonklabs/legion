@@ -11,19 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The start a wake queues for a tree root's architect its own exit suspended
-// (record.SuperviseRequest.ExitWake) can still wait in the outbox when the project release stops
-// that architect: another start resumed the claim after the wake was queued, and the release then
-// stopped it. The daemon's next boot counts the queued start as the claim's one start (workflow's
-// StartFor) and writes none of its own. The outbox finishes an exit's wake of a claim its exit no
-// longer holds suspended, but for a claim the project release stopped, of an issue in the workflow
-// whose tree runs, the start still starts the claim, resumed by rule and with no task, where the
-// boot would start it (releaseStoppedInRun). In a tree that does not run, the start finishes
-// without acting, and the claim stays as the release left it.
-//
-// The negative control is the exit wake's guard finishing every start of a claim its exit no
-// longer holds suspended: the architect stays suspended by the project release, and every
-// delivery for it waits for a start that never comes (bootStartComing).
 func TestAnExitWakeStillStartsTheRootArchitectTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

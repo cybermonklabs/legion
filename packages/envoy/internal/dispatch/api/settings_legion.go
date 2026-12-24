@@ -19,7 +19,9 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -30,10 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// getLegionSetting answers GET /api/v1/projects/{key}/legion/daemon and GET
-// /api/v2/projects/{key}/legion/daemon with the project's daemon, or null when it names none, as
-// GET /api/v1/settings/delivery answers a setting nobody wrote. An unknown project is 404
-// PROJECT_NOT_FOUND.
 func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -54,24 +52,11 @@ func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, settings)
 }
 
-// putLegionSettingInput is the body of PUT /api/v1/projects/{key}/legion/daemon and of PUT
-// /api/v2/projects/{key}/legion/daemon: the daemon base URL the project's state is read from, and
-// the acting session where the caller's credential proved none. The handler refuses a body with no
-// state_url (400 LEGION_SETTING_INPUT, legionStateURL), which is what makes the field required.
 type putLegionSettingInput struct {
 	StateURL string       `json:"state_url" required:"true"`
 	Actor    *model.Actor `json:"actor"`
 }
 
-// putLegionSetting answers PUT /api/v1/projects/{key}/legion/daemon and PUT
-// /api/v2/projects/{key}/legion/daemon: name the daemon that project's state is read from. An
-// unknown project is 404 PROJECT_NOT_FOUND, and a state_url that is not an absolute http(s) URL
-// with a host and no path is 400 LEGION_SETTING_INPUT.
-//
-// In its own transaction the write notifies legion.SettingsChannel, on which the server's shared
-// listener wakes the Legion state intake, and resets the project's event cursor or leaves it as it
-// is (legion.PutSettings), by the rule legion's resetCursor holds, which says too when the intake
-// then reads the daemon whole.
 func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	var input putLegionSettingInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -96,24 +81,31 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// An open Legion board of this project was told LEGION_NOT_CONFIGURED and otherwise waits for
-	// the intake's read of the new daemon to hear that it now has one. The write announces itself
-	// on the same channel a read does, so the board appears as soon as the URL is set.
 	if err := legion.NotifyRead(r.Context(), s.deps.Store.Pool, project); err != nil {
 		slog.Warn("dispatch: announce a Legion setting write", "project", project, "error", err)
 	}
 	WriteJSON(w, http.StatusOK, settings)
 }
 
-// deleteLegionSetting answers DELETE /api/v1/projects/{key}/legion/daemon and DELETE
-// /api/v2/projects/{key}/legion/daemon: stop reading that project's daemon. What was already read
-// stays; nothing re-reads it. In its own transaction the delete resets the project's event cursor,
-// by the rule legion's resetCursor holds, and notifies legion.SettingsChannel
-// (legion.DeleteSettings). A project with no setting is 404 NOT_FOUND, and an unknown one 404
-// PROJECT_NOT_FOUND.
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireActor(w, r, nil); !ok {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
+	}
+	sessionBound := !human && credentialProvesSession(caller)
+	legacyBody := legacyDaemonDeleteBody(r, caller, human)
+	var input actorInput
+	if !human && !sessionBound && !s.decodeOptionalJSON(w, r, &input) {
+		return
+	}
+	actor, err := recordedActor(r, caller, human, input.Actor)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	if legacyBody {
+		slog.Warn("dispatch: ignored legacy daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"), "content_length", r.ContentLength)
 	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
@@ -134,11 +126,32 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// legionProject is the {key} of the path, once it is a project key and a project of that key
-// exists. Every Legion route of one project is under /api/v1/projects/{key}/legion/ and
-// /api/v2/projects/{key}/legion/, the three daemon routes and the board alike, so each reads its
-// project here and answers alike in both versions: a badly spelled key is 400 INVALID_PROJECT,
-// and an unknown project loadProject's 404 PROJECT_NOT_FOUND.
+func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) bool {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return false
+	}
+	if human {
+		if r.ContentLength > 0 {
+			return true
+		}
+		var first [1]byte
+		n, err := io.ReadFull(r.Body, first[:])
+		return n > 0 || (err != nil && !errors.Is(err, io.EOF))
+	}
+	if !credentialProvesSession(caller) {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
+	if err != nil || len(body) > int(maxJSONRequestBytes) {
+		return true
+	}
+	if len(body) == 0 {
+		return false
+	}
+	var supplied actorInput
+	return json.Unmarshal(body, &supplied) != nil || supplied.Actor == nil || !supplied.Actor.SameAs(caller)
+}
+
 func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string, bool) {
 	project := strings.TrimSpace(r.PathValue("key"))
 	if !projectKeyPattern.MatchString(project) {
@@ -152,10 +165,6 @@ func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string, 
 	return project, true
 }
 
-// legionStateURL is the daemon base URL a setting may hold, trimmed, or the refusal that names
-// what is wrong with it: statetoken.StateURL's rule, the one each daemon URL Dispatch takes is held
-// to, so DISPATCH_LEGION_STATE_TOKEN_URLS binds a project's read-only bearer to a URL written as
-// the setting stores it.
 func legionStateURL(raw string) (string, string) {
 	stateURL, refusal := statetoken.StateURL(raw)
 	if refusal != "" {

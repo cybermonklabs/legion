@@ -16,7 +16,5 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/priorities/{id}/acts"),
 	ID:          &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	// The history is a bare list, newest act first: the acts are the whole answer, and the
-	// priority they belong to is the id the path already names (priorities.go).
-	Shape: routeShape{Status: http.StatusOK, Response: []displaymodel.PriorityAct{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: []displaymodel.PriorityAct{}},
 })

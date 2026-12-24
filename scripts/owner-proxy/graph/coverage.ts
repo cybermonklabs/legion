@@ -4,18 +4,15 @@ import type { DispatchGet } from "./source.ts";
 
 export type GhGet = (path: string) => Promise<{ status: number; body: unknown }>;
 
-/** `ref`: `dispatch://<KEY>/ask/<id>`, or `dispatch://<P>/artifact/<slug>/ask/<id>`. */
 interface CoveringAsk {
   id: string;
   ref: string;
 }
 
 export interface Coverage {
-  /** The `code_owner_reviews` kind lists this pull request's review request itself. */
   covered: boolean;
   mode: Mode;
   reason: string;
-  /** The oldest open ask to the owner that names this pull request, whatever `covered` is. */
   ask: CoveringAsk | null;
 }
 
@@ -31,7 +28,6 @@ function regexText(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The `dispatch://` reference of an open ask row, from the issue or document that holds it. */
 export function askRef(row: unknown, id: string): string | null {
   const owner = field(row, "owner");
   const key = stringField(field(owner, "issue"), "key");
@@ -42,12 +38,6 @@ export function askRef(row: unknown, id: string): string | null {
   return project !== "" && slug !== "" ? `dispatch://${project}/artifact/${slug}/ask/${id}` : null;
 }
 
-/**
- * The oldest open ask waiting on the owner whose question names the pull request, by its URL or
- * as `owner/repo#n`, in any case, with no name character before the owner (so `big-acme/app#1`
- * is not `acme/app#1`) and no digit after the number (so `#12` is not `#1`). Asks made at the
- * same time are ordered by id.
- */
 function askCovering(
   pr: PullRequest,
   rows: readonly unknown[],
@@ -85,20 +75,12 @@ async function ok(
   return r.body;
 }
 
-/** The list `key` of a body; a body without it is unreadable, never an empty list. */
 function listOf(body: unknown, key: string, path: string): unknown[] {
   const list = field(body, key);
   if (!Array.isArray(list)) throw new CoverageUnreadable(`${path} answered no ${key} list`);
   return list;
 }
 
-/**
- * Whether the `code_owner_reviews` kind covers a review request of the owner on this pull
- * request (its own rule: an open pull request, in one of the config's organizations, that asks the
- * owner's review directly or through a team the config names, in a project where the kind is not
- * off), and which open ask to the owner already names it. A failed read throws: it is never "not
- * covered".
- */
 export async function reviewCoverage(
   pr: PullRequest,
   input: {

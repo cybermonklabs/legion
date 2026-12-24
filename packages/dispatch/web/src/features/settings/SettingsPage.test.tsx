@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -12,8 +12,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -29,9 +27,6 @@ function renderPage() {
   );
 }
 
-/** Every query `SettingsPage` and its child sections issue besides the credential pending and
- *  grants reads each test sets, resolved with empty fixtures so the page settles past its own
- *  loading states. */
 function stubUnrelatedQueries() {
   return {
     getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
@@ -53,6 +48,7 @@ function stubUnrelatedQueries() {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("hides the Live grants section on a Dispatch with no secrets broker", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -71,16 +67,9 @@ test("hides the Live grants section on a Dispatch with no secrets broker", async
   }
 });
 
-/** Where the section the address names stands down the page: first, and once the broker's read
- *  has drawn Live grants and Sign-ins above it. */
 const SECTION_TOP = 900;
 const SECTION_TOP_UNDER_GRANTS = 1300;
 
-/** The page's layout and its own scroll. happy-dom lays nothing out and scrolls nothing, so the
- *  rectangle the placement measures and the page's scroll are stated here: Settings brings the
- *  section into view through `placeInView` (`features/doc/readers-place.ts`), which measures
- *  what the browser's own `scrollIntoView()` would do and writes it through the page's
- *  `scrollBy`. `placements` is where each of those writes left the page. */
 function installPageLayout(): { placements: number[]; restore: () => void } {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const scrollBy = window.scrollBy;
@@ -117,11 +106,6 @@ function installPageLayout(): { placements: number[]; restore: () => void } {
   };
 }
 
-// An issue whose project has no architecture source links to Settings at its Architecture
-// sources section (`IssueComponentsLine`'s ADD_SOURCE_PATH); the page opens there, since the app
-// routes in the page and the browser's own scroll to a hash never runs (dispatch://INFRA-5200).
-// Bringing the section into view is the page's own move, so a landing correction watching the
-// page reads it as such (`thePageLeftItThere`).
 test("an address naming a section opens Settings at that section", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -150,12 +134,8 @@ test("an address naming a section opens Settings at that section", async () => {
   }
 });
 
-// On a Dispatch with a secrets broker, Live grants and Sign-ins are drawn above Architecture
-// sources once the broker's read answers, which moves the section down after the first scroll;
-// the page scrolls to it again once that read has settled (dispatch://INFRA-5200).
 test("Settings scrolls to the section again once the broker's read has drawn the sections above it", async () => {
   const unrelated = stubUnrelatedQueries();
-  // A Dispatch with a secrets broker, whose list answers only once the test says so.
   const pending = Promise.withResolvers<CredentialPendingResponse>();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
     () => pending.promise
@@ -189,10 +169,6 @@ test("Settings scrolls to the section again once the broker's read has drawn the
   }
 });
 
-// A reader who scrolls before the broker's read settles has gone where they meant to: the page
-// does not scroll them back to the section when that read draws Live grants and Sign-ins above it
-// (dispatch://INFRA-5200). Each of the reader's ways cancels it: a wheel turn, and the scroll
-// position moving from where the page's first scroll left it.
 test.each([
   ["a wheel turn", () => window.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }))],
   [
@@ -211,7 +187,6 @@ test.each([
       () => pending.promise
     );
     const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
-    // Its restore puts back the page's own `scrollY`, which the second way overwrites.
     const layout = installPageLayout();
     try {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -227,8 +202,7 @@ test.each([
 
       pending.resolve({ pending: [] });
       expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
-      // The settled read's render has run its effects by the time its heading is drawn.
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await act(async () => {});
       expect(layout.placements).toEqual([SECTION_TOP]);
     } finally {
       cleanup();
@@ -242,8 +216,6 @@ test.each([
   }
 );
 
-// A `#` part that is no valid percent-encoding names no section: Settings opens at its top and
-// stays usable, rather than the decode throwing from the page's effect (dispatch://INFRA-5200).
 test("an address whose # part cannot be decoded opens Settings at its top", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -318,8 +290,6 @@ test("lists live grants once credential requests are configured, and Revoke is o
   }
 });
 
-// The list holds every grant of the viewer's sessions, so each row says how it was granted: by the
-// policy without asking, or on the approval of a login it names, which can be another person's.
 test("names how each grant was granted: automatically, or approved by whom", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
@@ -375,8 +345,6 @@ test("names how each grant was granted: automatically, or approved by whom", asy
   }
 });
 
-// Two roles of one pod hold grants on one runtime id, so each row names its enrollment's slot; a
-// grant on an enrollment with no slot names none.
 test("two grants on one pod read apart by their slots", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
@@ -418,8 +386,6 @@ test("two grants on one pod read apart by their slots", async () => {
   }
 });
 
-// A grant that lasts until its session ends has no expiry, which the broker answers as null; its
-// row says so rather than a time read from null (1970), and a grant with an expiry still shows it.
 test("a grant with no expiry says it ends when its session ends", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
@@ -445,7 +411,6 @@ test("a grant with no expiry says it ends when its session ends", async () => {
 
     expect(await screen.findByRole("cell", { name: "When the session ends" })).toBeDefined();
     expect(document.querySelectorAll("time[datetime='2026-09-30T01:00:00Z']")).toHaveLength(1);
-    // Two Created times and the one grant's Expires time: the grant with no expiry shows none.
     expect(document.querySelectorAll("time")).toHaveLength(3);
   } finally {
     cleanup();

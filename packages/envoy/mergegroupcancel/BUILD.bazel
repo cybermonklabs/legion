@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "mergegroupcancel_test",
+    size = "small",
     srcs = ["table_test.go"],
     deps = [":mergegroupcancel"],
 )

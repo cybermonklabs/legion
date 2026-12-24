@@ -1,13 +1,5 @@
 package pmdoc
 
-// The walk measures every subtree once, up front, rather than each node again for each of its
-// ancestors. These tests hold it to referenceWalk, which measures as it visits: the same
-// nodes, in the same order, with the same paths and ranges, stopped at the same visit, on every
-// tree this package ships as test data, on synthetic trees at the edges of the size rule, and on a
-// generated document of a real spec's size. Failures name a node by its type, path, range and the
-// length of its text, never the text itself, so a private spec read by the opt-in corpus test
-// never reaches a log.
-
 import (
 	"fmt"
 	"math/rand/v2"
@@ -21,14 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// walker is the shape walk and referenceWalk share, so one recorder runs either.
 type walker func(doc *Node, visit func(n *Node, path []int, pos, end int) bool)
 
-// referenceWalk is walk without the up-front measure: every node's end is asked of
-// referenceNodeSize as the node is visited. It is frozen here, not shared with walk, so that any
-// change to walk's visits shows up as a difference from it. It pins the walk's algorithm and,
-// through referenceUnits16, text.Units16; it shares isLeafNodeType with walk, since the schema's leaf list
-// is not the walk's to pin.
 func referenceWalk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	if doc == nil || visit == nil {
 		return
@@ -58,8 +44,6 @@ func referenceWalkNode(node *Node, path []int, pos int, visit func(n *Node, path
 	return true
 }
 
-// referenceNodeSize is the ProseMirror size rule, recomputed for every call: a text's UTF-16
-// length, one for a leaf, and two around the children of any other node but the document.
 func referenceNodeSize(node *Node) int {
 	if node == nil {
 		return 0
@@ -80,9 +64,6 @@ func referenceNodeSize(node *Node) int {
 	return size
 }
 
-// walkVisit is one call of a walk's visitor. path is a copy, since a walk's path is valid only for
-// the duration of the call, and nilPath records whether the walk passed a nil path, as both walks
-// do for the root.
 type walkVisit struct {
 	node     *Node
 	path     []int
@@ -90,10 +71,6 @@ type walkVisit struct {
 	pos, end int
 }
 
-// recordWalk runs run over doc and records every visit. Its visitor stops the walk at the stopAt'th
-// visit, or never when stopAt is 0. A nil child makes both walks panic once it has been visited and
-// passed over, as they read its type; the panic is recovered and reported, so the visits before it
-// can still be compared.
 func recordWalk(run walker, doc *Node, stopAt int) (visits []walkVisit, panicked bool) {
 	defer func() {
 		if recover() != nil {
@@ -107,8 +84,6 @@ func recordWalk(run walker, doc *Node, stopAt int) (visits []walkVisit, panicked
 	return visits, false
 }
 
-// describeVisit names a visit by everything but its text, of which it gives only the length, so a
-// failure on a private document leaks none of it.
 func describeVisit(visit walkVisit) string {
 	nodeType, textLen := "<nil>", 0
 	if visit.node != nil {
@@ -121,8 +96,6 @@ func sameVisit(left, right walkVisit) bool {
 	return left.node == right.node && slices.Equal(left.path, right.path) && left.nilPath == right.nilPath && left.pos == right.pos && left.end == right.end
 }
 
-// firstVisitMismatch describes the first difference between two recorded walks, or is empty when
-// they agree visit for visit and both panicked or neither did.
 func firstVisitMismatch(got, want []walkVisit, gotPanicked, wantPanicked bool) string {
 	shared := min(len(got), len(want))
 	for index := range shared {
@@ -141,7 +114,6 @@ func firstVisitMismatch(got, want []walkVisit, gotPanicked, wantPanicked bool) s
 	return ""
 }
 
-// compareVisits reports the first difference between two recorded walks of the tree named name.
 func compareVisits(t *testing.T, name string, got, want []walkVisit, gotPanicked, wantPanicked bool) bool {
 	t.Helper()
 	if mismatch := firstVisitMismatch(got, want, gotPanicked, wantPanicked); mismatch != "" {
@@ -151,8 +123,6 @@ func compareVisits(t *testing.T, name string, got, want []walkVisit, gotPanicked
 	return true
 }
 
-// stopPoints are the visits at which a walk of n visits is stopped: the first two, the last, and
-// eight spread between, each once and each a visit the walk makes.
 func stopPoints(n int) []int {
 	candidates := []int{1, 2, n}
 	for i := 1; i <= 8; i++ {
@@ -168,8 +138,6 @@ func stopPoints(n int) []int {
 	return points
 }
 
-// treeDepth is how many levels below node its deepest descendant stands, counting as Children do,
-// leaves' and texts' children included.
 func treeDepth(node *Node) int {
 	if node == nil {
 		return 0
@@ -188,8 +156,6 @@ type namedTree struct {
 	tree *Node
 }
 
-// walkTestTrees are every tree TestWalkMatchesTheReferenceWalk holds the walk to: the
-// shipped corpus and fixtures, the synthetic edges of the size rule, and the generated document.
 func walkTestTrees(t *testing.T) []namedTree {
 	t.Helper()
 	var trees []namedTree
@@ -261,10 +227,6 @@ func synthDoc(children ...*Node) *Node {
 	return &Node{Type: "doc", Children: children}
 }
 
-// syntheticWalkTrees are trees built directly, at the edges of the size rule that markdown does
-// not reach: texts whose UTF-8 and UTF-16 lengths differ or that are not UTF-8 at all, empty texts,
-// leaves and texts carrying children the walk must neither descend into nor count, a nil child,
-// roots other than a document, the deepest tree Validate admits and a wide one.
 func syntheticWalkTrees(t *testing.T) []namedTree {
 	t.Helper()
 	strong := Mark{Type: "strong"}
@@ -329,8 +291,6 @@ func syntheticWalkTrees(t *testing.T) []namedTree {
 	}
 }
 
-// walk visits what referenceWalk visits, with the same paths and ranges, and stops where it stops;
-// Size agrees with referenceNodeSize.
 func TestWalkMatchesTheReferenceWalk(t *testing.T) {
 	t.Parallel()
 	for _, named := range walkTestTrees(t) {
@@ -343,8 +303,6 @@ func TestWalkMatchesTheReferenceWalk(t *testing.T) {
 			t.Errorf("%s: Size = %d, want %d", named.name, got, want)
 		}
 		for _, stopAt := range stopPoints(len(want)) {
-			// A walk stopped at visit k makes the full walk's first k visits, and stops before any
-			// panic, since a panic follows a visit that let the walk go on.
 			want, wantPanicked := want[:stopAt], false
 			got, gotPanicked := recordWalk(walk, named.tree, stopAt)
 			if !compareVisits(t, fmt.Sprintf("%s stopped at visit %d", named.name, stopAt), got, want, gotPanicked, wantPanicked) {
@@ -354,8 +312,6 @@ func TestWalkMatchesTheReferenceWalk(t *testing.T) {
 	}
 }
 
-// walkWords are the generated document's words: ASCII, characters of two and three UTF-8 bytes,
-// and characters outside the Basic Multilingual Plane, which take two UTF-16 units each.
 var walkWords = []string{
 	"proof", "dispatch", "ledger", "anchor", "comment", "review", "budget", "signal", "measure",
 	"window", "settle", "branch", "render", "quote", "marker", "column", "worker", "planner",
@@ -364,8 +320,6 @@ var walkWords = []string{
 	"\U0001FA0Atile",
 }
 
-// walkSentence is a sentence of 8 to 19 words, some of them under a mark: strong, emphasis, code,
-// strikethrough or a link.
 func walkSentence(r *rand.Rand) string {
 	words := make([]string, 8+r.IntN(12))
 	for index := range words {
@@ -397,7 +351,6 @@ func walkParagraph(b *strings.Builder, r *rand.Rand) {
 	b.WriteString("\n\n")
 }
 
-// walkNestedList writes a bullet list depth lists deep: each level's first item holds the next.
 func walkNestedList(b *strings.Builder, r *rand.Rand, indent string, depth int) {
 	for item := range 2 {
 		b.WriteString(indent + "- " + walkSentence(r) + "\n")
@@ -407,7 +360,6 @@ func walkNestedList(b *strings.Builder, r *rand.Rand, indent string, depth int) 
 	}
 }
 
-// walkQuotedOrderedList writes, inside a blockquote, an ordered list depth lists deep.
 func walkQuotedOrderedList(b *strings.Builder, r *rand.Rand, indent string, depth int) {
 	for item := 1; item <= 2; item++ {
 		fmt.Fprintf(b, "> %s%d. %s\n", indent, item, walkSentence(r))
@@ -417,9 +369,6 @@ func walkQuotedOrderedList(b *strings.Builder, r *rand.Rand, indent string, dept
 	}
 }
 
-// generatedMarkdown is a spec of a real spec's size, the same on every run: sections of prose
-// under marks and astral text, bullet lists six deep, blockquoted ordered lists five deep, tables,
-// callouts holding lists and rules.
 func generatedMarkdown() string {
 	r := rand.New(rand.NewPCG(641, 2026))
 	var b strings.Builder
@@ -445,9 +394,6 @@ func generatedMarkdown() string {
 	return b.String()
 }
 
-// blockquoteChains is a document of exactly nodes nodes, itself included: chains of depth
-// blockquotes, each ending in a paragraph holding a text, and a shorter chain, or an empty
-// paragraph, making up what is left.
 func blockquoteChains(depth, nodes int) *Node {
 	doc := &Node{Type: "doc"}
 	for count := 1; count < nodes; {
@@ -468,12 +414,8 @@ func blockquoteChains(depth, nodes int) *Node {
 	return doc
 }
 
-// positionedWalkSink keeps the benchmark's count alive so the walk cannot be dropped.
 var positionedWalkSink int
 
-// The positioned walk on a real-size spec, and on two documents of the same node count that differ
-// only in depth: before the walk measured each subtree once, its cost grew with the depth as well
-// as the node count.
 func BenchmarkPositionedWalk(b *testing.B) {
 	generated, err := Parse(LineFeeds(generatedMarkdown()))
 	if err != nil {
@@ -501,7 +443,6 @@ func BenchmarkPositionedWalk(b *testing.B) {
 	}
 }
 
-// walkCensus counts what one tree holds, for the corpus test's summary.
 type walkCensus struct {
 	nodes, texts, astralTexts, emptyTexts, maxDepth int
 }
@@ -514,9 +455,6 @@ func (c *walkCensus) add(other walkCensus) {
 	c.maxDepth = max(c.maxDepth, other.maxDepth)
 }
 
-// checkWalkedTree holds tree's walk, each of its texts' UTF-16 lengths and its size to the
-// reference, and returns how many of those disagree, the first disagreement described without
-// text, and what the tree holds.
 func checkWalkedTree(tree *Node) (mismatches int, first string, census walkCensus) {
 	note := func(mismatch string) {
 		mismatches++
@@ -553,13 +491,8 @@ func checkWalkedTree(tree *Node) (mismatches int, first string, census walkCensu
 	return mismatches, first, census
 }
 
-// markEvery is how many eligible text nodes, in walk order, pass between two comment marks.
 const markEvery = 50
 
-// markedReadBack holds parsed as the server holds a spec, in a Y XML fragment, puts a proofComment
-// mark over the middle third of every markEvery'th text node of a textblock that takes one, so the
-// mark splits the text into runs as an anchored comment's quote does, and reads the fragment back.
-// It returns the tree read back and how many marks it put.
 func markedReadBack(parsed *Node) (*Node, int, error) {
 	ydoc := crdt.New()
 	frag := ydoc.GetXmlFragment("prosemirror")
@@ -571,8 +504,6 @@ func markedReadBack(parsed *Node) (*Node, int, error) {
 		return nil, 0, err
 	}
 
-	// Texts stand only in textblocks, which hold nothing but texts and leaves, so the last node
-	// visited that is neither is the textblock of every text visited after it.
 	var ranges []Range
 	eligible, markable := 0, false
 	referenceWalk(parsed, func(n *Node, _ []int, pos, end int) bool {
@@ -608,17 +539,12 @@ func markedReadBack(parsed *Node) (*Node, int, error) {
 	return readBack, len(ranges), nil
 }
 
-// middleThird is the UTF-16 range of the middle third of value's characters, cut between
-// characters so no mark splits a surrogate pair.
 func middleThird(value string) (from, to int) {
 	runes := []rune(value)
 	first, last := len(runes)/3, len(runes)-len(runes)/3
 	return text.RunesUnits16(runes[:first]), text.RunesUnits16(runes[:last])
 }
 
-// walk agrees with referenceWalk on a corpus of real specs, as parsed and as read back from a live
-// document under comment marks. It runs only when PMDOC_WALK_CORPUS names a directory of markdown
-// files, and logs counts and file names alone, never a spec's text.
 func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
 	t.Parallel()
 	dir := os.Getenv("PMDOC_WALK_CORPUS")

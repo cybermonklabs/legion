@@ -11,10 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// gateChangesOf is the designGate changes of key that the state rows of project that q sees name,
-// one entry for each row that names any, in sequence order, each read back through the outbox's own
-// decoder (DecodeOutboxPayload) and written as `step old→new`. A row that names a designGate change
-// beside a change of another field is an error: a gate write moves no other field.
 func gateChangesOf(t *testing.T, q stateQuerier, project, key string) []string {
 	t.Helper()
 	var rows []string
@@ -45,19 +41,6 @@ func gateChangesOf(t *testing.T, q stateQuerier, project, key string) []string {
 	return rows
 }
 
-// Each write of a design gate that moves one step's answer (GateOpen) queues one state change in its
-// own transaction, naming that step's designGate from the answer before the write to the one after
-// it: null to closed at the step's registration, closed to open at a person's approval of its latest
-// version, open to closed at a newer version. A write that leaves the answer as it was queues none:
-// a changes request told on a closed step, and an approval written again. A second step's
-// registration is a change of its own step. In hash mode the answer is the verdict's, not the
-// standing told: a newer version that owes its digest closes the step though the told standing
-// stays open. The clear of the tree's generation deletes both rows and the `decisions` row an
-// earlier release left on a child of the tree, answers both issues as emptied, as the events-off
-// clear does, and queues one change naming each step of the root from its answer to null, in step
-// order, and none for the child, whose row no reader of this release is handed. Each queued row
-// calls the publication's queued once (PublishState). A store whose state events are off, as every
-// test seed's is, queues none, and a write that rolls back leaves none.
 func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -140,8 +123,6 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 	}
 	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
-	// A failure below ends the test with the transaction open, and the store's pool waits for its
-	// connection when the test's cleanup closes it: the rollback is the cleanup's, before that close.
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "artifact-302", LatestVersion: 1,
 		ApprovedVersion: new(1), ApprovedMark: EventMark{Seq: 8, At: at}}))
@@ -154,10 +135,6 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 	}
 }
 
-// A step's answer as a designGate change carries it is the JSON of one of the contract's two values
-// (legionStateFieldValues.designGate in packages/contracts/src/legion-api.ts), open where the row's
-// approval stands and closed where it does not, or null where the issue holds no row of the step;
-// and a `decisions` row an earlier release wrote moves nothing on the lane.
 func TestAGateAnswerIsOpenClosedOrNull(t *testing.T) {
 	t.Parallel()
 	open := DesignGate{Issue: "LEGION-301", Step: DesignStepSpec, LatestVersion: 2, ApprovedVersion: new(2)}
@@ -176,12 +153,6 @@ func TestAGateAnswerIsOpenClosedOrNull(t *testing.T) {
 	}
 }
 
-// The boot's reset after an earlier release's boot puts each gate row in version mode, which moves
-// a step's answer where Dispatch's verdict and the version rule disagree: open on a verdict for the
-// latest version of an approval one version before reads closed, and closed on a latest version
-// that owes its digest though a person approved it reads open. The reset answers each such move as
-// the designGate change of its issue (GateReset.Moved), in issue order, and none for a step both
-// rules read alike, so the boot can queue them after its boot event.
 func TestTheBootResetAnswersEachStepWhoseAnswerItMoves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -9,13 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
-// The boot's read of the pull requests the running issues link (readLinksAtBoot) counts its
-// GitHub calls under boot_links, a read inside it that names a narrower kind (the name and default
-// branch read, default_branch) under that kind, and none under githubrate.Other. A boot reads the
-// links of every running issue in one bounded burst, so a restarted daemon's first minutes are that
-// read.
 func TestTheBootsLinkReadCountsUnderItsOwnKind(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport).
 	github := newLinkedGitHub(t,
 		linkedPull{repo: linkedDeploy, number: 86, branch: "fix/open", base: "main", head: "open-head", state: "open"},
 		linkedPull{repo: linkedDeploy, number: 87, branch: "fix/merged", base: "main", head: "merged-head", state: "closed", merged: true})

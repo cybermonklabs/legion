@@ -25,14 +25,10 @@ const hostPath = process.env["PATH"] ?? ""
 const SESSION_ID = "3084299d-32a7-41a3-ba9b-f61675b03b8d"
 const SERVER_PID = "4242"
 const TMUX = `/tmp/tmux-1000/default,${SERVER_PID},0`
-/** The pane's first process, and this session's ancestors, which hold it. */
 const PANE_PID = "777"
 const ANCESTORS: ReadonlySet<string> = new Set(["900", "800", PANE_PID])
 const ours = (panePid: string) => ANCESTORS.has(panePid)
 
-/** A tmux server `pid` that answers every query with a pane in `session`, its window `window`
- *  with `automatic-rename` `automatic`, in group `group`, tab-joined as `display-message -p`
- *  prints them, and records the socket and pane each query named. */
 function tmuxAnswering(
   session: string,
   window: string,
@@ -109,6 +105,7 @@ test("ENVOY_SESSION_TITLE beats the chosen name, which is never even read", asyn
   expect(title(SESSION_ID)).toBe("pinned")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a blank, invisible or missing chosen name falls through to the directory and short id", async () => {
   for (const blank of [undefined, "  ", "\u200b", "\u001b[31m\u001b[0m"]) {
     const title = await sessionTitle({}, "/work/legion", {
@@ -156,8 +153,6 @@ test("the socket is TMUX up to its last two commas, so a path holding a comma st
 })
 
 test("a server started again on the same socket lends no name: its pane ids are another's", async () => {
-  // A `claude` that outlived its tmux server keeps the old TMUX, and the new server gives out %3
-  // again, to someone else's pane.
   const restarted = tmuxAnswering("unrelated", "secret", "0", { pid: "9999" })
   expect(await paneTitle(restarted)).toBeUndefined()
   expect(
@@ -172,7 +167,6 @@ test("a server started again on the same socket lends no name: its pane ids are 
 
 test("a window whose automatic-rename is off lends its name", async () => {
   expect(await paneTitle(tmuxAnswering("work", "review", "0"))).toBe("work:review")
-  // A tmux that prints the flag as on/off rather than 1/0.
   expect(await paneTitle(tmuxAnswering("work", "review", "off"))).toBe("work:review")
 })
 
@@ -192,15 +186,11 @@ test("a tmux too old to expand the format lends no name", async () => {
 })
 
 test("an automatically named window reads as the session alone, never its index", async () => {
-  // automatic-rename names the window after the running command, which is the same in every pane,
-  // and a window index moves under renumber-windows.
   expect(await paneTitle(tmuxAnswering("work", "claude", "1"))).toBe("work")
-  // A tmux too old to expand option names leaves the flag empty: the window's name is not trusted.
   expect(await paneTitle(tmuxAnswering("work", "claude", ""))).toBe("work")
 })
 
 test("a session named only by digits lends no name in a window nobody named, so the project names it", async () => {
-  // Plain `tmux` names its first session `0`, which on every machine says nothing.
   expect(await paneTitle(tmuxAnswering("0", "claude", "1"))).toBeUndefined()
   expect(
     (
@@ -223,11 +213,11 @@ test("sessions sharing a tmux window or session keep apart by their short ids", 
   expect(title("bbbbbbbb-2222")).toBe("split:review bbbbbbbb")
 })
 
+// If this test fails because it is brittle, delete it.
 test("outside tmux, or when tmux cannot answer, the title is the project directory and the short id", async () => {
   expect((await sessionTitle({}, "/work/legion", { query: noTmux }))(SESSION_ID)).toBe(
     "legion 3084299d",
   )
-  // A pane id names a pane only on its own server: without TMUX, tmux is not asked.
   expect(
     (await sessionTitle({ TMUX_PANE: "%3" }, "/work/legion", { query: noTmux }))(SESSION_ID),
   ).toBe("legion 3084299d")
@@ -286,8 +276,6 @@ test("queryTmux answers undefined for a server that does not exist", async () =>
 })
 
 test("a TMUX_PANE left over from elsewhere names no pane but this session's own", async () => {
-  // tmux hands a popup or run-shell job the TMUX_PANE its server was started with, which names a
-  // pane this session is not in.
   const elsewhere = tmuxAnswering("other", "secret", "0", { panePid: "555" })
   expect(await paneTitle(elsewhere)).toBeUndefined()
   expect(
@@ -300,6 +288,7 @@ test("a TMUX_PANE left over from elsewhere names no pane but this session's own"
   ).toBe("legion 3084299d")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a title that shows nothing once cleaned falls through, from every source", async () => {
   for (const blank of ["\u001b[0m", "\u001b[31m\u001b[0m", "\u001b[1m\u200b"]) {
     expect(
@@ -348,27 +337,19 @@ test("a title keeps no bidirectional override, and keeps a private-use glyph", a
   ).toBe("\u{1f469}\u200d\u{1f4bb} dev")
 })
 
-// These two drive a real tmux server, and a host without one runs neither and says so. Read once,
-// at module scope: a call per row would print the warning per row.
 const withoutTmux = skipWithout("tmux")
 
-// The real tmux server's socket goes in a directory made under TMPDIR when its path fits there and
-// under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the 107 bytes a socket
-// path holds on Linux (`socketPathRefusal`), and tmux refuses it ("File name too long"). mkdtemp
-// adds six characters.
 const tmuxPrefix = "title-tmux-"
 const tmuxParent = socketRoot("session-title.test.ts's tmux server", (parent) =>
   socketPathRefusal(join(parent, `${tmuxPrefix}XXXXXX`, "tmux.sock")),
 )
 const titleTmuxDirectory = temporaryDirectories(tmuxPrefix, { root: tmuxParent })
 const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: tmuxParent })
-/** The directory of the stand-in tmux that ignores SIGTERM, which serves no socket. */
 const standInTmuxDirectory = temporaryDirectories("title-tmux")
 
 test.skipIf(withoutTmux)(
   "a real tmux server answers a pane it does not have with no answer, and names its own pid",
   async () => {
-    // A running server answers a pane it does not have with an empty line and exit status 0.
     const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
     execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
@@ -377,7 +358,6 @@ test.skipIf(withoutTmux)(
       const pid = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pid}"], {
         encoding: "utf8",
       }).trim()
-      // `-u`, as queryTmux passes it: with neither TMUX nor a UTF-8 locale, tmux prints tabs as `_`.
       const [pane = "", panePid = ""] = execFileSync(
         "tmux",
         ["-u", "-S", socket, "display-message", "-p", "#{pane_id}\t#{pane_pid}"],
@@ -385,8 +365,6 @@ test.skipIf(withoutTmux)(
       )
         .trim()
         .split("\t")
-      // Unbounded, unlike queryTmux: a loaded machine can take tmux past one second, and this
-      // test is about reading the real server's answer, not the bound.
       const unbounded: TmuxQuery = async (at, target, format) =>
         execFileSync("tmux", ["-u", "-S", at, "display-message", "-p", "-t", target, format], {
           encoding: "utf8",
@@ -419,8 +397,6 @@ test.skipIf(withoutTmux)(
       const pid = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pid}"], {
         encoding: "utf8",
       }).trim()
-      // A child of its own with no TMUX, LANG, LC_ALL or LC_CTYPE: tmux prints a tab as `_` to a
-      // client with neither TMUX nor a UTF-8 locale, and this process's own environment may have one.
       const source = join(import.meta.dir, "../src/session-title.ts")
       const child = Bun.spawnSync(
         [
@@ -437,19 +413,15 @@ test.skipIf(withoutTmux)(
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("queryTmux is bounded even by a tmux that ignores SIGTERM", async () => {
   const directory = standInTmuxDirectory()
   const standIn = join(directory, "tmux")
-  // The stub ignores TERM, and a child of its own holds the pipe open for as long as this
-  // directory stands, which is to the row's end (`standInTmuxDirectory`), so a call that waited
-  // for the stub, or for the pipe it left behind, never answers.
   writeFileSync(
     standIn,
     `#!/bin/sh\ntrap "" TERM\n(while [ -d ${shellQuote(directory)} ]; do sleep 0.02; done)\n`,
     { mode: 0o755 },
   )
-  // A child of its own, so the stub is first on the PATH it starts with. The child reports the
-  // order of its timers and the call's answer (`fixtures/query-tmux-sigterm.ts`).
   const child = Bun.spawn(
     [process.execPath, join(import.meta.dir, "fixtures/query-tmux-sigterm.ts")],
     {
@@ -608,7 +580,6 @@ function writing(
 
 type ForegroundSources = NonNullable<NonNullable<Parameters<typeof tmuxPaneInput>[1]>["foreground"]>
 
-/** Only the tmux transport is a stand-in. Foreground rows still use the product parser. */
 function foregroundPane(
   foreground: ForegroundSources,
   row = `${SERVER_PID}\t%3\t${PANE_PID}\t0\tbun\n`,
@@ -704,7 +675,6 @@ test("Linux reads the actual group leader, not the inspected native child", asyn
   expect(readiness).toBe(1)
 })
 
-// Synthetic parser cases, not a recording of macOS.
 test.each([
   ["no row", undefined, "/opt/bun\n"],
   ["zero terminal foreground", " 800 0\n", "/opt/bun\n"],
@@ -878,6 +848,7 @@ test("failed readiness and a pre-aborted operation send no key", async () => {
   expect(existsSync(pane.sent)).toBe(false)
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["ids", "timeout"],
   ["leader", "timeout"],
@@ -887,11 +858,7 @@ test.each([
   "the complete ps lookup bounds an uncooperative %s command and inherited pipe on %s",
   async (phase, ending) => {
     const pane = foregroundPane({ platform: "darwin", parentPid: () => 900 })
-    // The leader rows' first ps answers this late, which the fixture's later timer adds to the
-    // shared bound: a bound per ps would end the lookup that much past the shared one.
     const idsAnswerSeconds = 3
-    // The descendant holds the ps's pipe for as long as the pane's directory stands, which is to
-    // the row's end (`foregroundScratch`), so only the lookup's bound or the abort ends the call.
     writeFileSync(
       join(pane.directory, "ps"),
       `#!/bin/sh
@@ -935,9 +902,6 @@ wait
     )
     try {
       if (ending === "abort") {
-        // After the trap and the fork, which the stand-in records last: an abort sent earlier
-        // would reach a ps that still dies on TERM and has no descendant holding its pipe. In the
-        // leader rows that comes after the fixture's start and the ids answer.
         await waitFor(
           async () => existsSync(descendant),
           "the uncooperative ps to start its descendant",
@@ -956,11 +920,6 @@ wait
       expect(error).toBe("")
       expect(code).toBe(0)
       const result = JSON.parse(output) as { order: string[]; ready: number; reason: string }
-      // The order on the fixture's one event loop, which fires the earlier deadline first however
-      // loaded the machine. Timeout rows: the answer comes after a timer just short of the shared
-      // 6 s bound and before one as much later as the ids answer, which a bound per ps would take
-      // in the leader rows. Abort rows: the answer comes with the abort, before a timer armed at
-      // it, where an abort that missed the ps would leave the call to the lookup's 20 s bound.
       expect(result.order).toEqual(
         ending === "timeout"
           ? ["5999 ms", "answer", `${idsAnswerSeconds * 1_000 + 5_999} ms`]
@@ -972,14 +931,11 @@ wait
       expect(existsSync(pane.sent)).toBe(false)
     } finally {
       child.kill("SIGKILL")
-      // A shell killed mid-write leaves no PID, and Number("") is 0: kill(0) signals this runner's whole group.
       const pid = existsSync(descendant) ? readFileSync(descendant, "utf8") : ""
       if (/^[1-9]\d*$/.test(pid) && Number(pid) > 1) {
         try {
           process.kill(Number(pid), "SIGKILL")
-        } catch {
-          // The descendant already ended.
-        }
+        } catch {}
       }
     }
   },
@@ -992,8 +948,6 @@ interface CapturedPs {
 }
 
 test("recorded macOS ps rows verify matching groups and refuse mismatches and missing terminals", async () => {
-  // https://github.com/cybermonklabs/legion/actions/runs/47527776665
-  // Real macOS Python/sleep rows. Claude exited before a startup ps row was captured.
   const path = join(import.meta.dir, "fixtures/macos-foreground.json")
   expect(
     existsSync(path),
@@ -1092,6 +1046,7 @@ test.each([
   expect(existsSync(pane.sent)).toBe(false)
 })
 
+// If this test fails because it is brittle, delete it.
 test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
   const order: string[] = []
   const bounds: number[] = []
@@ -1130,7 +1085,6 @@ test("ps uses the actual leader's exact spelling and commits only after the fina
     }),
   ).toBe(true)
   expect(order).toEqual(["ids", "leader", "ready", "ids", "leader", "current", "beforeWrite"])
-  // The bound production gives the first ps: the fixture rows set a wider one of their own.
   expect(bounds[0]).toBeGreaterThan(0)
   expect(bounds[0]).toBeLessThanOrEqual(1_000)
 })

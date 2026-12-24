@@ -17,16 +17,9 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/credential-requests"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	// A relay route: Dispatch writes the broker's bytes unparsed (relayBrokerResponse), so the
-	// Response names the shape the broker's own handler answers with, declared in
-	// internal/cipher/wire and matched through the cipher.Client method the handler calls.
 	Shape: routeShape{
-		// GET /v1/pending (cipher.Client.Pending).
 		Status: http.StatusOK, Response: wire.PendingResponse{}, Params: credentialApproverQuery{},
-		// A Dispatch with no broker answers 200 and the JSON literal `null` rather than
-		// 404 FEATURE_OFF, so every page of such a deployment reads this route cleanly.
 		Nullable: true,
-		// The null of a Dispatch with no broker is tagged as any other answer.
 		TaggedAtV1: "A page polls this list while it is visible, and most polls find it as it was: a poll that " +
 			"names the tag of the list it holds is answered 304 with no body.",
 	},

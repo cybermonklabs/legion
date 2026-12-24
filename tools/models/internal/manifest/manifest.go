@@ -1,4 +1,3 @@
-// Package manifest loads and validates the model catalog without running any model checker.
 package manifest
 
 import (
@@ -19,13 +18,10 @@ import (
 
 const Path = "tests/models/manifest.json"
 
-// Error is a manifest refusal, distinct from a missing prerequisite or an output failure.
 type Error struct{ message string }
 
 func (e *Error) Error() string { return e.message }
 
-// Manifest retains the original fields and their order; it adds no optional field that was absent.
-// Do not write the effective defaults back into this document.
 type Manifest struct {
 	document object
 	models   []any
@@ -94,7 +90,6 @@ func read(root string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, &Error{"manifest: " + err.Error()}
 	}
-	// Check the syntax before descending, including JSON's depth limit and trailing data.
 	var raw json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return Manifest{}, &Error{"manifest: " + err.Error()}
@@ -120,16 +115,14 @@ func read(root string) (Manifest, error) {
 	return Manifest{document: document, models: models, root: root}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", ToolRows, "go.work", "go.work.sum"}
+var rootMarkers = [...]string{"tools/go.mod", "go.work"}
 
-// Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {
 	start, err := filepath.Abs(start)
 	if err != nil {
 		return "", err
 	}
 	for dir := start; ; dir = filepath.Dir(dir) {
-		// Use checkout markers rather than the manifest, so a missing manifest is still a manifest error.
 		if fileKind(filepath.Join(dir, rootMarkers[0]), "file") && fileKind(filepath.Join(dir, rootMarkers[1]), "file") {
 			return dir, nil
 		}
@@ -183,7 +176,6 @@ func modelValidator(i int, model object) validator {
 	return validator{prefix: fmt.Sprintf("manifest: models[%d] (%s).", i, name)}
 }
 
-// List writes the raw manifest as JSON or prints the settings with effective TLC timeouts.
 func (m Manifest) List(w io.Writer, asJSON bool) error {
 	var out bytes.Buffer
 	if asJSON {
@@ -249,7 +241,6 @@ func effectiveDepths(depths object) object {
 	return result
 }
 
-// effectiveFaults fills a fault module's omitted samples and steps from its depth's simulate bounds.
 func effectiveFaults(depth object) object {
 	module := clone(depth.obj("faults"))
 	for _, key := range []string{"samples", "steps"} {
@@ -260,8 +251,6 @@ func effectiveFaults(depth object) object {
 	return module
 }
 
-// writeJSON preserves key order and the listing's separators, using Go's JSON
-// quoting without escaping HTML characters.
 func writeJSON(w *bytes.Buffer, value any) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -291,7 +280,6 @@ func writeJSONValue(w *bytes.Buffer, enc *json.Encoder, value any) {
 		}
 		w.WriteByte(']')
 	case string:
-		// Encoding a string into a bytes.Buffer cannot fail. Drop Encode's newline.
 		_ = enc.Encode(v)
 		w.Truncate(w.Len() - 1)
 	case nil:
@@ -315,10 +303,8 @@ func (p pattern) matches(value any) bool {
 	return ok && p.regexp.MatchString(s)
 }
 
-// OneLine collapses whitespace in a diagnostic.
 func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// RegularFile reports whether path resolves to a regular file.
 func RegularFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()

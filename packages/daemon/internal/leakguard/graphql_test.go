@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// A `gh api` call sends GitHub a GraphQL query wherever its endpoint reaches the path /graphql of
-// api.github.com, as a server reads a path: under gh's own word `graphql`, with a slash, a query
-// or a fragment, in another case, percent-escaped, through a `..`, and as the API's whole URL on
-// any port. A path elsewhere, another host, a longer word and a path whose escapes do not decode
-// are none. The endpoint is found past `-X POST`, a cluster's `-iX POST`, a bare `--`, and options
-// whose value it is not: a field given before it and a template whose value is itself `-X`.
 func TestGhAPIGraphQLIsTheEndpointsPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -53,9 +47,6 @@ func TestGhAPIGraphQLIsTheEndpointsPath(t *testing.T) {
 	}
 }
 
-// The lexer of a GraphQL query's string literals: each literal decoded as the GraphQL
-// specification decodes it, which is the value GitHub stores, and every text the specification
-// does not lex refused, so that the guard reads that text as written (graphQLRecords).
 func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

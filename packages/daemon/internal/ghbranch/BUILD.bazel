@@ -29,9 +29,9 @@ go_test(
         "refusal_test.go",
         "reset_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":ghbranch"],
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ghrepo",

@@ -1,26 +1,4 @@
 #!/usr/bin/env bash
-# The move of the parent pull requests through a roll (dispatch://INFRA-3663, W2-F): two real
-# envoy-dispatch processes of two builds over one database, each built with its commit stamped
-# (-X main.buildCommit), as the image build stamps it. While a process of another build lives the
-# move waits (processes.EveryLiveServes, delivery.Reconcile.ServesBuild, wired in
-# cmd/dispatch/startup_delivery.go), since a process of the release before would write a moved row
-# back under the fork; once only this build lives, it runs. It checks the wiring as well as the
-# rule, which no Go test of the delivery package can: a server whose startup names no build commit
-# compares the empty commit with its own stamped process, so it never moves and fails row `control`.
-#
-#   1. The new server (NEW_SERVER_BIN) learns acme-upstream/widgets#7 read via acme/fork (setup).
-#   2. The old server (OLD_SERVER_BIN, the release before, another commit) starts beside it.
-#   3. psql stores pull request 8 under acme/fork with the parent's url, read two days ago, as the
-#      release before stores such a row. For 15 s (five passes of 3 s) the row must stay under the
-#      fork, and the new server's log must hold "the parent pull requests move waits for the fleet".
-#   4. The old server stops. Within 90 s the row must move to acme-upstream/widgets, read via
-#      acme/fork (the control that the move works once only this build lives).
-#
-# Inputs: DATABASE_URL (an empty local database), NEW_SERVER_BIN and OLD_SERVER_BIN (two binaries of
-# two commits, each stamped with its own), and optionally ROLL_EVIDENCE_DIR. Exit 0 only when every
-# check passes. Its negative control is NEW_SERVER_BIN built from this head with the startup's
-# `.ServesBuild(buildCommit)` dropped: row `control` then reads pull request 8 still under the fork
-# 90 s after the old server stopped.
 
 set -euo pipefail
 set +x
@@ -127,7 +105,6 @@ results_json() {
   keep "$work/body" "$1-results.json"
 }
 
-# stands SECTION CHECK: CHECK is compared with the head of parent#7 at H1, and a pass of it stands.
 stands() {
   local want compared
   want="$(jq -cn --arg p "$parent" --arg h "$h1" '{kind: "pull_request", repo: $p, pull_request: 7, commit: $h}')"
@@ -141,15 +118,11 @@ stands() {
     --arg c "$2" '[.checks[] | select(.block_id == $c) | .pass_stands.answer]'
 }
 
-# --- boot and setup -----------------------------------------------------------------------------
 
 db boot "read the run's database before the servers start" \
   "select count(*) from information_schema.tables where table_schema = 'public'"
 [[ "$answer" == 0 ]] || fail boot "the run's database is empty" "it holds $answer tables"
 start_fakes
-# One dev sign-in key for both servers (lib-baseline.sh's upgrade checks boot an old and a new server
-# over one database the same way): a server refuses to register beside a live one that signs its
-# cookies with another key.
 baseline_signin_key="$(openssl rand -hex 32)"
 fake setup "seed the fake GitHub with $fork and its parent $parent" '.'
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s \
@@ -177,14 +150,12 @@ fake setup "the fake names $parent#7, headed at $h1 on $fork's branch $key-popup
    | .[$f].commit_pulls = {($h): ["\($p)#7"]}' \
   --arg f "$fork" --arg p "$parent" --arg h "$h1" --arg ref "$key-popup"
 
-# --- 1. the new server learns the parent's pull request -----------------------------------------
 run learn "the new server records a pass of c1 at $h1" result --issue "$key" --check c1 --verdict pass \
   --commit "$h1" --surface cli --run true --observed "the new server of parent-pull-requests-roll.sh" --negative-control "$check_control"
 pass learn "the new server recorded a pass of c1 at $h1"
 await_value learn "pull request 7 is stored under $parent alone, read via $fork, open, credited to $key" \
   "$parent#7 read_via=$fork state=open issue=$key" "$(heads_of 7)"
 
-# --- 2. the old server, of another build, starts beside the new one --------------------------------
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s boot_server old "the old server" "$OLD_SERVER_BIN"
 old_pid="$server_pid"
 db observed "the live processes' commits" \
@@ -193,7 +164,6 @@ printf 'OBSERVED: live processes by commit: %s\n' "$answer"
 [[ "$answer" == *" "* ]] || fail old "two live processes" "read '$answer'"
 pass old "two live processes of two builds: $answer"
 
-# --- 3. a row the release before keyed under the fork stays there while the old build lives -----
 readonly attribution_source="$script_dir/../../../envoy/internal/dispatch/delivery/attribution.go"
 attribution_rule="$(sed -n 's/^const AttributionRuleVersion = \([0-9][0-9]*\)$/\1/p' "$attribution_source")"
 [[ "$attribution_rule" =~ ^[0-9]+$ ]] || fail guard "read AttributionRuleVersion" "none in $attribution_source"
@@ -220,7 +190,6 @@ waits="$(grep -c -F 'the parent pull requests move waits for the fleet to serve 
 [[ "$waits" -ge 1 ]] || fail guard "the new server logs that the move waits for the fleet" "it logged it $waits times"
 pass guard "the new server logged $waits times that the move waits for the fleet to serve one build"
 
-# --- 4. once the old build is gone, the row moves (control) -----------------------------------------
 baseline_stop_pid "$old_pid"
 server_pid="$new_pid"
 deadline=$((SECONDS + 90))

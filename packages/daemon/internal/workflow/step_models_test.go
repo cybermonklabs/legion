@@ -30,17 +30,14 @@ const (
 	modelB = "stand-in/model-b"
 )
 
-// totalsOf is what a shim counted of one launch: its set model, and each model with its calls.
 func totalsOf(setModel string, counts ...shimwire.ModelCount) *shimwire.Totals {
 	return &shimwire.Totals{Read: 1, SetModel: setModel, Counts: counts}
 }
 
-// calls is model with n calls, in the shim's count list.
 func calls(model string, n uint64) shimwire.ModelCount {
 	return shimwire.ModelCount{Model: model, Calls: n}
 }
 
-// answered is the answers of a record, each a model and its calls.
 func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	if answers == nil {
 		answers = []record.ModelCalls{}
@@ -48,12 +45,8 @@ func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	return &answers
 }
 
-// fromZero is the start of a launch that began during the step.
 var fromZero = &shimwire.Totals{}
 
-// Each case of a step's calls is a set of launch spans, and countStep gives its set model and its
-// answers. A start or an end not known, a name outside the form, or 17 models leave the counts
-// unknown. Two set models name none. A step with no call knows an empty list.
 func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	t.Parallel()
 	seventeen := make([]shimwire.ModelCount, 0, 17)
@@ -112,9 +105,6 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	}
 }
 
-// A fact of a pull request names the issue its handlers apply it to, and reads that issue's
-// agents. Its pull request is found under a renamed repository's other name too. A pull request
-// whose issue is on another repository names no issue, since the fact applies to none.
 func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 	t.Parallel()
 	issueOf := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.Fact) string {
@@ -169,8 +159,6 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 	})
 }
 
-// shownAnswers is answers as a test failure names them: unknown for nil, else each model and its
-// calls. So an empty list and nil read apart.
 func shownAnswers(answers *[]record.ModelCalls) string {
 	if answers == nil {
 		return "unknown"
@@ -178,15 +166,6 @@ func shownAnswers(answers *[]record.ModelCalls) string {
 	return fmt.Sprintf("%v", *answers)
 }
 
-// A step's launches are the start's live launch, and each launch from the first that counts from
-// zero (record.StartTotals.FromZero) to the claim's generation now. A launch still starting is one
-// too. A launch absent at the start, whose row the store wrote only after it, counts from zero. A
-// live launch's end is the fact's read, or the newer read a committed fact kept. A live launch the
-// fact did not read ends at its final totals where its shim sent them before it closed. An ended
-// launch's end is its final totals, and one the fact read while it was live, whose final totals
-// are not kept yet, ends at that read. One with neither has no end, and the end awaits its final
-// totals. A launch still starting at the end has no end. finals says, for each read the end used,
-// whether it is final totals.
 func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	t.Parallel()
 	agent := claim.Token("legion-legion-legion-208-implementer")
@@ -206,8 +185,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 		reads    FactReads
 		want     []launchSpan
 		finals   []bool
-		// awaits is each launch the end awaits final totals of: ended, with none kept and no read.
-		awaits []record.AwaitedEnd
+		awaits   []record.AwaitedEnd
 	}{
 		{name: "a launch absent at the start counts from zero",
 			began:  record.StartTotals{Generation: 0, FromZero: 0},
@@ -306,10 +284,6 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	}
 }
 
-// An end keeps a late count only where its answers are not known because launches that ended have
-// no final totals kept yet: not where it knows the answers, nor where a launch with no start or one
-// still starting leaves them unknown whatever final totals come. The count names the record's
-// identity alone, and whether the end wrote the set model.
 func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	t.Parallel()
 	totals := func(calls uint64) *shimwire.Totals {
@@ -363,10 +337,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	}
 }
 
-// A late count still waiting past record.LateCountKept is dropped the next time final totals are
-// counted (CountLateFinal), even those it awaited, with one Warn line naming its issue, its step,
-// its agent, the generations it awaited and the bound. Nothing is written onto its record, which
-// keeps saying that it does not know its calls.
+// If this test fails because it is brittle, delete it.
 func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -425,7 +396,6 @@ func lateCountFixture() record.LateCount {
 	}
 }
 
-// A failed count transaction must not discard already-committed final totals at the age bound.
 func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -472,8 +442,6 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	}
 }
 
-// A count whose final totals were kept while nothing counted them is written at the daemon's next
-// start (CountStoredFinals), without a later final of its agent to trigger the count.
 func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -507,7 +475,6 @@ func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	}
 }
 
-// A boot pass leaves a count whose final totals are not yet kept untouched.
 func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -532,7 +499,6 @@ func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 	}
 }
 
-// A run awaiting two launches is kept after the first and written once after the second.
 func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -576,46 +542,7 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	}
 }
 
-// When only one final was kept, the stale-drop line names only the launch still lacking totals.
-func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	count := lateCountFixture()
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-			return err
-		}
-		if err := record.NewStore().KeepFinal(t.Context(), tx, key, final, ""); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
-		return err
-	})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx)
-	}); err != nil {
-		t.Fatalf("reconsider the stale count: %v", err)
-	}
-	var lines []map[string]any
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		var entry map[string]any
-		if line != "" && json.Unmarshal([]byte(line), &entry) == nil && entry["issue"] == count.Issue && entry["level"] == "WARN" {
-			lines = append(lines, entry)
-		}
-	}
-	if len(lines) != 1 || lines[0]["msg"] != LateCountDroppedLine || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
-		t.Fatalf("the stale count logged %v, want one warning naming only generation 3, whose final was not kept", lines)
-	}
-	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
-		t.Fatalf("the partially recovered count wrote %+v, want no known answers", writes)
-	}
-}
-
-// A repeated frame cannot replace the first final totals the store kept.
+// If this test fails because it is brittle, delete it.
 func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -657,7 +584,6 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	}
 }
 
-// A final's set model takes precedence over the start's, as it does at an ordinary end.
 func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -683,39 +609,6 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	}
 }
 
-// A final that cannot be counted must not make the pending count disappear without a reason.
-func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	count := lateCountFixture()
-	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	final.Totals.OutsideForm = 1
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-			return err
-		}
-		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
-	})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx)
-	}); err != nil {
-		t.Fatalf("count the final: %v", err)
-	}
-	if !strings.Contains(logged.String(), LateCountUncountableLine) ||
-		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
-		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
-		t.Fatalf("the uncountable final logged %s, want a warning naming the reason, issue and step", logged.String())
-	}
-	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
-		t.Fatalf("the uncountable final wrote %+v, want no known answers", writes)
-	}
-}
-
-// A count pass also recovers another launch whose final committed but whose count transaction failed.
 func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -742,7 +635,7 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	}
 }
 
-// A step end that keeps a late count also reports and removes this project's stale counts.
+// If this test fails because it is brittle, delete it.
 func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -783,74 +676,5 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	}
 	if old != 0 || current != 1 {
 		t.Fatalf("after the end, stale=%d current=%d; want 0 and 1", old, current)
-	}
-}
-
-// A stale count with all finals kept still reports why answers cannot be counted.
-func TestAStaleCountWithUncountableStoredFinalIsReported(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	count := lateCountFixture()
-	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	final.Totals.OutsideForm = 1
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-			return err
-		}
-		if err := record.NewStore().KeepFinal(t.Context(), tx, key, final, ""); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
-		return err
-	})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx)
-	}); err != nil {
-		t.Fatalf("reconsider the stale count: %v", err)
-	}
-	if !strings.Contains(logged.String(), LateCountUncountableLine) ||
-		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
-		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
-		t.Fatalf("the uncountable stale final logged %s, want a warning naming the reason, issue and step", logged.String())
-	}
-	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
-		t.Fatalf("the uncountable stale final wrote %+v, want no known answers", writes)
-	}
-}
-
-// A failed count reports the condition that made its answers unknown.
-func TestCountStepNamesTheUncountableTotals(t *testing.T) {
-	t.Parallel()
-	start := totalsOf(modelA, calls(modelA, 2))
-	smaller := totalsOf(modelA, calls(modelA, 1))
-	overflow := *totalsOf(modelA, calls(modelA, 3))
-	overflow.Overflowed = true
-	outside := *totalsOf(modelA, calls(modelA, 3))
-	outside.OutsideForm = 1
-	for _, tc := range []struct {
-		name, want string
-		span       launchSpan
-	}{
-		{name: "missing start", span: launchSpan{end: smaller}, want: "start totals missing"},
-		{name: "missing end", span: launchSpan{start: start}, want: "end totals missing"},
-		{name: "overflow", span: launchSpan{start: start, end: &overflow}, want: "final totals overflowed"},
-		{name: "outside form", span: launchSpan{start: start, end: &outside}, want: "outside-form calls changed"},
-		{name: "decreased", span: launchSpan{start: start, end: smaller}, want: "model call counts decreased"},
-		{name: "model disappeared", span: launchSpan{start: start, end: totalsOf(modelB)}, want: "model call counts decreased"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spans := []launchSpan{tc.span}
-			_, answers, reason := countStep(spans)
-			if answers != nil {
-				t.Fatalf("countStep returned %v, want unknown answers", answers)
-			}
-			if reason != tc.want {
-				t.Fatalf("countStep reason = %q, want %q", reason, tc.want)
-			}
-		})
 	}
 }

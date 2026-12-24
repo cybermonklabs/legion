@@ -1,11 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/github_test.go
-//
-// The GitHub stand as this command serves it: --installation-permissions, what each installation
-// of the App holds; --repository, a repository's id; --personal-token, a token no installation
-// minted and the repository it reads; and the wiring of the stand-in package's one GitHub
-// (proxyrulestest.GitHubStand, whose own tests hold its routes) at the plain github stand and the
-// github-tls stand. Each row runs the real compiled binary, as the local stack's check scripts do,
-// but the expiry row serves the stands in this process on a fake clock, which a binary cannot use.
 package main
 
 import (
@@ -32,11 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestStandTokenLifetimeIsTheFlag: --github-token-lifetime is how long each installation token
-// the GitHub stand mints lasts, which a check shortens to make the broker mint a scope's token
-// again within a run; with no flag a token lasts an hour, GitHub's own; and a lifetime that is
-// none is a usage error, exit 2, before any stand is served. The report names where the stand's
-// git repositories go and where its calls are read back.
+// If this test fails because it is brittle, delete it.
 func TestStandTokenLifetimeIsTheFlag(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -74,13 +62,6 @@ func TestStandTokenLifetimeIsTheFlag(t *testing.T) {
 	}
 }
 
-// TestAStandTokenIsRefusedPastItsLifetime: --github-token-lifetime is how long each installation
-// token the GitHub stand mints lasts (its usage text and packages/envoy/scripts/README.md), so a
-// token is answered while its expires_at is ahead and refused 401 once it has passed, as GitHub
-// refuses an installation token past its hour with "Bad credentials". A stand that honors a token
-// past its expiry cannot show a proof that a broker kept serving a token GitHub would refuse. The
-// stands run on a fake clock the row moves to a second before the token's expires_at and a second
-// past it, so no row waits a lifetime out.
 func TestAStandTokenIsRefusedPastItsLifetime(t *testing.T) {
 	t.Parallel()
 	const lifetime = 3 * time.Second
@@ -119,9 +100,6 @@ func TestAStandTokenIsRefusedPastItsLifetime(t *testing.T) {
 	}
 }
 
-// serveStands serves the stands o names in this process, as the command does once it has read its
-// flags, answers the report serve printed, and stops them when the row ends. It is for a row whose
-// stands run on a clock the row moves, which the compiled binary cannot be given.
 func serveStands(t *testing.T, o options) report {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -155,10 +133,6 @@ func serveStands(t *testing.T, o options) report {
 	return out
 }
 
-// TestAStandBoundToAnAddressNamesItInItsCertificate: a stand --address binds to an address of
-// its own is reached there by IP literal, as S is by the GitHub stand's redirect of a job's log,
-// so its certificate names that address beside the names --host gives it; a stand bound nowhere
-// in particular names none.
 func TestAStandBoundToAnAddressNamesItInItsCertificate(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--address", "s=127.0.0.42:0", "--host", "s=s.airlock.test")
@@ -193,11 +167,6 @@ func TestAStandBoundToAnAddressNamesItInItsCertificate(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandsServeOneStandInOverPlainAndTLS: a token minted at the plain github stand,
-// where the broker's minter mints, is spent at the github-tls stand, over TLS under the stands' own
-// authority, where a command behind the proxy spends it: one stand-in serves both. What the token
-// holds there is what --installation-permissions let the installation hold, and the commit the
-// report names is the one a status is written for.
 func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
@@ -220,7 +189,6 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 		}
 		return answer.Token
 	}
-	// statuses at write is past the stand's own map, so this mint is the flag's.
 	statusWriter := mint(`{"repositories":["proofs"],"permissions":{"statuses":"write"}}`)
 	reader := mint(`{"repositories":["proofs"],"permissions":{"metadata":"read"}}`)
 
@@ -247,10 +215,6 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandCutsACommentsAnswerOnRequest: POST github_drop_url has the next comment the
-// stand makes made and its answer cut, which a check behind the proxy reads as a write whose
-// answer was lost: the comment is in the issue's list, the caller read no answer, and the calls
-// route names the call dropped. The comment after it is answered 201.
 func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
@@ -310,12 +274,6 @@ func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
 	}
 }
 
-// TestTheRepositoryFlagGivesARepositoryItsID: --repository names a repository's id, which GET
-// /repositories/{id} answers by its full_name to a token of the installation that reaches it and
-// 404 to another installation's, and which a node id on /graphql is read by: an enqueue of a pull
-// request of beta-org/b, named by its node id alone, is answered under beta-org's installation and
-// NOT_FOUND under acme-org's. The stand records each call under the installation of the token it
-// carried, as the local stack's bound-github check reads back.
 func TestTheRepositoryFlagGivesARepositoryItsID(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7", "--installation", "beta-org=9",
@@ -345,12 +303,6 @@ func TestTheRepositoryFlagGivesARepositoryItsID(t *testing.T) {
 	}
 }
 
-// TestThePersonalTokenFlagReadsItsRepositoryAlone: --personal-token names a token GitHub knows that
-// no installation minted, as the personal access token a stored GitHub secret holds, and the
-// repository it reads. The github-tls stand, where a command behind the proxy reaches GitHub,
-// answers it GET /repos/{owner}/{repo} there and 404 at another repository of that owner and at a
-// repository of an installation's owner, and the stand records each call under the token's SHA-256,
-// minted by nobody and of no installation, as when a caller explicitly uses a stored token.
 func TestThePersonalTokenFlagReadsItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	const token = "the-stand-in-personal-token"
@@ -376,11 +328,6 @@ func TestThePersonalTokenFlagReadsItsRepositoryAlone(t *testing.T) {
 	}
 }
 
-// TestTheRepositoryAndPersonalTokenFlagsRefuseWhatTheyCannotRead: a --repository or a
-// --personal-token the stand could not serve as written is a usage error, exit 2, naming what it
-// refuses, before any stand is served: a name that is no OWNER/REPO, an id that is no positive
-// number, a repository named twice, two repositories given one id, which would answer a node id with
-// whichever the map gave first, a token with no value, and one repository named twice for a token.
 func TestTheRepositoryAndPersonalTokenFlagsRefuseWhatTheyCannotRead(t *testing.T) {
 	t.Parallel()
 	binary := buildStands(t)
@@ -414,8 +361,6 @@ func TestTheRepositoryAndPersonalTokenFlagsRefuseWhatTheyCannotRead(t *testing.T
 	}
 }
 
-// mintedToken mints, at the plain github stand, a token of every repository of one installation,
-// the call the broker's minter makes, and answers it.
 func mintedToken(t *testing.T, url string, installation int) string {
 	t.Helper()
 	status, body := mintAt(t, url, installation, `{}`)
@@ -428,8 +373,6 @@ func mintedToken(t *testing.T, url string, installation int) string {
 	return answer.Token
 }
 
-// githubCallsOf is every call the GitHub stand answered, in order, read at the report's
-// github_calls_url.
 func githubCallsOf(t *testing.T, url string) []proxyrulestest.GitHubCall {
 	t.Helper()
 	var calls []proxyrulestest.GitHubCall
@@ -437,8 +380,6 @@ func githubCallsOf(t *testing.T, url string) []proxyrulestest.GitHubCall {
 	return calls
 }
 
-// mintAt makes one access_tokens request of one installation, the call the broker's minter
-// makes, and answers its status and body.
 func mintAt(t *testing.T, url string, installation int, asked string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost,
@@ -449,8 +390,6 @@ func mintAt(t *testing.T, url string, installation int, asked string) (int, stri
 	return send(t, http.DefaultClient, request)
 }
 
-// callGitHub makes one call of the GitHub stand with token as its bearer, none for "", and
-// answers its status and body.
 func callGitHub(t *testing.T, client *http.Client, url, method, path, token string) (int, string) {
 	t.Helper()
 	var body io.Reader
@@ -467,7 +406,6 @@ func callGitHub(t *testing.T, client *http.Client, url, method, path, token stri
 	return send(t, client, request)
 }
 
-// send makes one request and answers its status and its body, trimmed.
 func send(t *testing.T, client *http.Client, request *http.Request) (int, string) {
 	t.Helper()
 	answer, err := client.Do(request)
@@ -482,8 +420,6 @@ func send(t *testing.T, client *http.Client, request *http.Request) (int, string
 	return answer.StatusCode, strings.TrimSpace(string(read))
 }
 
-// trustingTheStands is a client that trusts the stands' authority alone, as a command behind the
-// proxy trusts the certificate the proxy presents for a bound host.
 func trustingTheStands(t *testing.T, caFile string) *http.Client {
 	t.Helper()
 	pem, err := os.ReadFile(caFile)

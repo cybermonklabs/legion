@@ -37,46 +37,22 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// This file is the listener's half of the check c-dispatch-role-route: Dispatch's sends for a
-// route to a role, through the real Dispatch API and the real listener behind its real API auth,
-// over one NATS and one Postgres (the cross-service rig of dispatch_resolution_test.go). Dispatch
-// presents its own projected service-account token, which a local issuer mints and the listener
-// verifies; the listener takes a send's role mark from that principal alone. The reply routes'
-// rows are TestAReplyToARoleRouteAttemptComesFromTheRolesHolder in internal/dispatch/api.
-
 const (
-	// rigDispatchPrincipal is Dispatch's own service account, the principal the listener takes a
-	// role mark from (ENVOY_DISPATCH_PRINCIPAL).
 	rigDispatchPrincipal = "system:serviceaccount:dispatch:example-dispatch"
-	// rigSharedToken is the listener's shared bearer, ENVOY_API_TOKEN.
-	rigSharedToken = "listener-shared-token"
+	rigSharedToken       = "listener-shared-token"
 )
 
-// roleRouteRig is the dispatchRig with the listener Dispatch calls behind apiAuth: the shared
-// token, a projected-token verifier over a local issuer admitting Dispatch's account and one
-// other service's, and broker tokens over a stub broker. Dispatch presents its account token from
-// tokenFile. Every send that reaches the listener passes sends first.
 type roleRouteRig struct {
 	*dispatchRig
-	issuer clusterIssuer
-	// listener is the cold listener's /v1 behind apiAuth, as Dispatch reaches it, and url where
-	// it is served.
+	issuer   clusterIssuer
 	listener http.Handler
 	url      string
 	sends    *sendWatch
 	broker   *ciphertokentest.StubBroker
 	caller   *ciphertokentest.Caller
-	// nats is the rig's own NATS account: testnats gives each subtest an account of its own, so
-	// a session a row registers stands in on this one, where the rig's listeners are.
-	nats string
-	// resume is one pass of the rig's Dispatch's delivery sweep (dispatchapi.Background
-	// ResumeDeliveries), which the maintenance loop runs once a minute in cmd/dispatch.
-	resume func(context.Context) error
+	nats     string
 }
 
-// sendWatch stands in front of the listener's /v1 and records the answer of every POST
-// /v1/messages/send, and runs, once, the step a row sets to happen after Dispatch resolved a
-// send's target and before the send arrives.
 type sendWatch struct {
 	mu      sync.Mutex
 	before  func()
@@ -114,14 +90,12 @@ func (s *sendWatch) wrap(next http.Handler) http.Handler {
 	})
 }
 
-// beforeNextSend sets the step the next send runs before it reaches the listener.
 func (s *sendWatch) beforeNextSend(step func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.before = step
 }
 
-// answered is every send answer recorded so far.
 func (s *sendWatch) answered() []watchedSend {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,15 +137,12 @@ func newRoleRouteRig(t *testing.T, configureRelay ...func(*sessionRelays)) *role
 		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t),
 	}
 	tokenFile := accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
-	rig.dispatch, rig.resume = roleRouteDispatchMux(t, rig.database, server.URL, warm.client, func(input *dispatchapi.DepsInput) {
+	rig.dispatch = roleRouteDispatchMux(t, rig.database, server.URL, warm.client, func(input *dispatchapi.DepsInput) {
 		presentAccountToken(input, tokenFile)
 	})
 	return rig
 }
 
-// register registers sessionID through the warm listener on consumer delivery, with a stand-in of
-// its own on the rig's NATS account taking its frames, as registerSession does; a registration of
-// a session that ran before, the same id coming back, is one too.
 func (rig *roleRouteRig) register(t *testing.T, sessionID, title string) *rigSession {
 	t.Helper()
 	standIn := startSessionStandIn(t, rig.nats, sessionID, answerDone)
@@ -192,8 +163,6 @@ func (rig *roleRouteRig) register(t *testing.T, sessionID, title string) *rigSes
 	return &rigSession{id: sessionID, title: title, standIn: standIn}
 }
 
-// accountTokenFile writes token into a file of its own, as the kubelet projects Dispatch's
-// service-account token, and returns its path.
 func accountTokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch-account-token")
@@ -201,8 +170,6 @@ func accountTokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// rotateAccountToken replaces the token in path at once, as the kubelet rewrites a projected
-// token before it expires.
 func rotateAccountToken(t *testing.T, path, token string) {
 	t.Helper()
 	next := path + ".next"
@@ -214,14 +181,9 @@ func rotateAccountToken(t *testing.T, path, token string) {
 	}
 }
 
-// roleRouteDispatchMux is the real Dispatch API over database, built as cmd/dispatch builds it,
-// calling the listener at envoyURL with the credential configure gives it, and queueing a
-// person's targeted message for a session no store of the listener's holds through publisher. It
-// returns one pass of that API's delivery sweep beside it, which cmd/dispatch's maintenance loop
-// runs once a minute.
 func roleRouteDispatchMux(
 	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, configure func(*dispatchapi.DepsInput),
-) (http.Handler, func(context.Context) error) {
+) http.Handler {
 	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
 	if err != nil {
@@ -248,10 +210,10 @@ func roleRouteDispatchMux(
 	mux := http.NewServeMux()
 	background := dispatchapi.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
-	return mux, background.ResumeDeliveries
+	relayIntentsBeside(t, database, broker, background)
+	return mux
 }
 
-// rigMessage is a targeted message as Dispatch's create answers it, with its attempts.
 type rigMessage struct {
 	ID         string `json:"id"`
 	Deliveries []struct {
@@ -261,10 +223,6 @@ type rigMessage struct {
 	} `json:"deliveries"`
 }
 
-// requireNotKept fails the test unless answers is the listener's one answer to a send marked with
-// role that kept nothing: 404, code role_not_kept (listenerwire.CodeRoleNotKept, spelled here so
-// the row also runs against a listener that predates the code, and fails there on it), reason
-// unclaimed, its error saying why.
 func requireNotKept(t *testing.T, answers []watchedSend, role string) {
 	t.Helper()
 	var refusal struct {
@@ -279,26 +237,38 @@ func requireNotKept(t *testing.T, answers []watchedSend, role string) {
 	}
 }
 
-// dispatchRoleMessage has the person send body to role through handler, as a message on issue
-// key, and returns it once its first attempt has settled, or, for an attempt Dispatch keeps
-// sending again until the role has a holder, as it stands, pending (a targeted message's create
-// sends before it answers).
-func dispatchRoleMessage(t *testing.T, handler http.Handler, key, role, body string) rigMessage {
+func (rig *roleRouteRig) ownDispatch(t *testing.T, envoyURL, title string, configure func(*dispatchapi.DepsInput)) (*dispatchRig, string) {
 	t.Helper()
-	created := httptest.NewRecorder()
-	handler.ServeHTTP(created, roleMessageRequest(t, key, role, body))
-	return roleMessageCreated(t, role, created)
+	own := &dispatchRig{database: migratedDispatchDatabase(t)}
+	own.dispatch = roleRouteDispatchMux(t, own.database, envoyURL, rig.warm.client, configure)
+	return own, own.issueKey(t, title)
 }
 
-// roleMessageRequest is the person's send of body to role, as a message on issue key.
+func (rig *dispatchRig) roleMessage(t *testing.T, key, role, body string) rigMessage {
+	t.Helper()
+	created := httptest.NewRecorder()
+	rig.dispatch.ServeHTTP(created, roleMessageRequest(t, key, role, body))
+	message := roleMessageCreated(t, role, created)
+	rig.readRoleMessage(t, &message, "the relay's first try of the message to role:"+role, tried)
+	return message
+}
+
+func (rig *dispatchRig) readRoleMessage(t *testing.T, message *rigMessage, what string, done func(relayTry) bool) {
+	t.Helper()
+	try := rig.awaitTry(t, what, messageTry, done, message.ID)
+	delivery := &message.Deliveries[0]
+	delivery.SessionID, delivery.State, delivery.Error = "", try.attempt.State, try.attempt.Error
+	if try.attempt.SessionID != nil {
+		delivery.SessionID = *try.attempt.SessionID
+	}
+}
+
 func roleMessageRequest(t *testing.T, key, role, body string) *http.Request {
 	t.Helper()
 	return dispatchRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
 		map[string]any{"body": body, "target": "role:" + role, "delivery": rigDeliveryMode}, rigUserHeader, rigHuman)
 }
 
-// roleMessageCreated is the message to role Dispatch's create answered in created, with its one
-// attempt.
 func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRecorder) rigMessage {
 	t.Helper()
 	if created.Code != http.StatusCreated {
@@ -311,45 +281,6 @@ func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRec
 	return message
 }
 
-// dispatchRoleMessageOnClock is dispatchRoleMessage through handler, a Dispatch whose API runs on
-// fake (DepsInput.Clock), for a send whose tries fail until the row acts. The send runs on a
-// goroutine of its own (serveOnItsOwn), and fake stands where it stood until the sender's first
-// pause, so its moment is the first try's. Each time the sender pauses before a take-over retry
-// (takeoverRetry, which sleeps on the API's clock), the row runs paused with the pause's number,
-// from 1, and then moves fake to the end of that pause: only once a timer is armed at exactly the
-// deadline Dispatch's backoff names, that pause (takeoverPauses) after the end of the one before,
-// the first one's after the first try. It returns the message once Dispatch answered, and fails
-// the test once the shared wait gives up on an answer or that deadline.
-func dispatchRoleMessageOnClock(t *testing.T, handler http.Handler, fake *clocktest.Fake, key, role, body string, paused func(pause int)) rigMessage {
-	t.Helper()
-	// The request ends with the test, so a send a failed row left paused on fake returns.
-	answered := serveOnItsOwn(handler, roleMessageRequest(t, key, role, body).WithContext(t.Context()))
-	pauses := takeoverPauses()
-	first := fake.Now()
-	end := first
-	for n := 1; ; n++ {
-		end = end.Add(pauses[min(n, len(pauses))-1])
-		var created *httptest.ResponseRecorder
-		testwait.Until(t, fmt.Sprintf("Dispatch's answer to the message to role:%s, or its take-over retry pause %d armed to end %s after its first try", role, n, end.Sub(first)),
-			func() (string, bool) {
-				select {
-				case created = <-answered:
-					return "Dispatch answered", true
-				default:
-				}
-				armed := fake.Armed()
-				return fmt.Sprintf("no answer; armed on Dispatch's clock: %v", armed), slices.ContainsFunc(armed, end.Equal)
-			})
-		if created != nil {
-			return roleMessageCreated(t, role, created)
-		}
-		paused(n)
-		fake.Set(end)
-	}
-}
-
-// roleMention has the person post body on issue key mentioning role, and returns the comment and
-// its mention's first attempt once that attempt has settled.
 func (rig *roleRouteRig) roleMention(t *testing.T, key, role, body string) (string, rigDelivery) {
 	t.Helper()
 	created := rig.asHuman(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
@@ -369,9 +300,6 @@ func (rig *roleRouteRig) roleMention(t *testing.T, key, role, body string) (stri
 	return comment.ID, settled[0]
 }
 
-// claimRoleAs has sessionID claim role outright through the warm listener's claim route, as a
-// session's plugin does, and answers what went wrong, "" when the claim landed. It returns rather
-// than failing the test, since a row also runs it from the listener's own goroutine.
 func (rig *roleRouteRig) claimRoleAs(sessionID, role string) string {
 	if recorder := postRoleClaim(roleSetHandler(rig.warm, rigMachineID, rig.warm.delivery.logger), sessionID, role, "", false); recorder.Code != http.StatusOK {
 		return fmt.Sprintf("%s claims %s: status %d %s", sessionID, role, recorder.Code, recorder.Body.String())
@@ -386,10 +314,6 @@ func (rig *roleRouteRig) claim(t *testing.T, sessionID, role string) {
 	}
 }
 
-// crash stops a session as a process that died does: its relay subscription goes with its
-// connection, and its registration ages past the live window of the rig's session clock, which
-// both listeners judge it by, with nothing else of it changed, so the listener still holds its
-// consumer and the role's claim still names it.
 func (rig *roleRouteRig) crash(t *testing.T, s *rigSession) {
 	t.Helper()
 	s.standIn.close()
@@ -415,12 +339,6 @@ func (rig *roleRouteRig) crash(t *testing.T, s *rigSession) {
 	}
 }
 
-// heard waits through the shared wait until a copy of each of texts has reached s, then reads
-// what else reached s by a later action rather than a window: the frames that reach s before a
-// marker stored on s's agent subject (relayedBeforeMarker). s's consumer follows its agent subject
-// alone (register has it follow no topic), so every copy the stream held for s when the marker
-// was stored reaches s before the marker. It answers the frames read that carry each of texts and
-// of watched, by the text each carries; a frame that carries none of them is passed over.
 func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watched ...string) map[string][]relayedFrame {
 	t.Helper()
 	all := slices.Concat(texts, watched)
@@ -450,8 +368,6 @@ func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watc
 	return frames
 }
 
-// receivedOnce reports, with Errorf so the row's replies still run, each of texts that did not
-// reach s exactly once, and each copy that does not carry role as its mark when role is set.
 func receivedOnce(t *testing.T, s *rigSession, role string, frames map[string][]relayedFrame, texts ...string) {
 	t.Helper()
 	for _, text := range texts {
@@ -466,8 +382,6 @@ func receivedOnce(t *testing.T, s *rigSession, role string, frames map[string][]
 	}
 }
 
-// reply posts sessionID's reply callback, a body or an error, on attempt 1 of a message or a
-// comment ("messages" or "comments", id), through Dispatch.
 func (rig *roleRouteRig) reply(t *testing.T, kind, id, sessionID string, reply map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": sessionID}
@@ -475,8 +389,6 @@ func (rig *roleRouteRig) reply(t *testing.T, kind, id, sessionID string, reply m
 	return rig.asSession(t, http.MethodPost, "/api/v1/"+kind+"/"+id+"/reply", reply)
 }
 
-// listenerSend is one POST /v1/messages/send made straight to the listener Dispatch calls, as a
-// Dispatch send with role set, presenting authorize; connectedOnly asks for a running session.
 func listenerSend(handler http.Handler, target, role, key, authorize string, connectedOnly bool) *httptest.ResponseRecorder {
 	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"from %s","payload":"{}","idempotency_key":%q,"role":%q,"connected_only":%t}`, target, key, key, role, connectedOnly)
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body))
@@ -490,22 +402,13 @@ func listenerSend(handler http.Handler, target, role, key, authorize string, con
 	return recorder
 }
 
-// refusedForRole fails the test unless response is the 403 naming the field role.
 func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	requireRefusalNaming(t, what, response.Code, response.Body.String(), http.StatusForbidden, "role")
 }
 
-// Dispatch sends a mention and a message for a route to role R whose holder is past the live
-// window; each goes to the holder's own session, marked with R. The rows are c-dispatch-role-route's
-// (1), (2), (5) and (6) and more, (7) to (10); (3) and (4) are the reply routes' alone, in
-// internal/dispatch/api. Dispatch on its Google identity is
-// TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers.
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
-	// The rows sharing this rig run one after another: its sendWatch runs the step a row sets
-	// on whichever send reaches the listener next, and row (8) gives the cold listener a wake
-	// reporter of its own while it runs. Row (2) has its own rig to isolate its relay clock.
 	rig := newRoleRouteRig(t)
 	key := rig.issueKey(t, "Role-route sends")
 
@@ -514,8 +417,8 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		holder := rig.register(t, "ses_route_takeover_a", "Holder A")
 		rig.claim(t, holder.id, role)
 		rig.crash(t, holder)
-		message := dispatchRoleMessage(t, rig.dispatch, key, role, "Takeover message one")
-		failing := dispatchRoleMessage(t, rig.dispatch, key, role, "Takeover message two")
+		message := rig.roleMessage(t, key, role, "Takeover message one")
+		failing := rig.roleMessage(t, key, role, "Takeover message two")
 		comment, attempt := rig.roleMention(t, key, role, "Takeover mention one")
 		failingComment, _ := rig.roleMention(t, key, role, "Takeover mention two")
 		for _, delivery := range append(message.Deliveries, failing.Deliveries...) {
@@ -547,8 +450,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	})
 
 	t.Run("(2) no takeover, the holder continues: it receives each once, and its reply is accepted", func(t *testing.T) {
-		// A rig of this row's own keeps other rows' unanswered frames from satisfying its
-		// receipt-deadline witness and leaves their relay retries on the real clock.
 		relayClock := clocktest.New(time.Now())
 		rig := newRoleRouteRig(t, func(relays *sessionRelays) {
 			relays.clock = relayClock
@@ -558,12 +459,9 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		holder := rig.register(t, "ses_route_continues", "Holder")
 		rig.claim(t, holder.id, role)
 		rig.crash(t, holder)
-		message := dispatchRoleMessage(t, rig.dispatch, key, role, "Continues message")
+		message := rig.roleMessage(t, key, role, "Continues message")
 		comment, _ := rig.roleMention(t, key, role, "Continues mention")
 
-		// End the unanswered frame's receipt wait, then hold the relay's pause timer. Opening
-		// the replacement subscription cannot let the old epoch send again: only the new
-		// epoch's registration can end this pause, by cancelling the old run (sessionRelays.apply).
 		expireReceiptWait(t, relayClock)
 		testwait.Until(t, "the offline relay to pause on the held clock", func() (int, bool) {
 			pauses := len(edgeSessionLogLines(rig.deliveryLog.String(), "INFO", relayPausedPrefix, holder.id))
@@ -609,15 +507,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Fatalf("a send with role from Dispatch's principal: status %d body %s, want 200", accepted.Code, accepted.Body.String())
 		}
 
-		// Dispatch's own client and token source, calling a listener of the row's own whose
-		// verifier judges a token's exp on a clock the row moves (oidc.NewWithKeysOn). The first
-		// send presents the token the file holds. The file is then rewritten with a new token, as
-		// the kubelet rewrites a projected token before it expires, and the verifier's clock is
-		// moved past the first token's exp, so the listener refuses that token (checked). The next
-		// send is made only on the rotated token: a Dispatch that kept the token it read first
-		// would present the refused one on both of its tries, and a send for a role is made on no
-		// other credential (dispatchenvoy.Client.do). The rig's listener keeps the wall clock, so
-		// the tokens the other rows present stay live.
 		verifierClock := clocktest.New(time.Now())
 		keys, err := oidc.NewKeys(testwait.Context(t), rig.issuer.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
@@ -635,10 +524,10 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		expiry := time.Unix(claims["exp"].(int64), 0)
 		firstToken := rig.issuer.issuer.Mint(t, rig.issuer.key, claims)
 		tokenFile := accountTokenFile(t, firstToken)
-		refreshing, _ := roleRouteDispatchMux(t, rig.database, server.URL, rig.warm.client, func(input *dispatchapi.DepsInput) {
+		refreshing, refreshingKey := rig.ownDispatch(t, server.URL, "Role-route sends on a refreshed token", func(input *dispatchapi.DepsInput) {
 			presentAccountToken(input, tokenFile)
 		})
-		first := dispatchRoleMessage(t, refreshing, key, role, "Principal message before the rotation")
+		first := refreshing.roleMessage(t, refreshingKey, role, "Principal message before the rotation")
 		if got := first.Deliveries[0]; got.State != "sent" || got.SessionID != holder.id || got.Error != nil {
 			t.Fatalf("the send on the first token = %+v, want sent to %s", got, holder.id)
 		}
@@ -649,7 +538,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		if expired := listenerSend(expiring, holder.id, role, "principal-expired", "Bearer "+firstToken, false); expired.Code != http.StatusUnauthorized {
 			t.Fatalf("premise: the first token, once the listener's clock passed its exp: status %d body %s, want 401", expired.Code, expired.Body.String())
 		}
-		second := dispatchRoleMessage(t, refreshing, key, role, "Principal message after the rotation")
+		second := refreshing.roleMessage(t, refreshingKey, role, "Principal message after the rotation")
 		if got := second.Deliveries[0]; got.State != "sent" || got.SessionID != holder.id || got.Error != nil {
 			t.Fatalf("the send after the first token expired = %+v, want sent to %s on the rotated token", got, holder.id)
 		}
@@ -666,7 +555,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		rig.sends.beforeNextSend(func() { claimed <- rig.claimRoleAs(next.id, role) })
 		before := len(rig.sends.answered())
 
-		message := dispatchRoleMessage(t, rig.dispatch, key, role, "Moved message")
+		message := rig.roleMessage(t, key, role, "Moved message")
 		if failure := testwait.Receive(t, "B's claim of "+role+", made after Dispatch resolved A and before the send reached the listener", claimed); failure != "" {
 			t.Fatal(failure)
 		}
@@ -684,10 +573,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Errorf("the attempt = %+v, want sent, naming %s, the holder Dispatch resolved", got, holder.id)
 		}
 		receivedOnce(t, next, role, rig.heard(t, next, []string{"Moved message"}), "Moved message")
-		// A's stand-in takes what the stream holds on A's agent subject alone, and the listener
-		// kept the send on the role's kept lane, whose handover forwards it to the role's holder,
-		// B. So once B's copy has arrived, A's subject holds no copy, and a marker stored there
-		// reaches A with no copy before it.
 		if stored := rig.storedWith(t, contracts.LegacyAgentSubject(holder.id), "Moved message"); stored != 0 {
 			t.Errorf("A's agent subject holds %d copies of the message kept for %s, want none", stored, role)
 		}
@@ -700,28 +585,23 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		const role = "route-no-identity"
 		holder := rig.register(t, "ses_route_no_identity", "Holder")
 		rig.claim(t, holder.id, role)
-		shared, _ := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
+		shared, sharedKey := rig.ownDispatch(t, rig.url, "Role-route sends with no identity", func(input *dispatchapi.DepsInput) {
 			input.EnvoyToken = rigSharedToken
 		})
 		before := len(rig.sends.answered())
-		refused := dispatchRoleMessage(t, shared, key, role, "No-identity message")
+		refused := shared.roleMessage(t, sharedKey, role, "No-identity message")
 		got := refused.Deliveries[0]
 		if got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "ENVOY_ACCOUNT_TOKEN_FILE") ||
 			!strings.Contains(*got.Error, "Dispatch's identity at the Envoy listener") {
 			t.Fatalf("the send for %s from a Dispatch with no identity = %+v, want failed, its reason naming ENVOY_ACCOUNT_TOKEN_FILE and the README section", role, got)
 		}
-		// Dispatch refuses a send for a role it presents no identity for before it calls the
-		// listener (dispatchenvoy.ErrNoListenerIdentity), and every send that reaches the listener
-		// passes the rig's sendWatch: none reached it.
 		if sent := rig.sends.answered()[before:]; len(sent) != 0 {
 			t.Fatalf("a Dispatch with no identity made %d sends to the listener for the send for %s it refused (%+v), want none", len(sent), role, sent)
 		}
-		sent := dispatchRoleMessage(t, rig.dispatch, key, role, "Identity message")
+		sent := rig.roleMessage(t, key, role, "Identity message")
 		if got := sent.Deliveries[0]; got.State != "sent" || got.SessionID != holder.id || got.Error != nil {
 			t.Fatalf("control: the send for %s from a Dispatch with its identity = %+v, want sent to %s", role, got, holder.id)
 		}
-		// The send with Dispatch's identity is the later action: its copy, and the marker after
-		// it, reach the holder after any copy of the refused send.
 		frames := rig.heard(t, holder, []string{"Identity message"}, "No-identity message")
 		if unmarked := frames["No-identity message"]; len(unmarked) != 0 {
 			t.Fatalf("the holder received %d copies of a send Dispatch refused, the first marked %q; want none", len(unmarked), roleOf(unmarked))
@@ -729,9 +609,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		receivedOnce(t, holder, role, frames, "Identity message")
 	})
 
-	// sendAfterRelease has the role's claim deleted, as the reaper deletes a released pod's,
-	// between Dispatch's lookup of role and its send of body, and has the person send body to role.
-	// It returns the message as its create answered, and the listener's answers to its send.
 	sendAfterRelease := func(t *testing.T, role, body string) (rigMessage, []watchedSend) {
 		t.Helper()
 		claims, err := rig.warm.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -741,14 +618,12 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		released := make(chan error, 1)
 		rig.sends.beforeNextSend(func() { released <- claims.Delete(role) })
 		before := len(rig.sends.answered())
-		message := dispatchRoleMessage(t, rig.dispatch, key, role, body)
+		message := rig.roleMessage(t, key, role, body)
 		if err := testwait.Receive(t, "the delete of "+role+"'s claim, made after Dispatch's lookup and before the send reached the listener", released); err != nil {
 			t.Fatalf("delete role %s's claim: %v", role, err)
 		}
-		return message, rig.sends.answered()[before:]
+		return message, rig.sends.answered()[before : before+1]
 	}
-	// releasedBeforeSend is sendAfterRelease, and it fails the test unless the listener refused the
-	// send 404 with code role_not_kept and kept nothing, and Dispatch kept the attempt pending.
 	releasedBeforeSend := func(t *testing.T, role, body string) rigMessage {
 		t.Helper()
 		message, answers := sendAfterRelease(t, role, body)
@@ -761,8 +636,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 		return message
 	}
-	// settleForTest ends the message's attempt 1 if it is still pending, so a later row's sweep
-	// does not send it.
 	settleForTest := func(t *testing.T, message rigMessage) {
 		if _, err := rig.database.Pool.Exec(context.Background(), `
 			update message_deliveries set state = 'failed', error = 'ended by the test'
@@ -770,9 +643,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Errorf("end message %s's pending attempt: %v", message.ID, err)
 		}
 	}
-	// resumeAfter moves the message's attempt back by age, as if it had opened that long ago, and
-	// runs one pass of the delivery sweep, returning the listener's answers to its sends.
-	resumeAfter := func(t *testing.T, message rigMessage, age time.Duration) []watchedSend {
+	resumeAfter := func(t *testing.T, message rigMessage, age time.Duration, untilSettled bool) []watchedSend {
 		t.Helper()
 		if _, err := rig.database.Pool.Exec(t.Context(), `
 			update message_deliveries set created_at = now() - make_interval(secs => $2)
@@ -780,12 +651,21 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Fatalf("move message %s's attempt back by %s: %v", message.ID, age, err)
 		}
 		before := len(rig.sends.answered())
-		if err := rig.resume(t.Context()); err != nil {
-			t.Fatalf("run the delivery sweep: %v", err)
-		}
+		moved := rig.awaitTry(t, "message "+message.ID+"'s attempt as the move left it", messageTry, func(relayTry) bool { return true }, message.ID)
+		rig.awaitTry(t, "the relay's next try of message "+message.ID, messageTry, func(try relayTry) bool {
+			return settled(try) || (!untilSettled && try.tries > moved.tries)
+		}, message.ID)
 		return rig.sends.answered()[before:]
 	}
-	// attemptOf is the message's attempt 1 as Dispatch's store holds it now.
+	requireEachNotKept := func(t *testing.T, answers []watchedSend, role string) {
+		t.Helper()
+		if len(answers) == 0 {
+			t.Fatalf("the listener answered no send for role %s, want each refused 404 role_not_kept", role)
+		}
+		for _, answer := range answers {
+			requireNotKept(t, []watchedSend{answer}, role)
+		}
+	}
 	attemptOf := func(t *testing.T, message rigMessage) (state string, failure *string) {
 		t.Helper()
 		if err := rig.database.Pool.QueryRow(t.Context(), `
@@ -811,9 +691,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		t.Cleanup(func() { _ = wakes.Unsubscribe() })
 
 		message := releasedBeforeSend(t, role, "Released message")
-		// The rows after this one run the delivery sweep, which would send this pending attempt
-		// again once it is a minute old; it is settled here so each of their sweeps sends only
-		// the attempt the row is about.
 		t.Cleanup(func() { settleForTest(t, message) })
 		awaitWake(t, wakes, wakeKindRole, role)
 	})
@@ -822,31 +699,30 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		const role = "route-released-taken"
 		holder := rig.register(t, "ses_route_released_taken_a", "Holder A")
 		rig.claim(t, holder.id, role)
-		// Check receipt across the holder gap without depending on the first send's status.
 		message, _ := sendAfterRelease(t, role, "Taken message")
 		next := rig.register(t, "ses_route_released_taken_b", "Holder B")
 		rig.claim(t, next.id, role)
-		resumeAfter(t, message, 2*time.Minute)
+		resumeAfter(t, message, 2*time.Minute, true)
 		receivedOnce(t, next, role, rig.heard(t, next, []string{"Taken message"}), "Taken message")
 		if state, failure := attemptOf(t, message); state != "sent" || failure != nil {
 			t.Fatalf("the attempt is %s (error %v) once B holds %s, want sent", state, failure, role)
 		}
 	})
 
-	t.Run("(8b) R's claim is gone before the send arrives and no session takes R: each sweep inside the hour sends again and keeps the attempt pending, and the first send past the hour settles it failed with the listener's reason", func(t *testing.T) {
+	t.Run("(8b) R's claim is gone before the send arrives and no session takes R: each try of the relay inside the hour sends again and keeps the attempt pending, and the first send past the hour settles it failed with the listener's reason", func(t *testing.T) {
 		const role = "route-released-unclaimed"
 		holder := rig.register(t, "ses_route_released_unclaimed_a", "Holder A")
 		rig.claim(t, holder.id, role)
 		message := releasedBeforeSend(t, role, "Unclaimed message")
 
-		requireNotKept(t, resumeAfter(t, message, 2*time.Minute), role)
+		requireEachNotKept(t, resumeAfter(t, message, 2*time.Minute, false), role)
 		if state, failure := attemptOf(t, message); state != "pending" || failure != nil {
-			t.Fatalf("the attempt is %s (error %v) after a sweep inside the hour, want pending", state, failure)
+			t.Fatalf("the attempt is %s (error %v) after a try inside the hour, want pending", state, failure)
 		}
-		requireNotKept(t, resumeAfter(t, message, 61*time.Minute), role)
+		requireEachNotKept(t, resumeAfter(t, message, 61*time.Minute, true), role)
 		state, failure := attemptOf(t, message)
 		if state != "failed" || failure == nil || !strings.Contains(*failure, "nothing was kept, because the send names no source_session") {
-			t.Fatalf("the attempt is %s (error %v) after a sweep past the hour, want failed naming why nothing was kept", state, failure)
+			t.Fatalf("the attempt is %s (error %v) after a try past the hour, want failed naming why nothing was kept", state, failure)
 		}
 	})
 
@@ -881,25 +757,10 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 				if err := testwait.Receive(t, "the delete of "+role+"'s claim, made before the mention's send reached the listener", released); err != nil {
 					t.Fatalf("delete role claim before send: %v", err)
 				}
-				requireNotKept(t, rig.sends.answered()[before:], role)
-				var state string
-				var failure *string
-				var free bool
-				readAttempt := func() {
-					t.Helper()
-					if err := rig.database.Pool.QueryRow(t.Context(), `
-						select state, error, claimed_at is null from comment_deliveries
-						where comment_id = $1 and target = $2 and attempt = 1`,
-						comment.ID, "role:"+role).Scan(&state, &failure, &free); err != nil {
-						t.Fatalf("read the mention attempt: %v", err)
-					}
-				}
-				testwait.Eventually(t, "the mention gives back its claim or settles", func() bool {
-					readAttempt()
-					return free || state != "pending"
-				})
-				if state != "pending" || !free || failure != nil {
-					t.Fatalf("after the refusal: state %s, claim free=%t, error %v; want the original attempt pending and unclaimed", state, free, failure)
+				requireNotKept(t, rig.sends.answered()[before:before+1], role)
+				backedOff := rig.awaitTry(t, "the relay to back the refused mention off", mentionTry, tried, comment.ID, "role:"+role)
+				if got := backedOff.attempt; got.State != "pending" || got.Error != nil || backedOff.tries < 1 || !backedOff.claimed {
+					t.Fatalf("after the refusal: %s; want the original attempt pending under the relay's claim, its try backed off", backedOff)
 				}
 				age := 61 * time.Minute
 				if recoverHolder {
@@ -913,22 +774,16 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 				if recoverHolder {
 					next := rig.register(t, "ses_"+role+"_b", "Holder B")
 					rig.claim(t, next.id, role)
-					if err := rig.resume(t.Context()); err != nil {
-						t.Fatalf("resume owed mentions: %v", err)
-					}
 					receivedOnce(t, next, role, rig.heard(t, next, []string{body}), body)
-					readAttempt()
-					if state != "sent" || failure != nil {
-						t.Fatalf("after B claims the role: state %s, error %v; want sent", state, failure)
+					sent := rig.awaitTry(t, "the relay to settle the mention once B holds "+role, mentionTry, settled, comment.ID, "role:"+role)
+					if got := sent.attempt; got.State != "sent" || got.Error != nil {
+						t.Fatalf("after B claims the role: %s; want sent", sent)
 					}
 					return
 				}
-				if err := rig.resume(t.Context()); err != nil {
-					t.Fatalf("resume owed mentions: %v", err)
-				}
-				readAttempt()
-				if state != "failed" || failure == nil || !strings.Contains(*failure, "nothing was kept, because the send names no source_session") {
-					t.Fatalf("after the hour: state %s, error %v; want failed with the listener's reason", state, failure)
+				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", mentionTry, settled, comment.ID, "role:"+role)
+				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "nothing was kept, because the send names no source_session") {
+					t.Fatalf("after the hour: %s; want failed with the listener's reason", failed)
 				}
 			})
 		}
@@ -968,20 +823,15 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		holder := rig.register(t, "ses_route_token_late", "Holder")
 		rig.claim(t, holder.id, role)
 		path := filepath.Join(t.TempDir(), "dispatch-account-token")
-		retries := clocktest.New(time.Now())
-		late, _ := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
+		late, lateKey := rig.ownDispatch(t, rig.url, "Role-route sends before the token is there", func(input *dispatchapi.DepsInput) {
 			presentAccountToken(input, path)
-			input.Clock = retries
 		})
-		token := rig.issuer.token(t, rigDispatchPrincipal)
-		// The kubelet's first write of the projected token, once the send's first try found the
-		// file empty and Dispatch paused before trying again: the file is written whole and
-		// renamed into place.
-		message := dispatchRoleMessageOnClock(t, late, retries, key, role, text, func(pause int) {
-			if pause == 1 {
-				rotateAccountToken(t, path, token)
-			}
-		})
+		message := late.roleMessage(t, lateKey, role, text)
+		if got := message.Deliveries[0]; got.State != "pending" || got.Error != nil {
+			t.Fatalf("premise: the first try with no token in the file left the attempt %+v, want pending, backed off", got)
+		}
+		rotateAccountToken(t, path, rig.issuer.token(t, rigDispatchPrincipal))
+		late.readRoleMessage(t, &message, "the relay to settle the message once the token file holds a token", settled)
 		if got := message.Deliveries[0]; got.State != "sent" || got.SessionID != holder.id || got.Error != nil {
 			t.Fatalf("the attempt begun before the token file held a token = %+v, want sent to %s once the file held one", got, holder.id)
 		}
@@ -992,20 +842,12 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	})
 }
 
-// Dispatch on its Google identity (ENVOY_ACCOUNT_GOOGLE_AUDIENCE) whose metadata server does not
-// answer for a moment, as one that restarts does: the attempt of a send for a role is tried again
-// and sent, marked.
 func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers(t *testing.T) {
 	// Not parallel: t.Setenv sets GCE_METADATA_HOST for the whole process, since googleidentity
-	// reads the metadata server's host from the process's environment alone, and t.Setenv refuses
-	// a test that runs in parallel.
 	rig := newRoleRouteRig(t)
-	key := rig.issueKey(t, "Role-route sends on Google identity")
 	const role, text = "route-metadata-outage", "Message sent once the metadata server answers"
 	holder := rig.register(t, "ses_route_metadata_outage", "Holder")
 	rig.claim(t, holder.id, role)
-	// The metadata server drops its first four connections, as one that restarts does, and then
-	// mints the identity token the rig's listener verifies as Dispatch's principal.
 	token := rig.issuer.token(t, rigDispatchPrincipal)
 	var asked atomic.Int32
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1027,13 +869,12 @@ func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataSer
 	}))
 	defer metadata.Close()
 	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
-	retries := clocktest.New(time.Now())
-	google, _ := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
+	google, key := rig.ownDispatch(t, rig.url, "Role-route sends on Google identity", func(input *dispatchapi.DepsInput) {
 		input.EnvoyAccountTokenFile = ""
 		input.EnvoyGoogleAudience = "envoy-listener"
-		input.Clock = retries
 	})
-	message := dispatchRoleMessageOnClock(t, google, retries, key, role, text, func(int) {})
+	message := google.roleMessage(t, key, role, text)
+	google.readRoleMessage(t, &message, "the relay to settle the message once the metadata server answers", settled)
 	if got := message.Deliveries[0]; got.State != "sent" || got.SessionID != holder.id || got.Error != nil {
 		t.Fatalf("the attempt begun while the metadata server did not answer = %+v, want sent to %s once it answered", got, holder.id)
 	}
@@ -1046,7 +887,6 @@ func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataSer
 	}
 }
 
-// roleOf is the role mark of the first of frames, "" when there is none.
 func roleOf(frames []relayedFrame) string {
 	if len(frames) == 0 {
 		return ""
@@ -1054,7 +894,6 @@ func roleOf(frames []relayedFrame) string {
 	return frames[0].item.Role
 }
 
-// v1Routes is d's /v1 mux, with no API auth in front of it.
 func v1Routes(t *testing.T, d *listenerDeps) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()

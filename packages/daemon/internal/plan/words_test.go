@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Words is the one spelling of steps that the settings, register_plan's answer, a plan node and
-// `legion config check` show: each step as a plan writes it, in order, and no step as an empty
-// list on the wire, never null.
 func TestWordsSpellEachStepAsAPlanWritesItAndNoStepAsAnEmptyList(t *testing.T) {
 	got := Words([]Step{{Role: "implementer"}, {Role: "reviewer", Key: "r"}, {Role: "acceptance", Key: "owner"}})
 	if want := []string{"implementer", "reviewer:r", "acceptance:owner"}; !reflect.DeepEqual(got, want) {
@@ -22,19 +19,12 @@ func TestWordsSpellEachStepAsAPlanWritesItAndNoStepAsAnEmptyList(t *testing.T) {
 	}
 }
 
-// TestTheReachOfAJoin holds the one Go rule of how far a join reaches, which plan's joins, the
-// workflow's Walk.joinAt and joinedTable, and its start of a held retro each read: JoinEnd is the
-// place of the last step that runs together with the step at a place, and JoinStart the place of
-// the first step of its join, each that place itself where the step runs alone. Neither asks
-// together of a place outside 2 to n, the count of steps: the step at place 1 runs together with
-// no step before it, whatever its stored flag says.
 func TestTheReachOfAJoin(t *testing.T) {
 	t.Parallel()
 	const F, T = false, true
 	type reach struct{ at, want int }
 	for _, tc := range []struct {
-		name string
-		// together[p-1] says whether the step at place p runs together with the step before it.
+		name         string
 		together     []bool
 		ends, starts []reach
 	}{

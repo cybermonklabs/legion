@@ -86,10 +86,6 @@ func (l lateLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return l.Leases.Acquire(ctx)
 }
 
-// An overrun tick serves the period when it fell due, not the period when the loop finally took
-// it. The first overdue tick is kept, later overdue ticks are dropped, and the loop resumes on
-// the grid. A second process that comes late to the gate still agrees with the first process on
-// which periods its ticks belong to; otherwise it can take a period before the first's next tick.
 func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
 	t.Parallel()
 	const name, interval = "fired-moment-loop", time.Minute
@@ -118,14 +114,11 @@ func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
 		}
 	}
 
-	// The first pass runs from 12:01:50 to 12:04:05. The 12:02:50 tick is retained, but the
-	// 12:03:50 tick is dropped. The 12:04:50 tick then serves the period the retained tick did not.
 	firstTickSet := make(chan struct{})
 	overran := false
 	first := startLoggedLeasedLoop(t, fake, leasesOf(t, database), name, interval, func(ctx context.Context) {
 		if !overran {
 			overran = true
-			// Do not move the fake again until the test's Set has returned.
 			select {
 			case <-firstTickSet:
 				fake.Advance(2*interval + 15*time.Second)
@@ -140,9 +133,6 @@ func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
 	fire("the first process's tick after the overrun", at(4), 1)
 	requireTick(first, "the first process's tick after the overrun", at(4), true)
 
-	// Both processes take the 12:05:50 tick, but the second cannot take its lease until 12:07:05.
-	// By then the first process has served both 12:05 and 12:06, and both of the second's ticks
-	// must be refused, including its 12:06:50 tick taken a quarter of a minute late.
 	entered, release := make(chan struct{}), make(chan struct{})
 	secondLeases := leasesOf(t, storetest.SecondProcess(t, database))
 	second := startLoggedLeasedLoop(t, fake, lateLeases{Leases: secondLeases, entered: entered, release: release}, name, interval, func(context.Context) {})

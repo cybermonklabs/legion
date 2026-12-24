@@ -2,7 +2,6 @@
 
 package main
 
-// rssWatch reports no peak resident set size off Linux, where the census does not run.
 type rssWatch struct{}
 
 func watchRSS() *rssWatch { return &rssWatch{} }

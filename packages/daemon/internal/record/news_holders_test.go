@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// storedReaderRun obtains its identity from the store, then supplies a pure reader's run snapshot.
-// This follows openRun's fixture convention while allowing a task other than t.
 func storedReaderRun(t *testing.T, tx pgx.Tx, issue string, place StepPlace, role claim.Role, token claim.Token, entry int64) Run {
 	t.Helper()
 	run := start(t, tx, issue, place, token, planGivenAt)
@@ -22,7 +20,6 @@ func storedReaderRun(t *testing.T, tx pgx.Tx, issue string, place StepPlace, rol
 	return run
 }
 
-// noPhaseRows holds no report or open run. Before a start, the assigned step name is its holder.
 type noPhaseRows struct{ Store }
 
 func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
@@ -33,14 +30,6 @@ func (noPhaseRows) OpenRuns(context.Context, pgx.Tx, []string) ([]Run, error) {
 	return nil, nil
 }
 
-// A phase worker holds a member's phase, and only a phase worker does (PhaseHolder): admitted,
-// which Issue.RunWorkerAt reads as the architect's phase, has no phase holder, since a
-// member there has not started its work and its first phase's start carries its news; accepting,
-// which the owning architect holds, is named through NewsClaims.HolderOf and not here; a phase no
-// role works names none. A member in reviewing names its reviewer's claim, the worker of its role
-// where the issue's phases rows name no step's agent. Each member is read as the store reads an
-// issue whose run has no plan rows, with the one running step of the task default at its phase
-// (IssueStanding), which is how every member reaches PhaseHolder (NewsClaims.Member).
 func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -70,7 +59,6 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-// runReadsByIssue counts the open-run reads shared by all holders of one member.
 type runReadsByIssue struct {
 	Store
 	reads map[string]int
@@ -120,13 +108,6 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 	}
 }
 
-// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
-// impl-b), while the implementer's phases row now names a's impl-a, PhaseHolder answers impl-b's
-// claim for impl-b's step (RunOfStep) and impl-a's claim for impl-a's step, never the role's first run.
-//
-// The fault it catches is PhaseHolder selecting one run per role. Its control is replacing
-// RunOfStep(runs, member.Key, step) with the role's first open run among runs, so impl-b's
-// lookup sees a's impl-a run; newsAgent then rejects it and no holder is found for impl-b.
 func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -163,15 +144,6 @@ func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	}
 }
 
-// An acceptance step that runs is held by the architect that owns its member (NewsClaims.HolderOf),
-// and a held one by no claim, as a held step of a phase worker is (PhaseHolder): the acceptance of
-// a held issue with no plan rows, whose one step RunningOf does not mark held, and the acceptance of
-// a task held by its own task while another task of the plan runs.
-//
-// The fault it catches is acceptingStepOf reading every step at accepting (Issue.RunningAt), held
-// steps among them, so the owning architect was named the holder of a held acceptance. Its
-// controls drop one half of acceptingStepOf's hold check each: the held issue's case fails without
-// member.Hold, the held task's case without step.Held.
 func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-805", "LEGION-806"
@@ -227,9 +199,6 @@ func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
 	}
 }
 
-// owedHoldersStore is the Store ReadOwedHolders reads of one tree whose one issue is member: its
-// issues (TreeIssues), its phases rows (Phases) and no queued start or claim of any holder
-// (RoleRuns).
 type owedHoldersStore struct {
 	phaseRowsStore
 	member Issue
@@ -248,18 +217,6 @@ func (owedHoldersStore) RoleRuns(context.Context, pgx.Tx, []RoleRunKey) (map[cla
 	return map[claim.Token]RoleRun{}, nil
 }
 
-// On a plan of two tasks whose implementer steps both run, a's under the implementer's own claim
-// and b's under implementer-2, the second agent of the role, b's entry came last, so the
-// implementer's latest entry is b's. Each holder of an agent's news is read with its own stored run
-// (ReadOwedHolders): the implementer's entry 1 and plan task a, implementer-2's entry 2 and plan
-// task b. The plan task is the one the news-only start of that holder names, whose branch the start
-// carries (the daemon's design_changes, the workflow's nameStartBranch), and the entry is the one
-// the holder's claim is weighed against (RecordedClaimTakesNews, the daemon's holderTold).
-//
-// The fault it catches is a holder read from another claim's run of the role. The control is
-// ReadOwedHolders dropping run.Claim == holder.Token from its entry selection while keeping the
-// role and highest-entry checks: the implementer's holder then reads entry 2 and plan task b,
-// so a's agent's news start names b's task and branch.
 func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -300,10 +257,6 @@ func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 	}
 }
 
-// Without plan rows, the holder's claim, entry and task still come from its stored run, beside an
-// older report matching RunningOf's synthetic default step. The control is ReadOwedHolders
-// taking the entry and task from StepRowOf(rows, holder.Role, "default", 2) instead of the holder's
-// selected run: it returns the old entry 1 and task default instead of entry 7 and task a.
 func TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -333,7 +286,6 @@ func TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows(t *testing.T)
 	}
 }
 
-// holderPlanReads counts a holder read's plan queries; the run-based holder must need none.
 type holderPlanReads struct {
 	owedHoldersStore
 	plans int
@@ -344,17 +296,6 @@ func (s *holderPlanReads) Plan(context.Context, pgx.Tx, string, uint64) (*Stored
 	return nil, nil
 }
 
-// A step is held by the claim of the run at its own place (PhaseHolder, RunOfStep, RunningStep.At),
-// as the read of the running steps gives that place (RunningOf). Here that is the reviewer's step 3
-// of `implementer tester reviewer`, joined to the tester's, which stands at the tester's place 2 in
-// testing, and whose run at its own place 3 is on a claim of its own (reviewer-7); and the checker's
-// step 2 of `implementer checker`, a role the deployment defines, which runs as step, whose run is
-// on checker-7. Each holder is the claim of that step's own run. The control: where the checker's
-// own run does not stand, its holder is the claim of its plan step's name (checker-2).
-//
-// The fault it catches is a later step of a join read at the join's place (its control: RunOfStep
-// reading step.Place alone), under which the reviewer's step reads the tester's run as its own, its
-// news agent is the tester, and no claim holds reviewer-7's news.
 func TestAStepIsHeldByTheRunAtItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -403,9 +344,9 @@ func TestAStepIsHeldByTheRunAtItsOwnPlace(t *testing.T) {
 			agent: "reviewer-7", role: claim.RoleReviewer, token: ownReviewer, entry: 3, task: "a"},
 		{name: "the first step of a join whose own run stands", member: joined, runs: joinedRuns,
 			agent: "tester", role: claim.RoleTester, token: tester, entry: 2, task: "a"},
-		{name: "a step of a role the deployment defines whose own run stands", member: checking, runs: checkerRuns,
+		{name: "a step of a role the issue's plan defines whose own run stands", member: checking, runs: checkerRuns,
 			agent: "checker-7", role: "checker", token: ownChecker, entry: 4, task: "a"},
-		{name: "the control: a step of a role the deployment defines whose own run does not stand", member: checking,
+		{name: "the control: a step of a role the issue's plan defines whose own run does not stand", member: checking,
 			agent: "checker-2", role: "checker", token: token(checkingKey, "checker-2")},
 	} {
 		records := &holderPlanReads{owedHoldersStore: owedHoldersStore{phaseRowsStore: phaseRowsStore{runs: tc.runs}, member: tc.member}}

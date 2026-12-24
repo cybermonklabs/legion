@@ -11,32 +11,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-// composedWritesAtV1 is "<method> <pattern>" of each write the composed server serves at /api/v1,
-// with the routes the composition composed.
-func composedWritesAtV1(t *testing.T) ([]string, []api.Route) {
+// composedWritesAtV1 is the going exemption each write the composed server serves at /api/v1
+// states on its declaration, by "<method> <pattern>" and empty where it states none, with the
+// routes the composition composed.
+func composedWritesAtV1(t *testing.T) (map[string]string, []api.Route) {
 	t.Helper()
 	server := apptest.New(t, apptest.WithoutTestHooks())
 	routes := make([]api.Route, len(server.Composed))
-	var writes []string
+	writes := map[string]string{}
 	for index, route := range server.Composed {
 		routes[index] = route.Route
 		if route.Method() != http.MethodGet && strings.HasPrefix(route.Pattern(), "/api/v1/") {
-			writes = append(writes, route.Key())
+			writes[route.Key()] = api.GoingExempt(route.Route)
 		}
 	}
-	slices.Sort(writes)
 	return writes, routes
 }
 
 // TestEveryGoingWriteIsBoundOrExcluded holds the going catalogue's /api/v1 table to the writes of
-// the composed server, every module's: each write is bound by a tool row, by the route its
-// declaration answered, or is named among the writes no tool performs; no tool row names a route
-// the server does not serve; and no row binds a tool the catalogue leaves out on purpose, whose
-// exclusion stands.
+// the composed server, every module's: each write is bound by a tool row or states on its
+// declaration why the catalogue leaves it out (GoingExempt), and never both; no tool row names a
+// route the server does not serve; and no row binds a tool the catalogue leaves out on purpose,
+// whose exclusion stands.
 func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 	t.Parallel()
 	writes, routes := composedWritesAtV1(t)
-	bound, unresolved := api.GoingBoundWrites(routes, 1)
+	bound, unresolved := api.GoingBoundWrites(routes)
 	for _, tool := range unresolved {
 		t.Errorf("%s binds a row to a route the composed server does not serve at /api/v1", tool)
 	}
@@ -48,30 +48,13 @@ func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 			}
 		}
 	}
-	for _, write := range writes {
-		if _, isBound := bound[write]; !isBound && !slices.Contains(api.GoingMutatingRoutesWithNoTool(), write) {
-			t.Errorf("%s is a write no tool row binds and no exclusion names", write)
+	for _, write := range slices.Sorted(maps.Keys(writes)) {
+		tools, isBound := bound[write]
+		switch exempt := writes[write]; {
+		case !isBound && exempt == "":
+			t.Errorf("%s is a write no tool row binds, and its declaration states no going exemption", write)
+		case isBound && exempt != "":
+			t.Errorf("%s is bound by %s, and its declaration states the going exemption %q", write, strings.Join(tools, ", "), exempt)
 		}
-	}
-}
-
-// TestTheMutatingRoutesNoToolSpecNames: the catalogue's gap, named rather than refused. A write
-// of the composed server no catalogue action performs is an operation the bar cannot yet propose,
-// or, for the writes of the tools the catalogue leaves out and the document header's review
-// route, one it must never propose, and the list is committed so a write added later is either
-// given a tool or added to it.
-func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
-	t.Parallel()
-	writes, routes := composedWritesAtV1(t)
-	bound, _ := api.GoingBoundWrites(routes, 1)
-	var gap []string
-	for _, write := range writes {
-		if _, isBound := bound[write]; !isBound {
-			gap = append(gap, write)
-		}
-	}
-	t.Logf("%d writes of the composed server no dispatch tool performs:\n%s", len(gap), strings.Join(gap, "\n"))
-	if !slices.Equal(gap, api.GoingMutatingRoutesWithNoTool()) {
-		t.Fatalf("the writes no tool performs are:\n%s\n\nupdate goingMutatingRoutesWithNoTool, or give the new write a tool in goingToolRoutes", strings.Join(gap, "\n"))
 	}
 }

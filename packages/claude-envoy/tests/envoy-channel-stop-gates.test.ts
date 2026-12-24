@@ -44,11 +44,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 
-// A session whose stop has begun registers, unsubscribes and claims nothing, and writes no role
-// record (R24 of dispatch://INFRA-3589), whichever path is still running when the stop begins:
-// the Legion claim's first-turn bound, `unfollow`, a role restore whose removal of the old record
-// the stop overtakes, and the rest of a start the stop overtakes.
-
 const releases = rowReleases()
 isolatePaneEnvironment()
 
@@ -58,20 +53,12 @@ afterEach(() => {
 })
 reportReleaseFailures(releases)
 
-/** Holds a call on the wire until the row resolves what this answers. */
 function held(): { readonly promise: Promise<void>; readonly resolve: () => void } {
   return Promise.withResolvers<void>()
 }
 
-/** The Legion claim's first-turn bound in the row below (`LEGION_CLAIM_FIRST_TURN_BOUND_MS`). */
 const BOUND_MS = 300
 
-/**
- * A Legion pane's claim boot, which registers and says ready, then waits for the first turn or its
- * bound (`BOUND_MS`). No turn starts: only the bound can claim here. The session's client records
- * each call on `calls`, and holds the shutdown's DELETE on the wire until `deleting` resolves.
- * `booting` is the server's stop reading, and `claimToken` is the role the daemon registered.
- */
 async function boundClaim() {
   const session = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
   const stateDirectory = scratchState()
@@ -132,25 +119,16 @@ async function boundClaim() {
   }
 }
 
-// A Legion pane's claim boot registers and says ready, and the claim waits for the first turn or
-// its bound. The server's stop begins before either: it aborts the boot's signal, and its
-// shutdown's DELETE is still on the wire when the bound would have come. The bound does not fire:
-// the claim sends no role claim and writes no role record. The control row after it is the same
-// claim with no stop begun.
 test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
   jest.useFakeTimers()
   const { session, stateDirectory, booting, deleting, calls, channel, claim } = await boundClaim()
   let stopping: Promise<void> | undefined
   try {
     await claim.booted
-    // The boot armed the bound on the fake clock before it settled; the server's stop aborts the
-    // boot's signal and holds its shutdown's DELETE on the wire while the clock moves past it.
     booting.abort()
     stopping = channel.shutdown()
     await turnsUntil("the stop's DELETE", () => calls.includes(`unregister ${session}`))
-    // The DELETE is still on the wire when the bound's time comes.
     jest.advanceTimersByTime(BOUND_MS)
-    // The claim step answers once it ran, or once the stop took it off.
     await claim.claimed
     await settled()
 
@@ -170,7 +148,6 @@ test("control: the Legion claim's bound firing with no stop begun sends the clai
     await boundClaim()
   try {
     await claim.booted
-    // The claim step answers once the bound fired and the claim ran.
     await claim.claimed
 
     expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([
@@ -187,8 +164,6 @@ test("control: the Legion claim's bound firing with no stop begun sends the clai
   }
 })
 
-/** A session that follows `topic`, whose client records each call on `calls` and holds the
- *  shutdown's DELETE on the wire until `deleting` resolves. */
 async function followingSession(session: string, topic: string) {
   const deleting = held()
   const calls: string[] = []
@@ -237,7 +212,6 @@ test("control: unfollow with no stop begun drops the topic and sends its removal
     const { removed } = await channel.unfollow([topic])
     await settled()
 
-    // A wildcard follow covers its base subject too, and the removal drops both.
     expect(removed).toContain(topic)
     expect(calls.slice(before)).toEqual([`unsubscribe ${session} ${removed.join(",")}`])
   } finally {
@@ -251,8 +225,6 @@ async function roleRestore(stopAtRemoval: boolean) {
   const booting = new AbortController()
   const options = sessionOptions(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
     client: recordingClient([], {
-      // The listener names this session the holder once a claim landed, so no heartbeat claims
-      // again on its own.
       getRole: async (role) => ({ role, holder: "ses_new", last_seen: 1, state: "live" }),
       subscribe: async (input) => noInterest(input.sessionID),
     }),
@@ -326,13 +298,6 @@ test("control: a role restore with no stop begun writes the new id's record", as
   }
 })
 
-/**
- * The start of session `session`, whose role record names `reviewer` under another process: a
- * process holding no role takes such a record back at its start. The client records each call on
- * `calls`. Where `stopAtTitle` is set, the server's stop lands as the start's first registration is
- * built, when the title is read. `written` is the record as the row wrote it, and `ours` is that
- * record once this process holds it.
- */
 async function startWithForeignRecord(session: string, stopAtTitle: boolean) {
   const stateDirectory = scratchState()
   const record = roleStateFile(stateDirectory, session)
@@ -420,8 +385,6 @@ function stderrWrites(): { readonly written: string[]; readonly restore: () => v
   return { written, restore: () => stderr.mockRestore() }
 }
 
-// A frame queued before the stop whose write fails after the stop began: the queue's failure line
-// is a stderr line of the session's own, so its tell gate drops it.
 test("a delivery queued before the stop that fails after the stop began says nothing on stderr", async () => {
   const { booting, writing, failing, channel } = await failingDelivery()
   const stderr = stderrWrites()
@@ -503,9 +466,6 @@ async function heldFrameSession() {
     release: releasing.resolve,
     written,
     channel,
-    /** Queues a frame the notifier holds, then, behind it, the outage notice of a follow whose
-     *  registration the listener refuses: the refusal tells the session as it is answered, so
-     *  the notice is queued once the follow settles. Answers the frame's delivery. */
     noticeBehindHeldFrame: async () => {
       const delivered = channel.delivery.enqueue(
         { subject: directSubject, raw: deliveryRaw },
@@ -529,7 +489,6 @@ test("a notice queued before the stop behind a frame still being written is show
     expect(await delivered).toBe(true)
     await settled()
 
-    // A notice this server writes for itself is the one write that names no Envoy event.
     expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42"])
   } finally {
     stderr.restore()
@@ -555,7 +514,6 @@ test("control: a notice queued behind a frame still being written with no stop b
   }
 })
 
-/** A connection whose drain and close fail, and stay open, as a stalled link's can. */
 class UnclosableNats extends FakeNats {
   override drain(): Promise<void> {
     return Promise.reject(new Error("the drain failed"))
@@ -566,10 +524,7 @@ class UnclosableNats extends FakeNats {
   }
 }
 
-// The stop's own lines are written while the stop runs (R24 of dispatch://INFRA-3589): the
-// shutdown writes its failed DELETE, and the drain and the close of its connection that failed
-// (`ChannelTopics.close`), to stderr with no tell gate, which drops every other line of the
-// session's own from the moment the stop begins.
+// If this test fails because it is brittle, delete it.
 test("a shutdown whose DELETE, drain and close fail writes those three lines on stderr, and no other line", async () => {
   const connection = new UnclosableNats()
   const channel = await startChannelSession(
@@ -586,7 +541,6 @@ test("a shutdown whose DELETE, drain and close fail writes those three lines on 
   try {
     await channel.shutdown()
 
-    // `natsFailureReason` names an error nats.js did not raise by its class alone.
     expect(stderr.written).toEqual([
       "envoy-channel: draining the broker connection failed — Error (message withheld)\n",
       "envoy-channel: closing the broker connection failed — Error (message withheld)\n",

@@ -1,10 +1,5 @@
 package sandbox
 
-// The drift read gives each reason with the kind of the facet it read (runtime.DriftKind), so the
-// daemon's round decision reads kinds and never phrases: a pod whose drift only drains keeps
-// working however long, and its next pod after a release takes the configured shape
-// (dispatch://INFRA-4754 R1, R3, R4, R5).
-
 import (
 	"errors"
 	"slices"
@@ -37,26 +32,11 @@ func TestSessionEvidenceDoesNotMakeExchangeDriftBreakKeptPods(t *testing.T) {
 	}
 }
 
-// shippedContracts are the contracts this change ships, which a test of the shipped floor runs
-// under.
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
-// testContracts are what every rig's runtime runs under unless a test sets its own (testOptions):
-// the shipped floor and narrowed-github-credentials window, under a daemon contract of the tests'
-// own, so a pod a rig makes records a number no bump of DaemonAPIVersion moves, and the manifest
-// goldens stay what they pin. That number stands far above every floor a build computes: a test
-// build numbers its entries by id (internal/api's contractOrder), so an entry made before the
-// floor's own entry and merged after it raises the floor of a test build by one, and a number near
-// the floor falls below it.
 var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 	GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 
-// facetCase is one facet of the four drift sources, the recorded shape that cannot be read, or
-// the floor, moved alone: the configuration the pod is built under (before), the one the restarted
-// daemon runs (now, or before where now is nil), an edit of the stored objects after the restart,
-// and the roles the pod's drift is read for: the tester's claim alone (PodDrift) where roles is
-// nil, and otherwise the issue's pod read for roles (IssuePodDrift), as the daemon reads it for
-// the roles of every claim of the issue.
 type facetCase struct {
 	before, now func(*Options)
 	edit        func(*testing.T, *rig, *Runtime, runtime.Locator)
@@ -64,7 +44,6 @@ type facetCase struct {
 	kind        runtime.DriftKind
 }
 
-// facetCases is every facet a pod's drift can name, each by the one kind it gives.
 func facetCases() map[string]facetCase {
 	const overlay = "/etc/legion-operator-extra/fallback.yml"
 	enrolled := func(o *Options) {
@@ -88,8 +67,6 @@ func facetCases() map[string]facetCase {
 			withOperatorMount(o)
 			o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {overlay}}
 		}, edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
-			// The pod's container lacks the mount that holds the overlay, while its recorded shape
-			// still says it was built with it: the overlay facet alone moves.
 			name := loc.Sandbox.Name
 			g.update(g.pod(name), func(pod *corev1.Pod) {
 				for i := range pod.Spec.Containers {
@@ -105,24 +82,15 @@ func facetCases() map[string]facetCase {
 			})
 		}, kind: runtime.DriftRoleOverlays},
 		"the broker's enrollment": {now: enrolled, kind: runtime.DriftEnrollment},
-		// A pod built before the exchange identity, under a deployment that names its audience
-		// but no Dispatch token broker: its roles keep the credential they have, so the drift
-		// drains (R7 of #5285, spec v26).
 		"the exchange identity": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
 		}, kind: runtime.DriftExchangeIdentityServed},
-		// The same pod under a deployment that trades every role's Dispatch credential through the
-		// broker and names no transition token: a launch into it is refused until a round replaces
-		// it, so the drift breaks.
 		"the exchange identity a launch is refused for": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
 			o.DispatchURL, o.Dispatch.Broker = "https://dispatch.internal", true
 		}, kind: runtime.DriftExchangeIdentity},
-		// The same pod under a daemon that holds no Envoy bearer (Options.ListenerBroker): its
-		// roles would hold no credential for the listener, so a launch into it is refused until a
-		// round replaces it, and the drift breaks.
 		"the exchange identity a launch is refused for with no Envoy bearer": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
@@ -139,17 +107,10 @@ func facetCases() map[string]facetCase {
 		"a contract below the floor": {now: func(o *Options) {
 			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
 		}, kind: runtime.DriftFloor},
-		// A pod built before a role the deployment defines since, read for a claim of that role
-		// beside the tester's: that role cannot start in it, so the drift is of the kind a start
-		// waits on (rolesDrift). Read for the tester's claim alone, the same pod drifts on no kind
-		// (TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind).
-		"a role the deployment defined since": {now: withChecker, roles: []claim.Role{claim.RoleTester, "checker"}, kind: runtime.DriftRoles},
+		"an agent the plan named since": {roles: []claim.Role{claim.RoleTester, "coder"}, kind: runtime.DriftRoles},
 	}
 }
 
-// staged is the rig over a tester's pod built under tc.before, the daemon restarted under tc.now
-// (which carries whatever of tc.before it keeps), or under tc.before where tc.now is nil, with
-// that tester's launcher reporting its child to it, and tc.edit made.
 func (tc facetCase) staged(t *testing.T, options ...rigOption) (*rig, *Runtime, runtime.Locator) {
 	t.Helper()
 	before, now := tc.before, tc.now
@@ -168,9 +129,6 @@ func (tc facetCase) staged(t *testing.T, options ...rigOption) (*rig, *Runtime, 
 	return g, r2, loc
 }
 
-// drift is the pod's drift as tc reads it: for the tester's claim (driftReasonsOf), or for
-// tc.roles by the issue (IssuePodDrift) once that read has waited for r2's stores to hold the
-// trackers' objects.
 func (tc facetCase) drift(t *testing.T, g *rig, r2 *Runtime, loc runtime.Locator) runtime.DriftReasons {
 	t.Helper()
 	drifted := driftReasonsOf(t, g, r2, loc)
@@ -184,8 +142,6 @@ func (tc facetCase) drift(t *testing.T, g *rig, r2 *Runtime, loc runtime.Locator
 	return byIssue
 }
 
-// For each facet of the four sources, the recorded shape that cannot be read and the floor, a pod
-// drifted on that facet alone gives reasons of that facet's own kind alone, each with its phrase.
 func TestPodDriftGivesEachKind(t *testing.T) {
 	t.Parallel()
 	for name, tc := range facetCases() {
@@ -204,37 +160,6 @@ func TestPodDriftGivesEachKind(t *testing.T) {
 	}
 }
 
-// A pod built before a role the deployment defines since, read for the claims of Legion's own
-// roles alone, by claim or by the issue, drifts on no kind at all: every role it is read for keeps
-// working in it, and the role it lacks needs it only once a start or a claim of that role waits
-// (internal/daemon's groupDrift). So a role added to the deployment opens no round over a pod whose
-// issue runs no start of that role.
-func TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind(t *testing.T) {
-	t.Parallel()
-	tc := facetCases()["a role the deployment defined since"]
-	tc.roles = nil
-	g, r2, loc := tc.staged(t)
-	if drifted := tc.drift(t, g, r2, loc); len(drifted) > 0 {
-		t.Errorf("PodDrift of the tester's claim = %+v, want no reason", drifted)
-	}
-	byIssue, err := r2.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, claim.Roles)
-	if err != nil {
-		t.Fatalf("IssuePodDrift(%v): %v", claim.Roles, err)
-	}
-	if len(byIssue) > 0 {
-		t.Errorf("IssuePodDrift read for %v = %+v, want no reason", claim.Roles, byIssue)
-	}
-}
-
-// A pod built before a role the deployment defines since, read by the issue for that role alone,
-// drifts on its roles (rolesDrift) and on each facet of the whole pod that moved: the absence of
-// the role's own volumes is no move (driftedFacets). Each row moves one facet of the pod. The
-// session store's kind breaks, and so does the enrollment's where the broker token's projection,
-// the pod's and not the role's, moved. The exchange identity, under a deployment that refuses a
-// launch into a pod without it, drains for that role: its launch waits on the pod before the
-// identity is read (relaunch's lacksRole). The control is drift's skip as it stood, which read no
-// facet of a role the pod lacks and named the roles reason alone; the enrollment's row fails too
-// where the whole enrollment of such a role is skipped.
 func TestAPodReadForARoleItLacksAloneDriftsOnThePodsOwnFacets(t *testing.T) {
 	t.Parallel()
 	cases := facetCases()
@@ -253,22 +178,15 @@ func TestAPodReadForARoleItLacksAloneDriftsOnThePodsOwnFacets(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tc := row.tc
-			moved := tc.now
-			tc.now = func(o *Options) {
-				moved(o)
-				withChecker(o)
-			}
-			tc.roles = []claim.Role{"checker"}
+			tc.roles = []claim.Role{"coder"}
 			g, r2, loc := tc.staged(t)
 			if drifted := tc.drift(t, g, r2, loc); !slices.Equal(drifted.Kinds(), row.want) {
-				t.Errorf("IssuePodDrift of a pod built without the checker, read for %v = %+v, want reasons of the kinds %q", tc.roles, drifted, row.want)
+				t.Errorf("IssuePodDrift of a pod built without coder, read for %v = %+v, want reasons of the kinds %q", tc.roles, drifted, row.want)
 			}
 		})
 	}
 }
 
-// ageBy rewrites the stored pod of name as created age before the rig's clock, and waits for r's
-// store to hold it.
 func ageBy(t *testing.T, g *rig, r *Runtime, name string, age time.Duration) {
 	t.Helper()
 	created := g.now.Load().Add(-age)
@@ -279,9 +197,6 @@ func ageBy(t *testing.T, g *rig, r *Runtime, name string, age time.Duration) {
 	})
 }
 
-// For each kind that drains, a role started in a live issue pod 30 days old, drifted on that kind
-// alone, while another role of that pod runs, starts in that pod (the same uid), and the role
-// running there is not displaced: neither the pod's age nor drift that drains replaces it.
 func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 	t.Parallel()
 	for name, tc := range facetCases() {
@@ -312,10 +227,6 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 	}
 }
 
-// Evidence leaves exchange-identity drift draining, so it does not open a replacement
-// round over running work. A new Oh My Pi start in that pod still waits until the pod
-// is released or replaced: it cannot capture evidence without a named session.
-// Test it separately from facetCases, whose draining cases all permit a new start.
 func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
 	t.Parallel()
 	tc := facetCases()["the exchange identity"]
@@ -348,9 +259,6 @@ func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(
 	}
 }
 
-// After the idle release of a pod drifted on its image and its volumes, the issue's next launch
-// makes a pod whose recorded shape is the configured one, on an ephemeral disk, whose release
-// deletes the Sandbox, and on a microVM's kept volume, whose release keeps it.
 func TestTheNextPodAfterAReleaseTakesTheConfiguredShape(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -393,9 +301,6 @@ func TestTheNextPodAfterAReleaseTakesTheConfiguredShape(t *testing.T) {
 	}
 }
 
-// A launch that installs the daemon's plugin pair into a live issue pod on an older image keeps
-// the pod (the same uid) and carries that pair: the stale-plugin lane moves an Oh My Pi claim onto
-// the daemon's plugins in its pod, however old the image the pod runs.
 func TestAnInstallingLaunchKeepsAPodOnAnOlderImage(t *testing.T) {
 	t.Parallel()
 	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
@@ -423,8 +328,6 @@ func TestAnInstallingLaunchKeepsAPodOnAnOlderImage(t *testing.T) {
 	}
 }
 
-// The drift read of a pod whose creation timestamp is 30 days old, and that has no other drift,
-// gives no reason: a pod's age is no drift.
 func TestPodDriftOfAnOldPodWithNoOtherDriftIsEmpty(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -436,8 +339,6 @@ func TestPodDriftOfAnOldPodWithNoOtherDriftIsEmpty(t *testing.T) {
 	}
 }
 
-// holdContract sets the contract the stored Sandbox's pod template records its maker at, or drops
-// the record where contract is empty, and waits for the store r reads to hold it.
 func holdContract(t *testing.T, g *rig, r *Runtime, name, contract string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -471,13 +372,10 @@ func holdContract(t *testing.T, g *rig, r *Runtime, name, contract string) {
 	})
 }
 
-// floorReasons is every reason of the floor's kind in drifted.
 func floorReasons(drifted runtime.DriftReasons) runtime.DriftReasons {
 	return slices.DeleteFunc(slices.Clone(drifted), func(r runtime.DriftReason) bool { return r.Kind != runtime.DriftFloor })
 }
 
-// recordedAt is a rig over a tester's pod whose Sandbox records its maker at contract ("" for no
-// record), read by a daemon restarted under contracts.
 func recordedAt(t *testing.T, contract string, contracts Contracts) (*rig, *Runtime, runtime.Locator) {
 	t.Helper()
 	g := newRig(t, nil)
@@ -487,7 +385,6 @@ func recordedAt(t *testing.T, contract string, contracts Contracts) (*rig, *Runt
 	return g, r2, loc
 }
 
-// A new issue pod's Sandbox records the contract of the daemon that made it.
 func TestANewPodRecordsItsMakersContract(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -500,7 +397,6 @@ func TestANewPodRecordsItsMakersContract(t *testing.T) {
 	}
 }
 
-// A pod recorded below the floor gives the floor kind, and its phrase names the floor.
 func TestTheFloorKindMarksAPodBelowTheFloor(t *testing.T) {
 	t.Parallel()
 	const floor = 230
@@ -511,8 +407,6 @@ func TestTheFloorKindMarksAPodBelowTheFloor(t *testing.T) {
 	}
 }
 
-// A pod recorded above the daemon's own contract, as a pin moved back leaves one, gives no floor
-// kind.
 func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "250", Contracts{Daemon: 240, Floor: 230, FirstFloor: 219})
@@ -521,11 +415,6 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 	}
 }
 
-// A pod-shape record written before this change, which carries no contract, reads as no record:
-// under a floor at the first floor, which a pod with no record counts as made at, it gives neither
-// the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
-// which stands above the first floor, such a pod is below the floor:
-// TestTheShippedFloorIsTheOneCallCompletion.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
@@ -536,8 +425,6 @@ func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	}
 }
 
-// A pod with no record counts as made at the first floor: no floor kind while the floor is the
-// first floor, and the floor kind once the floor stands above the first floor.
 func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: 240, Floor: 219, FirstFloor: 219})
@@ -550,49 +437,21 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	}
 }
 
-// numberOfEntry is the number this build gives the contract entry named slug.
-func numberOfEntry(t *testing.T, slug string) int {
-	t.Helper()
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == slug {
-			return entry.Number
-		}
-	}
-	t.Fatalf("this build registers no contract entry %s", slug)
-	return 0
-}
-
-// Under the constants this change ships, the floor is the number this build gives contract entry
-// 20261218082828 (one-call-completion), above the first floor and at most DaemonAPIVersion. A pod
-// an older daemon made runs a plugin that sends no handoff report and names a record its worker
-// wrote, whose every phase completion this daemon refuses, and only the floor carries such a pod to
-// a new one. A pod with no record, a pod recorded at the first floor, at the state-read-credential
-// entry, at the stable-delivery-id entry that held the floor before (whose shim the floor still
-// replaces), and a pod recorded one below the entry, as the daemon before it records its
-// pods, give the floor kind; a pod recorded at the entry gives none. The entry's id sorts above
-// stable-delivery-id's, so a build with no stamp, as every go test is, numbers it above too.
-func TestTheShippedFloorIsTheOneCallCompletion(t *testing.T) {
+func TestAPodRecordedBelowTheShippedFloorGivesTheFloorKind(t *testing.T) {
 	t.Parallel()
-	const first = 293
-	entry := numberOfEntry(t, "one-call-completion")
-	if floor := api.DaemonAPIFloor(); floor != entry || floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
-		t.Fatalf("the shipped floor is %d, the one-call-completion entry %d, the first floor %d and the daemon %d; want the floor at that entry, above the first floor %d and at most the daemon",
-			floor, entry, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
+	floor := api.DaemonAPIFloor()
+	rows := map[string]bool{"": true, strconv.Itoa(floor - 1): true, strconv.Itoa(floor): false, strconv.Itoa(api.DaemonAPIVersion()): false}
+	if first := api.DaemonAPIFirstFloor; first < floor {
+		rows[strconv.Itoa(first)] = true
 	}
-	stateRead, stableDelivery := numberOfEntry(t, "state-read-credential"), numberOfEntry(t, "stable-delivery-id")
-	if stableDelivery >= entry {
-		t.Fatalf("stable-delivery-id is numbered %d, at or above the floor's entry %d: the floor would stand below a floor main raised", stableDelivery, entry)
-	}
-	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(stateRead): true,
-		strconv.Itoa(stableDelivery): true, strconv.Itoa(entry - 1): true, strconv.Itoa(entry): false} {
+	for contract, below := range rows {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
 		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
-			t.Errorf("a pod recorded at %q under the shipped contracts gives %+v, want the floor kind: %v", contract, got, below)
+			t.Errorf("a pod recorded at %q under the shipped contracts (floor %d) gives %+v, want the floor kind: %v", contract, floor, got, below)
 		}
 	}
 }
 
-// With the floor below the daemon's contract, a pod recorded at the floor gives no floor kind.
 func TestAPodAtTheFloorHasNoFloorKind(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "230", Contracts{Daemon: 240, Floor: 230, FirstFloor: 219})

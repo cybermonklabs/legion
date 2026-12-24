@@ -17,7 +17,6 @@ import (
 	"time"
 )
 
-// bazelRemote is a running bazel-remote.
 type bazelRemote struct {
 	cmd      *exec.Cmd
 	done     chan error
@@ -26,8 +25,6 @@ type bazelRemote struct {
 	httpURL  string
 }
 
-// startBazelRemote starts bazel-remote with its store in dir and the flags given after the
-// listeners, and waits until both listeners take a connection.
 func (o *options) startBazelRemote(ctx context.Context, rec *recorder, dir string, extra ...string) (*bazelRemote, error) {
 	if err := freshDir(dir); err != nil {
 		return nil, err
@@ -74,7 +71,6 @@ func (o *options) startBazelRemote(ctx context.Context, rec *recorder, dir strin
 	return br, nil
 }
 
-// stop ends bazel-remote's process group, which bazel-remote leads; a second stop does nothing.
 func (br *bazelRemote) stop() {
 	if br == nil || br.cmd.Process == nil {
 		return
@@ -90,9 +86,6 @@ func (br *bazelRemote) stop() {
 	})
 }
 
-// seed puts every entry of a Bazel disk cache (cas/<xx>/<hash>, ac/<xx>/<hash>) into
-// bazel-remote through its HTTP API, CAS blobs first because bazel-remote checks that an
-// ActionResult's blobs are there.
 func (br *bazelRemote) seed(ctx context.Context, rec *recorder, diskCache string) error {
 	count := map[string]int{}
 	for _, kind := range []string{"cas", "ac"} {

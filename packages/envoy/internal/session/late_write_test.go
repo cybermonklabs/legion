@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateSessionWrite runs late, once, before the first write of key through it (Put, Create or
-// Update) reaches the bucket - what another writer does between a registration's read and its
-// write - and sends on answers what the bucket answered each write of key, so a write its caller
-// abandoned is seen too. Each write of key first sends the id of the goroutine it runs on to
-// workers (goroutinetest.ID), so a test can wait until every goroutine that wrote key has returned
-// before it counts the writes. late's own writes go through the raw handle and are not hooked.
-// Create is hooked whole: nats.go's Create updates through its own handle, not through this one.
 type lateSessionWrite struct {
 	natsgo.KeyValue
 
@@ -56,24 +49,10 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 	return revision, err
 }
 
-// A registration's write of a session the bucket held no entry for, which its caller abandons
-// (the request it answers ended: bus.BoundedOn) and which another writer's entry and its delete
-// (a deregistration, a reap) overtake before it lands, is refused over that delete and writes
-// nothing more, so the delete stands. The caller's retry reads the bucket again and writes its
-// entry over the delete it then reads (write, readStored): each write lands only over the very
-// entry its own read found.
-//
-// The row's write is one its caller abandons: a write its caller waits for, once refused, reads the
-// delete and writes its entry over it itself (write), so it cannot show the refusal.
+// If this test fails because it is brittle, delete it.
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
-	// The registrations wait until the test's give-up (untilGiveUp) rather than the 10 s defaults a
-	// loaded runner can pass: each read on the registry's handle (WithSessionRequestWait), and,
-	// through the client (bus.WithRequestWait), the delete-marker read a registration makes where
-	// the key holds no value and each write's acknowledgement.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
-	// No expiry: a write that landed over the delete must still be in the bucket when this test
-	// reads it, however late.
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -103,9 +82,6 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	if err := testwait.Receive(t, "the abandoned write to reach the bucket after another writer's entry and delete", late.answers); !errors.Is(err, natsgo.ErrKeyExists) {
 		t.Fatalf("the abandoned write planned on no entry answered %v after another writer's entry and delete, want the bucket's refusal (nats.ErrKeyExists): it landed over the delete made after its read", err)
 	}
-	// The caller gave up on the write, not the goroutine that sent it: until that goroutine returns
-	// it can write again after the refusal, however late. So the writes are counted only once every
-	// goroutine that wrote the key has returned.
 	var workers []uint64
 	recorded := func() {
 		for {
@@ -136,10 +112,6 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	if writes := late.writes.Load(); writes != 1 {
 		t.Fatalf("%d writes of %s reached the bucket by the time each goroutine that wrote it had returned, want the abandoned write alone", writes, sessionID)
 	}
-	// The wait above knows only the goroutines that had written when it ended, so it cannot see a
-	// replay forked onto another goroutine. This wait is the test's subject: it sees a write made
-	// again within 500 ms of the refusal from any goroutine, and such a write follows two reads of a
-	// local bucket, well inside it.
 	select {
 	case err := <-late.answers:
 		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)

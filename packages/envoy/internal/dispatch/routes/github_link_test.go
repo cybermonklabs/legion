@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// linkPrincipals is a durable principal store that binds principal to email at run alone, as the
-// people store's binding would after one verified sign-in.
 type linkPrincipals struct {
 	email, run string
 	principal  auth.Principal
@@ -54,9 +52,6 @@ const (
 
 var linkPrincipal = auth.Principal{Issuer: "https://issuer.example/pool", Subject: "subject-a"}
 
-// linkRouter is the router of a cookie-identity server at linkOrigin whose people store binds
-// linkPrincipal to linkEmail at linkRun, with alice's sessions at linkGeneration, and link, its
-// GitHub link settings; and the cookies a verified sign-in left alice's browser.
 func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	t.Helper()
 	sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
@@ -78,8 +73,6 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	return handler, signedInAt(t, linkGeneration)
 }
 
-// startLink answers method at the link start from handler for a browser holding cookies, from
-// origin, with headers.
 func startLink(handler http.Handler, method, origin string, cookies []*http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, linkStartTarget, nil)
 	if origin != "" {
@@ -96,7 +89,6 @@ func startLink(handler http.Handler, method, origin string, cookies []*http.Cook
 	return response
 }
 
-// flowCookieOf is the link flow cookie response set, nil for none.
 func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == githubLinkCookie {
@@ -108,14 +100,6 @@ func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 
 var linkSettings = GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin, CallbackURL: linkCallback}
 
-// A verified browser principal's same-origin link start goes to GitHub's authorization with the
-// App's client id, the one callback, a state and the S256 challenge of the verifier its flow
-// cookie holds. The state is signed for its own purpose and names the initiating origin, a nonce
-// and the ten-minute expiry and nothing else: no person and no digest of one, since it travels in
-// URLs. The flow cookie is signed for a purpose of its own and binds the same nonce, the
-// verifier, the person, their principal, the session generation and the origin, for the same ten
-// minutes, HttpOnly and SameSite=Strict below /auth/github. Neither value opens as the other or as
-// a sign-in state, and a second start draws a fresh nonce and verifier.
 func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipal(t *testing.T) {
 	t.Parallel()
 	handler, cookies := linkRouter(t, linkSettings)
@@ -192,12 +176,6 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	}
 }
 
-// A link start begins nothing for a request that is no verified browser principal's, and sets no
-// flow cookie: another site's page is refused 403 ORIGIN_REFUSED by the origin guard; a machine
-// credential beside the browser's own cookies is refused 403 BROWSER_SIGN_IN_REQUIRED; a session
-// cookie with no principal cookie, on a server that runs no sign-in to send it to, is refused 403
-// BROWSER_SIGN_IN_REQUIRED; a request with no credential is 401 NO_IDENTITY; a GET is no start;
-// and a server whose link has no callback answers 503 GITHUB_LINK_UNCONFIGURED.
 func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincipal(t *testing.T) {
 	t.Parallel()
 	handler, cookies := linkRouter(t, linkSettings)
@@ -216,7 +194,6 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 		"a GET of the start's address": {http.MethodGet, "", cookies, nil, 0, ""},
 	} {
 		response := startLink(handler, tc.method, tc.origin, tc.cookies, tc.headers)
-		// A GET is answered as a path no route serves, or a method its route does not serve.
 		if tc.status == 0 && (response.Code != http.StatusNotFound && response.Code != http.StatusMethodNotAllowed) ||
 			tc.status != 0 && (response.Code != tc.status || tc.code != "" && errorCodeOf(t, response) != tc.code) {
 			t.Errorf("%s: %d %s, want %d %s", name, response.Code, response.Body.String(), tc.status, tc.code)
@@ -233,7 +210,6 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 	}
 }
 
-// A browser partition identifies the verified account, not its reusable email address.
 func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 	t.Parallel()
 	read := func(principal auth.Principal, verified bool) string {
@@ -296,8 +272,6 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 	}
 }
 
-// Without the App's OAuth client secret, a configured client id and callback cannot complete a
-// link, so the start refuses before sending the browser to GitHub or setting a flow cookie.
 func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	t.Parallel()
 	link := linkSettings

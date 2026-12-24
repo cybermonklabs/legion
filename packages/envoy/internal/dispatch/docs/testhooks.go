@@ -20,14 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// blockReadBacksCounted is the count a test installs over every read-back of a document-level
-// block this package makes (blockReadBacks.of, pmdoc.ReadBackBlock), as documentRenders is the
-// record over its renders: the block an edit lands in can hold the whole document's text, so an
-// edit costs what its read-backs cost. Outside a test it is nil, and a read-back loads it and does
-// nothing else. One test at a time holds it, and clears it in a cleanup.
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
-// countBlockReadBack counts one read-back of a document-level block on the count a test installed.
 func countBlockReadBack() {
 	if count := blockReadBacksCounted.Load(); count != nil {
 		count.Add(1)
@@ -139,10 +133,6 @@ const (
 	SeedUncounted SeedTaskProgress = "uncounted"
 )
 
-// clearSeededTaskProgress clears the count of the issue whose primary document is $1, its three
-// columns in one update as their constraint holds them (issues_task_progress_complete), and
-// writes no stamp: SeedUncounted's write, after the version's insert. A document that is no
-// issue's primary updates no row.
 const clearSeededTaskProgress = `
 	update issues set tasks_done = null, tasks_total = null, tasks_version = null
 	where key = (select issue_key from artifacts where id = $1 and is_primary)`
@@ -254,8 +244,6 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	return version, nil
 }
 
-// uncountedSeed marks a failure to read the seeded version's task items ErrSeedMarkdownUncounted
-// where it is the reader's refusal of markdown (pmdoc.ErrSchema).
 func uncountedSeed(err error) error {
 	if errors.Is(err, pmdoc.ErrSchema) {
 		return fmt.Errorf("%w: %w", ErrSeedMarkdownUncounted, err)
@@ -263,10 +251,6 @@ func uncountedSeed(err error) error {
 	return err
 }
 
-// seedTree is the tree of update, the whole state of a document a browser wrote: decoded on a
-// document of its own, as a room decodes stored state, and read there inside the Proof schema
-// (pmdoc.ReadUnshared). An update holding structs or deletions that wait on state it does not
-// carry is refused, since the tree read without them is not the tree the browser held.
 func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	doc := newDocumentCopy()
 	if err := decodeStoredState(doc, update); err != nil {
@@ -283,12 +267,6 @@ func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	return tree, nil
 }
 
-// seedLiveTree writes tree into artifactID's live tree through the document's room, loading the
-// room where none is resident, when that tree holds nothing, and waits until the room has stored
-// the update (SeedStoredVersionForTest). The emptiness is read in the transaction that writes, so
-// no edit lands between the two. The caller holds the owner's lock and read the issue's state
-// under it, so the injection carries that mark (withOwnerVerified) and reads the issue through no
-// second pooled connection.
 func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) error {
 	var writeErr error
 	err := s.srv.Apply(withOwnerVerified(ctx), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -315,7 +293,6 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	if writeErr != nil {
 		return writeErr
 	}
-	// A tree equal to the empty one the document holds writes nothing.
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
@@ -412,11 +389,6 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 	}
 }
 
-// roomWorkForTest answers every room whose record counts an update its persistence has not taken
-// or an append that has not landed (IdleForTest), a room a settlement runs on, and a room whose
-// settlement timer is armed and due before ctx's deadline (settlesBeforeForTest) with what is left
-// of its delay on the service's clock, "" when none is. Each record is read under its own lock, as
-// every lookup reads one.
 func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling, armed string, left time.Duration) {
 	var rooms []string
 	s.rooms.Range(func(key, _ any) bool {
@@ -444,24 +416,8 @@ func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling,
 	return busy, settling, armed, left
 }
 
-// noDeadlineWindowForTest is how far ahead of a read settlesBeforeForTest looks under a ctx with
-// no deadline (go test -timeout 0): 10 minutes, go test's default -timeout, the deadline a run
-// that names no -timeout has.
 const noDeadlineWindowForTest = 10 * time.Minute
 
-// settlesBeforeForTest reports whether a settlement due in left counts as work for IdleForTest:
-// what is left of its delay, read on the service's clock (Deps.Clock) as its due time
-// (roomState.settleDue) less that clock's now. It does when that span ends before ctx's deadline,
-// the test binary's deadline less testwait's margin for a ctx testwait.Context gives, which is a
-// wall-clock moment. The due time is when the timer was armed plus its delay, so a timer armed
-// earlier counts though now plus its delay is past the deadline. Under go test -timeout 0 ctx has
-// no deadline, and it counts when left is less than noDeadlineWindowForTest: a 20 ms settlement
-// counts in every mode, and one a fixture arms a day out (package api's xidFixtureSettlesNothing)
-// in none. Under a clocktest.Fake the span is the fake's, which only the test moves. An armed
-// settlement is counted at all because ignoring it let a wait return beside one about to run: in
-// 2 of 5 runs of the setup of package api's route window row for an issue reopen
-// (readyIssueReopen), the settlement the close armed took its owner lock after a wait that counted
-// only running settlements had returned.
 func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 	deadline, bounded := ctx.Deadline()
 	if !bounded {
@@ -569,8 +525,6 @@ func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID st
 	return pmdoc.Read(doc.GetXmlFragment(fragmentName))
 }
 
-// appendTextMark persists attrs, one mark, over the whole of the document's first text, so that
-// text carries the mark on every run.
 func appendTextMark(attrs crdt.Attributes) func(context.Context, *store.Store, string) error {
 	return func(ctx context.Context, database *store.Store, artifactID string) error {
 		return AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -584,9 +538,6 @@ func appendTextMark(attrs crdt.Attributes) func(context.Context, *store.Store, s
 	}
 }
 
-// appendMarkedCodeBlock persists, as the document's first block, a code block whose text carries
-// a strong mark: the one place a Y tree can put a mark on a node the schema keeps marks off, since
-// the reader gives marks to text alone and a code block's text holds only the record marks.
 func appendMarkedCodeBlock(ctx context.Context, database *store.Store, artifactID string) error {
 	return AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		code := crdt.NewYXmlElement("code_block")
@@ -598,8 +549,6 @@ func appendMarkedCodeBlock(ctx context.Context, database *store.Store, artifactI
 	})
 }
 
-// appendSchemaInvalidUpdate persists the element a crafted client can write, which the tree
-// reader refuses.
 func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artifactID string) error {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -612,8 +561,6 @@ func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artif
 	return nil
 }
 
-// appendTextEmbed persists the update a crafted document websocket client can send: an embed in
-// the first paragraph's text, which the tree reader refuses and pmdoc.Update cannot diff against.
 func appendTextEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	versioned := NewPgVersioned(database)
 	loaded, err := versioned.Load(ctx, artifactID)
@@ -694,6 +641,10 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 // including builds that reuse a rendering or refuse the tree.
 func (s *Service) ResidentReadBuildsForTest() int64 {
 	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+func (s *Service) BlockPathWalksForTest() int64 {
+	return int64(s.renderPaths.blockPathWalks.Load())
 }
 
 // OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
@@ -822,19 +773,8 @@ func (s *Service) OnResidentBuildForTest(hook func(room string)) {
 	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
 }
 
-// documentRenders is the record a test installs over every rendering of a document tree this
-// package makes, in place of a hook field on Service: the renders are made by the package's
-// render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
-// test, finds it nil and does nothing else, so no production path changes. One test at a time
-// holds it, as the hook fields on Service are held, and clears it in a cleanup (testcleanup.Add).
 var documentRenders atomic.Pointer[renderRecord]
 
-// renderRecord is what the renderings a test watches produced: the markdown of each, in the
-// order the renders finished. It is the markdown and not a count alone because what a write
-// costs is which documents it rendered and not only how many times it rendered one: a write
-// that renders the text it was given twice costs the same count as one that renders the
-// document it replaces and then that text. A document's writes render on the request's
-// goroutine and its room renders on the room's, so the lock is held for every record.
 type renderRecord struct {
 	mu       sync.Mutex
 	markdown []string
@@ -846,21 +786,12 @@ func (r *renderRecord) record(markdown string) {
 	r.markdown = append(r.markdown, markdown)
 }
 
-// rendered is the markdown of every rendering recorded so far, a copy the caller may read while
-// later renders are recorded.
 func (r *renderRecord) rendered() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.markdown)
 }
 
-// countDocumentRender records one rendering of a document tree, and the markdown that rendering
-// produced, on the record a test installed. It runs after the render, so what it records is what
-// the render answered - the empty string for a render that failed, which is a rendering made all
-// the same. Every rendering of a whole document goes through one of its callers, so what a read
-// or a write costs in renderings is what it records. A rendering of a tree derived from a
-// document - the versions an approval carry compares with their ask attributes taken off
-// (carryVerdict), a single block (renderBlock) - is not one of them.
 func countDocumentRender(markdown string) {
 	if record := documentRenders.Load(); record != nil {
 		record.record(markdown)

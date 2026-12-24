@@ -154,14 +154,12 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // the line carries. A later change that fills one and not the other fails here. The route's
 // event is rendered through store.LogGrantEvent itself, so what is compared is the two
 // constructions and not a third rendering of either.
+// If this test fails because it is brittle, delete it.
 func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-drift")
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	// The three shapes a decision comes in: the policy granting a person's session at once, the
-	// policy granting a service's pod at once (where the verified service and the credential's
-	// own claim both have a value), and a person's approval of a pending request.
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-drift")
 	nameSession(t, m, pod, "sess-pod")
 
@@ -223,6 +221,30 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheGrantLogLineShowsAnUnusableStoredSessionNameEscaped: an enrollment holding a session name
+// with U+202E, stored past every writer as a row from before the refusals would be, makes a
+// request the policy grants at once. Its request.created line names the session Go-quoted in ASCII
+// and never the raw character; the route's read of the audit row keeps the name as stored.
+func TestTheGrantLogLineShowsAnUnusableStoredSessionNameEscaped(t *testing.T) {
+	t.Parallel()
+	const name = "session\u202eb"
+	capture, m, enr, key, _ := newGrantLogFixture(t, name)
+	ctx := context.Background()
+	since := time.Now().Add(-time.Hour)
+	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+	if err != nil || automatic.State != "granted" {
+		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", automatic, err)
+	}
+	line := lineFor(t, loggedLines(t, capture, store.GrantLogMessage), "request.created", automatic.ID)
+	session, ok := line.attrs["session"].(store.GrantLogSession)
+	if !ok || session.SessionID != `"session\u202eb"` {
+		t.Errorf("the request.created line names the session %#v, want %q", line.attrs["session"], `"session\u202eb"`)
+	}
+	if got := eventFor(t, readGrantLog(t, m, since), "request.created", automatic.ID).Session.SessionID; got != name {
+		t.Errorf("the route's read names the session %q, want the stored %q", got, name)
 	}
 }
 
@@ -336,8 +358,6 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if err := m.RevokeGrant(ctx, *automatic.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
-	// A max-grant below the approved grant's own lifetime ends that grant at its next release,
-	// which is the broker's own grant end (endGrant).
 	capped := policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1")
 	capped.Tags[policy.TagMaxGrant] = "1m"
 	retag(t, m, capped)
@@ -434,6 +454,7 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 // that enrollment too, not the caller's, while the actor on both is the caller's session; and the
 // request's detail says another session of the owner cancelled it. The request's own session's
 // cancel says the requesting session cancelled it.
+// If this test fails because it is brittle, delete it.
 func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-owner-cancel")

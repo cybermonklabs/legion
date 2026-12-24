@@ -10,17 +10,6 @@ import (
 	"testing"
 )
 
-// spanEscapeFixture is testdata/span-escape.json, which the browser editor's headless writer is
-// held to as well (packages/proof-editor/tests/span-escape.test.ts). Each case is a paragraph
-// whose marked text holds a character that writer escapes in plain paragraph text; each row gives
-// the bytes it writes for that paragraph under one of the marks the editor writes as a span, and
-// unmarked gives the bytes it writes for the same paragraph without the mark. Reading is what
-// both readers read back from each row: its texts, which of them carry the span's mark, and each
-// text's other marks. UnmarkedReading is what they read back from the unmarked paragraph, and
-// control says whether that is literal text or a link. A row of a full address (control "link")
-// gives main's bytes too, which wrote the text under a span as it is. Each shape is a paragraph
-// wholly under the span whose middle text holds a link, a code span or a strong, which the writer
-// writes inside the span as it writes them without the mark, with the same rows and readings.
 type spanEscapeFixture struct {
 	Marks []spanEscapeMark `json:"marks"`
 	Cases []struct {
@@ -55,9 +44,6 @@ type spanEscapeFixture struct {
 	} `json:"shapes"`
 }
 
-// spanEscapeMark is a mark the editor writes as a span: its attributes, the opening tag it is
-// written with, and how this reader reads that span, as the mark ("mark") or as the inline HTML
-// of its two tags around the text ("html", parseAnchorMark).
 type spanEscapeMark struct {
 	Mark      string            `json:"mark"`
 	Attrs     map[string]string `json:"attrs"`
@@ -65,31 +51,25 @@ type spanEscapeMark struct {
 	GoReadsAs string            `json:"goReadsAs"`
 }
 
-// spanEscapeRun is a text the readers read back: whether it carries the span's mark, and its other
-// marks, each with every attribute the browser editor's reader gives it.
 type spanEscapeRun struct {
 	Text   string              `json:"text"`
 	Marked bool                `json:"marked"`
 	Marks  []spanEscapeRunMark `json:"marks"`
 }
 
-// spanEscapeRunMark is a mark as ProseMirror mark JSON: a link's href and title, a strong's marker.
 type spanEscapeRunMark struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs"`
 }
 
-// linked says whether run is a link.
 func (run spanEscapeRun) linked() bool {
 	return slices.ContainsFunc(run.Marks, func(mark spanEscapeRunMark) bool { return mark.Type == "link" })
 }
 
-// describe is describeMark of the mark, decoded as this reader decodes the browser editor's JSON.
 func (mark spanEscapeRunMark) describe() string {
 	return describeMark(Mark{Type: mark.Type, Attrs: decodeMarkAttrs(mark.Type, mark.Attrs, false)})
 }
 
-// readSpanEscapeFixture reads testdata/span-escape.json.
 func readSpanEscapeFixture(t *testing.T) spanEscapeFixture {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/span-escape.json")
@@ -106,7 +86,6 @@ func readSpanEscapeFixture(t *testing.T) spanEscapeFixture {
 	return fixture
 }
 
-// markOf is the fixture's mark named name.
 func (fixture spanEscapeFixture) markOf(t *testing.T, name string) spanEscapeMark {
 	t.Helper()
 	index := slices.IndexFunc(fixture.Marks, func(mark spanEscapeMark) bool { return mark.Mark == name })
@@ -116,8 +95,6 @@ func (fixture spanEscapeFixture) markOf(t *testing.T, name string) spanEscapeMar
 	return fixture.Marks[index]
 }
 
-// describeMark is mark's type with the attributes it holds, each as name=value in name order: a
-// link's href and title, a strong's marker.
 func describeMark(mark Mark) string {
 	attrs := mark.Attrs.asMap(mark.Type, false)
 	parts := make([]string, 0, len(attrs))
@@ -127,7 +104,6 @@ func describeMark(mark Mark) string {
 	return mark.Type + "(" + strings.Join(parts, " ") + ")"
 }
 
-// describeSpanMark is describeMark of the fixture's mark, as this reader would hold it.
 func describeSpanMark(mark spanEscapeMark) string {
 	parts := make([]string, 0, len(mark.Attrs))
 	for _, name := range slices.Sorted(maps.Keys(mark.Attrs)) {
@@ -136,14 +112,10 @@ func describeSpanMark(mark spanEscapeMark) string {
 	return mark.Mark + "(" + strings.Join(parts, " ") + ")"
 }
 
-// describeText is a text with its marks, described in name order.
 func describeText(text string, marks []string) string {
 	return fmt.Sprintf("%q %v", text, slices.Sorted(slices.Values(marks)))
 }
 
-// readSpanEscapeParagraph parses markdown, which must read as one paragraph, and describes each
-// node of it: a text with its marks (describeText of describeMark), an inline HTML node as
-// "html:" and its value, any other node by its type.
 func readSpanEscapeParagraph(t *testing.T, markdown string) []string {
 	t.Helper()
 	doc, err := Parse(markdown)
@@ -171,9 +143,6 @@ func readSpanEscapeParagraph(t *testing.T, markdown string) []string {
 	return nodes
 }
 
-// spanEscapeReading is what this reader must read back from a paragraph whose runs are reading
-// under mark: each marked run carries the mark, or, for a span this reader reads as inline HTML,
-// stands between the HTML of its opening tag and of `</span>` with no mark of the span's.
 func spanEscapeReading(reading []spanEscapeRun, mark spanEscapeMark) []string {
 	var nodes []string
 	open := false
@@ -201,15 +170,6 @@ func spanEscapeReading(reading []spanEscapeRun, mark spanEscapeMark) []string {
 	return nodes
 }
 
-// Each case puts a character the browser editor's writer escapes in plain paragraph text under
-// each mark it writes as a span, and gives the bytes the headless writer writes for it, which
-// tests/span-escape.test.ts holds that writer to. Each row reads back as the same text under the
-// same mark, with no formatting mark added: `**Zed**` under the authorship mark is the literal
-// text `**Zed**`, not bold `Zed`. A comment, a suggestion and an ask are read as the mark with
-// their id, author and kind; authorship, a flag and an approval as the inline HTML of their two
-// tags, the opening one with every attribute it was written with, around that text. A full
-// address under the mark reads as the same link as main's bytes for it do, and as the same
-// paragraph without the mark does: the escape the writer adds to it keeps no link from forming.
 func TestSpanEscapeReadsBackUnderEachMark(t *testing.T) {
 	t.Parallel()
 	fixture := readSpanEscapeFixture(t)
@@ -246,14 +206,6 @@ func TestSpanEscapeReadsBackUnderEachMark(t *testing.T) {
 	}
 }
 
-// Each shape is a paragraph wholly under each mark whose middle text holds a link (its words its
-// web or email address, a title, or a space or a parenthesis in its href), a code span (holding a
-// backtick or two, or spaces at its edges) or a strong that opens on punctuation after a letter.
-// The writer writes it inside the span as it writes the same paragraph without the mark, and this
-// reader reads each row back as it reads that unmarked paragraph, with the hrefs, titles and
-// formatting marks the browser editor's reader gives: under a comment, a suggestion and an ask
-// every text carries the mark as well, and under authorship, a flag and an approval the texts
-// stand between the inline HTML of the span's two tags.
 func TestSpanEscapeReadsBackNestedShapesUnderEachMark(t *testing.T) {
 	t.Parallel()
 	fixture := readSpanEscapeFixture(t)
@@ -276,10 +228,6 @@ func TestSpanEscapeReadsBackNestedShapesUnderEachMark(t *testing.T) {
 	}
 }
 
-// A Proof mark inside an ask is written as both spans, the ask's outside, with the text under
-// both escaped: `**Zed**` reads back as the literal text under the ask, and under a comment as
-// well, which this reader reads as a mark; an authorship span it reads as the inline HTML of its
-// two tags around that text.
 func TestSpanEscapeReadsAProofMarkInsideAnAsk(t *testing.T) {
 	t.Parallel()
 	fixture := readSpanEscapeFixture(t)

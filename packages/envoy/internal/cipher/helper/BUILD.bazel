@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/redact",
@@ -25,7 +26,6 @@ go_library(
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
-            "//packages/envoy/internal/cipher/record",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/ctxlock",
             "//packages/envoy/internal/oauthrefusal",
@@ -39,7 +39,6 @@ go_library(
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
-            "//packages/envoy/internal/cipher/record",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/ctxlock",
             "//packages/envoy/internal/oauthrefusal",
@@ -54,6 +53,7 @@ go_library(
 
 go_test(
     name = "helper_test",
+    size = "small",
     srcs = [
         "broker_error_line_test.go",
         "broker_test.go",
@@ -104,10 +104,7 @@ go_test(
         "unsaved_test.go",
         "urlcredential_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":helper"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/proof",

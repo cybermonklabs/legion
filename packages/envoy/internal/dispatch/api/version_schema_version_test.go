@@ -1,9 +1,3 @@
-// version_schema_version_test.go holds the writers' test of the stored schema version: each insert
-// of a document version records pmdoc.DocumentSince of the tree whose rendering it stores, by this
-// build's manifest, and a file version records none.
-//
-// The test reaches each writer only through a route or the browser editor's socket and reads the
-// record by SQL, in the version's form row, and it makes that table itself (addVersionFormTable).
 package api
 
 import (
@@ -20,29 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The schema versions the rows' documents record, each the highest since blocks.json gives an
-// element the document holds: a paragraph names no since, which the manifest reads as 1; a
-// plan_task is 3, its steps attribute 5 and its merges attribute 11.
 const (
 	paragraphsSince     = 1
 	planTaskStepsSince  = 5
 	planTaskMergesSince = 11
 )
 
-// The documents the rows write: paragraphs alone, a plan_task with steps, and a plan_task with
-// steps and merges, each beside a paragraph that an edit can keep alone.
 const (
 	schemaVersionParagraphs = "The first paragraph.\n\nThe second paragraph.\n"
 	schemaVersionSteps      = "Intro paragraph.\n\n:::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n:::\n"
 	schemaVersionMerges     = "Intro paragraph.\n\n:::plan_task{#b merges=\"true\" steps=\"implementer reviewer\"}\nDo the change.\n:::\n"
 )
 
-// requireRecordedSchemaVersion holds version number of artifactID, which the writer row names
-// wrote, to recording want: the schema version that reads the version's text (want > 0), read by
-// SQL, or no record for a file version (want 0). A document's want is also what this build's
-// manifest says of the text the row stores, pmdoc.DocumentSince of its rendering read back, so a
-// writer that recorded anything other than DocumentSince of what it stored fails here, and so does
-// a row whose document does not hold what its want says.
 func requireRecordedSchemaVersion(t *testing.T, database *store.Store, row, artifactID string, number, want int) {
 	t.Helper()
 	var markdown *string
@@ -78,7 +61,6 @@ func requireRecordedSchemaVersion(t *testing.T, database *store.Store, row, arti
 	}
 }
 
-// recordedText is a recorded schema version as a failure prints it.
 func recordedText(recorded *int) string {
 	if recorded == nil {
 		return "null"
@@ -86,17 +68,6 @@ func recordedText(recorded *int) string {
 	return fmt.Sprint(*recorded)
 }
 
-// TestAStoredVersionRecordsTheSchemaVersionThatReadsIt holds each writer of a version to the
-// record: each document version records pmdoc.DocumentSince of the tree it stores the
-// rendering of, never the manifest's own version, and a file version records none. Each row is a
-// writer reached through the route or the surface it serves, and writes a version whose record
-// differs from the one its document's version before it holds, so a writer that copied an earlier
-// record fails too: issue creation's spec, an upload of a new document and its replacement, an
-// edit (a version the edit route writes itself, SnapshotVersion), a rebuild from supplied markdown
-// of a history that does not load, a named version of what a browser wrote, the settlement of
-// what a browser wrote next, and a file upload. The document service runs on a fake clock, so the
-// one settlement that writes a version runs where the test moves the clock to it
-// (awaitArtifactVersionOn), and none writes one before the named version reads the live document.
 func TestAStoredVersionRecordsTheSchemaVersionThatReadsIt(t *testing.T) {
 	t.Parallel()
 	for _, since := range []int{paragraphsSince, planTaskStepsSince, planTaskMergesSince} {

@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// lateReportState is the copy's Faults/LateReportTaken.lean lateState, and with completed its currentState: a
-// implements, passed at a1, its own pull request merged; c attests a and waits for attestation at its reviewer's
-// place after the review returned a (its evidence holds c's fail of a), its own pull request open at c1; the
-// reviewer's row requested changes at c1 and is not completed, or with completed is completed at 50 and c waits
-// for nothing.
 func lateReportState(completed, aMerged bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}
@@ -39,13 +34,6 @@ func lateReportState(completed, aMerged bool) State {
 	}
 }
 
-// Row 7 refuses a current report whose failure names only work on main, and takes a late one as main
-// takes it: the copy's Faults/LateReportTaken.lean controls, case by case. The late report of a
-// failure of merged a is taken (its step is recorded, nothing refused); the same report once the row completed is
-// current and refused FAILED_INPUTS_ON_MAIN, alone; and with a's pull request open the late report is taken. The
-// whole effect list of each is the copy's to answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
-//
-// The fault it catches is row 7's refusal reaching a late report (ClassifyC's row 5a.1).
 func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
@@ -80,15 +68,6 @@ func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T)
 	}
 }
 
-// A late review's effect carries the reviewer's report as the step took it, and the record that
-// holds it, also where the same step's settle joins the reviewed task again and clears its
-// reviewer's row (rejoinAttester, rejoinedRow): the runner tells what the effect carries and reads
-// no row back (the runner's lateReview), since the row it would read is the cleared one. In
-// lateReportState a passed at a1, so c's join is ready once c's reviewer reports at c1: the report
-// tells a's implementer, and the settle joins c again at attempt 2.
-//
-// The faults it catches: the effect built from the row after the settle cleared it, or without the
-// row's record.
 func TestALateReviewWhoseStepJoinsItsTaskAgainCarriesTheWholeReport(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,

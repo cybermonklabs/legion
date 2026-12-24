@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergebot",
     srcs = [
+        "bazel_bep.go",
         "bot.go",
         "bot_view.go",
         "cause.go",
@@ -24,12 +25,12 @@ go_library(
         "queue.go",
         "ready.go",
         "results_reads.go",
-        "retry_provenance.go",
         "size.go",
         "snapshot_checks.go",
         "stacks.go",
         "staging.go",
         "staging_contracts.go",
+        "staging_drops.go",
         "staging_errors.go",
         "staging_half_facts.go",
         "staging_holds.go",
@@ -110,6 +111,7 @@ go_test(
         "landing_export_test.go",
         "landing_log_test.go",
         "landing_merges_test.go",
+        "landing_reads_test.go",
         "landing_stops_test.go",
         "landing_test.go",
         "landing_workflows_test.go",
@@ -158,6 +160,7 @@ go_test(
         "staging_fingerprint_test.go",
         "staging_gate_test.go",
         "staging_half_cooldown_test.go",
+        "staging_half_departure_test.go",
         "staging_half_obsolete_test.go",
         "staging_half_selection_test.go",
         "staging_intervals_test.go",
@@ -171,7 +174,6 @@ go_test(
         "staging_recovery_test.go",
         "staging_restart_test.go",
         "staging_resume_test.go",
-        "staging_retry_provenance_test.go",
         "staging_setup_conclusions_test.go",
         "staging_setup_test.go",
         "staging_stage_queue_test.go",
@@ -190,7 +192,10 @@ go_test(
     shards = 2,  # keep
     # required_checks_test.go reads workflow_paths.py through testcheckout, from the tree of the
     # declared files (source_tree), not the live checkout.
-    tools = ["source_tree"],  # keep
+    tools = [
+        "git",
+        "source_tree",
+    ],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -211,6 +216,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
@@ -246,9 +252,8 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the bot's verdict names (ready.go) to ci.yaml's
-# job names, and .github/scripts/ci-route.test.sh holds the setup steps to the steps ci.yaml's push
-# run runs.
+# workflow-expressions.test.sh matches the bot's verdict names to both workflow layouts.
+# ci-route.test.sh checks their setup inventories against the steps each staging push runs.
 # keep
 exports_files(
     [

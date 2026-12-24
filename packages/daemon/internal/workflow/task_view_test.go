@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planTask is one task of a plan these tests write through the store: its id, each of its steps
-// as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks calls record.PutPlan
-// directly, which writes each step's Agent exactly as the test gives it, so a plan of several
-// tasks of one role names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -31,10 +25,6 @@ type planTask struct {
 	place  record.TaskPlace
 }
 
-// seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
-// whose own steps passed keeps their head, "head-<id>". The store writes each task at the case's
-// place, then updates the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -48,12 +38,15 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
-				Type: roles[role].Type, Agent: task.agents[i], Together: joined})
+				Type: seedTypeOf(roles, role), Agent: task.agents[i], Together: joined})
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
 		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+			return err
+		}
+		if err := records.PutPlanRoles(ctx, tx, key, generation, 1, planRolesOf(key, generation, 1, steps, nil)); err != nil {
 			return err
 		}
 		for _, task := range tasks {
@@ -73,16 +66,19 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	standAsRows(t, pool, key)
 }
 
-// stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),
-// and whether a leading plan.JoinMark runs it together with the step before it.
 func stepWord(word string) (role, key string, together bool) {
 	together = strings.HasPrefix(word, plan.JoinMark)
 	role, key, _ = strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
 	return role, key, together
 }
 
-// onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
-// (Engine.scopeOf).
+func seedTypeOf(roles map[string]plan.RoleDef, role string) plan.Type {
+	if def, ok := roles[role]; ok {
+		return def.Type
+	}
+	return testRoleTypes[role]
+}
+
 func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, act func(ctx context.Context, tx pgx.Tx, s TaskScope) error) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -101,8 +97,6 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 	})
 }
 
-// taskMovesRaw runs one task's transition without settling its GitHub join. It reads the task's
-// own report row and pull request, not those of another task that determines the issue's phase.
 func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -118,17 +112,12 @@ func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task st
 	})
 }
 
-// taskMoves is taskMovesRaw, then the end of the join of each task whose step waits for one. A
-// move to done starts each task whose needs it made done, and a task that starts on a branch of
-// its own waits for the join of its needs, so the join of each such task ends after the move
-// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
 	joinsEnd(t, pool, engine, key)
 }
 
-// tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
 func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[string]record.PlanTask {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -144,7 +133,6 @@ func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[s
 	return tasksIn(stored)
 }
 
-// assertTask fails unless task of tasks stands in state at place.
 func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, state record.TaskState, place record.TaskPlace) {
 	t.Helper()
 	got, ok := tasks[task]
@@ -153,19 +141,12 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
-// testing only when its join ends. Even a verified head and A's own approved review leave A
-// passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
-	// A's implementer already passed at the head its reviewer now reads.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
 	})
@@ -196,7 +177,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if !moved {
 			t.Fatal("A's approved last step did not pass")
 		}
-		// Read before this transaction settles or commits, and before any TaskJoined fact.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {
 			return err
@@ -226,7 +206,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
 		t.Fatalf("C's tester started before its join ended: %+v", starts)
 	}
-	// Supply the verified ancestry fact first: it cannot replace C's missing attestation.
 	proveTaskHead(t, pool, engine, root.Key, "a")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
 
@@ -296,17 +275,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	}
 }
 
-// A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step, with its own pull request, and task b at its
-// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
-// its implementer and writes the issue in implementing with the status in_progress, over the
-// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
-// issue in implementing, where b now stands, writing no needs_review.
-//
-// The fault it catches is the issue that takes one task's phase as its own (its control:
-// Engine.arrive writing the issue at the moving task's own standing, TaskScope.standing, in place
-// of where its tasks put it, tasksStanding, at its putScopeAt call, under which the issue reads
-// reviewing, a's phase, after a's move).
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -346,15 +314,6 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	}
 }
 
-// A move of the one task of a plan of one writes the issue in the phase its task puts it in, with
-// that phase's Dispatch status, as a move of one task of several does: with task a, `implementer
-// reviewer`, at its review with the issue's pull request #42, a's review that requests changes
-// takes a back to its implementer and writes the issue in implementing with the status in_progress,
-// over the needs_review it showed, in one row; and a's implementation that passes takes a to its
-// review and writes the issue in reviewing with needs_review, in one row more.
-//
-// It is the twin of TestAWriteOfAViewWritesTheIssuesDerivedPhase on a plan of one task: the same
-// move, the same derived phase and one status row for each move.
 func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -386,10 +345,6 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	}
 }
 
-// A conflict of task b is classified at b's testing step, including a hold from that step, even
-// while task a keeps the aggregate issue in implementing. The daemon's head-check read uses that
-// same standing. No task-view issue copy is needed for either decision.
-// Tasks a and b run independently; task c needs both and waits to merge their work.
 func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {

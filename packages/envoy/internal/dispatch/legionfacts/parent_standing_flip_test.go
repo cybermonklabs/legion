@@ -10,36 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// A parent's Legion standing places every issue beneath it, and it moves both ways. The
-// placement rule stops a chain below a parent that is not a Legion issue (legion.TreeChain), so
-// an issue stands under its parent while that parent is a Legion issue and under itself once
-// that parent is not. An issue is a Legion issue where the daemon reports it or where it carries
-// Legion phase work (legion.TreeNode's Legion field holds the rule), and a parent gains that
-// standing and loses it.
-//
-// No flip writes a change that names any issue beneath the parent. The pass reaches those
-// issues by descending the links from the parent (rowsTouchedBy), and the three checks below
-// are that descent read from the stored rows: each one flips the parent one way and then holds
-// the stored row of every issue beneath the parent against a computation of that issue.
-//
-// The issue beneath is closed in all three checks. A closed issue has no input of its own to
-// move, so the descent from the parent is the one thing that brings its row into a pass, and its
-// row stands as the pass left it.
-//
-// The three drive three of the ways the standing flips: a worker session's event on the parent,
-// a retitle that takes the parent's phase work away, and the daemon's first report of the
-// parent, which is the one flip no event names.
-
-// trackingParentOverAClosedChild gives the rig a tracking parent with a closed child beneath it
-// and answers the two keys.
-//
-// The child is a closed issue the rig gave Legion phase work, so the pass holds a stored row of
-// it. The parent is a new issue of the project that no Legion role worked and that the daemon
-// never reported, so it is no Legion issue until a session writes on it. It copies the child's
-// row for the columns a test has no reason to choose, and takes a number and a rank of its own.
-//
-// The child's reported `tree` goes, because the tree rule reads the daemon's `tree` before the
-// parent link (legion.TreeChain) and the parent link is what places the child here.
 func trackingParentOverAClosedChild(t *testing.T, run *consumer) (parent, child string) {
 	t.Helper()
 	project := run.fixture.Project
@@ -65,10 +35,6 @@ func trackingParentOverAClosedChild(t *testing.T, run *consumer) (parent, child 
 	return parent, child
 }
 
-// issuesBeneath is every issue that stands beneath the key through the project's tree links,
-// sorted. It reads the links (projectLinks) and descends them here rather than calling
-// rowsTouchedBy, because rowsTouchedBy is what these checks examine: a check that read it would
-// answer the same keys as the code under test and could state nothing about it.
 func issuesBeneath(t *testing.T, run *consumer, key string) []string {
 	t.Helper()
 	above := projectLinks(t, run.database.Pool, run.fixture.Project)
@@ -92,12 +58,6 @@ func issuesBeneath(t *testing.T, run *consumer, key string) []string {
 	return slices.Sorted(maps.Keys(beneath))
 }
 
-// storedRowsBeneathAgree holds the stored row of every issue beneath the parent against a
-// computation of that issue, made as of the moment the pass computed as of. what names the flip
-// the parent just made, for the log line and for the failures.
-//
-// It records how many issues stood beneath the parent, and a run where none did examined
-// nothing: the descent it reads has no issue to carry the parent's standing to.
 func storedRowsBeneathAgree(t *testing.T, run *consumer, parent, what string) {
 	t.Helper()
 	beneath := issuesBeneath(t, run, parent)
@@ -132,8 +92,6 @@ func storedRowsBeneathAgree(t *testing.T, run *consumer, parent, what string) {
 	}
 }
 
-// computedPlacement is the one row a computation of the key, made as of the consumer's clock,
-// answers for it.
 func computedPlacement(t *testing.T, run *consumer, key string) Row {
 	t.Helper()
 	fresh, _, err := computeKeys(t.Context(), run.database.Pool, run.fixture.Project, []string{key}, nil, run.at, nil)
@@ -147,14 +105,6 @@ func computedPlacement(t *testing.T, run *consumer, key string) Row {
 	return fresh[0]
 }
 
-// TestAParentGainingLegionStandingMovesEveryIssueBeneathIt: a tracking parent that no Legion
-// role worked gains Legion phase work, and the stored row of every issue beneath it then places
-// that issue where a computation of it places it.
-//
-// A session's event on the parent, under the parent's own title, is the gain. It names the
-// parent and no issue beneath it. The pass before the event is the project's whole computation,
-// so every stored row is right before the gain, and the clock moves one minute, which no
-// placement reads.
 func TestAParentGainingLegionStandingMovesEveryIssueBeneathIt(t *testing.T) {
 	run := newConsumer(t, 3)
 	parent, child := trackingParentOverAClosedChild(t, run)
@@ -179,19 +129,6 @@ func TestAParentGainingLegionStandingMovesEveryIssueBeneathIt(t *testing.T) {
 	storedRowsBeneathAgree(t, run, parent, "after it gained Legion phase work")
 }
 
-// TestAParentLosingLegionStandingMovesEveryIssueBeneathItBack: a parent that carries Legion
-// phase work loses it, and the stored row of every issue beneath it then places that issue where
-// a computation of it places it, which is where each stood before the parent was Legion's.
-//
-// The loss is the one way a parent's standing moves with no event of its own: the session that
-// worked the parent writes next on the project under another issue's title, and a session's
-// newest title decides which issue its events work (legion.PhaseWorkKeys). The page that reads that
-// event states the parent, because the session wrote on it and it holds a stored row
-// (sessionIssues), and nothing names any issue beneath the parent.
-//
-// The parent carries the work before the first pass, so the whole-project pass that follows
-// places the child under it. The stored row this check starts from is therefore the whole
-// computation's and not a descent's.
 func TestAParentLosingLegionStandingMovesEveryIssueBeneathItBack(t *testing.T) {
 	run := newConsumer(t, 3)
 	parent, child := trackingParentOverAClosedChild(t, run)
@@ -221,19 +158,6 @@ func TestAParentLosingLegionStandingMovesEveryIssueBeneathItBack(t *testing.T) {
 	storedRowsBeneathAgree(t, run, parent, "after it stopped being a Legion issue")
 }
 
-// TestTheDaemonsFirstReportOfAParentMovesEveryIssueBeneathIt: the daemon reports a tracking
-// parent no Legion role worked, and the stored row of every issue beneath that parent then
-// places that issue where a computation of it places it.
-//
-// This is the one flip of the standing that no event names. An issue is a Legion issue where
-// the daemon reports it or where it carries Legion phase work, so one row of
-// legion_observations under the parent's key is the whole gain: the rig writes no event of the
-// parent and no event of any issue beneath it. The pass reads that row from the observations
-// feed (readObservationPage), which names the parent and marks no move, because the field is
-// `phase` and not `tree`.
-//
-// The pass before the report is the project's whole computation, so every stored row is right
-// before the gain, and the clock moves one minute, which no placement reads.
 func TestTheDaemonsFirstReportOfAParentMovesEveryIssueBeneathIt(t *testing.T) {
 	run := newConsumer(t, 3)
 	parent, child := trackingParentOverAClosedChild(t, run)

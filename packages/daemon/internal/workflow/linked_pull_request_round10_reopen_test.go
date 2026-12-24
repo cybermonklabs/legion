@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A parent on the line of the retro beside the merge passes its review while a Dispatch child is
-// open, so it is held from merging, and its own #42 then merges. #41, an earlier pull request of
-// the same branch that GitHub closed unmerged, is reopened. A pull request of the branch that
-// opens after the merge replaces no row and holds no close (D1, decision 9), so the merge of #42
-// stays the issue's merge: once Dispatch shows the child done, the release takes it with no merger
-// started, and the parent stands in verifying.
-//
-// The fault it catches: a choice of the task's own pull request that ranks a merged row with the
-// open ones, lowest number first (record's pickOwnRow), under which the reopened #41 takes #42's
-// place, the release starts a merger for #41 and the merge of #42 is never taken.
 func TestAReopenedEarlierPullRequestOfAHeldParentsBranchLeavesItsMergeStanding(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -43,7 +33,10 @@ func TestAReopenedEarlierPullRequestOfAHeldParentsBranchLeavesItsMergeStanding(t
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", Base: "main"}))
 	mustSpend(t, "the reopen of #41", apply("reopened-41", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 41, Branch: claim.IssueBranch(key),
-		Base: "main", HeadSHA: "head-41", UpdatedAt: time.Now(), Reopened: true}))
+		Base: "main", HeadSHA: "head-41", UpdatedAt: stepClock.Add(time.Hour), Reopened: true}))
+	if pr := storedPullRequest(t, pool, "sjawhar/legion", 41); pr == nil || pr.State != record.PullRequestOpen {
+		t.Fatalf("premise: after its reopen sjawhar/legion#41 is %+v, want it recorded open", pr)
+	}
 	if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestMerged || pr.MergeSHA != "merge-42" {
 		t.Fatalf("premise: after #41's reopen sjawhar/legion#42 is %+v, want it merged at merge-42", pr)
 	}

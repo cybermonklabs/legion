@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// Detect takes the innermost checkout: a git worktree made inside a jj workspace is that git
-// worktree, and a jj workspace inside a git checkout's tree is that jj workspace.
 func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)

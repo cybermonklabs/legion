@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Admission's release of an unslotted root (releaseUnslotted, through unslotted) never takes out of
-// the workflow an issue whose close waits in verifying or whose next change runs: the daemon
-// started that wait and that change, and only its checks or a person end them (D16, row 9;
-// guarantee 7b). The release would leave it at done, where nothing judges its close. The property
-// runs over generated roots and children of every phase and status, at generations with and without
-// a next change, lingering or not, in a live tree or not, waiting on a child or not. Its control:
-// of the generated issues in verifying or on a next change, the same issue moved to implementing
-// with no next change is released in some cases, so the generator reaches the states where only
-// that rule spares an issue; with the rule removed from unslotted the property fails on those.
 func TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose(t *testing.T) {
 	t.Parallel()
 	a := &Admission{}

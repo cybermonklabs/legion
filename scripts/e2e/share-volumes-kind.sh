@@ -1,30 +1,4 @@
 #!/usr/bin/env bash
-# The share volumes live proof on a throwaway kind cluster: an existing network share, named in
-# `runtime.kubernetes.pod.volumes` as a PersistentVolumeClaim and as an NFS export, reaches an issue
-# pod the daemon's own code launches under gVisor, which reads a file from the claim's share, is
-# refused a write there (its mount is read-only by default), and writes a file to the export it
-# mounts with `read_only: false` that the NFS server then holds. `legion probe-boot` mounts both
-# shares, and refuses a claim that does not exist, an export the server does not have and a server
-# that never answers, each naming the volume and its share, and an image digest the registry does
-# not have, naming the image.
-# The pod is built by Legion's own code: the daemon's loader reads the legion.yaml, its
-# sandboxOptions builds the Agent Sandbox runtime, which launches the issue's root through Agent
-# Sandbox v1.0.3's controller (internal/daemon/share_volumes_live_test.go). The share is an
-# NFS-Ganesha server the run starts in the cluster, exporting `/team`, seeded with one file, which
-# a PersistentVolume and the claim `team-share` bind, and `/scratch`. Each check prints
-# `== <name>`, what it observed and `ok <name> (<s>s)`; the first that fails ends the run non-zero,
-# naming it.
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release and the static
-# binaries it builds are amd64 only — as
-#   LEGION_E2E_IMAGE=<worker image@sha256> bash scripts/e2e/share-volumes-kind.sh
-# with docker, go, kubectl, curl, zstd, a tar that supports --zstd, and kind (LEGION_E2E_KIND names
-# the binary when it is not on PATH) installed. The kind node's own mount.nfs mounts the share, as a
-# GKE node's does. The cluster is lib/kind-sandbox.sh's, the run's own, and every kubectl call names
-# its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is deleted on
-# any exit; SHARE_VOLUMES_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps the
-# transcript, the legion.yaml files, the issue pod's manifest as the API server holds it, and each
-# probe-boot's output.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -40,8 +14,6 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# The NFS server: NFS-Ganesha as the Kubernetes SIG Storage's nfs-provisioner image ships it, run
-# with a configuration of the proof's own (two exports, NFSv4.0, no grace period).
 nfs_image=registry.k8s.io/sig-storage/nfs-provisioner@sha256:c825f3d5e28bde099bd7a3daace28772d412c9157ad47fa752a9ad0baafc118d
 
 cluster=legion-share-volumes-$$
@@ -55,14 +27,6 @@ note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# release_shares STATUS lets the node go. On a pass every pod that mounts the run's share is
-# deleted while the NFS server still runs, so the node's kernel client unmounts it cleanly (on a
-# failure they are left for kind_sandbox_teardown's evidence). Then any NFS client the node's
-# network namespace still holds is shut down (/sys/fs/nfs/<client>/shutdown): a hard NFSv4 mount
-# whose server goes first leaves the kernel renewing its lease and closing its files forever, and
-# the node's container can never exit. Shutting a client fails its outstanding RPCs and touches
-# nothing outside that namespace. It needs passwordless sudo for the namespace; without it a
-# leftover node is named, with the command that frees it.
 release_shares() {
   [ -n "$kind_node" ] && docker inspect "$kind_node" >/dev/null 2>&1 || return 0
   if [ "$1" -eq 0 ]; then
@@ -78,9 +42,6 @@ release_shares() {
   fi
 }
 
-# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
-# run that reached run_end, the script's last statement. A run a signal ended reads FAIL, and
-# release_shares and the teardown treat it as a failure, keeping the pods and the cluster's evidence.
 cleanup() {
   local status=$? ended
   ended=$(run_status "$status")
@@ -94,10 +55,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# on_kind NAME COMMAND… runs a static binary of the work directory in a container on the kind
-# network beside the node: the pods reach the kind network's containers, while a host firewall can
-# drop what they send the host at the network's gateway. It reads the cluster through kind's
-# internal kubeconfig, whose server is the node's address on that network.
 on_kind() {
   local name=$1
   shift
@@ -141,7 +98,6 @@ kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
 begin nfs-server
-# The seed is written once, by the server's own start, so its content is the run's own token.
 seed="seeded by run $$ at $(date -u +%FT%TZ)"
 kind_k create namespace nfs
 kind_k apply -f - <<EOF
@@ -230,11 +186,6 @@ done
 pass
 
 begin pod-shares
-# An issue pod has one container, `roles`, which mounts every pod-block volume at the block's path
-# (a path outside the image's home); every role's namespaces must see it there. The reads and writes
-# below run as the launched architect's agent sees the pod (role_enter_sh): inside its role-init's
-# namespaces, as its shim's user. The launch driver's worker stream is gone once it exits, and the
-# shim redials it without end, so the role's namespaces stay up for the checks.
 container=roles
 role=architect
 role_exec() { kind_k -n legion exec "$pod" -c "$container" -- sh -c "$role_enter_sh" role-enter "$role" "$@"; }
@@ -270,7 +221,6 @@ note "the server's /export/scratch/from-issue-pod → $held"
 pass
 
 begin config-check
-# Each case's own file, beside the token files it names by relative path.
 shares_config=$(awk '$1 == "shares" {print $3}' "$result")
 out=$("$work/legion" config check --config "$shares_config" 2>&1) ||
   fail "legion config check refused the shares file: $out"
@@ -285,8 +235,6 @@ want="legion config check: runtime.kubernetes.pod.volumes[0] must set exactly on
 note "a volume naming a claim and an export: refused, exit 1: $refused"
 pass
 
-# probe NAME WANT… runs `legion probe-boot` on the case NAME's legion.yaml, keeps its output as
-# evidence in $probed, and holds it to exit 1 carrying every WANT.
 probe() {
   local name=$1 status=0
   shift
@@ -300,10 +248,6 @@ probe() {
 }
 
 begin probe-mounts-shares
-# The shares file's probe pod mounts both shares and runs the image's probe container, whose own
-# verdict is the image's: the run's agents have no model route, so the image refuses on its
-# agents' models, and that refusal, never a `cannot mount`, is the evidence that the probe
-# passed every share.
 probe shares 'worker image ' 'failed its probe: pod ' ' Failed (container probe terminated'
 [[ $probed != *"cannot mount"* && $probed != *"over its mounts"* ]] || fail "probe-boot refused the mountable shares: $(tail -3 <<<"$probed")"
 note "shares: probe-boot exit 1 on the image's own verdict, no share refused: $(grep -m1 -o 'failed its probe: pod [^ ]* [A-Za-z]*' <<<"$probed")"
@@ -323,22 +267,14 @@ note "missing-export: probe-boot exit 1: $(grep -m1 'cannot mount' <<<"$probed")
 pass
 
 begin probe-silent-server
-# 192.0.2.10 is RFC 5737's documentation range: no host answers, so the node's mount.nfs times out
-# after its own two minutes of retries, and the probe refuses that first failure within one attempt.
 probe silent-server 'cannot mount volume "scratch", which runtime.kubernetes.pod.volumes gives it from NFS export 192.0.2.10:/scratch' \
   'mount failed: '
 elapsed=$((SECONDS - check_started))
-# One attempt is a pod under the probe's default 300 s budget; a refusal later than that came from
-# a second attempt, which is the regression round 4 introduced.
 [ "$elapsed" -lt 300 ] || fail "silent-server: refused only after ${elapsed}s, past one 300 s attempt"
 note "silent-server: probe-boot exit 1 in ${elapsed}s: $(grep -m1 'cannot mount' <<<"$probed" | cut -c1-300)"
 pass
 
 begin probe-missing-image
-# The shares file with its image's digest swapped for one its repository does not have: the
-# registry answers the probe pod's pulls 404, and probe-boot refuses once the kubelet has met that
-# answer on two pulls, within its first attempt, naming the image, rather than retrying it as a pull
-# that may yet succeed.
 shares_config=$(awk '$1 == "shares" {print $3}' "$result")
 missing_config=${shares_config%.yaml}-missing-image.yaml
 missing_image=${image%@sha256:*}@sha256:0000000000000000000000000000000000000000000000000000000000000000

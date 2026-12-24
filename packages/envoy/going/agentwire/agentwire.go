@@ -7,6 +7,8 @@ package agentwire
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 // Version names this contract in every request; the server refuses a request of any other.
@@ -24,6 +26,13 @@ const (
 	CallFrames = "frames"
 	CallCall   = "call"
 	CallEnd    = "end"
+)
+
+// Read tools on the leased worker protocol.
+const (
+	ReadRoster       = "read_roster"
+	ReadProgress     = "read_progress"
+	ReadArchitecture = "read_architecture"
 )
 
 const (
@@ -53,7 +62,8 @@ const (
 	// the run's words starts, beside the turn's first model call, for a run whose line is Ask or
 	// none (ClaimedRun.Line): a turn of such a run that Jev reads as Ask needs no check of its
 	// reply in prose for a plan it left out.
-	KindLine = "line"
+	KindLine     = "line"
+	KindDecision = "decision"
 )
 
 // The lines on top of the command bar a run may be started from (ClaimedRun.Line), as
@@ -170,32 +180,21 @@ const (
 // and marks the answer cut (CallAnswer.Cut).
 const CallBodyLimit = 1 << 20
 
-// The size limit of each call's request and answer frame, in bytes. A request past its limit is
-// refused TOO_LARGE before the server reads it, and an answer past its limit is refused by the
-// client the same way.
 const (
-	helloRequestLimit = 4 << 10
-	helloAnswerLimit  = 4 << 10
-	claimRequestLimit = 4 << 10
-	// A claim answers a run's history: its last WholeTurns model turns whole, each with all its
-	// tool results, at most 2 MiB, and a one-line note of each older step, beside the run's words
-	// and context.
-	claimAnswerLimit  = 3 << 20
-	renewRequestLimit = 64 << 10
-	renewAnswerLimit  = 64 << 10
-	// A step holds one model reply, at most 512 KiB, or one tool call with the part of its result
-	// the model read and, for a read the model read only the first bytes of, its whole answer, at
-	// most CallBodyLimit, beside the frames it shows.
+	helloRequestLimit  = 4 << 10
+	helloAnswerLimit   = 4 << 10
+	claimRequestLimit  = 4 << 10
+	claimAnswerLimit   = 3 << 20
+	renewRequestLimit  = 64 << 10
+	renewAnswerLimit   = 64 << 10
 	stepRequestLimit   = 2 << 20
 	stepAnswerLimit    = 4 << 10
 	framesRequestLimit = stepRequestLimit
 	framesAnswerLimit  = stepAnswerLimit
-	// A call's arguments are what the model wrote, at most a reply's 512 KiB.
-	callRequestLimit = 1 << 20
-	// A call answers at most CallBodyLimit bytes of body, which JSON carries as base64.
-	callAnswerLimit = 2 << 20
-	endRequestLimit = 64 << 10
-	endAnswerLimit  = 4 << 10
+	callRequestLimit   = 1 << 20
+	callAnswerLimit    = 2 << 20
+	endRequestLimit    = 64 << 10
+	endAnswerLimit     = 4 << 10
 )
 
 // MaxRequestLimit is the largest request frame of any call, which the server reads a request
@@ -293,6 +292,8 @@ const (
 	// CodeCallPanicked is a call whose route panicked; the server recovered it and serves on.
 	CodeCallPanicked = "CALL_PANICKED"
 	CodeCallFailed   = "CALL_FAILED"
+	CodeCallBudget   = "CALL_BUDGET"
+	CodeTimeBudget   = "TIME_BUDGET"
 	// CodeBlockRefused is a block call whose block the server does not draw: a spec that holds a
 	// number or does not fit going.RunBlock, or saved results that are not whole or hold no rows
 	// its chain reads. The message says why, and what to read or write instead.
@@ -323,8 +324,7 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	// Reason is why a run's grant ended (CodeGrantEnded), empty for every other code.
-	Reason string `json:"reason,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -373,36 +373,19 @@ type ClaimedRun struct {
 	Continues    string          `json:"continues,omitempty"`
 	Words        string          `json:"words"`
 	Context      json.RawMessage `json:"context,omitempty"`
-	// Kind is RunNewIssue for a run of the line File as a new issue, and "" for a run of the
-	// person's words.
-	Kind string `json:"kind,omitempty"`
-	// Line is the line on top the run was started from (LineAsk, LineDo or LineFile), "" for a
-	// run not started from the line: a follow-up typed in the box, the side panel's box, a
-	// Continue. An Ask may be Jev's answer or the line the bar reads before Jev answers, so the
-	// agent asks Jev again for a run of Ask or of none (KindLine), where the server names a
-	// decision model to ask (Decider).
-	Line string `json:"line,omitempty"`
-	// Decider is whether the server names a decision model, so a line call can draw Jev's
-	// answer: with none, the agent makes no line call, and Jev answers nothing.
-	Decider     bool      `json:"decider,omitempty"`
-	Level       string    `json:"level"`
-	Mode        string    `json:"mode"`
-	Shape       int       `json:"shape"`
-	BudgetUsed  Budget    `json:"budget_used"`
-	LeaseToken  string    `json:"lease_token"`
-	LeaseEndsAt time.Time `json:"lease_ends_at"`
-	// History is the run's saved steps in order: the steps of its last WholeTurns model turns
-	// whole (WholeFrom), each as the model was told it, without the whole answer of a read that
-	// the server keeps apart from the step's body, and each older one as its note alone, with no
-	// body.
-	History []SavedStep `json:"history"`
-	// Rows are the rows of the run's plan that the person approved, or Auto-review let through,
-	// and that no saved step of the run answers yet, in order: the agent runs each before the
-	// run's next model call.
-	Rows []PlanRun `json:"rows,omitempty"`
-	// Turns are the runs of the conversation before this one, oldest first, the last
-	// EarlierTurns of them: what the person asked in each and the note of each of its steps.
-	Turns []Turn `json:"turns"`
+	Kind         string          `json:"kind,omitempty"`
+	Line         string          `json:"line,omitempty"`
+	Decider      bool            `json:"decider,omitempty"`
+	Level        string          `json:"level"`
+	Mode         string          `json:"mode"`
+	Shape        int             `json:"shape"`
+	BudgetUsed   Budget          `json:"budget_used"`
+	CallLimit    int             `json:"call_limit,omitempty"`
+	LeaseToken   string          `json:"lease_token"`
+	LeaseEndsAt  time.Time       `json:"lease_ends_at"`
+	History      []SavedStep     `json:"history"`
+	Rows         []PlanRun       `json:"rows,omitempty"`
+	Turns        []Turn          `json:"turns"`
 }
 
 // EarlierTurns is how many of a conversation's runs before a run its claim answers.
@@ -506,12 +489,9 @@ type StepRequest struct {
 	Step       int             `json:"step"`
 	Kind       string          `json:"kind"`
 	Body       json.RawMessage `json:"body"`
-	// Whole is the whole answer of a read that a tool step keeps for a block, as the read
-	// answered it, which the server saves in the step's column whole beside Body, the step as the
-	// model was told it; nil for every other step.
-	Whole  json.RawMessage `json:"whole,omitempty"`
-	Note   string          `json:"note"`
-	Frames []Frame         `json:"frames"`
+	Whole      json.RawMessage `json:"whole,omitempty"`
+	Note       string          `json:"note"`
+	Frames     []Frame         `json:"frames"`
 }
 
 // StepAnswer is the sequence of the last frame the run's events hold once the step is saved.
@@ -538,27 +518,34 @@ type FramesAnswer struct {
 // step: a second try of the same key sends again only what its first try did not land. Kind
 // says which kind of call it is, and the fields of that kind are set.
 type CallRequest struct {
-	Run        string `json:"run"`
-	LeaseToken string `json:"lease_token"`
-	Step       int    `json:"step"`
-	Call       int    `json:"call"`
-	Kind       string `json:"kind"`
-	// Tool and Arguments are a route call's: the tool's name and the arguments its schema takes.
-	// Row names the plan row a write runs, nil for a read and for the model's own call.
-	Tool      string          `json:"tool,omitempty"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Row       *PlanRow        `json:"row,omitempty"`
-	// Proposal is a plan call's proposal, and Asked a review call's rows.
-	Proposal *PlanProposal `json:"proposal,omitempty"`
-	Asked    []int         `json:"asked,omitempty"`
-	// Repository and Path are a GitHub read's: the repository as owner/name, and the path of the
-	// read under the repository's API path, such as "pulls/12".
-	Repository string `json:"repository,omitempty"`
-	Path       string `json:"path,omitempty"`
-	// URL is a web read's address.
-	URL string `json:"url,omitempty"`
-	// Block is a block call's spec, as the run's model wrote it (going.RunBlock).
-	Block json.RawMessage `json:"block,omitempty"`
+	Run        string           `json:"run"`
+	LeaseToken string           `json:"lease_token"`
+	Step       int              `json:"step"`
+	Call       int              `json:"call"`
+	Kind       string           `json:"kind"`
+	Tool       string           `json:"tool,omitempty"`
+	Arguments  json.RawMessage  `json:"arguments,omitempty"`
+	Row        *PlanRow         `json:"row,omitempty"`
+	Proposal   *PlanProposal    `json:"proposal,omitempty"`
+	Asked      []int            `json:"asked,omitempty"`
+	Repository string           `json:"repository,omitempty"`
+	Path       string           `json:"path,omitempty"`
+	URL        string           `json:"url,omitempty"`
+	Block      json.RawMessage  `json:"block,omitempty"`
+	Decision   *DecisionRequest `json:"decision,omitempty"`
+}
+
+// DecisionRequest carries state and typed questions, but cannot name an endpoint, model or key.
+type DecisionRequest struct {
+	State     json.RawMessage               `json:"state"`
+	Questions map[string]agentloop.Question `json:"questions"`
+}
+
+// DecisionAnswer omits provider diagnostics and connection settings.
+type DecisionAnswer struct {
+	Answers   map[string]agentloop.Decision `json:"answers,omitempty"`
+	Fault     agentloop.Fault               `json:"fault,omitempty"`
+	CallsUsed int                           `json:"calls_used"`
 }
 
 // CallAnswer is what a call answered: the status, at most CallBodyLimit bytes of the body and
@@ -567,12 +554,13 @@ type CallRequest struct {
 // answer whose route recorded none carries status 0 and no body: the request landed, and what its
 // route answered was not kept.
 type CallAnswer struct {
-	Status      int    `json:"status"`
-	Body        []byte `json:"body"`
-	Cut         bool   `json:"cut"`
-	ContentType string `json:"content_type,omitempty"`
-	ETag        string `json:"etag,omitempty"`
-	Replayed    bool   `json:"replayed"`
+	Status      int             `json:"status"`
+	Body        []byte          `json:"body"`
+	Cut         bool            `json:"cut"`
+	ContentType string          `json:"content_type,omitempty"`
+	ETag        string          `json:"etag,omitempty"`
+	Replayed    bool            `json:"replayed"`
+	Decision    *DecisionAnswer `json:"decision,omitempty"`
 }
 
 // EndRequest ends the run's turn in State, done, waiting for its person, stopped or failed, with

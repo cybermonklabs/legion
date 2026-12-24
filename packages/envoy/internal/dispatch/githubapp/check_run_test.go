@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// checkRunCommit is the commit the check runs below were made for.
 const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// CheckRun reads one check run by its id, including the App that created it.
 func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress","app":{"id":15368}}`, checkRunCommit)
@@ -47,8 +45,6 @@ func TestCheckRunWithoutAnAppAnswersZeroAppID(t *testing.T) {
 	}
 }
 
-// GitHub's 404 for a check run is ErrRepositoryUnreadable, as every repository read's is: the
-// installation cannot see the run, which says nothing of whose it is.
 func TestCheckRunGitHubCannotShowIsUnreadable(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -60,8 +56,6 @@ func TestCheckRunGitHubCannotShowIsUnreadable(t *testing.T) {
 	}
 }
 
-// An answer that is not the run asked for, or that names no name or no whole commit, is an
-// error and never a run: a result held to a run must be held to that run's own facts.
 func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
 	for name, body := range map[string]string{
 		"another id":     fmt.Sprintf(`{"id":98,"name":"go-checks","head_sha":%q}`, checkRunCommit),
@@ -79,7 +73,6 @@ func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
 	}
 }
 
-// A client with no App key answers ErrNoAppKey, as every read of this package does.
 func TestCheckRunWithNoAppKey(t *testing.T) {
 	var client *Client
 	if _, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); !errors.Is(err, ErrNoAppKey) {
@@ -87,8 +80,6 @@ func TestCheckRunWithNoAppKey(t *testing.T) {
 	}
 }
 
-// CreateCheckRun posts one completed run with its conclusion, its output and its external id, and
-// answers the id GitHub gave it; UpdateCheckRunOutput patches the run's output and nothing else.
 func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	var body map[string]any
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
@@ -128,8 +119,6 @@ func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	}
 }
 
-// A write GitHub refuses, and a create it answers with no run id, is an error naming what GitHub
-// answered, never a run.
 func TestCheckRunWritesRefused(t *testing.T) {
 	for name, answer := range map[string]struct {
 		status int

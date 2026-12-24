@@ -86,9 +86,11 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); err != nil || release.Values[c.asked] != "minted-1" {
 				t.Fatalf("the first Values = %v, %v; want %s's token", release.Values, err, c.asked)
 			}
+			mu.Lock()
 			if want := [][]string{c.firstScopes}; !reflect.DeepEqual(asked, want) {
-				t.Fatalf("the first release asked IAM for %v, want %v", asked, want)
+				t.Errorf("the first release asked IAM for %v, want %v", asked, want)
 			}
+			mu.Unlock()
 
 			source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 			retag(t, machine, source)

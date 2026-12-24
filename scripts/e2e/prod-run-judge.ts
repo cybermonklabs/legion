@@ -5,7 +5,6 @@ type Step = {
   issue: string;
   task: string;
   step: number;
-  // Dispatch's attempt of the step: a step run again after a return has attempt 2 and up.
   attempt?: number;
   role: string;
   kind: string;
@@ -82,8 +81,6 @@ function readSteps(e: Evidence): Step[] {
   return active;
 }
 
-// findStep answers the passed run of a planned step at its latest attempt: a step run again after a
-// return passes again, so each attempt's run is no second pass of it.
 function findStep(steps: Step[], task: string, place: number): Step {
   const runs = steps.filter((s) => s.kind === "step" && s.task === task && s.step === place);
   const latest = Math.max(...runs.map((s) => s.attempt ?? 1));
@@ -113,7 +110,6 @@ function readMerges(e: Evidence, count: number): Map<string, Merge> {
 }
 
 function verifyClose(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
-  // Every planned step of the run's generation ended before the issue closed.
   for (const s of steps.filter((step) => step.kind === "step"))
     requireValue(
       clock(s.ended_at) <= clock(e.closed),

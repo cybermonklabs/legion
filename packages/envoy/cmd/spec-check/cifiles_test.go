@@ -65,7 +65,6 @@ func TestCIFilesThatCompareReadsEachFileAsText(t *testing.T) {
 	}
 }
 
-// scannerWorkflowSteps is the head of a workflow whose one job's steps follow it, from line 4 on.
 const scannerWorkflowSteps = "jobs:\n  spec:\n    steps:\n"
 
 // A quote character and each backslash are ignored, and so is a line break between the two words,
@@ -202,6 +201,7 @@ func TestCIFilesThatCompareJoinsALineThatABackslashEnds(t *testing.T) {
 }
 
 // Earlier shell syntax forms still have to produce the command's line number.
+// If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareNamesTheInputsOfEarlierRounds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -270,9 +270,6 @@ func TestCIFilesThatCompareNamesAListOfArguments(t *testing.T) {
 	}
 }
 
-// wordsThatOnlyHoldTheName is each line whose word only holds the command's name, as a job, a key,
-// a tool, a possessive with the ASCII apostrophe or a plural does, before compare: none names the
-// command.
 var wordsThatOnlyHoldTheName = []string{
 	"needs: [envoy-spec-check, compare-baselines]",
 	"myspec-check compare --dir a",
@@ -370,9 +367,6 @@ func TestCIFilesThatCompareReadsAnEscapeAsTheEndOfAWord(t *testing.T) {
 	}
 }
 
-// wordsThatOnlyHoldCompare is each line whose word after the command's name only holds compare, as
-// a job, another subcommand, a script or a path does, or a word that goes on after a quote that
-// ends compare, which Bash reads as compared or compare"d: none names the command.
 var wordsThatOnlyHoldCompare = []string{
 	"needs: [spec-check, compare-baselines]",
 	"spec-check compare-all",
@@ -499,10 +493,6 @@ func TestCIFilesThatCompareLeavesAFormOutsideTheClaim(t *testing.T) {
 			expectScriptAndBlock(t, row.text, at)
 		})
 	}
-	// An escape or an expansion of one language that builds the boundary of a word or the
-	// subcommand, a byte Bash skips or stops at, or a byte that one language reads as its next
-	// token: the same bytes are another program's name in another language, so each is outside the
-	// claim, as the earlier heads that named some of them read it.
 	for _, row := range []struct{ name, path, text string }{
 		{"\\x20 after compare", ".github/workflows/a.yaml", `      - run: "spec-check compare\x20--dir a"`},
 		{"\\x20 before the name", ".github/workflows/a.yaml", `      - run: "set -e;\x20spec-check compare --dir a"`},
@@ -544,23 +534,18 @@ func TestCIFilesThatCompareLeavesAFormOutsideTheClaim(t *testing.T) {
 			".github/workflows/a.yaml": scannerWorkflowSteps + "      - run: |\n          spec-check\\\n            com\\\n          pare --dir a\n",
 		}, []string{"scripts/a.sh:1"})
 	})
-	// A container action whose entrypoint is the command and whose args hold compare: a YAML key
-	// stands between the two words.
 	t.Run("a container action's entrypoint and args", func(t *testing.T) {
 		t.Parallel()
 		expectFiles(t, map[string]string{
 			".github/actions/a/action.yml": "runs:\n  using: docker\n  image: Dockerfile\n  entrypoint: spec-check\n  args:\n    - compare\n    - --dir\n    - .dispatch/spec\n",
 		}, nil)
 	})
-	// A block list of a command, as a compose file writes it: a line break and a - stand between the
-	// two words.
 	t.Run("a block list of a command", func(t *testing.T) {
 		t.Parallel()
 		expectFiles(t, map[string]string{
 			"scripts/compose.yaml": "services:\n  spec:\n    image: debian:bookworm-slim\n    command:\n      - spec-check\n      - compare\n      - --dir\n      - .dispatch/spec\n",
 		}, nil)
 	})
-	// A binary built under another name is not the command's name.
 	t.Run("a binary built under another name", func(t *testing.T) {
 		t.Parallel()
 		expectScriptAndBlock(t, "go build -o /tmp/sc ./cmd/spec-check && /tmp/sc compare --dir a", nil)
@@ -586,6 +571,7 @@ func TestCIFilesThatCompareNamesMalformedAndWrappedInputs(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareReadsAFileInLinearMemory(t *testing.T) {
 	for _, fixture := range []struct{ name, text string }{
 		{"long comment", strings.Repeat("#", 1<<18) + "\n"},
@@ -610,7 +596,6 @@ func TestCIFilesThatCompareReadsAFileInLinearMemory(t *testing.T) {
 	}
 }
 
-// expectFiles checks that ciFilesThatCompare names want over files.
 func expectFiles(t *testing.T, files map[string]string, want []string) {
 	t.Helper()
 	read := map[string][]byte{}
@@ -622,8 +607,6 @@ func expectFiles(t *testing.T, files map[string]string, want []string) {
 	}
 }
 
-// expectScriptAndBlock checks that ciFilesThatCompare names the lines at (from 1) of text, both as
-// a script and as the literal block of a workflow step, whose first line is line 5.
 func expectScriptAndBlock(t *testing.T, text string, at []int) {
 	t.Helper()
 	var want []string

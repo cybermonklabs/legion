@@ -14,18 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The retirement probe (retiredDecisionsOwed) runs on each tick that keeps a count of zero, every
-// 30 s on every process, and every issue read looks up the issue's decisions document through
-// refs.DecisionsDocumentOf (api's issue read). Both test a retired document's versions by its
-// newest version alone, one keyed row through (artifact_id, number), and never read the
-// document's history: a test of each version's created_at reads every version of every retired
-// document, all 100 versions of each of this seed's ten.
-//
-// Ten retired decisions documents hold 100 versions each, the last written by the transaction that
-// retired the document, and owe nothing. The probe answers false, and in the analyzed plan of the
-// probe and of a read of each issue's decisions document, each scan of artifact_versions sits
-// under a Limit, carries an index condition, filters no created_at and reads at most one version
-// each time it runs, and the scans run ten times in all, once for each retirement.
+// If this test fails because it is brittle, delete it.
 func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -74,13 +63,6 @@ func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing
 	}
 }
 
-// seedRetiredDecisionsHistory stores project and its issues <project>-1 to <project>-<documents>
-// as rows alone, each with a decisions document that the step retired after versions versions of
-// it: the document, its versions 1 to versions a minute apart, and its artifact_retirements row,
-// dated at its last version, as the step's own version and retirement share their transaction's
-// time, with that version as its version mark, as docs' insertArtifactRetirement records it. Its
-// update mark (updates_through 0) has no update or checkpoint above it, so no document is owed
-// again. The tables are analyzed, so the planner reads these counts.
 func seedRetiredDecisionsHistory(t *testing.T, database *store.Store, project string, documents, versions int) {
 	t.Helper()
 	ctx := context.Background()
@@ -113,15 +95,6 @@ func seedRetiredDecisionsHistory(t *testing.T, database *store.Store, project st
 	}
 }
 
-// The retirement probe (retiredDecisionsOwed) spells decisions_documents()' rule for a retired
-// decisions document a second time, so a tick that keeps a count of zero reads it without counting
-// every document. The two agree on each way a retired decisions document is owed again, and on
-// the ways it is not. Each case retires one decisions document, with the version the step writes
-// in the retiring transaction as its version mark, in a transaction of its own that it rolls back,
-// and the probe answers owed exactly where decisions_documents() lists the document. A version, an
-// update and a checkpoint each at its mark owe nothing, so a test that drifts from `>` to `>=`
-// fails, and so does one that answers a document with no version owed. The test names each
-// expected answer, so agreement on nothing owed is not enough.
 func TestTheRetirementProbeAnswersAsDecisionsDocumentsDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -129,19 +102,11 @@ func TestTheRetirementProbeAnswersAsDecisionsDocumentsDoes(t *testing.T) {
 	const updatesThrough = 1
 	retired := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
-		name string
-		// noVersion is whether the document holds no version, so its version mark is 0; every
-		// other document holds version 1, written by the retiring transaction at the retirement's
-		// time, its version mark.
-		noVersion bool
-		// later is when version 2, numbered after the retirement, is dated, from the retirement,
-		// or nil for no such version.
-		later *time.Duration
-		// update is the version of a stored update, 0 for none, and content whether it changed
-		// the document's content.
-		update  int64
-		content bool
-		// checkpoint is the ceiling of a prune checkpoint, 0 for none.
+		name       string
+		noVersion  bool
+		later      *time.Duration
+		update     int64
+		content    bool
 		checkpoint int64
 		want       bool
 	}{

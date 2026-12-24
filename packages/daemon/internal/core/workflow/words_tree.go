@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// The words the architect's texts over children carry, which record.StatusNotTakenYet,
-// record.EndChildRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
 const (
 	statusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
 	endChildRule      = "End a child with your own status write in Dispatch. " +
@@ -45,9 +43,6 @@ const (
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
 
-// retroHoldTexts is what a hold's words say: the clause before the issues it names, what the owner
-// does about them (a format of the parent's key), and whether the rules for ending a child follow,
-// which a resting root, a tree of its own, needs none of.
 func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 	switch code {
 	case signOffChildInWorkflow:
@@ -62,10 +57,6 @@ func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 			otherProjectChild + " A child that runs as a tree of its own is moved by its own architect or a person.", true
 }
 
-// retroHeldWords is the engine's retroHeldNotice (workflow/retro_hold.go:56-68): the move that
-// entered the hold, the pass of the task's last step or, where movedBack, a move back out of
-// merging; what the hold holds the parent before, the issues of the hold, what to do about them,
-// and what starts the retro.
 func retroHeldWords(parent string, hold retroHold, movedBack bool) string {
 	holding, retro, childRules := retroHoldTexts(hold.code)
 	entered := "%[1]s passed its last step"
@@ -80,9 +71,6 @@ func retroHeldWords(parent string, hold retroHold, movedBack bool) string {
 	return words
 }
 
-// restingNames names each root by its steps that rest and its phase. The record lists a root by the
-// steps that rest on the issue, so it names at least one; a root that names none still holds the
-// retro, as any root holds the sign-off, and is named by its phase alone.
 func restingNames(roots []RestingRoot) string {
 	names := make([]string, len(roots))
 	for i, root := range roots {
@@ -94,7 +82,6 @@ func restingNames(roots []RestingRoot) string {
 	return strings.Join(names, ", ")
 }
 
-// stepsPhrase names steps as a sentence does, "spec step" or "criteria and spec steps"; "" for none.
 func stepsPhrase(steps []string) string {
 	switch len(steps) {
 	case 0:
@@ -124,10 +111,6 @@ func childCycleSentences(open []OpenChild) string {
 	return sentences.String()
 }
 
-// heldCause is what the start a wait holds was for: the reason of the notice the move would have
-// told of the step it ended (replaced: a move back's "moved back to … by the …: …"), as main's
-// engine read it first (awaiting_children.go heldCause, replaced.Reason); else the review that
-// moved the task, or else the completion of the step it left.
 func heldCause(from Phase, ended string, movedBack bool, replaced string) string {
 	switch {
 	case replaced != "":
@@ -144,8 +127,6 @@ func childrenWaitReason(parent, cause string, open []OpenChild) string {
 	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", cause, parent, openChildNames(open))
 }
 
-// startNamed names the start at place by its phase, and at step, which every role the deployment
-// defines runs as, by its role.
 func startNamed(t Task, place int64) string {
 	step := t.Line[place-1]
 	if step.Phase == StepPhase && step.Role != "" {
@@ -159,7 +140,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
 	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
-		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", startNamed(t, place))
+		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+

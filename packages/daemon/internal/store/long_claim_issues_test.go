@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// LongClaimIssues reads the issue keys of the shown claims alone, as recordedNames does: a live
-// claim's key, and a retired claim's key while its tree is open, lingers, or is an open operator
-// tree. A retired claim of a tree whose linger ended gives no key, nor does a key shorter than the
-// bound, and each key comes once, in byte order. The history fixture's 10,000 retired claims of
-// other trees give none either.
 func TestLongClaimIssuesReadsTheShownClaimsAlone(t *testing.T) {
 	t.Parallel()
 	long := func(name string) string { return name + strings.Repeat("LONG", 16) }

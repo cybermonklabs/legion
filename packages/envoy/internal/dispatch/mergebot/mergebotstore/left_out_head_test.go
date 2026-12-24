@@ -25,8 +25,12 @@ func TestRecordGroupKeepsEachLeftOutHead(t *testing.T) {
 	next.PassAt = day.Add(2 * time.Hour)
 	next.LeftOut = append(next.LeftOut[:0:0], next.LeftOut...)
 	next.LeftOut[0].Head = "different-head"
-	if inserted, err := s.RecordGroup(t.Context(), next); err != nil || inserted {
-		t.Fatalf("unchanged group with new omitted head = %t, %v; want no new row", inserted, err)
+	if inserted, err := s.RecordGroup(t.Context(), next); err != nil || !inserted {
+		t.Fatalf("group with a new omitted head = %t, %v; want a new row", inserted, err)
+	}
+	got, found, err = s.LastGroup(t.Context(), first.Repo)
+	if err != nil || !found || got.ID != next.ID || len(got.LeftOut) == 0 || got.LeftOut[0].Head != "different-head" {
+		t.Fatalf("last group = %+v, %t, %v; want %s leaving #%d out at different-head", got, found, err, next.ID, next.LeftOut[0].Number)
 	}
 	if _, err := pool.Exec(t.Context(), `update merge_bot_groups set left_out = (select jsonb_agg(value - 'head') from jsonb_array_elements(left_out)) where repo = $1`, first.Repo); err != nil {
 		t.Fatal(err)

@@ -5,8 +5,7 @@ That commit stays the audit source when the upstream pin (`docs/upstream.md`) mo
 The copies keep their MIT license (`LICENSE`), as do the declarations the upstream tarball packs beside the fork's sources; legion's own files, `scripts/` and `tests/` are Apache-2.0.
 
 A file copied from the fork differs from its counterpart only by the kinds of edit below, and by no others.
-Its record under `copies/diffs/` holds that difference, and `bun run check:copies` holds the copy to it (below, "The copies check"): every hunk of a record is one of these kinds.
-Biome formats, lints and organizes the copies as it does every file of `src/`, and the check formats both sides of a copy before it compares them, so a format change is never a difference.
+Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 1. The import specifiers of upstream modules.
 
@@ -349,28 +348,6 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
-Each function of `src/directive-factories.ts` differs from its source in micromark-extension-directive 4.0.0 (its snapshots under `copies/sources/micromark-extension-directive-4.0.0/`) by the join, the type annotations and casts, the order of its imports (33) and the marks around `valueUnquoted` (64) alone.
-`src/html-flow.ts` differs from micromark-core-commonmark 2.0.3's `dev/lib/html-flow.js` (`copies/sources/micromark-core-commonmark-2.0.3/`) by the construct's name, the one line its notice quotes and the comment above that line, the import of `blankLine` from the package rather than a copy of it, the type annotations, and the order of its imports (33) alone.
+Each function of `src/directive-factories.ts` differs from its source in micromark-extension-directive 4.0.0 by the join, the type annotations and casts, the order of its imports (33) and the marks around `valueUnquoted` (64) alone.
+`src/html-flow.ts` differs from micromark-core-commonmark 2.0.3's `dev/lib/html-flow.js` by the construct's name, the one line its notice quotes and the comment above that line, the import of `blankLine` from the package rather than a copy of it, the type annotations, and the order of its imports (33) alone.
 Both sources are the files the packages published, before the repository's patches: `patches/micromark-core-commonmark@2.0.3.patch` changes neither.
-
-## The copies check
-
-`copies/` holds what the check reads, and no other tool reads it: Biome skips it (`biome.json`'s `files.includes`), as Knip does (`knip.jsonc`), and `.gitattributes` gives it the `vendored` class.
-`copies/manifest.json` names each of the 23 copies, its source package and the revision of that source, the snapshot of each of its source files with that snapshot's sha256, and its record.
-`copies/sources/` holds each source file byte for byte at its revision, beside its package's license: the fork's 21 files and `LICENSE` at commit 24a5fc94 (`copies/sources/proof-sdk-24a5fc94/`), and the micromark files as each package published them (`copies/sources/micromark-core-commonmark-2.0.3/`, `copies/sources/micromark-extension-directive-4.0.0/`).
-Each snapshot is named as its source file with `.txt` after it, and the manifest's `snapshotPath` names it so, while its `upstreamPath` is the file's path in its package: `bun test src/tests tests`, the package's `test` script, reads each argument as a part of a path, so it ran each `*.test.ts` snapshot under `copies/sources/proof-sdk-24a5fc94/src/tests/` as a suite of its own while the snapshots kept their own names.
-`copies/diffs/` holds each copy's record, at the copy's path with `.patch` after it: three header lines, `# copy:`, `# source:` and `# revision:`, then the unified diff from the formatted source to the formatted copy, with three lines of context and path lines that name the copy.
-The source of `src/directive-factories.ts` is its three files joined in the manifest's order, each after the manifest's `joinHeader`, a comment naming that file.
-
-`bun run check:copies`, in `packages/proof-editor`, prints a line for each copy that names its source package, revision, source files and record, then how many copies it checked.
-It fails, naming the copy, where the copy or one of its snapshots is missing, a snapshot is not the bytes whose sha256 the manifest pins, the record's header names another copy, source or revision than the manifest, or the diff of the copy is not the one its record holds, and then it says where the two part.
-It fails too where the manifest names no copy (`UNKNOWN: checked 0 copies`), or one copy twice.
-It formats both sides with the repository's own Biome (`node_modules/.bin/biome`) and the root `biome.json`, each as the copy's path, and diffs them with `git diff --no-index`: it fetches nothing and reads no installed package's source, so a patch of a dependency changes no source.
-That configuration loads `.github/biome/no-test-sleep.grit`, so a scratch tree that copies the configuration copies the plugin too.
-A test-arm64 leg of ci.yaml runs the same command as Bazel target `//packages/proof-editor:check_copies`.
-
-After an edit of a copy, of a kind above, run `bun run check:copies --update` in `packages/proof-editor`: it rewrites the diff of each record whose copy changed, keeps the record's header lines, and refuses a record whose header does not match the manifest.
-The rewritten hunks are part of the change, for its review to read against the kinds above; a hunk of no kind above is a new kind, added to this page in the same change.
-
-To hold a copy to a new revision of its source, put that revision's bytes in the copy's snapshots, and write the revision into its manifest entry and into the `# revision:` line of its record; then run `bun run check:copies --init`, which writes each snapshot's sha256 into the manifest, and then `bun run check:copies --update`.
-A new copy is an entry of the manifest and its snapshots, whose sha256 and record the same two commands write.

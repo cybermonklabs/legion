@@ -21,25 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// privateNameRulesNamers are the two settings that name the deployment's rule file, as a refusal
-// of the file names them (config.Config.PrivateNameRulesNamedBy).
 var privateNameRulesNamers = []string{"private_name_rules_file", leakguard.RulesFileVar}
 
-// namedRulesPrefix is how the boot's line for a deployment that names a rule file starts, whatever
-// file it names.
 const namedRulesPrefix = "daemon: the deployment's private-name rules are "
 
-// namedRulesLine is the boot's line for a deployment that names the rule file at path holding
-// content, worked out here from the content itself: its sha256 and its count of rules.
 func namedRulesLine(path, content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return fmt.Sprintf(namedRulesPrefix+"%s (sha256 %s, %d rules), handed to every launch",
 		path, hex.EncodeToString(sum[:]), strings.Count(content, "[[rules]]"))
 }
 
-// rulesLines reads log, one JSON object a line, and answers how many lines say the deployment
-// names no rule file, how many say it names one, whichever, and how many say it names exactly
-// named (namedRulesLine).
 func rulesLines(t *testing.T, log, named string) (none, anyNamed, exactly int) {
 	t.Helper()
 	for line := range strings.Lines(log) {
@@ -62,18 +53,10 @@ func rulesLines(t *testing.T, log, named string) (none, anyNamed, exactly int) {
 	return none, anyNamed, exactly
 }
 
-// A rule file the guard could not run refuses the boot before the store is touched, and `legion
-// config check` (CheckStart) refuses it in the same words: a file that is not there, one a byte
-// past leakguard.MaxRulesFile, one that is no TOML, one that extends another, and one that holds
-// no rule, also at that bound, which boot reads whole and so refuses for what it holds, not its
-// length. Each refusal names the setting that named the file, the key or the variable, and the
-// file, and the boot logs neither of its lines on the rules: the refusal is the boot's word on
-// them.
 func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// content is the file's, and "" writes no file at all.
+		name    string
 		content string
 		want    string
 	}{
@@ -122,10 +105,6 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 	}
 }
 
-// The deployment's rule file reaches every launch, a root's and a worker's alike, as the launch
-// secret LEGION_PRIVATE_NAME_RULES, which each runtime hands the agent behind its
-// LEGION_PRIVATE_NAME_RULES_FILE pointer: its bytes exactly as the file holds them, whichever
-// setting named it. A deployment that names none hands no such secret.
 func TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -157,10 +136,6 @@ func TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile(t *test
 	}
 }
 
-// The boot says once what private-name rules the deployment hands its roles: where it names no
-// rule file, privateNameRulesNone, logged before anything that can stop the boot, so a boot that
-// then fails on its port has logged it all the same; where it names one, the file, the sha256 of
-// its bytes and its number of rules, once boot has compiled it. Neither boot logs the other's line.
 func TestRunLogsThePrivateNameRulesLineAtBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -16,18 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// What this file holds scopeSourcesQuery's seed to: that its arms answer what the one `or`-ed
-// seed before them answered, over a comment of every shape an arm can match, and that each arm
-// is read through an index of comments rather than by a scan of the whole table. Those are two
-// questions - one about the set, one about the plan - and each is asked here beside its own
-// control, the statement as it read before the arms.
-
-// scopeSourcesOneSeedQuery is scopeSourcesQuery as it read before the arms, and this file's
-// control: one seed term whose four predicates are `or`-ed, the whole of them `and`-ed with the
-// scope test, which is the shape no index serves. Everything outside the seed is the statement's
-// own text, and the pieces the two share (askScope, commentOwnScope and their joins) are the
-// definition of a scope rather than a shape of a read, so a difference between the two is a
-// difference the arms made.
 var scopeSourcesOneSeedQuery = `
 	with recursive
 	spec as (
@@ -65,10 +53,6 @@ var scopeSourcesOneSeedQuery = `
 	) sources
 	order by kind, id`
 
-// scopeSourcesSeedArms names the arms of scopeSourcesQuery's seed, in the order the statement
-// writes them, each by the index it is there to be read through. The tests below address an arm
-// by its position: one drops it to show the fixture reaches it, the other asks the plan for its
-// index.
 var scopeSourcesSeedArms = []struct{ name, index string }{
 	{"the comments anchored to the document", "comments_anchor_artifact"},
 	{"the comments the document owns", "comments_artifact_id"},
@@ -76,13 +60,8 @@ var scopeSourcesSeedArms = []struct{ name, index string }{
 	{"the comments of the issue the document is the spec of", "comments_issue_created"},
 }
 
-// seedArmSeparator is what joins the arms of the seed, and the recursive term after them.
 const seedArmSeparator = "\n\t\tunion\n"
 
-// scopeSourcesWithoutArm is scopeSourcesQuery with arm number n of its seed left out, which is
-// how the equality below shows it can see a row go missing: an arm whose removal changes no
-// document's sources is an arm the fixture never reached, and the equality would be proving
-// nothing about it.
 func scopeSourcesWithoutArm(t *testing.T, n int) string {
 	t.Helper()
 	const opening = "scoped_comments(id) as (\n"
@@ -102,9 +81,6 @@ func scopeSourcesWithoutArm(t *testing.T, n int) string {
 	return scopeSourcesQuery[:start] + strings.Join(kept, seedArmSeparator) + scopeSourcesQuery[end:]
 }
 
-// scopeSourcesBy is what statement answers for the document doc, as a set: both statements write
-// the same `order by`, and sorting here holds them to answering the same rows rather than to
-// answering them in the same order.
 func scopeSourcesBy(t *testing.T, tx pgx.Tx, statement, doc string) []Target {
 	t.Helper()
 	sources, err := scanTargets(tx.Query(context.Background(), statement, doc))
@@ -117,9 +93,6 @@ func scopeSourcesBy(t *testing.T, tx pgx.Tx, statement, doc string) []Target {
 	return sources
 }
 
-// insertSeedIssue creates one issue of the fixtures below. createReferenceIssue writes number 1,
-// and an issue's number is unique in its project (store/migrations/0001_init.up.sql:14), so a
-// fixture of more than one issue numbers its own.
 func insertSeedIssue(t *testing.T, tx pgx.Tx, key, project string, number int) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
@@ -130,19 +103,8 @@ func insertSeedIssue(t *testing.T, tx pgx.Tx, key, project string, number int) {
 	}
 }
 
-// seedDocument is one document the equality below reads the sources of, with a name a failure
-// cites it by.
 type seedDocument struct{ name, id string }
 
-// One comment of every shape an arm of the seed can match, including comments two arms match,
-// the replies below one of those, a cycle of replies the walk enters, a thread that loops before
-// naming any document, and a document with no sources at all: for each document the arms answer
-// exactly what the one `or`-ed seed answers, and each comment they answer is one ScopeOf puts in
-// that document.
-//
-// Equal sets would mean nothing if the fixture reached only some of the arms, so each arm is
-// dropped in turn and the sources must change. That is what says this test can see a difference
-// at all.
 func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -166,9 +128,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 	issueAsk := insertScopeAsk(t, tx, "ACME-1", "", nil)
 	projectAsk := insertScopeAsk(t, tx, nil, "artifact_id", handbook)
 
-	// One comment per arm, each reachable through that arm alone: the anchored one and the
-	// reply to the block ask are in an issue whose spec is not the document they name, and the
-	// document the owned one names has no issue at all.
 	anchored := insertScopeRow(t, tx, "a comment anchored to notes", `
 		insert into comments (issue_key, author, body, anchor)
 		values ('ACME-1', '{"kind":"user","id":"alice"}', 'anchored', jsonb_build_object('artifact_id', $1::text, 'mark_id', 'm1'))
@@ -184,10 +143,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 	`, blockAsk)
 	issueComment := createReferenceComment(t, tx, "ACME-1")
 
-	// The comments two arms match: one anchored to the spec of the issue it is in (the anchor
-	// arm and the issue arm), one the handbook owns replying to the handbook's ask (the owner
-	// arm and the ask arm), and one replying to an ask of the issue (the ask arm and the issue
-	// arm). `union` is what answers each of them once.
 	twoArms := insertScopeRow(t, tx, "a comment anchored to its own issue's spec", `
 		insert into comments (issue_key, author, body, anchor)
 		values ('ACME-1', '{"kind":"user","id":"alice"}', 'two arms', jsonb_build_object('artifact_id', $1::text, 'mark_id', 'm2'))
@@ -202,9 +157,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		values ('ACME-1', '{"kind":"user","id":"alice"}', 'reply', $1) returning id::text
 	`, issueAsk)
 
-	// The walk down the replies, from a root two arms match: every comment under twoArms is
-	// reached by each of those two arms' derivations and must be answered once all the same.
-	// The chain is three deep, so a seed answered twice would double every level of it.
 	replies := []string{twoArms}
 	for depth := 1; depth <= 3; depth++ {
 		replies = append(replies, insertScopeRow(t, tx, fmt.Sprintf("a reply %d deep under the two-arm comment", depth), `
@@ -229,10 +181,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		values ($1, '{"kind":"user","id":"alice"}', 'owned reply', $2) returning id::text
 	`, handbook, owned)
 
-	// A cycle the walk enters: the head is a seed row through its anchor, its reply names no
-	// document and is walked to, and that reply is the head's own parent. The walk reaches the
-	// head a second time and stops there, because a recursive `union` drops a row already in
-	// the result rather than recursing on it again.
 	cycleHead := insertScopeRow(t, tx, "the head of a reply cycle", `
 		insert into comments (issue_key, author, body, anchor)
 		values ('ACME-1', '{"kind":"user","id":"alice"}', 'cycle head', jsonb_build_object('artifact_id', $1::text, 'mark_id', 'm3'))
@@ -246,8 +194,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		t.Fatalf("close the reply cycle: %v", err)
 	}
 
-	// A thread of replies naming no document that loops before any of them names one: ScopeOf
-	// answers none for each, and neither statement reaches them.
 	loose := insertScopeRow(t, tx, "a reply that will be looped", `
 		insert into comments (issue_key, author, body) values ('ACME-1', '{"kind":"user","id":"alice"}', 'loose')
 		returning id::text
@@ -260,8 +206,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		t.Fatalf("close the loose reply cycle: %v", err)
 	}
 
-	// The other issue's own comment, which belongs to its own spec and to no document of this
-	// one, and the messages both statements read the same way.
 	insertScopeRow(t, tx, "the other issue's comment", `
 		insert into comments (issue_key, author, body) values ('ACME-2', '{"kind":"user","id":"alice"}', 'other')
 		returning id::text
@@ -290,8 +234,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		if !slices.Equal(arms, one) {
 			t.Errorf("the sources of %s are %v, where the one `or`-ed seed answers %v", document.name, arms, one)
 		}
-		// Each comment the arms answer is one ScopeOf puts in this document: the walk and its
-		// inverse answer the same question.
 		for _, source := range arms {
 			if source.Kind != "comment" {
 				continue
@@ -321,22 +263,11 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 	}
 }
 
-// scopeSeedScaleIssues and scopeSeedScaleComments are the size the plan below is read at: a few
-// thousand comments over forty issues, enough that reading one document's comments through an index
-// beats a scan of the table and small enough to build in a test. scopeSourcesQuery's doc records
-// the deployment's size and the scan's cost there.
 const (
 	scopeSeedScaleIssues   = 40
 	scopeSeedScaleComments = 4000
 )
 
-// The seed runs once per document the block index re-indexes (docs/block_index.go:858), so it is
-// held to reading comments through an index: no scan of the whole table, and every arm read
-// through the index it is written for, keyed on that index's own first column.
-//
-// The control is the one `or`-ed seed (scopeSourcesOneSeedQuery), planned over the same rows: it
-// scans comments, the plan the arms are written to avoid. A test whose control did not scan would
-// be proving nothing.
 func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -366,27 +297,9 @@ func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 	}
 }
 
-// buildScopeSeedScale fills tx with forty issues of a hundred comments each and answers the spec
-// of the first, the document the plans are read for. Every arm reaches that document: the
-// comments of its own issue, the comments anchored to it, the comments it owns and the replies
-// to an ask of its issue. Its issue's comments are a fortieth of the table, which is the shape
-// the deployment has, where one issue's thread is a small part of every comment there is.
 func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	ctx := context.Background()
-	// The rows are written with the user triggers of issues, asks, comments and messages off, and
-	// the triggers are on again once they are written, as loadFixture writes its fixtures
-	// (statement_reads_test.go). They fill each row's search columns and written version and write
-	// the search, embedding, block and reference queues, the search coverage, the user threads and
-	// the comment watermarks, none of which either statement reads: scopeSourcesQuery and the
-	// control read artifacts (id, issue_key, is_primary), asks (id, issue_key, artifact_id,
-	// block_artifact_id, anchor), comments (id, issue_key, artifact_id, ask_id, reply_to, anchor)
-	// and messages (id, issue_key), each a column this fixture writes or its default fills. So the
-	// rows they plan over and their counts are the same; the comments' heap is smaller without the
-	// search vectors, so a scan of it is cheaper than with the triggers on, and the arms' indexes
-	// are held to beating that. Projects and artifacts keep theirs, which fill a project's owner
-	// and a document's ref_key: forty-one rows, which cost the fixture little. The transaction is
-	// rolled back, so no other session sees a trigger off.
 	quiet := []string{"issues", "asks", "comments", "messages"}
 	setUserTriggers(t, tx, false, quiet...)
 	createReferenceProject(t, tx, "ACME")
@@ -412,8 +325,6 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	`, scopeSeedScaleIssues, scopeSeedScaleComments); err != nil {
 		t.Fatalf("create the comments: %v", err)
 	}
-	// The anchored comments are in another issue, so the arm that answers them is the anchor's
-	// own and not the issue's.
 	if _, err := tx.Exec(ctx, `
 		insert into comments (issue_key, author, body, anchor)
 		select 'ACME-2', '{"kind":"user","id":"alice"}', 'anchored ' || n,
@@ -434,7 +345,6 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	`, ask); err != nil {
 		t.Fatalf("create the ask replies: %v", err)
 	}
-	// A thread the walk descends, so the plan carries the recursive term's read too.
 	parent := insertScopeRow(t, tx, "a thread root of ACME-1", `
 		insert into comments (issue_key, author, body) values ('ACME-1', '{"kind":"user","id":"alice"}', 'root')
 		returning id::text
@@ -453,21 +363,12 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 		t.Fatalf("create the messages: %v", err)
 	}
 	setUserTriggers(t, tx, true, quiet...)
-	// The planner reads row counts and column statistics, and a fixture nothing analyzed is
-	// planned as if it were almost empty, where a scan of the table is the right plan for any
-	// read of it.
 	if _, err := tx.Exec(ctx, `analyze comments, artifacts, asks, messages, issues`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 	return spec
 }
 
-// scopeSeedPlan is the plan Postgres ran for statement over the document doc, as the checks read
-// it, from one explain (analyze, buffers, format json), and as a person reads it: its outline
-// (explaintest.Outline), each scan's line naming the index it reads and the condition it reads
-// the index under. Sequential scans are left on, unlike the plan tests that pin one index over a
-// small fixture: the question here is which plan the planner really chooses at this size, and a
-// setting that forbade the scan would answer it for him.
 func scopeSeedPlan(t *testing.T, tx pgx.Tx, statement, doc string) (json.RawMessage, string) {
 	t.Helper()
 	var raw []byte
@@ -475,7 +376,6 @@ func scopeSeedPlan(t *testing.T, tx pgx.Tx, statement, doc string) (json.RawMess
 		t.Fatalf("explain the sources of %s: %v", doc, err)
 	}
 	plan := explaintest.OnePlan(t, raw)
-	// Outline writes one line a node, in the walk Nodes answers them in.
 	lines := strings.Split(explaintest.Outline(t, plan), "\n")
 	for i, node := range explaintest.Nodes(t, plan) {
 		if node.Index != "" {

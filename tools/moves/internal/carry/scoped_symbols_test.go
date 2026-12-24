@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The legs file of a tree of two modules, as B holds it, as the branch H changes it (envoy's
-// internal/redact moved from leg 1 to leg 2, and a daemon line added), and as the carry must leave
-// it: H's file with envoy's internal/redact and internal/clock rewritten and nothing else.
 const (
 	baseLegs = `# The packages each leg of a Go job runs, by module. Each module lists internal/redact
 # in exactly one leg.
@@ -73,9 +70,6 @@ packages/envoy:
       - redact`
 )
 
-// A branch that moves a line of the legs file's envoy section and adds one to its daemon section
-// carries clean over a move whose symbols are scoped to the envoy module: the moved line is
-// rewritten at the branch's new place, and the daemon section stays as the branch has it.
 func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 	testrepo.Isolate(t)
 	m := manifest.Manifest{

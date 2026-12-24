@@ -6,12 +6,6 @@ import (
 	"time"
 )
 
-// R7: "A subject that cannot change, such as a commit, holds one answer. A pass and a failure on one
-// such subject and one procedure make the state unknown." R13: a query "reads the graph at one
-// transaction", and one transaction is such a subject. A pass and a failure at one transaction read
-// unknown in either order, and a later pass does not end the report, while a newer transaction
-// starts a new answer. Each row: G at subject c1 under deploy d2 and at the transaction of the row's
-// last run, the row's runs, and a caught failing example; C taken out.
 func TestOneTransactionOfTheGraphHoldsOneAnswer(t *testing.T) {
 	t.Parallel()
 	g := checkStateGraph
@@ -47,17 +41,6 @@ func TestOneTransactionOfTheGraphHoldsOneAnswer(t *testing.T) {
 	}
 }
 
-// R13: a query "reads the graph at one transaction". R7: "A result counts only for the procedure
-// that ran it and for the subject that it read." The subject names its transaction of the graph, as
-// it names its deploy, and a result of a graph check counts only at that transaction: a result at
-// another one is of a subject that moved, whichever transaction is newer or was recorded last. R10:
-// "A check whose subject is production decides nothing for the head of a branch", and the graph is
-// production's data: a check of the graph has a state only at a subject that names a deploy, and
-// there it reads unknown when the subject names no transaction or one that no result read (R10:
-// "Unknown: every other case"). Each row: the row's check of the graph, its runs and a failing
-// example that the test at c2 caught, at subject c2 under deploy d2 (or at the head of the row's
-// branch) and the row's transaction, where c2 differs from c1 in the test of the program check G2;
-// C taken out.
 func TestAGraphCheckReadsTheTransactionOfTheSubject(t *testing.T) {
 	t.Parallel()
 	g, g2 := checkStateGraph, checkStateGraphProgram
@@ -71,12 +54,12 @@ func TestAGraphCheckReadsTheTransactionOfTheSubject(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		check      Check
-		branch     string // the branch of the subject, which then names no deploy; "" for deploy d2
-		tx         string // the transaction of the subject
+		branch     string
+		tx         string
 		runs       []Result
-		want       CheckState // ID "" is the row's check
+		want       CheckState
 		statements string
-		absent     bool // the check has no state at the subject
+		absent     bool
 	}{
 		{name: "control: a pass at tx1, the transaction of the subject", check: g, tx: "tx1",
 			runs: []Result{run(g, "tx1", "", OutcomePass, time.Hour)},
@@ -99,10 +82,6 @@ func TestAGraphCheckReadsTheTransactionOfTheSubject(t *testing.T) {
 		{name: "a pass at tx1, at a deploy that names no transaction", check: g, tx: "",
 			runs: []Result{run(g, "tx1", "", OutcomePass, time.Hour)},
 			want: CheckState{State: "unknown", Reason: "subject_moved"}, statements: "unknown"},
-		// R13: "A query that cannot read its data, or that passes a time or row limit, gives unknown."
-		// Such a run names the transaction that it tried to read, the subject's, and counts there
-		// alone (TestTheDerivationRefusesAnInputThatIsNotWhole refuses one that names none): the newest
-		// run at tx1 could not run, and one at tx2 says nothing of tx1.
 		{name: "a pass at tx1, then a run at tx1 that could not run", check: g, tx: "tx1",
 			runs: []Result{run(g, "tx1", "", OutcomePass, time.Hour), run(g, "tx1", "", OutcomeCouldNotRun, 2*time.Hour)},
 			want: CheckState{State: "unknown", Reason: "could_not_run"}, statements: "unknown"},

@@ -1,5 +1,3 @@
-// Package registry holds one directory per structural move, tools/moves/registry/<id>/, with the
-// move's map in manifest.json. Its test is each move pull request's own map test.
 package registry_test
 
 import (
@@ -14,15 +12,8 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// main is the branch a local run checks against: main as the remote has it.
 const main = "origin/main"
 
-// TestRegistryMoves checks the declared Bazel comparison. CI selects head or merged-range
-// with REGISTRY_MODE and names the endpoints in REGISTRY_HEAD_SHA and LEGION_BASE_SHA.
-// Head checks new maps against the merge base and rejects edits to merged maps. Merged-range
-// checks each registry-changing commit on the first-parent line against its first parent.
-// Native go test checks the checkout against origin/main (registryReport).
-// CI_COMPARISON_KIND=none skips only this comparison, not the scratch repository tests.
 func TestRegistryMoves(t *testing.T) {
 	if os.Getenv("TEST_SRCDIR") != "" {
 		checkDeclared(t)
@@ -45,8 +36,6 @@ func TestRegistryMoves(t *testing.T) {
 	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
 }
 
-// registryReport checks the live checkout for native Go runs. With no registry mode it uses
-// origin/main. Report fixtures can name a mode and both endpoints explicitly.
 func registryReport(ctx context.Context) (check.Report, error) {
 	mode, named := os.LookupEnv("REGISTRY_MODE")
 	if !named {

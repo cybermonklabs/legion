@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// The session and tree are deliberately shared by irrelevant issues: removing
-// the issue filter must make the query read beyond the three target claims.
 func TestAGrantReadsNoClaimOfAnotherIssue(t *testing.T) {
 	t.Parallel()
 	f := newPlanFixture(t, pgplan.HistoryFixture, `

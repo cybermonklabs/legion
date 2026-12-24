@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// recipientAnswer is schema naming the write's recipients beside it (RecipientAnswer), over this
-// document's components.
 func (e *openAPIEmitter) recipientAnswer(schema map[string]any) (map[string]any, error) {
 	recipients, err := e.schema(model.WriteRecipients{})
 	if err != nil {
@@ -33,8 +31,6 @@ func RecipientAnswer(schema, recipients map[string]any, component func(name stri
 		}
 		schema = component(name)
 	}
-	// An allOf holds every member it lists, so the field declared on one object component it
-	// names is declared on the answer (the /api/v1 advised answers are such an allOf).
 	if members, ok := schema["allOf"].([]any); ok {
 		for _, member := range members {
 			branch, _ := member.(map[string]any)
@@ -82,10 +78,6 @@ func RecipientAnswer(schema, recipients map[string]any, component func(name stri
 	}}}, nil
 }
 
-// declareInPlace answers whether name is an object component, and adds the optional
-// write_recipients member to it where the component lacks one. A component whose Go type writes the
-// member itself (writeEmptyResponse, the 200 answer that stands for a 204) already has it; any
-// other is recorded in writeAnswers.
 func (e *openAPIEmitter) declareInPlace(name string, recipients map[string]any) bool {
 	properties, ok := e.reflector.SpecEns().ComponentsEns().Schemas[name]["properties"].(map[string]any)
 	if !ok {

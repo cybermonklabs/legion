@@ -25,16 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The series of an answer whose request ended before the broker answered it: a session's release
-// and an account's read of the pending list, each counted cancelled under the 503 REQUEST_ENDED it
-// was answered with, which its caller never reads.
 const (
 	releaseCancelled     = `outcome="cancelled",code="HTTP_503",caller_class="session"`
 	pendingListCancelled = `outcome="cancelled",code="HTTP_503",caller_class="account"`
 )
 
-// startCall sends method path with header on a goroutine of its own, so the test can end it as a
-// caller that gives up does (heldRead.gaveUp) while the broker still works on it.
 func (ts *testServer) startCall(t *testing.T, method, path string, header http.Header) heldRead {
 	t.Helper()
 	ctx, cut := context.WithCancel(testwait.Context(t))
@@ -58,7 +53,6 @@ func (ts *testServer) startCall(t *testing.T, method, path string, header http.H
 	return heldRead{answered: answered, cut: cut}
 }
 
-// startRelease sends the session's POST /v1/grants/{grantID}/values on a goroutine of its own.
 func (ts *testServer) startRelease(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, grantID string) heldRead {
 	t.Helper()
 	path := "/v1/grants/" + grantID + "/values"
@@ -69,7 +63,6 @@ func (ts *testServer) startRelease(t *testing.T, key *ecdsa.PrivateKey, enrollme
 	return ts.startCall(t, http.MethodPost, path, http.Header{"Proof": {p}})
 }
 
-// automaticGrant is a new session's automatic grant of name.
 func (ts *testServer) automaticGrant(t *testing.T, name string) (enrollmentID string, key *ecdsa.PrivateKey, grantID string) {
 	t.Helper()
 	enrollmentID, key = ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
@@ -82,9 +75,6 @@ func (ts *testServer) automaticGrant(t *testing.T, name string) (enrollmentID st
 	return enrollmentID, key, *created.GrantID
 }
 
-// heldReads is a store whose every read says so on entered and waits until its context ends,
-// then fails as Secret Manager answers a call whose caller cancelled it: a gRPC Canceled, which
-// wraps no context error.
 type heldReads struct {
 	secretstore.Reader
 	entered chan<- struct{}
@@ -96,14 +86,12 @@ func (h heldReads) Read(ctx context.Context, source string, _ secretstore.ReadOp
 	return "", fmt.Errorf("secret manager %s/versions/latest: Canceled", source)
 }
 
-// failingReads is a store whose every read fails while its caller still waits.
 type failingReads struct{ secretstore.Reader }
 
 func (failingReads) Read(context.Context, string, secretstore.ReadOptions) (string, error) {
 	return "", errors.New("secret manager: Unavailable")
 }
 
-// errorLines are the messages of capture's records at ERROR or above that hold any of words.
 func errorLines(capture *logtest.Recorder, words ...string) []string {
 	var lines []string
 	for _, r := range capture.Records() {
@@ -120,9 +108,6 @@ func errorLines(capture *logtest.Recorder, words ...string) []string {
 	return lines
 }
 
-// endedCounted waits until ts has counted the answer of a call its caller ended, of callerClass,
-// as cancelled or as a failure, so a broker that counts it failed fails the row at once rather
-// than at the test's bound, and answers how many it counted cancelled under cancelledLabels.
 func (ts *testServer) endedCounted(t *testing.T, callerClass, cancelledLabels string) int {
 	t.Helper()
 	testwait.Until(t, "the ended call of "+callerClass+" to be counted", func() (struct{}, bool) {
@@ -139,7 +124,6 @@ func (ts *testServer) endedCounted(t *testing.T, callerClass, cancelledLabels st
 	return ts.answersCounted(t, cancelledLabels)
 }
 
-// heldLoginValue is a google-login secret's stored value, which no row here mints from.
 const heldLoginValue = `{"type":"authorized_user","client_id":"client","client_secret":"secret","refresh_token":"refresh"}`
 
 // TestAReleaseWhoseRequestEndedIsNoFailure: a release whose caller goes away while the broker reads
@@ -151,14 +135,14 @@ const heldLoginValue = `{"type":"authorized_user","client_id":"client","client_s
 // The named revert: answer a release's error as before, whatever the request's context, and the
 // value read writes "broker: read grant values failed" and the mint "broker: mint failed".
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 	for _, row := range []struct {
 		name, secret string
-		// stored puts the row's secret in ts's store, where the fixture does not hold it.
-		stored func(t *testing.T, ts *testServer)
-		// hold makes ts's release of the secret say so on entered and wait until its request ends.
-		hold func(ts *testServer, entered chan<- struct{})
+		stored       func(t *testing.T, ts *testServer)
+		hold         func(ts *testServer, entered chan<- struct{})
 	}{
 		{"a read of the stored value", "WORKER_TOKEN", func(*testing.T, *testServer) {}, func(ts *testServer, entered chan<- struct{}) {
 			ts.machine.Secrets = heldReads{Reader: ts.machine.Secrets, entered: entered}
@@ -205,6 +189,8 @@ func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 // "broker: read grant values failed" line at ERROR. TestAFailedMintIs502MintFailed holds the same
 // of a mint that fails while its release lives.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -227,6 +213,8 @@ func TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure(t *testing.T) {
 // is that 500 INTERNAL and that line.
 //
 // The named revert: answer every failed read as before, and the ended read writes the line.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAPendingListWhoseRequestEndedIsNoFailure(t *testing.T) {

@@ -1,18 +1,3 @@
-// packages/envoy-client/src/__tests__/credential-less-requests.test.ts
-//
-// A request this client sends to the listener with no credential says so once per session, and a
-// shell command can ask for the headers the session would present.
-//
-// A listener that asks for no credential answers a request without one exactly as it answers one
-// with a token (`apiauth.go`), and its record counts the request as `credential=none`. So a
-// machine whose trade fails, or that has no broker route at all, sends credential-less requests
-// for as long as it runs, and only `withoutCredential`'s line says why on the machine.
-// `dispatch envoy-credential` hands the same credential to a caller with no Envoy client of its
-// own, such as a systemd timer's curl.
-//
-// Each row drives a real broker credential against a stand-in broker, or a stand-in credential
-// whose mint fails, so nothing here asserts on a mocked transport.
-
 import { afterEach, expect, mock, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -32,11 +17,8 @@ afterEach(() => {
   mock.restore();
 });
 
-/** The session a row's calls act for. */
 const SESSION = "implementer-g1";
 
-/** A listener that answers every call as a listener asking for no credential does, and keeps
- *  each request's `Authorization` header, "" where it carried none. */
 function stubListener(): { url: string; authorizations: string[] } {
   const authorizations: string[] = [];
   const server = Bun.serve({
@@ -56,8 +38,6 @@ function stubListener(): { url: string; authorizations: string[] } {
   return { url: `http://127.0.0.1:${server.port}`, authorizations };
 }
 
-/** A credential whose mint always fails with `why`, as a broker that refuses this machine's trade
- *  leaves one. */
 function unmintable(why: string) {
   return {
     scheme: "DPoP" as const,
@@ -67,6 +47,7 @@ function unmintable(why: string) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a send whose credential could not be minted says so once per session, naming why", async () => {
   const listener = stubListener();
   const lines: string[] = [];
@@ -86,11 +67,8 @@ test("a send whose credential could not be minted says so once per session, nami
   expect(lines).toEqual([
     `session ${SESSION} sent a request to the listener with no credential (said once per session): this machine's Envoy credential could not be minted: the secrets broker did not answer`,
   ]);
-  // The request went, as a listener that asks for no credential takes it.
   expect(listener.authorizations).toEqual([""]);
 
-  // The same session's later calls add no line, so a broker that stays down writes one line, not
-  // one per call; a session this process moves to writes its own.
   await client.getRole("implementer");
   expect(lines).toHaveLength(1);
   session = "implementer-g2";
@@ -98,8 +76,6 @@ test("a send whose credential could not be minted says so once per session, nami
   expect(lines).toHaveLength(2);
   expect(lines[1]).toContain("session implementer-g2");
 
-  // A call that names the session it acts for is counted to that session, not to the one the host
-  // is on now: a third session, which neither line names yet.
   const asked = listener.authorizations.length;
   await client
     .send({ sourceSessionID: "implementer-g3", targetSessionID: "ses_receiver", message: "hello" })
@@ -109,8 +85,6 @@ test("a send whose credential could not be minted says so once per session, nami
   expect(lines[2]).toContain("session implementer-g3");
 });
 
-// A request that reached nothing (a connection nobody took) sent nothing without a credential,
-// so it says nothing and leaves the session's one line for a request that does.
 test("a request that reaches no listener says nothing, and the session's next request does", async () => {
   const lines: string[] = [];
   const listener = stubListener();
@@ -137,8 +111,6 @@ test("a request that reaches no listener says nothing, and the session's next re
   expect(listener.authorizations).toEqual([""]);
 });
 
-// A host can move to another session while a request waits for its answer: the request is counted
-// to the session it was sent for, and the session the host moved to keeps its own line.
 test("a request answered after the host moved on is counted to the session it was sent for", async () => {
   const lines: string[] = [];
   const answer = Promise.withResolvers<void>();
@@ -174,8 +146,6 @@ test("a request answered after the host moved on is counted to the session it wa
   expect(lines[1]).toContain("session implementer-g2 ");
 });
 
-// The control: nothing is said for a request that carries a credential, so a line in a log means
-// a credential-less request and not merely a request.
 test("a request that presents its broker token says nothing", async () => {
   const broker = stubBroker(600);
   const listener = stubListener();
@@ -195,6 +165,7 @@ test("a request that presents its broker token says nothing", async () => {
   expect(listener.authorizations[0]).toStartWith("DPoP ");
 });
 
+// If this test fails because it is brittle, delete it.
 test("a machine with no bearer and no broker route says which settings name neither", async () => {
   const listener = stubListener();
   const env: EnvoyEnvironment = { HOME: tempDir(), ENVOY_URL: listener.url };
@@ -208,8 +179,6 @@ test("a machine with no bearer and no broker route says which settings name neit
     "ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and AGENT_SECRETS_URL names no secrets broker to trade it at"
   );
 
-  // A broker named with no identity says the identity is the gap, so a line written from it names
-  // the variable to set.
   const noIdentity = await envoySettings(
     { ...env, AGENT_SECRETS_URL: "http://broker.test" },
     config,
@@ -219,7 +188,6 @@ test("a machine with no bearer and no broker route says which settings name neit
     "ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves"
   );
 
-  // The control: a machine with a route presents a credential and names no gap.
   const broker = stubBroker(600);
   const routed = await envoySettings(
     { ...podEnvironment(broker.url, "http://dispatch.test"), ENVOY_URL: listener.url },
@@ -230,7 +198,6 @@ test("a machine with no bearer and no broker route says which settings name neit
   expect(routed.enabled === true && routed.noCredential).toBeUndefined();
 });
 
-/** Runs `dispatch envoy-credential` with `argv` in `env`, and answers its exit and its streams. */
 async function envoyCredential(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>
@@ -275,15 +242,12 @@ test("dispatch envoy-credential prints the headers one request needs", async () 
   expect([...headers.keys()]).toEqual(["Authorization", "DPoP"]);
   const token = broker.trades.at(-1)?.token;
   expect(headers.get("Authorization")).toBe(`DPoP ${token}`);
-  // The trade names the session the caller gave, which the listener holds a write to.
   expect(broker.trades.at(-1)?.form.get("session")).toBe(SESSION);
-  // The proof names the request it was asked for: the method upper-cased, and the URL.
   const proof = JSON.parse(
     Buffer.from((headers.get("DPoP") ?? "").split(".")[1] ?? "", "base64url").toString("utf8")
   ) as { htm?: string; htu?: string };
   expect(proof.htm).toBe("POST");
   expect(proof.htu).toBe(url);
-  // The listener takes those headers, which is what a curl caller does with them.
   await fetch(url, {
     method: "POST",
     headers: Object.fromEntries(headers),
@@ -302,8 +266,6 @@ test("dispatch envoy-credential says a machine with no credential has none, and 
   expect(refused.stdout).toBe("");
   expect(refused.stderr).toContain("AGENT_SECRETS_URL names no secrets broker to trade it at");
 
-  // The control: the same machine with a bearer prints it, so exit 3 means no credential and not
-  // a command that can never answer.
   const file = path.join(tempDir(), "envoy.json");
   const bearer = fixtureSecret("envoy");
   writeFileSync(file, JSON.stringify({ envoy: { enabled: true, url: listener.url } }));
@@ -333,8 +295,6 @@ test("dispatch envoy-credential hands no credential to another origin", async ()
   expect(broker.trades).toEqual([]);
 });
 
-// `URL` reads a backslash as a path separator, and curl reads the bytes before an `@` as user
-// information: the same string names two hosts. Each such URL is refused before any trade.
 test("dispatch envoy-credential refuses a URL that curl could read to another host", async () => {
   const broker = stubBroker(600);
   const listener = stubListener();

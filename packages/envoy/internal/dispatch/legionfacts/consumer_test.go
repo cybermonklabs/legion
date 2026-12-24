@@ -1165,6 +1165,7 @@ func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 // (projectSize.readsWhole): one whole read of the issues and one of the report, no walk for the
 // issues, and the stored rows the whole computation (wholeDifference).
 func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
+	t.Parallel()
 	run := newConsumer(t, 2)
 	project, rootA, rootB := run.fixture.Project, run.fixture.Roots[0], run.fixture.Roots[1]
 	for index, root := range []string{rootA, rootB} {
@@ -1360,6 +1361,7 @@ func sameCursorRows(a, b map[string]cursor) bool {
 // reads (TestOnePassWritesEveryIssueWithPhaseWorkAndAdvancesEveryCursor), so that pass reads a page
 // too before the feeds stand at their heads.
 func TestAPassWithEveryFeedAtItsHeadReadsNoProject(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 2)
 	run := startConsumer(seeded, stampedTestBuild, seeded.now)
 	if changed := run.pass(t); len(changed) == 0 {
@@ -1440,6 +1442,7 @@ func untilIdle(t *testing.T, run *consumer, what string) {
 //     end, after which the change cursor would read lost (delivery.CursorLost) and every project
 //     be read whole; the page the pass then reads stamps the cursor again.
 func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 2)
 	run := startConsumer(seeded, stampedTestBuild, seeded.now)
 	project, open := run.fixture.Project, run.fixture.Open[0]

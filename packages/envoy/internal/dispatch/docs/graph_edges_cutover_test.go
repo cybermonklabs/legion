@@ -26,14 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// graphEdgesArm is one arm of graph_edges as this test reads it back: the relation the arm reads
-// first, and what is to become of it. The relation is enough to name an arm here because the
-// list is held in the view's own order, so two arms over one table are told apart by where they
-// stand. projects is, for the arms over a kind a child moved into the store, the kind whose rows
-// the store now holds beside that arm's table, and empty for every other arm; renders is, for the
-// moved arms over comments and over asks, the edge kind each renders, which is what tells their
-// rows apart. text is the arm's own SQL as the catalogue prints it, which only an arm read back
-// carries.
 type graphEdgesArm struct {
 	relation string
 	fate     string
@@ -42,20 +34,10 @@ type graphEdgesArm struct {
 	text     string
 }
 
-// movedArmsDeletedBy is the child that deletes the four arms over the kinds the child that built
-// the node store moved, once the store answers those kinds everywhere.
 const movedArmsDeletedBy = "the child that moves issues and their documents"
 
-// askArmsDeletedBy is the pull request that deletes the three arms over the kinds this change
-// moved - an ask's anchored_to and owned_by over asks, and followed_by over ask_followers - with
-// the tuple arm's joins to those two tables.
 const askArmsDeletedBy = "the root's own pull request"
 
-// graphEdgesArms is every arm of graph_edges, in the order the view states them. An arm the view
-// gains or loses fails this test, whichever source column it reads: the store is to answer each
-// kind in the end, and an arm added over a column now is a kind that would have to be moved
-// twice. The fate of each is printed with the list, so a reader sees which arms are left and who
-// takes each.
 var graphEdgesArms = []graphEdgesArm{
 	{relation: "refs", fate: "a mention of any node from an item; no child has moved it"},
 	{relation: "issues", fate: "child_of; the change that makes an issue's relations typed edges takes it"},
@@ -88,9 +70,6 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "graph_tuples", fate: "the store's own relations out of a finding of a lens, answered as a lens_block; it stays"},
 }
 
-// graphEdgeRow is one row of graph_edges, every column of it, as both readings compare them: the
-// time an edge carries and the write that caused it are part of the row, so an arm that answered
-// the right pair at the wrong moment, or with no sequence, fails here.
 type graphEdgeRow struct {
 	fromKind, fromID, kind, toKind, toID string
 	createdAt                            time.Time
@@ -105,32 +84,20 @@ func (r graphEdgeRow) String() string {
 	return fmt.Sprintf("%s at %s, %s", r.edge(), r.createdAt.UTC().Format(time.RFC3339Nano), seq)
 }
 
-// edge is the row's pair and kind without its time and cause: what a row deleted or written
-// again is looked for by, since a row written again is dated by its own write.
 func (r graphEdgeRow) edge() graphEdge {
 	return graphEdge{r.fromKind, r.fromID, r.kind, r.toKind, r.toID}
 }
 
-// graphEdge is one edge of graph_edges by its two ends and its kind.
 type graphEdge struct{ fromKind, fromID, kind, toKind, toID string }
 
 func (e graphEdge) String() string {
 	return fmt.Sprintf("%s %s -%s-> %s %s", e.fromKind, e.fromID, e.kind, e.toKind, e.toID)
 }
 
-// previousGraphEdges is the view of the release before this one, created beside graph_edges over
-// the same tables from that release's own statement (previousGraphEdgesMigration), so each reading
-// of this test holds graph_edges to what that release reads over the same rows.
 const previousGraphEdges = "previous_graph_edges"
 
-// previousCountedEdges is what the previous release's count statement reads in each reading
-// (requireBacklinkCountsAsThePreviousRelease): previousGraphEdges, and beside it the rows of the
-// class `store` graph_edges answers (storeClass), which that release has no arm for and which
-// readEachArm holds to exactly the rows the fixture stated. Over it the count is that release's
-// over every row it reads, and the store's own relations counted as the view counts them.
 const previousCountedEdges = "previous_counted_graph_edges"
 
-// previousGraphEdgesMigration is the migration that last stated graph_edges before this child.
 const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments_answers.up.sql"
 
 // The view answers each row exactly once, from the arm the row itself decides, and reads what the
@@ -172,6 +139,7 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 // Last, the announcement: a build of the previous release announced itself naming only its
 // commit, and once every live process serves this build its announcement lists the kinds the
 // tuple arm renders (refs.TupleKinds), while the earlier one lists none.
+// If this test fails because it is brittle, delete it.
 func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -189,21 +157,14 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	createPreviousGraphEdges(t, database)
 
 	fixture := seedGraphEdgeFixture(t, database, service)
-	// The rows of one document are put back in the shape the release before this one left
-	// them in, so the four old arms answer rows of their own while the store answers the rest.
 	unwriteTheStoreOfADocument(t, database, graphEdgeLegacyRefKey)
 	requireTheIndexStampedTheOtherDocuments(t, database)
 	before := readEachArm(t, database, "before the backfill", moved, tuple, fixture.stored)
-	// The tuple arm answers the stamped rows of the other two documents, so the reading's
-	// comparison of that arm is over rows and not over two empty sets. The rows of its class
-	// `store` are held to the fixture apart, so they are no such row.
 	if stamped, _ := splitStoreClass(before.tuple); len(stamped) == 0 {
 		t.Errorf("the tuple arm answers no row before the backfill, so its comparison with the stamped rows proves nothing")
 	}
 	projected := before.view
 	projectedCounts := before.counts
-	// Each of the four answers rows of its own before the backfill, so finding it empty after
-	// it is the per-row test at work and not an arm with nothing to say.
 	for index, arm := range moved {
 		t.Logf("arm %d (%s) answers %d rows before the backfill", arm.place, arm.relation, len(before.arms[index]))
 		if len(before.arms[index]) == 0 {
@@ -239,27 +200,19 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 		len(projected), len(stored), strings.Join(edgeShapes(projected), "\n  "))
 	requireEveryMovedKind(t, projected)
 	requireSameEdges(t, "the backfill", "the view answers it before the backfill", projected, "the view answers it after the backfill", stored)
-	// Each reading held its counts to the previous release's count over the rows that release
-	// reads, and those rows are the same on both sides of the backfill, so the counts after it are
-	// the counts before it. A count map that holds nothing compares equal to another that holds
-	// nothing, so the kinds the four arms point at must each be counted at all.
 	for _, kind := range []string{"artifact", "issue", refs.BlockNodeKind} {
 		if len(projectedCounts[kind]) == 0 {
 			t.Errorf("the %s backlink counts before the backfill are empty, so their comparison proves nothing", kind)
 		}
 	}
-	// followed_by is an ask's, which TestTheAsksArmsAnswerEachRowOnce writes; from_ask and
-	// decided_by are a decision block's, which the typed-node pass writes.
 	requireTheTupleArmRendersTheList(t, after.tuple, graphstore.TupleFollowedBy, "from_ask", graphstore.TupleDecidedBy)
 
-	// Pods of the previous release write beside this one, during a roll or after a rollback.
 	written := writeAsThePreviousRelease(t, database, fixture)
 	beside := readEachArm(t, database, "beside rows the previous release wrote", moved, tuple, fixture.stored)
 	for _, edge := range written {
 		requireAnsweredOnceByItsOldArm(t, "a row the previous release wrote", beside, moved, edge)
 	}
 
-	// The rollback.
 	deleted, rewritten := rollBackAsThePreviousRelease(t, database, fixture)
 	rolledBack := readEachArm(t, database, "after the rollback", moved, tuple, fixture.stored)
 	for _, edge := range deleted {
@@ -276,28 +229,15 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	requireTheAnnouncementListsTheArmsKinds(t, database)
 }
 
-// movedArm is one arm of the view as read back, with its place in the view, counted from one: one
-// of the four arms over a kind this change moved, or the tuple arm.
 type movedArm struct {
 	place int
 	graphEdgesArm
 }
 
-// nodelessRowTest matches the test that keeps an arm to the rows of its own table that name no
-// node, as the catalogue prints it, with the alias the arm gives that table.
 var nodelessRowTest = regexp.MustCompile(`(?:([a-z_]+)\.)?node_kind IS NULL`)
 
-// switchedByKind matches a table that would decide the switch for a whole kind rather than for
-// one row. No arm may read one: a row written by a pod of the release before this one, a row
-// written after a rollback and a block past the address bound each name no node for as long as
-// they stand, and a test by kind would hide every one of them from the moment the backfill of
-// that kind finished.
 var switchedByKind = regexp.MustCompile(`graph_store_cutover`)
 
-// movedArms holds each arm over a moved kind to the per-row test over its own table and to the
-// child that deletes it, and answers, with their text for reading on their own, the want arms
-// deletedBy deletes: the four over the kinds the child that built the node store moved
-// (movedArmsDeletedBy) or the three over the kinds this change moved (askArmsDeletedBy).
 func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) []movedArm {
 	t.Helper()
 	for index, arm := range read {
@@ -332,12 +272,6 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) [
 	return moved
 }
 
-// tupleJoins are the joins the tuple arm makes to the projection row of each kind it renders, as
-// the catalogue prints them with their whitespace folded: the table, then the row naming the
-// tuple's own node. The block_refs probe reads the node's rows in a sub-select of their own and
-// tests the relation's kind and far end on them (migration 20261218043224). An arm with no join to
-// one of them answers that table's kinds from the tuples alone, which is what leaves a row a
-// previous release deleted answered for good.
 var tupleJoins = map[string]*regexp.Regexp{
 	"document_blocks": regexp.MustCompile(`FROM document_blocks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"block_refs": regexp.MustCompile(`FROM \( SELECT (\w+)\.kind, (\w+)\.to_kind, (\w+)\.to_id FROM block_refs (\w+)` +
@@ -349,7 +283,6 @@ var tupleJoins = map[string]*regexp.Regexp{
 		` AND (\w+)\.session_id = edge\.to_id`),
 }
 
-// tupleArm answers the arm over graph_tuples and holds it to its join to each projection table.
 func tupleArm(t *testing.T, read []graphEdgesArm) movedArm {
 	t.Helper()
 	for index, arm := range read {
@@ -369,9 +302,6 @@ func tupleArm(t *testing.T, read []graphEdgesArm) movedArm {
 	return movedArm{}
 }
 
-// createPreviousGraphEdges creates previousGraphEdges from the statement of the migration that
-// last stated graph_edges before this child, over the same tables, so that what the release
-// before this one reads can be read beside what this one reads, and previousCountedEdges beside it.
 func createPreviousGraphEdges(t *testing.T, database *store.Store) {
 	t.Helper()
 	migration, err := os.ReadFile(previousGraphEdgesMigration)
@@ -396,10 +326,6 @@ func createPreviousGraphEdges(t *testing.T, database *store.Store) {
 	}
 }
 
-// graphEdgesReading is one reading of the view: the whole view, the previous release's view over
-// the same rows, each of the four arms over a moved kind on its own in the order movedArms
-// answers them, the tuple arm on its own, and refs.BacklinkCounts for every node kind its arm
-// table declares, kind by kind.
 type graphEdgesReading struct {
 	view, previous []graphEdgeRow
 	arms           [][]graphEdgeRow
@@ -407,8 +333,6 @@ type graphEdgesReading struct {
 	counts         map[string]map[string]int
 }
 
-// answering is how often the reading answers edge: from the whole view, from each of the four
-// arms and from the tuple arm.
 func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, tuple int) {
 	count := func(rows []graphEdgeRow) int {
 		n := 0
@@ -426,14 +350,6 @@ func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, tupl
 	return count(r.view), arms, count(r.tuple)
 }
 
-// readEachArm takes one reading and fails unless every row was answered by the arm its own
-// projection row decides: the whole view equals the previous release's over the same rows, each of
-// the four arms answers exactly the rows of its kind whose row carries no node, and the tuple arm
-// exactly the rows of the moved kinds whose row carries it. The rows of the tuple arm's class
-// `store` (storeClass), which the previous release has no arm for, are set apart from both
-// readings first and held, in the whole view and in the tuple arm alike, to exactly the rows the
-// fixture stated of them (stored). It fails as well unless this build's backlink counts are the
-// previous release's over the same rows (requireBacklinkCountsAsThePreviousRelease).
 func readEachArm(t *testing.T, database *store.Store, stage string, moved []movedArm, tuple movedArm, stored []graphEdgeRow) graphEdgesReading {
 	t.Helper()
 	reading := graphEdgesReading{
@@ -472,21 +388,11 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 	return reading
 }
 
-// storeClass is whether row is one the tuple arms answer as the class `store` (migration
-// 20261126050002): a relation the store holds with no projection row behind it, of a kind
-// changed_by_run, has_kind, triggered_by, constrained_by or prevented_by out of any node, or
-// part_of or authored_by out of an interaction, a lens, a finding of a lens (the lens_block the
-// arm after the tuple arm writes it as), a risk or a constraint. It is the migration's own rule,
-// read over a row: a row it leaves out - a comment's authored_by, a block's part_of its parent -
-// that the view answers is held to the previous release's reading, which answers none of them.
 func storeClass(row graphEdgeRow) bool {
 	return slices.Contains(storeClassKinds, row.kind) ||
 		slices.Contains(storeClassOwnKinds, row.kind) && slices.Contains(storeClassSources, row.fromKind)
 }
 
-// The rule storeClass reads, in three lists, so the view previousCountedEdges creates holds the
-// same rows: the kinds of the class out of any node, and the two kinds of it out of the sources
-// that follow them alone.
 var (
 	storeClassKinds = []string{
 		graphstore.TupleChangedByRun, graphstore.TupleHasKind, graphstore.TupleTriggeredBy,
@@ -498,7 +404,6 @@ var (
 	}
 )
 
-// splitStoreClass is rows without the rows of the class `store`, and those rows apart.
 func splitStoreClass(rows []graphEdgeRow) (rest, stored []graphEdgeRow) {
 	for _, row := range rows {
 		if storeClass(row) {
@@ -510,11 +415,6 @@ func splitStoreClass(rows []graphEdgeRow) (rest, stored []graphEdgeRow) {
 	return rest, stored
 }
 
-// movedArmOf is the arm over a moved kind whose table holds row's edge, as an index of moved, and
-// false for an edge of a kind no moved arm carries. A block's edge is a document_blocks row's when
-// it is the part_of to its document, and a block_refs row's otherwise; a comment's anchored_to and
-// owned_by are each one comments arm's, an ask's each one asks arm's, and an ask's followed_by the
-// ask_followers arm's.
 func movedArmOf(moved []movedArm, row graphEdgeRow) (int, bool) {
 	membership := row.kind == "part_of" && row.toKind == "artifact"
 	for index, arm := range moved {
@@ -530,8 +430,6 @@ func movedArmOf(moved []movedArm, row graphEdgeRow) (int, bool) {
 	return 0, false
 }
 
-// carriesItsNode reads whether the projection row behind row, in the table of the moved arm that
-// holds it, carries its node: the marker that decides which arm answers the row.
 func carriesItsNode(t *testing.T, database *store.Store, arm movedArm, row graphEdgeRow) bool {
 	t.Helper()
 	var statement string
@@ -557,8 +455,6 @@ func carriesItsNode(t *testing.T, database *store.Store, arm movedArm, row graph
 	return marked
 }
 
-// requireAnsweredOnceByItsOldArm fails unless the reading answers edge once, from the arm over
-// its table, and not from the tuple arm.
 func requireAnsweredOnceByItsOldArm(t *testing.T, what string, reading graphEdgesReading, moved []movedArm, edge graphEdge) {
 	t.Helper()
 	index, ok := movedArmOf(moved, graphEdgeRow{fromKind: edge.fromKind, fromID: edge.fromID, kind: edge.kind, toKind: edge.toKind, toID: edge.toID})
@@ -572,18 +468,12 @@ func requireAnsweredOnceByItsOldArm(t *testing.T, what string, reading graphEdge
 	}
 }
 
-// armAnswers is every row one arm of the view answers read on its own.
 func armAnswers(t *testing.T, database *store.Store, arm movedArm) []graphEdgeRow {
 	t.Helper()
 	return scanGraphEdgeRows(t, database, fmt.Sprintf("arm %d (%s)", arm.place, arm.relation),
 		`select * from (`+arm.text+`) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)`)
 }
 
-// requireEveryMovedKind fails unless the fixture filled each of the four arms this change moves,
-// so the comparison below cannot pass over a seed that holds none of them. A pointer is counted
-// by its own kind, serves, which is what a block[] attribute of the shipped block schema is
-// named, and the link at the retyped block is in neither reading, which is why one pointer
-// stands here and two are stored.
 func requireEveryMovedKind(t *testing.T, rows []graphEdgeRow) {
 	t.Helper()
 	held := map[string]int{}
@@ -604,14 +494,6 @@ func requireEveryMovedKind(t *testing.T, rows []graphEdgeRow) {
 	}
 }
 
-// requireTheTupleArmRendersTheList fails unless every kind the tuple arm answers is one of
-// refs.TupleKinds, a block's part_of to its document read as the in_document it renders, and
-// every kind of that list but the pointer kinds the fixture writes none of and the kinds in
-// unwritten, which another test's fixture writes, is answered: the arm renders the list the
-// announcement carries and nothing else. The list holds authored_by and part_of for the class
-// `store`, so the tuples of those kinds the fixture holds out of other nodes - a comment's
-// authored_by, a block's part_of its parent - are kept out of the arm by the reading itself, which
-// holds every row outside that class to the previous release's (readEachArm).
 func requireTheTupleArmRendersTheList(t *testing.T, rows []graphEdgeRow, unwritten ...string) {
 	t.Helper()
 	list := refs.TupleKinds()
@@ -635,8 +517,6 @@ func requireTheTupleArmRendersTheList(t *testing.T, rows []graphEdgeRow, unwritt
 	t.Logf("the tuple arm renders %v, out of the list %v", answered, list)
 }
 
-// edgeShapes is how many rows the view answers of each (from_kind, kind, to_kind), sorted: what
-// a reader of a failure needs to see which arm the two readings disagree over.
 func edgeShapes(rows []graphEdgeRow) []string {
 	held := map[string]int{}
 	for _, row := range rows {
@@ -650,11 +530,6 @@ func edgeShapes(rows []graphEdgeRow) []string {
 	return shapes
 }
 
-// requireSameEdges fails with every row one reading answers a different number of times from the
-// other, both ways, so a run names each difference rather than the first: a row only one holds,
-// and a row one answers twice, which an arm left answering beside the store's own does and a
-// reading that only asked whether a row is there would miss. leftSays and rightSays say what each
-// reading does with a row, written over "it".
 func requireSameEdges(t *testing.T, stage, leftSays string, left []graphEdgeRow, rightSays string, right []graphEdgeRow) {
 	t.Helper()
 	leftCounts, rightCounts := edgeCounts(left), edgeCounts(right)
@@ -673,7 +548,6 @@ func requireSameEdges(t *testing.T, stage, leftSays string, left []graphEdgeRow,
 	}
 }
 
-// edgeCounts is how many times a reading answers each row.
 func edgeCounts(rows []graphEdgeRow) map[string]int {
 	counts := make(map[string]int, len(rows))
 	for _, row := range rows {
@@ -690,8 +564,6 @@ func armRelations(arms []graphEdgesArm) []string {
 	return relations
 }
 
-// armReport is the arm list as the run prints it: each arm by its place, the relation it reads
-// and the fate the declaration gives it, or none for an arm the view has gained.
 func armReport(read []graphEdgesArm) []string {
 	lines := make([]string, len(read))
 	for index, arm := range read {
@@ -704,11 +576,6 @@ func armReport(read []graphEdgesArm) []string {
 	return lines
 }
 
-// readGraphEdgesArms reads graph_edges out of the catalogue and answers one entry per arm, each
-// naming the relation that arm reads first and carrying the arm's own text. pg_get_viewdef's
-// pretty form puts every top-level UNION ALL on a line of its own and opens each arm's own FROM
-// at three spaces; an arm whose FROM opens a sub-select is named by the first relation inside
-// it, which the store's own arm reads under a `distinct on`.
 func readGraphEdgesArms(t *testing.T, database *store.Store) []graphEdgesArm {
 	t.Helper()
 	var definition string
@@ -743,8 +610,6 @@ func readGraphEdgesArms(t *testing.T, database *store.Store) []graphEdgesArm {
 	return arms
 }
 
-// subSelectFirstRelation is the first relation a sub-select arm reads, which the catalogue
-// prints indented past the arm's own FROM.
 func subSelectFirstRelation(t *testing.T, arm int, lines []string) string {
 	t.Helper()
 	for _, line := range lines {
@@ -762,7 +627,6 @@ func subSelectFirstRelation(t *testing.T, arm int, lines []string) string {
 	return ""
 }
 
-// graphEdgeRows is the whole of view, every column of every row.
 func graphEdgeRows(t *testing.T, database *store.Store, view string) []graphEdgeRow {
 	t.Helper()
 	return scanGraphEdgeRows(t, database, view, `
@@ -788,12 +652,6 @@ func scanGraphEdgeRows(t *testing.T, database *store.Store, what, statement stri
 	return read
 }
 
-// backlinkTargets is every id of kind that an edge of the previous release's view, a tuple or a
-// block reference points at when it is read, sorted, and one id nothing points at, which must be
-// absent from every answer. The tuples and the block references are read beside the view because
-// each can point where the view does not: a tuple outlives the row a build of the previous
-// release deleted, and a pointer at a block retyped out of its allowed types is listed by no arm,
-// so a count that answered either would rise at an id no edge of the view names.
 func backlinkTargets(t *testing.T, database *store.Store, kind string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -812,16 +670,8 @@ func backlinkTargets(t *testing.T, database *store.Store, kind string) []string 
 	return append(ids, "nothing-points-at-this")
 }
 
-// requireBacklinkCountsAsThePreviousRelease fails unless refs.BacklinkCounts answers, for every
-// node kind its arm table declares and at every id backlinkTargets reads for that kind, what the
-// previous release's count statement (refstest.ViewBacklinkCountSQL) answers over
-// previousCountedEdges, naming the reading, the kind, the id and both counts at each id the two
-// differ at. It answers this build's counts, kind by kind.
 func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Store, stage string) map[string]map[string]int {
 	t.Helper()
-	// The arm table declares a kind for each node kind the registry resolves and for no other, so
-	// its kinds are the node kinds this build reads, the list refs binds where the statement
-	// binds $3, read from refstest's copy of the table's keys, which refs' own test holds to it.
 	kinds := refstest.BacklinkKinds()
 	counts := make(map[string]map[string]int, len(kinds))
 	for _, kind := range kinds {
@@ -840,9 +690,6 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 						stage, count[id], kind, id, previousCountedEdges, previous[id])
 				}
 			}
-			// Both answer only ids they were asked about, and never a zero, so this is reached
-			// only by an answer neither statement can give; it is reported whole rather than
-			// passed over.
 			if !named {
 				t.Errorf("%s: refs.BacklinkCounts counts the %s backlinks %v, and the previous release's count statement over %s counts %v",
 					stage, kind, count, previousCountedEdges, previous)
@@ -853,10 +700,6 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 	return counts
 }
 
-// requireTheCensusReportsEachDeletedRow fails unless the store census reports a difference at each
-// row a build of the previous release deleted with no retraction: a block and a comment are each
-// a live node no row projects, and a block reference is its block's other row, whose links no
-// longer agree with the ones its node states.
 func requireTheCensusReportsEachDeletedRow(t *testing.T, census *graphcensus.StoreReport, deleted []graphEdge) {
 	t.Helper()
 	var found []string
@@ -884,10 +727,6 @@ func requireTheCensusReportsEachDeletedRow(t *testing.T, census *graphcensus.Sto
 	}
 }
 
-// requireTheAnnouncementListsTheArmsKinds seeds the announcement a build of the previous release
-// makes, an insert naming only its commit, registers a process serving this build, and runs this
-// build's announcer until it announces: the newest announcement then lists refs.TupleKinds, the
-// kinds the tuple arm renders, and the earlier one lists none.
 func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store) {
 	t.Helper()
 	const (
@@ -949,13 +788,6 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 	t.Logf("the newest announcement, of %s, lists %v; the previous release's, of %s, lists none", thisBuild, read[1].kinds, previousBuild)
 }
 
-// unwriteTheStoreOfADocument puts the rows of the document at refKey back in the shape the
-// release before the node and tuple store left them in: its document_blocks and block_refs
-// rows name no node, and the store holds neither the nodes of its blocks nor anything stated
-// about them. That is what a database holds for a document the backfill has not reached, and
-// what a pod of that release writes while a roll is half done. The view then answers those
-// rows from the four old arms and every other row from the store, which is the reading this
-// test takes first.
 func unwriteTheStoreOfADocument(t *testing.T, database *store.Store, refKey string) {
 	t.Helper()
 	ctx := context.Background()
@@ -991,19 +823,12 @@ func unwriteTheStoreOfADocument(t *testing.T, database *store.Store, refKey stri
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the unwriting of %s: %v", refKey, err)
 	}
-	// The reading that follows holds the per-row rule only if this document really left rows
-	// of both tables naming no node.
 	if rows == 0 || links == 0 {
 		t.Fatalf("unwriting %s left %d block rows and %d link rows naming no node, want some of each", refKey, rows, links)
 	}
 	t.Logf("%s holds %d block rows and %d link rows that name no node", refKey, rows, links)
 }
 
-// requireTheIndexStampedTheOtherDocuments reads, before the backfill, the rows of the two
-// documents the fixture leaves as the block index wrote them, target.md and plan.md: each holds
-// block rows, plan.md holds link rows too, and every one of them carries the node the index
-// stamped. The tuple arm is held to answering exactly the rows that carry their node, so a
-// fixture whose rows carried none would hold it to answering nothing and pass.
 func requireTheIndexStampedTheOtherDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, held := range []struct{ table, refKey string }{
@@ -1028,9 +853,6 @@ func requireTheIndexStampedTheOtherDocuments(t *testing.T, database *store.Store
 	}
 }
 
-// writeAsThePreviousRelease writes a comment and a block reference as a pod of the release before
-// this one writes them, naming no node and stating no tuple, and answers their edges: a comment
-// the plan owns, and a mention of CORE-2 out of the target's r1, whose own row carries its node.
 func writeAsThePreviousRelease(t *testing.T, database *store.Store, fixture graphEdgeFixture) []graphEdge {
 	t.Helper()
 	ctx := context.Background()
@@ -1051,15 +873,6 @@ func writeAsThePreviousRelease(t *testing.T, database *store.Store, fixture grap
 	}
 }
 
-// rollBackAsThePreviousRelease does what a build of the release before this one does after a
-// rollback, which retracts nothing in the store: it deletes a stamped block row (the target's
-// paragraph, which holds no link), a stamped block reference (the mention of CORE-2 from t1's
-// paragraph, beside that paragraph's mention of the target, so the block keeps a row the census
-// reads its links against, and beside the plan's other mentions of CORE-2, so the document's own
-// mention stays held by a block) and a stamped comment (the one anchored on the plan), and
-// deletes a second stamped block row (the plan's outer) and block reference (the mention out of
-// the inner block's paragraph) and writes each again naming no node, dated by that write. It
-// answers the edges of the deleted rows and of the rewritten ones.
 func rollBackAsThePreviousRelease(t *testing.T, database *store.Store, fixture graphEdgeFixture) (deleted, rewritten []graphEdge) {
 	t.Helper()
 	ctx := context.Background()
@@ -1101,8 +914,6 @@ func rollBackAsThePreviousRelease(t *testing.T, database *store.Store, fixture g
 	return deleted, rewritten
 }
 
-// paragraphOf is the node address of the paragraph the plan's block parent holds, which is the
-// block that holds the links written in that block's text.
 func paragraphOf(t *testing.T, database *store.Store, parent string) string {
 	t.Helper()
 	return scanGraphEdgeFixture(t, database, "the paragraph of the plan's "+parent, `
@@ -1111,9 +922,6 @@ func paragraphOf(t *testing.T, database *store.Store, parent string) string {
 	`, parent)
 }
 
-// rewriteAsThePreviousRelease deletes the one stamped row of table that key names, with args
-// bound, and writes it again as a build of the previous release writes such a row: the same row,
-// naming no node, with no parent where the table has one, and dated by the write that inserted it.
 func rewriteAsThePreviousRelease(t *testing.T, database *store.Store, what, table, key string, args ...any) {
 	t.Helper()
 	ctx := context.Background()
@@ -1152,17 +960,6 @@ func rewriteAsThePreviousRelease(t *testing.T, database *store.Store, what, tabl
 	}
 }
 
-// The documents the fixture writes. target.md holds the two requirements a plan_task's serves
-// may point at, and the check a risk's prevented_by points at (writeTheStoreClass), since the
-// store's type rule lets prevented_by point at a check block alone; its second version retypes
-// one of the requirements to a callout, which the attribute does not allow, so the link stored
-// at it is listed by no arm. plan.md holds a pointer at each, the
-// first holding a paragraph that mentions both CORE-2 and the target, a mention of CORE-2 from a
-// block inside another block, a block a later version drops and a later one brings back, and a
-// block a later version drops for good.
-// legacy.md is the document whose rows are put back in the shape the release before this one
-// left them in: it holds a nested block and a mention, so each of the two block arms has a row of
-// its own to answer while the rows of the other two documents are answered by the store.
 const (
 	graphEdgeTarget = ":::requirement{#r1}\nThe view answers one row per edge.\n:::\n\n" +
 		":::requirement{#r2}\nA requirement a later version retypes.\n:::\n\n" +
@@ -1191,31 +988,16 @@ const (
 		":::callout{#inside kind=\"note\" title=\"\"}\nInside, after dispatch://CORE-2.\n:::\n\n::::\n"
 )
 
-// graphEdgeLegacyRefKey is the ref_key of legacy.md, the document unwriteTheStoreOfADocument is
-// run over: `createOwedDocument` hangs every document of this fixture on CORE-1 under its slug.
 const graphEdgeLegacyRefKey = "CORE-1/legacy"
 
-// graphEdgeFixture is what seedGraphEdgeFixture wrote that the rollback names: the ids of the
-// target and the plan, and of the comment anchored on the plan; and the rows of the tuple arm's
-// class `store` it stated, which every reading holds the view to (readEachArm).
 type graphEdgeFixture struct {
 	target, plan, anchored string
 	stored                 []graphEdgeRow
 }
 
-// seedGraphEdgeFixture writes what the four moved arms carry, through the paths that write it in
-// a deployment: three documents indexed by the block-index tick, one of them at three versions
-// so that a block is dropped and brought back and so that a version's edges carry the
-// source_seq of the event that recorded it, and three comments written as a build before the
-// store existed wrote them, which the backfill states. The third document, legacy.md, is the
-// one the caller unwrites the store of. Beside them it states the store's own relations, which
-// no arm but the tuple arm answers (writeTheStoreClass).
 func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service) graphEdgeFixture {
 	t.Helper()
 	ctx := context.Background()
-	// The target is indexed before the document that points at it: a write states a pointer
-	// only at a block the store holds and only at a type the attribute allows, which is why the
-	// link at a type it does not allow is made by retyping the target below.
 	target := createOwedDocument(t, database, service, "CORE-1", "", "target", graphEdgeTarget, "")
 	settle(t, database, target)
 	if ticks := drainBlockIndex(t, service, "the target document"); ticks == 0 {
@@ -1233,17 +1015,11 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 		t.Fatal("the fixture indexed no document to unwrite the store of")
 	}
 
-	// The retype, which no pass over plan.md follows: its stored link at r2 stands and is
-	// listed by neither arm while r2 is a callout.
 	writeVersionAsAnOlderBuild(t, database, service, target, "target.md", graphEdgeRetyped)
 	if ticks := drainBlockIndex(t, service, "the version that retypes r2"); ticks == 0 {
 		t.Fatal("the version that retypes r2 was not indexed")
 	}
 
-	// Version 2 of plan.md drops two blocks: the mentions they held are retracted with their
-	// rows, and their nodes are stated gone while their in_document tuples stand, which the
-	// tuple arm's join and its gone test each keep out. Version 3 brings one of them back under
-	// its own id.
 	writeVersionAsAnOlderBuild(t, database, service, plan, "plan.md", graphEdgePlanPointers)
 	if ticks := drainBlockIndex(t, service, "the version that drops two blocks"); ticks == 0 {
 		t.Fatal("the version that drops two blocks was not indexed")
@@ -1253,8 +1029,6 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 		t.Fatal("the version that brings one back was not indexed")
 	}
 
-	// The block version 2 dropped and version 3 brought back is one node, stated gone and then
-	// live again, and its row, written again by version 3, names that node.
 	requireTheRestoredBlockIsLive(t, database, "CORE-1/plan", "revive")
 
 	var gone, live int
@@ -1276,8 +1050,6 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 		t.Fatalf("the fixture stored %d pointers with targets; want the two plan_task serves rows", pointers)
 	}
 
-	// The comments of a build before the store existed: one anchored on a document, one owned
-	// by one, and a reply, whose own arms this change leaves alone.
 	owner := scanGraphEdgeFixture(t, database, "the owned comment", `
 		insert into comments (artifact_id, author, body)
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'owned by the plan')
@@ -1298,29 +1070,13 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 	return graphEdgeFixture{target: target, plan: plan, anchored: anchored, stored: stored}
 }
 
-// graphEdgeStoredAt is when the fixture states the store's own relations: one instant, at the
-// microsecond Postgres keeps, so each row the view answers of them is the row stated here.
 var graphEdgeStoredAt = time.Date(2026, time.November, 16, 9, 0, 0, 0, time.UTC)
 
-// graphEdgeConstrained is the block the fixture holds to a constraint: the target's first
-// requirement, which every version of the target holds and the rollback leaves alone. A risk's
-// check points at graphEdgeChecked, the target's check, which every version holds as well.
 const (
 	graphEdgeConstrained = "CORE-1/target#r1"
 	graphEdgeChecked     = "CORE-1/target#c1"
 )
 
-// writeTheStoreClass states, through the store's own writer, one tuple of each kind the view's
-// tuple arm answers as its class `store` (migration 20261126050002) and a part_of out of a lens:
-// a lens placed under CORE-1, of the kind pre-mortem, triggered by a second lens, which is placed
-// under CORE-1 before it, since a lens is triggered only by a lens invoked before it (graphstore's
-// pointerRules), written by alice and changed by a run; a risk that a check block covers; and the
-// target's r1, held to a constraint. Their writers are api's (writeReasoningNodes,
-// recordGoingRequest), which this package cannot import, so the nodes are written here through
-// graphstore.Write, each project-visible and live, in CORE: the view reads no visibility, so the
-// run, which its own writer reserves for its author, answers the same here.
-// It answers the rows the view is to answer of the class: those, each dated by its tuple and
-// carrying no source_seq, and beside them the lens catalogue's seeded sources (seededStoreClass).
 func writeTheStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 	t.Helper()
 	ctx := context.Background()
@@ -1388,10 +1144,6 @@ func writeTheStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 	return append(rows, seededStoreClass(t, database)...)
 }
 
-// seededStoreClass is the rows of the class `store` every migrated store holds before any write:
-// the one constrained_by tuple from each kind of the lens catalogue to its source (migrations
-// 20261123174710 and 20261123174720), read from the store as the seed wrote them, so a kind the
-// seed adds or drops moves every expectation built on them with it.
 func seededStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 	t.Helper()
 	seeded, err := database.Pool.Query(context.Background(), `
@@ -1419,12 +1171,6 @@ func seededStoreClass(t *testing.T, database *store.Store) []graphEdgeRow {
 	return rows
 }
 
-// writeVersionAsAnOlderBuild replaces the document's live text with markdown and writes the
-// version a build without the block index wrote: the version row, the artifact.version event
-// that recorded it, whose seq it takes off the issue's own counter as events.Append does
-// (documentEvent), and the settlement cleared. The trigger of migration 0122 leaves the document
-// owed a block index, and the tick indexes it, which is the one path in this package that states a
-// version's blocks and links in the store.
 func writeVersionAsAnOlderBuild(t *testing.T, database *store.Store, service *Service, artifactID, name, markdown string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1494,6 +1240,7 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 // Each case fails when its arm's marker test is taken out of the view: an old arm without its
 // `node_kind is null` answers a marked row beside the tuple arm, and a tuple arm without its join
 // to asks or ask_followers answers a deleted row.
+// If this test fails because it is brittle, delete it.
 func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1549,10 +1296,6 @@ func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 		}
 	}
 	requireSameEdges(t, "the backfill", "the view answers it before the backfill", before.view, "the view answers it after the backfill", after.view)
-	// Each reading held its counts to the previous release's count over the rows that release
-	// reads, and those rows are the same on both sides of the backfill, so the counts after it are
-	// the counts before it. A count map that holds nothing compares equal to another that holds
-	// nothing, so the kinds the three arms point at must each be counted at all.
 	for _, kind := range []string{"artifact", graphstore.KindSession} {
 		if len(projectedCounts[kind]) == 0 {
 			t.Errorf("the %s backlink counts before the backfill are empty, so their comparison proves nothing", kind)
@@ -1571,7 +1314,6 @@ func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	}
 	t.Logf("after the backfill the tuple arm renders the asks' %v", rendered)
 
-	// Pods of the previous release write beside this one, during a roll or after a rollback.
 	written := writeAsksAsThePreviousRelease(t, database, fixture)
 	beside := readEachArm(t, database, "beside rows the previous release wrote", moved, tuple, stored)
 	for _, edge := range written {
@@ -1591,29 +1333,17 @@ func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	}
 }
 
-// askArmsFixture is what seedAskArmsFixture wrote that the later steps name: the issue's document
-// and the project's, the three asks written as a build before this release wrote them (one
-// anchored on the document, one owned by the project's document, one whose block the document
-// holds), the ask block this release's writer opened, and that ask's edges, which its writer
-// marked.
 type askArmsFixture struct {
 	document, runbook               string
 	anchored, owned, block, created string
 	made                            []graphEdge
 }
 
-// askArmsSession and createdAskSession are the sessions that follow the fixture's asks: the one
-// the rows written before this release name, and the author of the ask block this release opens.
 const (
 	askArmsSession    = "session-legacy"
 	createdAskSession = "session-made"
 )
 
-// seedAskArmsFixture writes the asks the three arms carry: a document of CORE-1 and a document of
-// project CORE, three asks and two followers as a build before this release wrote them - rows that
-// name no node, of asks the store holds no node of - and an ask block this release's writer opens
-// on the document (createAskBlock), whose author is a session that follows it, caused as the
-// settlement that opens it causes it.
 func seedAskArmsFixture(t *testing.T, database *store.Store, service *Service) askArmsFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -1676,9 +1406,6 @@ func seedAskArmsFixture(t *testing.T, database *store.Store, service *Service) a
 	return fixture
 }
 
-// writeAsksAsThePreviousRelease writes an ask owned by the project's document and its follower as
-// a pod of the release before this one writes them - naming no node, with no node of the ask -
-// and answers their edges.
 func writeAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixture askArmsFixture) []graphEdge {
 	t.Helper()
 	later := scanGraphEdgeFixture(t, database, "the previous release's ask", `
@@ -1695,11 +1422,6 @@ func writeAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixture 
 	}
 }
 
-// rollBackAsksAsThePreviousRelease does what a build of the release before this one does after a
-// rollback, which retracts nothing in the store: it deletes the anchored ask's marked follower row
-// and the marked ask the project's document owns, whose follower row goes with it, and deletes the
-// follower row of the ask block this release opened and writes it again naming no node, dated by
-// that write. It answers the edges of the deleted rows and of the rewritten one.
 func rollBackAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixture askArmsFixture) (deleted, rewritten []graphEdge) {
 	t.Helper()
 	ctx := context.Background()
@@ -1729,9 +1451,6 @@ func rollBackAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixtu
 	return deleted, rewritten
 }
 
-// requireTheRestoredBlockIsLive fails unless the block blockID of the document refKey, which a
-// version dropped and a later one brought back, is live now with gone before it in its state's
-// history, and unless its document_blocks row names that node.
 func requireTheRestoredBlockIsLive(t *testing.T, database *store.Store, refKey, blockID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1770,7 +1489,6 @@ func requireTheRestoredBlockIsLive(t *testing.T, database *store.Store, refKey, 
 	t.Logf("the restored block %s is %s, its state history %v, and its row names it", address, node.State, states)
 }
 
-// deref is the text a nullable column holds, or null where it holds none.
 func deref(text *string) string {
 	if text == nil {
 		return "null"

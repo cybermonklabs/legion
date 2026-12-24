@@ -9,7 +9,6 @@ import (
 	"syscall"
 )
 
-// usage names the jobs and the settings they read from the environment.
 const usage = `usage: event-jobs code-survival|git-facts
 
 Each job reads its settings from the environment:

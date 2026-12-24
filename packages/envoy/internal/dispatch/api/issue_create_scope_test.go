@@ -10,106 +10,175 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Both routes and their external-import form must judge the authenticated credential before
-// creating anything. A body's session name grants no scope, and issue-create alone changes
-// neither the actor nor the existing P0 rule.
-func TestIssueCreationRequiresPersonOrIssueCreateWhenEnabled(t *testing.T) {
+// Every route that creates an issue - both API versions, their external-import form and the
+// Legion daemon's outage route - judges the authenticated credential before creating anything.
+// A body's session name grants no scope, and issue-create alone changes neither the actor nor the
+// existing P0 rule. The daemon's broker token holds legion-status and never issue-create: the
+// deployment's outage grant lets it open its own project's outage issue on the outage route alone,
+// and no create on either issue API.
+func TestEveryIssueCreatorRequiresItsAuthorizedScope(t *testing.T) {
 	t.Parallel()
-	for _, on := range []bool{true, false} {
-		t.Run(fmt.Sprintf("enforcement %t", on), func(t *testing.T) {
-			rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: on})
+	for _, setting := range []struct {
+		name    string
+		on      bool
+		granted []string
+	}{
+		{"enforcement off", false, nil},
+		{"enforcement on", true, nil},
+		{"enforcement on with the outage grant", true, []string{brokerTestProject}},
+	} {
+		t.Run(setting.name, func(t *testing.T) {
+			on := setting.on
+			rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: on, outageIssueProjects: setting.granted})
 			if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
 				"key": brokerTestProject, "name": "Issue creation",
 			}); response.Code != http.StatusCreated {
 				t.Fatalf("create project: %d %s", response.Code, response.Body.String())
 			}
-			parentResponse := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": brokerTestProject, "title": "Parent of the scope probes", "force": true,
-			})
-			if parentResponse.Code != http.StatusCreated {
-				t.Fatalf("create parent: %d %s", parentResponse.Code, parentResponse.Body.String())
+			if setting.granted == nil {
+				requireCredentialCreates(t, rig, on)
 			}
-			parent := decodeBody[model.Issue](t, parentResponse).Key
-			serial := 0
-			for _, row := range []struct {
-				name, session string
-				scopes        []string
-			}{
-				{"neither scope", "ses_create_unscoped", nil},
-				{"neither scope naming the daemon", legionDaemonSessionPrefix + brokerTestProject, nil},
-				{"person", "ses_create_person", []string{model.ScopePerson}},
-				{"issue-create alone", "ses_create_granted", []string{model.ScopeIssueCreate}},
-			} {
-				token := personalTokenHolding(t, rig.database, row.scopes...)
-				for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
-					for _, form := range []struct {
-						name            string
-						external, child bool
-					}{
-						{"native root", false, false}, {"native child", false, true},
-						{"external root", true, false}, {"external child", true, true},
-					} {
-						t.Run(row.name+" "+path+" "+form.name, func(t *testing.T) {
-							serial++
-							title := fmt.Sprintf("Issue creation scope probe %d", serial)
-							body := map[string]any{
-								"project": brokerTestProject, "title": title, "force": true,
-								"actor": map[string]any{"kind": "session", "id": row.session},
-							}
-							if form.child {
-								body["parent"] = parent
-							}
-							if form.external {
-								body["external"] = fmt.Sprintf("example/repo#%d", serial)
-							}
-							awaitBackgroundWrites(t, rig.served)
-							before := issueCreateRowCounts(t, rig.database)
-							response := agentRequest(t, rig.handler, http.MethodPost, path, body, token)
-							awaitBackgroundWrites(t, rig.served)
-							if on && len(row.scopes) == 0 {
-								requireIssueCreateRefused(t, rig.database, response, before)
-								return
-							}
-							if response.Code != http.StatusCreated {
-								t.Fatalf("create: %d %s, want 201", response.Code, response.Body.String())
-							}
-							issue := decodeBody[model.Issue](t, response)
-							actor := latestEventActor(t, rig.database, issue.Key, "issue.created")
-							if actor.Kind != "session" || actor.ID != row.session || actor.Owner == nil || *actor.Owner != "alice" {
-								t.Errorf("create recorded actor %+v, want session %s owned by alice", actor, row.session)
-							}
-							if issue.CreatedBy == nil || !reflect.DeepEqual(*issue.CreatedBy, actor) {
-								t.Errorf("created issue actor %+v, want event actor %+v", issue.CreatedBy, actor)
-							}
-							if form.child && (issue.Parent == nil || *issue.Parent != parent) || !form.child && issue.Parent != nil {
-								t.Errorf("created issue parent %v does not match child=%t of %s", issue.Parent, form.child, parent)
-							}
-							if got := countRows(t, rig.database, "select count(*) from issues"); got != before["issues"]+1 {
-								t.Errorf("create left %d issues, want %d", got, before["issues"]+1)
-							}
-						})
-					}
-				}
-			}
-			creator := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
-			for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
-				response := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-					"project": brokerTestProject, "title": "Issue-create grants no P0 " + path, "priority": 0,
-					"actor": sessionActor(),
-				}, creator)
-				requireP0Refusal(t, response)
-			}
+			requireTheDaemonsCreates(t, rig, on, setting.granted)
 		})
 	}
 }
 
-// issueCreateRowCounts reads the tables an issue creation can change in one database statement.
+func requireCredentialCreates(t *testing.T, rig *brokerTokenRig, on bool) {
+	t.Helper()
+	parentResponse := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "title": "Parent of the scope probes", "force": true,
+	})
+	if parentResponse.Code != http.StatusCreated {
+		t.Fatalf("create parent: %d %s", parentResponse.Code, parentResponse.Body.String())
+	}
+	parent := decodeBody[model.Issue](t, parentResponse).Key
+	serial := 0
+	for _, row := range []struct {
+		name, session string
+		scopes        []string
+	}{
+		{"neither scope", "ses_create_unscoped", nil},
+		{"neither scope naming the daemon", legionDaemonSessionPrefix + brokerTestProject, nil},
+		{"person", "ses_create_person", []string{model.ScopePerson}},
+		{"issue-create alone", "ses_create_granted", []string{model.ScopeIssueCreate}},
+	} {
+		token := personalTokenHolding(t, rig.database, row.scopes...)
+		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+			for _, form := range []struct {
+				name            string
+				external, child bool
+			}{
+				{"native root", false, false}, {"native child", false, true},
+				{"external root", true, false}, {"external child", true, true},
+			} {
+				t.Run(row.name+" "+path+" "+form.name, func(t *testing.T) {
+					serial++
+					title := fmt.Sprintf("Issue creation scope probe %d", serial)
+					body := map[string]any{
+						"project": brokerTestProject, "title": title, "force": true,
+						"actor": map[string]any{"kind": "session", "id": row.session},
+					}
+					if form.child {
+						body["parent"] = parent
+					}
+					if form.external {
+						body["external"] = fmt.Sprintf("example/repo#%d", serial)
+					}
+					awaitBackgroundWrites(t, rig.served)
+					before := issueCreateRowCounts(t, rig.database)
+					response := agentRequest(t, rig.handler, http.MethodPost, path, body, token)
+					awaitBackgroundWrites(t, rig.served)
+					if on && len(row.scopes) == 0 {
+						requireIssueCreateRefused(t, rig.database, response, before)
+						return
+					}
+					if response.Code != http.StatusCreated {
+						t.Fatalf("create: %d %s, want 201", response.Code, response.Body.String())
+					}
+					issue := decodeBody[model.Issue](t, response)
+					actor := latestEventActor(t, rig.database, issue.Key, "issue.created")
+					if actor.Kind != "session" || actor.ID != row.session || actor.Owner == nil || *actor.Owner != "alice" {
+						t.Errorf("create recorded actor %+v, want session %s owned by alice", actor, row.session)
+					}
+					if issue.CreatedBy == nil || !reflect.DeepEqual(*issue.CreatedBy, actor) {
+						t.Errorf("created issue actor %+v, want event actor %+v", issue.CreatedBy, actor)
+					}
+					if form.child && (issue.Parent == nil || *issue.Parent != parent) || !form.child && issue.Parent != nil {
+						t.Errorf("created issue parent %v does not match child=%t of %s", issue.Parent, form.child, parent)
+					}
+					if got := countRows(t, rig.database, "select count(*) from issues"); got != before["issues"]+1 {
+						t.Errorf("create left %d issues, want %d", got, before["issues"]+1)
+					}
+				})
+			}
+		}
+	}
+	creator := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		response := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+			"project": brokerTestProject, "title": "Issue-create grants no P0 " + path, "priority": 0,
+			"actor": sessionActor(),
+		}, creator)
+		requireP0Refusal(t, response)
+	}
+}
+
+func requireTheDaemonsCreates(t *testing.T, rig *brokerTokenRig, on bool, granted []string) {
+	t.Helper()
+	daemon := newBrokerCaller(t)
+	rig.broker.Says("daemon", liveDaemonToken(daemon.jkt))
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("the daemon's own token "+path, func(t *testing.T) {
+			create := func() *http.Request {
+				return daemon.presenting(t, http.MethodPost, path, "daemon", map[string]any{
+					"project": brokerTestProject, "title": "The daemon's own create on " + path, "force": true,
+				})
+			}
+			if on {
+				rig.requireCreateRefused(t, create)
+				return
+			}
+			wantStatus(t, "the daemon's create with enforcement off", rig.serve(create()), http.StatusCreated)
+		})
+	}
+	t.Run("the daemon's outage issue", func(t *testing.T) {
+		join := func() *http.Request {
+			request := daemon.presenting(t, http.MethodPost, "/api/v2/projects/"+brokerTestProject+"/legion-outages", "daemon",
+				outageJoin(1, 1, brokerTestProject+"-1/task", "launch refused"))
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			return request
+		}
+		if on && !slices.Contains(granted, brokerTestProject) {
+			awaitBackgroundWrites(t, rig.served)
+			before := issueCreateRowCounts(t, rig.database)
+			response := rig.serve(join())
+			awaitBackgroundWrites(t, rig.served)
+			requireIssueCreateRefused(t, rig.database, response, before)
+			if _, message := refusalOf(t, response); !strings.Contains(message, "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS") || !strings.Contains(message, brokerTestProject) {
+				t.Errorf("the refused join says %q, want the outage grant and project %s named", message, brokerTestProject)
+			}
+			if got := countRows(t, rig.database, "select count(*) from core_outage_items"); got != 0 {
+				t.Errorf("the refused join left %d outage items, want none", got)
+			}
+			return
+		}
+		opened := decodeBody[legionOutageRecord](t, wantStatus(t, "the daemon's outage join", rig.serve(join()), http.StatusOK))
+		actor := latestEventActor(t, rig.database, opened.Issue, "issue.created")
+		if opened.Issue == "" || actor.Kind != "session" || actor.ID != legionDaemonSessionPrefix+brokerTestProject {
+			t.Errorf("the join opened issue %q created by %+v, want an issue created by session %s%s", opened.Issue, actor, legionDaemonSessionPrefix, brokerTestProject)
+		}
+	})
+}
+
 func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	var issues, issueLinks, graphNodes, graphTuples int64
@@ -138,9 +207,6 @@ func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 
 	}
 }
 
-// requireIssueCreateRefused requires response to be 403 ISSUE_CREATE_SCOPE_REQUIRED, its message
-// and its WWW-Authenticate challenge naming issue-create, and every table issueCreateRowCounts
-// reads in database to hold the rows it held in before.
 func requireIssueCreateRefused(t *testing.T, database *store.Store, response *httptest.ResponseRecorder, before map[string]int64) {
 	t.Helper()
 	requireRefused(t, response, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
@@ -159,10 +225,6 @@ func requireIssueCreateRefused(t *testing.T, database *store.Store, response *ht
 	}
 }
 
-// requireCreateRefused serves the create request builds and requires requireIssueCreateRefused of
-// its answer. It reads the row counts once the server's background writes have landed and builds
-// the request after that, so a DPoP proof the request signs is fresh when it is served, and reads
-// them again once the writes the create started have landed.
 func (r *brokerTokenRig) requireCreateRefused(t *testing.T, request func() *http.Request) {
 	t.Helper()
 	awaitBackgroundWrites(t, r.served)
@@ -479,8 +541,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	}
 
-	// access.CredentialCovers lets a token that names one project write in every public project,
-	// so these refusals come from the issue-create check's exact project comparison alone.
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		for _, external := range []bool{false, true} {
 			t.Run(fmt.Sprintf("controller A refused in public project B %s external=%t", path, external), func(t *testing.T) {
@@ -552,7 +612,6 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 	})
 
-	// A personal token names no project, so no project binds its issue-create.
 	personalCreator := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
 	for _, target := range []string{projectA, projectB} {
 		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {

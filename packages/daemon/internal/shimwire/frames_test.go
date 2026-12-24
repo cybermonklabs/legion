@@ -11,17 +11,8 @@ import (
 	"time"
 )
 
-// agentBusyMessage is the message Oh My Pi refuses a prompt with when the agent is busy: the
-// default of its AgentBusyError (packages/agent/src/agent.ts of cybermonklabs/oh-my-pi at the
-// pinned tag), which it throws for a prompt sent with no streamingBehavior while a turn streams,
-// and which its own test of the refusal expects the error to start with
-// (packages/coding-agent/test/rpc-prompt-busy-code.test.ts there).
 const agentBusyMessage = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
-// Every frame the shim and the daemon exchange, as the shipped TypeScript writes it on the wire
-// (worker-rpc.ts:420, 430, 452, 475, 490, 493-496; worker-shim.ts:332, 356-366;
-// worker-stream-listener.ts:14; fake-omp-rpc.ts:24-79). A frame decodes to its Go type and
-// encodes back to the same line, so a Go peer is indistinguishable from the shipped one.
 func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	streaming := true
 	for _, tc := range []struct {
@@ -52,9 +43,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			Response{ID: "r2", Command: TypePrompt, Success: false, Error: "busy"},
 		},
 		{
-			// Oh My Pi's refusal of a prompt sent while a turn streams: its error response carries
-			// `code` at the top level, right after `error`, and the member survives the round
-			// trip (Response.Code). The code is what the daemon decides on (CodeSessionBusy).
 			"busy refusal response",
 			`{"type":"response","id":"r2","command":"prompt","success":false,"error":"` + agentBusyMessage + `","code":"session_busy"}`,
 			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: CodeSessionBusy},
@@ -71,15 +59,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{"get_state", `{"type":"get_state","id":"r3"}`, GetState{ID: "r3"}},
 		{
-			// The handoff the daemon asks Oh My Pi for where it once asked for a compaction. Its
-			// instructions are what keep the reviewer's entry in the document (Handoff).
 			"handoff",
 			`{"type":"handoff","id":"r9","customInstructions":"Write the summary as text."}`,
 			Handoff{ID: "r9", CustomInstructions: "Write the summary as text."},
 		},
 		{
-			// What Oh My Pi answers a handoff it committed: its RPC writes the result's one
-			// member, which a handoff the daemon asked for leaves out.
 			"handoff response",
 			`{"type":"response","id":"r9","command":"handoff","success":true,"data":{}}`,
 			Response{
@@ -90,13 +74,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			},
 		},
 		{
-			// What Oh My Pi answers a handoff that made no document: success, and no result.
 			"handoff response with no handoff",
 			`{"type":"response","id":"r9","command":"handoff","success":true,"data":null}`,
 			Response{ID: "r9", Command: TypeHandoff, Success: true, Data: json.RawMessage(`null`)},
 		},
 		{
-			// What Oh My Pi answers a handoff asked for while a turn runs, in those words.
 			"refused handoff response",
 			`{"type":"response","id":"r9","command":"handoff","success":false,"error":"Cannot hand off while a response is in progress"}`,
 			Response{ID: "r9", Command: TypeHandoff, Success: false, Error: "Cannot hand off while a response is in progress"},
@@ -105,16 +87,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{"replayed agent_start", `{"type":"agent_start","deliveryId":"d1"}`, AgentStart{DeliveryID: "d1"}},
 		{"agent_end", `{"type":"agent_end"}`, AgentEnd{}},
 		{
-			// Oh My Pi's own, measured against the pinned binary: it follows the agent_end of the
-			// turn the prompt ran. The decoder preserves `status`; it drops `sessionSettled`
-			// (TestAPromptResultDecodesTheBinarysOwnLineWhole).
 			"prompt_result",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true}`,
 			PromptResult{ID: "d1.XYZ", AgentInvoked: true},
 		},
 		{
-			// The error of a turn whose provider request failed with Oh My Pi's own retries
-			// exhausted: an object of the binary's PromptError, never a string.
 			"prompt_result of a turn that ended in a provider error",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,` +
 				`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true}}`,
@@ -124,16 +101,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			}},
 		},
 		{
-			// A prompt Oh My Pi failed outright, which it writes with the two members its fail()
-			// fills for a failure it gives no code, and no provider at all.
 			"prompt_result of a prompt that ran no turn",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"error":{"message":"no model","retryable":false}}`,
 			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: "no model"}},
 		},
 		{
-			// The prompt_result of a prompt Oh My Pi refused because the agent was busy: its
-			// error carries Oh My Pi's class of the failure, which survives the round trip
-			// (PromptError.Code) and is what the daemon decides on (CodeSessionBusy).
 			"prompt_result of a prompt refused because the agent was busy",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,` +
 				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
@@ -141,15 +113,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
 		{
-			// The session names the issue's claims hold, sorted, and the pull request not merged:
-			// the shim counts a commit whose trailer names one of them as the issue's own.
 			"read-unpushed",
 			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":false,"sessions":["019a3f2e.implementer","ses_reviewer"],"timeoutMs":300000}`,
 			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: []string{"019a3f2e.implementer", "ses_reviewer"}, TimeoutMs: 300_000},
 		},
 		{
-			// A merged pull request says so in its member, and claims that hold no session name
-			// send no `sessions` member.
 			"read-unpushed of a merged pull request whose claims hold no session name",
 			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":true,"mergedHeads":["0123456789abcdef0123456789abcdef01234567"],"timeoutMs":300000}`,
 			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Merged: true, MergedHeads: []string{"0123456789abcdef0123456789abcdef01234567"}, TimeoutMs: 300_000},
@@ -160,8 +128,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			ReadUnpushedResult{ID: "read-1", OK: true, Commits: 2, WorkingCopyChanged: true},
 		},
 		{
-			// A workspace with nothing unpushed says so in both members: an absent count is
-			// not what the shim writes.
 			"read-unpushed-result of a workspace with nothing unpushed",
 			`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":0,"workingCopyChanged":false}`,
 			ReadUnpushedResult{ID: "read-1", OK: true},
@@ -178,18 +144,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{"launcher_hello_ack", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{
-			// The ack that hands the launcher its trimmer settings. An ack with no volumeTrim is
-			// the row above, and the only ack that hands the launcher no settings
-			// (TestALauncherHelloAckWithoutSettingsIsTheOnlyAbsenceOfThem).
 			"launcher_hello_ack with trimmer settings",
 			`{"type":"launcher_hello_ack","volumeTrim":{"highPercent":85,"lowPercent":70,"minAgeMinutes":120,"intervalSeconds":60}}`,
 			LauncherHelloAck{VolumeTrim: &LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}},
 		},
 		{
-			// One sweep as the trimmer reports it, every member set: the episode and what raised
-			// it, the volume before and after, the sizes of the directories two levels under the
-			// root, one of them read only in part, a directory it could not open with the read the
-			// kernel refused, and the faults that have now stopped the trimmer itself.
 			"launcher_volume_report",
 			`{"type":"launcher_volume_report","trimmer":"trim-9f3c","episode":2,"raisedBy":"rise","usedBytes":48318382080,"freeBytes":5368709120,"freedBytes":10737418240,` +
 				`"stopReason":"the reading fell below the low mark","refusedReads":["1842 role-init"],` +
@@ -225,8 +184,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, Env: []string{"A=B"}, Files: map[string]string{"LEGION_BOOT_TOKEN": "boot-7"}, ResumeFile: "/sessions/test.jsonl"},
 		},
 		{
-			// An Oh My Pi launch wrapped in the deployment's setup: the agent's executable is not
-			// the first word of Argv, so the start names it.
 			"launcher_start of an Oh My Pi launch",
 			`{"type":"launcher_start","id":"start-2","generation":8,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/omp/bin/omp"],"env":["A=B"],"agentExecutable":"/opt/omp/bin/omp"}`,
 			LauncherStart{ID: "start-2", Generation: 8, Argv: []string{"/bin/sh", "-c", `exec "$@"`, "legion-start", "/opt/omp/bin/omp"}, Env: []string{"A=B"}, AgentExecutable: "/opt/omp/bin/omp"},
@@ -277,7 +234,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			}
 		})
 	}
-	// The get_state answer's one field the daemon reads (worker-rpc.ts:476-479).
 	var state StateData
 	if err := json.Unmarshal(json.RawMessage(`{"isStreaming":true}`), &state); err != nil {
 		t.Fatalf("Unmarshal state data: %v", err)
@@ -285,8 +241,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	if state.IsStreaming == nil || *state.IsStreaming != streaming {
 		t.Fatalf("StateData.IsStreaming = %v, want %v", state.IsStreaming, streaming)
 	}
-	// Absent rather than false: the shipped client leaves the run state alone and logs
-	// (worker-rpc.ts:480-485), which it can only do because it can tell the two apart.
 	state = StateData{}
 	if err := json.Unmarshal(json.RawMessage(`{}`), &state); err != nil {
 		t.Fatalf("Unmarshal empty state data: %v", err)
@@ -296,13 +250,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	}
 }
 
-// The prompt_result lines the pinned Oh My Pi actually writes, with the members, and except where
-// a case says otherwise their order, as its own schema declares them (`PromptResultEvent { type,
-// id?, agentInvoked, status, error?: PromptError, sessionSettled }`, `PromptError { message,
-// provider?, model?, httpStatus?, retryable, code? }`, read in
-// packages/coding-agent/src/modes/rpc/wire/frames.ts of cybermonklabs/oh-my-pi at the pinned tag).
-// The daemon reads the result status as well as the delivery and error fields. An absent status
-// remains distinct from a completed turn.
 func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -315,8 +262,6 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Status: "completed"},
 		},
 		{
-			// What a turn whose provider request ran out of retries ends with: the last assistant
-			// message stopped with "error", and Oh My Pi reports its detail as an object.
 			"a turn that ended in a provider error",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
 				`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
@@ -327,29 +272,18 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			}},
 		},
 		{
-			// Oh My Pi's fail(): the prompt never reached a turn, and the error carries only the
-			// two members that path fills for a failure it gives no code.
 			"a prompt that failed before any turn",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error",` +
 				`"error":{"message":"no model","retryable":false},"sessionSettled":true}`,
 			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: "no model"}},
 		},
 		{
-			// Oh My Pi's refusal of a prompt sent with no streamingBehavior while a turn streams,
-			// with its members in the order Oh My Pi writes them rather than the schema's:
-			// `#report` writes `sessionSettled` before the `error` it adds last, and `fail`
-			// writes `message`, `retryable`, then the `code` rpcBusyCode gave
-			// (packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts at the pinned tag). A
-			// turn still streams, so the session has not settled.
 			"a prompt refused because the agent was busy",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,"status":"error","sessionSettled":false,` +
 				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
 			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Status: "error", Error: &PromptError{Message: agentBusyMessage, Code: "session_busy"}},
 		},
 		{
-			// A refusal of the provider's content filter: Oh My Pi sets retryable for its own
-			// transient class alone, so this failure is not retryable and names no status at
-			// all, where the same words from a 400 would carry one.
 			"a turn the provider's content filter refused",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error",` +
 				`"error":{"message":"Output blocked by content filtering policy","provider":"anthropic","model":"claude-opus-4-5","retryable":false},` +
@@ -359,12 +293,6 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			}},
 		},
 		{
-			// OpenAI's cyber-policy refusal, relayed by a gateway as a 503: the status alone reads
-			// as "not now", and only the code says that sending it again is refused again. Oh My
-			// Pi's promptError builds the object in this order: it marks the failure not
-			// retryable and adds the code, then adds the status last; `#report` writes the error
-			// after `sessionSettled` (packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts at
-			// the pinned tag). Synthetic refusal text, as Oh My Pi's own test of it uses.
 			"a turn OpenAI refused for cyber policy, relayed as a 503",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
 				`"error":{"message":"503 cyber_policy: This content was flagged for possible cybersecurity risk.","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}`,
@@ -374,9 +302,6 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			}},
 		},
 		{
-			// A request Oh My Pi's cost gate refused once the session reached `session.maxCost`:
-			// no request went out, so the error names no provider, model or status, only the code
-			// (`#costCapOutcome` there).
 			"a turn the session's cost cap stopped",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
 				`"error":{"message":"Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.","retryable":false,"code":"cost_cap"}}`,
@@ -386,8 +311,6 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			}},
 		},
 		{
-			// `id` is optional in the schema, and a result that names no request names no
-			// delivery either; it still decodes, and the daemon drops it downstream.
 			"a result of no request of the daemon's",
 			`{"type":"prompt_result","agentInvoked":true,"status":"aborted","sessionSettled":true}`,
 			PromptResult{AgentInvoked: true, Status: "aborted"},
@@ -409,9 +332,6 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			if result.Reason() != reason {
 				t.Fatalf("Reason() = %q, want %q", result.Reason(), reason)
 			}
-			// Each member of the error object by itself: the daemon decides what a failed turn
-			// means from the members beside the message, the status and the code among them, so
-			// one dropped here is a failure it reads as something else.
 			if want := tc.want.Error; want != nil {
 				got := result.Error
 				if got == nil {
@@ -464,11 +384,6 @@ func TestPromptResultRetainsItsCompletionStatus(t *testing.T) {
 	}
 }
 
-// The two frames of one tool call, as Oh My Pi writes them (measured on a worker's own stream).
-// The start carries the call's arguments and the agent's words for the step; the end repeats the
-// tool and the call id, carries neither, and adds a result object this package drops — the
-// daemon reads none of it, and a decode that kept it would hold a tool's whole output in memory
-// for every call every worker makes.
 func TestTheToolCallFramesDecodeTheCallTheyName(t *testing.T) {
 	start := `{"type":"tool_execution_start","toolCallId":"toolu_turn1_0","toolName":"bash","args":{"command":"echo hi"},"intent":"Running the case's step"}`
 	decoded, err := Decode([]byte(start))
@@ -494,7 +409,6 @@ func TestTheToolCallFramesDecodeTheCallTheyName(t *testing.T) {
 	if !reflect.DeepEqual(decoded, wantEnd) {
 		t.Fatalf("Decode(%s) = %#v, want %#v", end, decoded, wantEnd)
 	}
-	// A tool that refused the call says so, and the frame still pairs by its call id alone.
 	failed := `{"type":"tool_execution_end","toolCallId":"toolu_turn1_1","toolName":"read","isError":true}`
 	decoded, err = Decode([]byte(failed))
 	if err != nil {
@@ -505,9 +419,6 @@ func TestTheToolCallFramesDecodeTheCallTheyName(t *testing.T) {
 	}
 }
 
-// The shim is a bridge: OMP emits frames this package models nothing of (error, message updates,
-// and whatever a later OMP adds), and they must cross it unchanged rather than fail a decode
-// (worker-shim.ts:141-142 leaves them unsummarized and :290 forwards them anyway).
 func TestAnUnknownFrameTypeDecodesToItsRawJSON(t *testing.T) {
 	line := `{"type":"error","message":"the provider closed the stream","retryable":true}`
 	decoded, err := Decode([]byte(line))
@@ -528,7 +439,6 @@ func TestAnUnknownFrameTypeDecodesToItsRawJSON(t *testing.T) {
 	if string(encoded) != line {
 		t.Fatalf("Marshal(raw) = %s, want the line unchanged %s", encoded, line)
 	}
-	// A frame with no type at all is still a frame to forward, not an error.
 	decoded, err = Decode([]byte(`{"messages":[]}`))
 	if err != nil {
 		t.Fatalf("Decode of a frame without a type: %v", err)
@@ -538,9 +448,6 @@ func TestAnUnknownFrameTypeDecodesToItsRawJSON(t *testing.T) {
 	}
 }
 
-// A line that is not a JSON object is not a frame. The shipped shim reaches the same verdict by
-// parsing to undefined and matching no branch (worker-shim.ts:146-152, 252), and the listener
-// refuses the connection outright (worker-stream-listener.ts:129-138).
 func TestALineThatIsNotAJSONObjectIsRefused(t *testing.T) {
 	for _, line := range []string{"", "   ", "not json", "null", "[1,2]", `"a string"`, "42", "{"} {
 		if _, err := Decode([]byte(line)); !errors.Is(err, ErrNotAFrame) {
@@ -549,9 +456,6 @@ func TestALineThatIsNotAJSONObjectIsRefused(t *testing.T) {
 	}
 }
 
-// Three frames the shipped code refuses when their fields are malformed, because in each case the
-// sender is the only writer and a malformed one is a bug to name: the hello
-// (worker-stream-listener.ts:140-148), the compaction request and the launcher's volume report.
 func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T) {
 	if err := (Hello{BootToken: "boot-1"}).Validate(); err != nil {
 		t.Fatalf("Hello.Validate: %v", err)
@@ -559,8 +463,6 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	if err := (Hello{}).Validate(); !errors.Is(err, ErrMalformedFrame) {
 		t.Fatalf("Hello{}.Validate = %v, want ErrMalformedFrame", err)
 	}
-	// A handoff with no instructions writes a document that need not keep the reviewer's entry,
-	// so the daemon never sends it.
 	if err := (Handoff{ID: "r9", CustomInstructions: "Write the summary as text."}).Validate(); err != nil {
 		t.Fatalf("Handoff.Validate: %v", err)
 	}
@@ -575,8 +477,6 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
-	// The volume report is the trimmer's own, and the daemon counts its notice bounds per
-	// trimmer and per episode: a report missing either is one it could not count.
 	report := LauncherVolumeReport{Trimmer: "trim-9f3c", Episode: 1, RaisedBy: VolumeEpisodeFirst}
 	if err := report.Validate(); err != nil {
 		t.Fatalf("LauncherVolumeReport.Validate: %v", err)
@@ -594,10 +494,6 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
-// A daemon of an earlier release sends `adopt-working-copy` ahead of a phase task and
-// `start-at-branch` for a next change. This package models neither: each decodes to Raw, which
-// keeps the line verbatim, so a shim passes it on as a frame it does not know (internal/shim's
-// fromDaemon) and runs nothing for it.
 func TestAnOlderDaemonsAdoptionAndStartFramesDecodeAsUnknownFrames(t *testing.T) {
 	for _, line := range []string{
 		`{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000,"branch":"legion/ACME-1.d"}`,
@@ -614,11 +510,6 @@ func TestAnOlderDaemonsAdoptionAndStartFramesDecodeAsUnknownFrames(t *testing.T)
 	}
 }
 
-// A volume report may hold each of its four lists up to the list's cap and not one entry past
-// it. The caps are the ones the launcher's trimmer cuts its reports at (internal/launcher's
-// bound), and this is the daemon's side of them: a report over a cap is refused rather than
-// rendered whole into the notice, whatever sent it. The negative control is the report at every
-// cap, which validates.
 func TestAVolumeReportOverAListCapIsRefused(t *testing.T) {
 	at := LauncherVolumeReport{
 		Trimmer: "trim-9f3c", Episode: 1, RaisedBy: VolumeEpisodeFirst,
@@ -650,13 +541,6 @@ func TestAVolumeReportOverAListCapIsRefused(t *testing.T) {
 	}
 }
 
-// A start that names a session by its id alone (resumeSession) is the launcher's to look up, and
-// the launcher resumes what it finds by replacing the argv's one `--resume=<id>` with the found
-// file's path: a start that also names a file names two sessions, and one whose argv does not
-// hold exactly one `--resume=<id>` of that session leaves the launcher no element to replace, or
-// two. The sandbox runtime is the frame's only sender, so each is a bug to name. The negative
-// control is the round-trip table's start naming its session by id in place of its file, with the
-// one element, which validates.
 func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 	byID := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc", "--resume=" + session},
@@ -690,11 +574,6 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 	}
 }
 
-// A start that names the credential its role's gh files must hold names how long the launcher may
-// wait for them (waitMs): the daemon gives up on the start at a deadline of its own, and a wait
-// with no bound would hold the role's launcher past it for good. A credential with no bound, or a
-// bound of no time, is refused; the same credential with a bound validates, as a start naming no
-// credential does.
 func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
 	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
 	if err := start.Validate(); err != nil {
@@ -715,11 +594,6 @@ func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
 	}
 }
 
-// A start that names the credential its role's gh files must hold names the default owner's
-// hosts.yml under the role's gh directory (hostsFile), which Validate refuses before the launcher
-// makes anything of the start: a path that is empty, absolute, climbs out of that directory or is
-// not in its clean form, and one whose last element is another file than hosts.yml, which the
-// launcher's read would not read. The owner's hosts.yml validates.
 func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(t *testing.T) {
 	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
 	named := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
@@ -790,9 +664,6 @@ func TestHello2ValidateNamesWhatIsMissing(t *testing.T) {
 	}
 }
 
-// A hello2 carrying a projected token the size EKS issues (about 1 KiB; a 2 KiB one here, for
-// margin) fits the listener's pre-newline bound, so MaxHelloBytes stays as the shipped listener
-// had it.
 func TestAHello2WithAProjectedTokenFitsTheHelloBound(t *testing.T) {
 	token := strings.Repeat("a", 700) + "." + strings.Repeat("b", 1000) + "." + strings.Repeat("c", 342)
 	line, err := json.Marshal(Hello2{BootToken: strings.Repeat("t", 64), AgentSecrets: &AgentSecretsHello{
@@ -828,8 +699,6 @@ func TestEnrollmentFramesRoundTrip(t *testing.T) {
 	}
 }
 
-// The token request and its answer are the shim's alone: a request decodes as the frame the shim
-// answers rather than as Raw it would forward to OMP, and the answer carries the token back.
 func TestTokenFramesRoundTrip(t *testing.T) {
 	request := AgentSecretsToken{ID: "req-1"}
 	if err := request.Validate(); err != nil {
@@ -857,14 +726,6 @@ func TestTokenFramesRoundTrip(t *testing.T) {
 	}
 }
 
-// The project release reads a refused read as a pod whose workspace it could not read, never as
-// one with nothing unpushed, so a result that refuses and still counts work, one that refuses
-// with no reason and one with a negative count are each refused before the release reads them;
-// and the request is the daemon's alone, so a malformed one is refused by the shim. The shim
-// writes the request's issue and session names into a revset, so a name that is not a session id
-// (claim.SessionIDRule) is malformed, a quote or a line break among them, and so is a list longer
-// than MaxReadUnpushedSessions. A list at the bound, each name as long as the rule lets it be,
-// validates. TestReadUnpushedAtTheSessionBound exercises the full request through the shim.
 func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
 	if err := (ReadUnpushed{ID: "read-1", Issue: "ACME-945", TimeoutMs: 1}).Validate(); err != nil {
 		t.Fatalf("ReadUnpushed.Validate: %v", err)
@@ -921,11 +782,8 @@ func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
 	}
 }
 
-// memoryGuardAckLine is the acknowledgement of a daemon that sends the guard its settings, as it
-// crosses the wire.
 const memoryGuardAckLine = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":85,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100}}`
 
-// memoryKillLine is a launcher's report of one kill, as it crosses the wire.
 const memoryKillLine = `{"type":"launcher_memory_kill","guard":"3f2a9c1d5e7b8a60","sequence":1,"pid":4242,"executable":"python3",` +
 	`"sizeBytes":1048576000,"readingBytes":3774873600,"counterBytes":4089446400,"limitBytes":4294967296,"at":"2026-11-14T03:00:00Z"}`
 
@@ -937,8 +795,6 @@ func memoryKill() LauncherMemoryKill {
 	}
 }
 
-// Both of the guard's frames cross the wire whole, through the writer and the reader a launcher
-// and the daemon speak, and decode to their own type with every member.
 func TestMemoryGuardFramesRoundTripThroughTheWire(t *testing.T) {
 	for _, tc := range []struct {
 		frame Frame
@@ -980,9 +836,6 @@ func TestMemoryGuardFramesRoundTripThroughTheWire(t *testing.T) {
 	}
 }
 
-// Each number of the settings is refused one below its minimum and one above its maximum, by a
-// refusal that names the member and its range, and taken at either bound. The defaults, the
-// controller pod's act share and wait among them, are inside every range.
 func TestMemoryGuardSettingsValidateRefusesEachSideOfEachBound(t *testing.T) {
 	defaults := LauncherMemoryGuard{
 		ActPercent: MemoryGuardIssueActDefault, FloorPercent: MemoryGuardFloorDefault,
@@ -1027,9 +880,6 @@ func TestMemoryGuardSettingsValidateRefusesEachSideOfEachBound(t *testing.T) {
 	}
 }
 
-// A kill report is refused where the daemon could not apply it once or tell a role of it: no
-// guard, a sequence below 1, no process, no limit, or an executable over its bound, which is
-// taken at the bound itself.
 func TestMemoryGuardKillValidateRefusesWhatTheDaemonCannotApply(t *testing.T) {
 	atBound := memoryKill()
 	atBound.Executable = strings.Repeat("c", MemoryKillExecutableBytes)
@@ -1059,13 +909,6 @@ func TestMemoryGuardKillValidateRefusesWhatTheDaemonCannotApply(t *testing.T) {
 	}
 }
 
-// An ack with no volumeTrim member is the one ack that hands the launcher no settings: a daemon
-// built before INFRA-2009 writes such a line, and so does a deployment that turned the trimmer
-// off, with or without a memoryGuard member beside it. This case decodes the empty object, the
-// plainest such line. Settings whose numbers are all zero are not that line — they are
-// settings, which the launcher refuses value by value, and a launcher that read them as an
-// absence would say no settings came and discard a held report that the daemon which sent them
-// can take — which is why the member is a pointer (LauncherHelloAck.VolumeTrim).
 func TestALauncherHelloAckWithoutSettingsIsTheOnlyAbsenceOfThem(t *testing.T) {
 	decoded, err := Decode([]byte(`{"type":"launcher_hello_ack"}`))
 	if err != nil {
@@ -1094,8 +937,6 @@ func TestALauncherHelloAckWithoutSettingsIsTheOnlyAbsenceOfThem(t *testing.T) {
 	}
 }
 
-// A report whose walk measured nothing still writes `sizes` as an array: a strict reader refuses
-// a null, which is why record.UpdateStalled.MarshalJSON keeps `waiting` one the same way.
 func TestAVolumeReportWithNoSizesEncodesAnEmptyArray(t *testing.T) {
 	line, err := json.Marshal(LauncherVolumeReport{Trimmer: "trim-9f3c", Episode: 1, RaisedBy: VolumeEpisodeFirst})
 	if err != nil {
@@ -1106,9 +947,6 @@ func TestAVolumeReportWithNoSizesEncodesAnEmptyArray(t *testing.T) {
 	}
 }
 
-// kernelKillLine and kernelProtectedKillLine are a launcher's reports of one process the pod's
-// kernel stopped, a command of the role's and one of the processes that run its session, as they
-// cross the wire: the guard's report with the cause last.
 const (
 	kernelKillLine = `{"type":"launcher_memory_kill","guard":"3f2a9c1d5e7b8a60","sequence":1,"pid":4242,"executable":"python3",` +
 		`"sizeBytes":1048576000,"readingBytes":3774873600,"counterBytes":4089446400,"limitBytes":4294967296,"at":"2026-11-14T03:00:00Z","cause":"kernel"}`
@@ -1116,9 +954,6 @@ const (
 		`"sizeBytes":1048576000,"readingBytes":3774873600,"counterBytes":4089446400,"limitBytes":4294967296,"at":"2026-11-14T03:00:00Z","cause":"kernel-protected"}`
 )
 
-// A report of a process the pod's kernel stopped, of either of the kernel's causes, crosses the
-// wire whole, through the writer and the reader a launcher and the daemon speak, with its cause,
-// and the frame's own rule takes it.
 func TestMemoryKillAKernelKillRoundTripsThroughTheWireWithItsCause(t *testing.T) {
 	for _, tc := range []struct {
 		cause MemoryKillCause
@@ -1155,9 +990,6 @@ func TestMemoryKillAKernelKillRoundTripsThroughTheWireWithItsCause(t *testing.T)
 	}
 }
 
-// A report that carries no cause, which is every report a launcher built before the member sends,
-// decodes with none and validates: it is the guard's own kill. The guard's report still encodes
-// as those bytes, with no cause member.
 func TestMemoryKillAReportWithNoCauseIsTheGuardsOwn(t *testing.T) {
 	decoded, err := Decode([]byte(memoryKillLine))
 	if err != nil {
@@ -1179,8 +1011,6 @@ func TestMemoryKillAReportWithNoCauseIsTheGuardsOwn(t *testing.T) {
 	}
 }
 
-// A cause other than the four MemoryKillCause values is one no note says, and the frame's own
-// rule refuses it, naming the cause; the four it knows are taken.
 func TestMemoryKillValidateRefusesACauseItDoesNotKnow(t *testing.T) {
 	for _, cause := range []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected} {
 		k := memoryKill()
@@ -1203,14 +1033,9 @@ func TestMemoryKillValidateRefusesACauseItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// guardAgentKillLine is a launcher's report of a role's agent its memory guard ended, as it crosses
-// the wire: the guard's report with the cause last.
 const guardAgentKillLine = `{"type":"launcher_memory_kill","guard":"3f2a9c1d5e7b8a60","sequence":1,"pid":4242,"executable":"python3",` +
 	`"sizeBytes":1048576000,"readingBytes":3774873600,"counterBytes":4089446400,"limitBytes":4294967296,"at":"2026-11-14T03:00:00Z","cause":"guard-agent"}`
 
-// The report of a role's agent that the guard ended carries a cause of its own, guard-agent, which
-// the frame's own rule takes, and it crosses the wire whole, through the writer and the reader a
-// launcher and the daemon speak, with that cause.
 func TestMemoryKillValidateTakesTheGuardAgentCause(t *testing.T) {
 	kill := memoryKill()
 	kill.Cause = MemoryKillCauseGuardAgent
@@ -1240,10 +1065,6 @@ func TestMemoryKillValidateTakesTheGuardAgentCause(t *testing.T) {
 	}
 }
 
-// An acknowledgement carries agentKills, the daemon's word that it reads a guard-agent report,
-// after every member before it; one whose AgentKills is false carries no such member, so it is
-// byte for byte the acknowledgement a daemon built before the member writes, and such an
-// acknowledgement, with settings and kernelKills or with neither, decodes with AgentKills false.
 func TestLauncherHelloAckCarriesAgentKillsAndAnAckWithoutItDecodes(t *testing.T) {
 	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
 	const withAgentKills = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":75,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true,"agentKills":true}`
@@ -1274,10 +1095,6 @@ func TestLauncherHelloAckCarriesAgentKillsAndAnAckWithoutItDecodes(t *testing.T)
 	}
 }
 
-// A launcher's hello carries actsAfterGiveUp, its word that its guard acts again after it gave a
-// rise up, after every member before it; one whose ActsAfterGiveUp is false carries no such member,
-// so it is byte for byte the hello a launcher built before the member writes, and such a hello
-// decodes with ActsAfterGiveUp false.
 func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing.T) {
 	const opening = `{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"`
 	bare := LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
@@ -1310,8 +1127,6 @@ func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing
 	}
 }
 
-// olderLauncherHelloAck is the acknowledgement as a launcher built before agentKills models it:
-// every member but agentKills.
 type olderLauncherHelloAck struct {
 	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
@@ -1320,10 +1135,6 @@ type olderLauncherHelloAck struct {
 
 func (olderLauncherHelloAck) FrameType() string { return TypeLauncherHelloAck }
 
-// The releases meet: a launcher built before agentKills decodes an acknowledgement that carries it
-// through the decode it has always run (decodeInto, which Decode calls for every modelled frame and
-// which refuses no member it does not know), reads every member it knows and ignores agentKills,
-// so a daemon of this release answers an older launcher as it answered it before.
 func TestAnOlderLaunchersAckDecodesAnAckWithAgentKills(t *testing.T) {
 	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
 	trim := &LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}
@@ -1343,8 +1154,6 @@ func TestAnOlderLaunchersAckDecodesAnAckWithAgentKills(t *testing.T) {
 	}
 }
 
-// An acknowledgement without kernelKills, an older daemon's or the controller's pod's, decodes
-// with it false, whether or not it carries guard settings; one with it decodes true.
 func TestHelloAckKernelKillsDecodesFalseWithoutTheMemberAndTrueWithIt(t *testing.T) {
 	settings := &LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
 	for _, tc := range []struct {
@@ -1367,9 +1176,6 @@ func TestHelloAckKernelKillsDecodesFalseWithoutTheMemberAndTrueWithIt(t *testing
 	}
 }
 
-// An acknowledgement whose KernelKills is false carries no kernelKills member, so it is byte for
-// byte the acknowledgement a daemon built before the member writes, with guard settings or
-// without; one whose KernelKills is true carries the member after the settings.
 func TestHelloAckEncodesKernelKillsOnlyWhenTrue(t *testing.T) {
 	settings := &LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
 	for _, tc := range []struct {

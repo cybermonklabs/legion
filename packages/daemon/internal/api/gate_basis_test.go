@@ -32,8 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The issues of every basis case (dispatch://INFRA-3320, k2): R is the tree root that registers,
-// P its Dispatch parent, G P's parent where a case sets one, and S R's sibling under P.
 const (
 	basisR = "LEGION-208"
 	basisP = "LEGION-150"
@@ -55,8 +53,6 @@ var (
 	basisBob        = dispatch.Actor{Kind: "user", ID: "bob"}
 )
 
-// requirementBlocks is a document version's typed blocks as Dispatch's block read lists them: a
-// callout, which is no requirement, and a requirement block of each id.
 func requirementBlocks(ids ...string) []dispatch.DocumentBlock {
 	blocks := []dispatch.DocumentBlock{{ID: "note", Type: "callout", Attributes: map[string]string{}, Text: "A note that is no requirement."}}
 	for _, id := range ids {
@@ -65,13 +61,10 @@ func requirementBlocks(ids ...string) []dispatch.DocumentBlock {
 	return blocks
 }
 
-// requirementOf is a requirement block of id.
 func requirementOf(id string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: dispatch.RequirementBlockType, Attributes: map[string]string{}, Text: "**" + id + ".** A requirement."}
 }
 
-// checkBlockOf is a check of the given id serving each reference, or serving nothing when none is
-// given.
 func checkBlockOf(id string, serves ...string) dispatch.DocumentBlock {
 	attributes := map[string]string{"surface": "api"}
 	if len(serves) > 0 {
@@ -80,29 +73,15 @@ func checkBlockOf(id string, serves ...string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: record.CheckBlockType, Attributes: attributes, Text: "A check."}
 }
 
-// p2 is the reference R's one check serves in the world every case starts from.
 const p2 = "dispatch://LEGION-150/spec#b-p2"
 
-// pParagraph is a reference to the paragraph of P's primary document by the id Dispatch's tree
-// holds for it: Dispatch mints a UUID for every untyped block, and its version read with blocks
-// lists no untyped block, so the version register_gate reads lists no paragraph.
 const pParagraph = "dispatch://LEGION-150/spec#b-5d0c2a8e-3f61-4b7a-9e24-7c1d8f0b6a39"
 
-// basisReason is a reason of exactly n characters, each past the first ASCII ones taking two bytes,
-// so the bound is read in characters and not in bytes.
 func basisReason(n int) string {
 	prefix := "R's check serves P2; both fresh reviews passed. "
 	return prefix + strings.Repeat("é", n-utf8.RuneCountInString(prefix))
 }
 
-// basisWorld is the Dispatch every basis case starts from, the one k2's negative control names: P
-// carries legion and is in progress; its primary document marks requirement blocks p1 to p3 and
-// p:4, whose id a reference percent-encodes, and a person approved its latest version 3; its
-// Verification document holds a person's approval of its latest version 2. R, at version 4 of its
-// primary document, holds no review and no typed block there, lists a diagram file beside its
-// documents, and its Verification document's one check serves P2. G is above nobody until a case
-// makes it P's parent, and S, R's sibling under P, marks requirement block s1. seq is R's event
-// sequence, which a case sets apart so that each registration that records is its own fact.
 func basisWorld(seq int64) statusRecorder {
 	p := basisP
 	world := statusRecorder{
@@ -149,26 +128,16 @@ func basisWorld(seq int64) statusRecorder {
 	return world
 }
 
-// liveTextPastApproval gives P's primary document live text past version 3, the version the
-// person approved: the live text adds requirement p5 and drops p2. Dispatch keeps a document's
-// live text ahead of its latest version until that text settles into a version (refs/blocks.go,
-// "a document whose live text stays ahead of its latest version"), so its approval read still
-// shows version 3 approved at its latest. The fake serves that text as version 4, the version it
-// would settle into, so a registration judged at the live text rather than at version 3 would
-// read it.
 func liveTextPastApproval(world *statusRecorder) {
 	world.withVersion(pSpec, 4, requirementBlocks("p1", "p3", "p:4", "p5")...)
 }
 
-// withParent sets an issue's Dispatch parent.
 func (r *statusRecorder) withParent(key, parent string) {
 	issue := r.issues[key]
 	issue.Parent = &parent
 	r.issues[key] = issue
 }
 
-// basisBody is a register_gate call for R's primary document at version 4 on P's primary document
-// at version 3, with a reason of exactly 1,000 characters.
 func basisBody(grant string) map[string]any {
 	return map[string]any{
 		"grantId": grant, "issue": basisR, "artifactId": rSpec, "version": 4,
@@ -176,8 +145,6 @@ func basisBody(grant string) map[string]any {
 	}
 }
 
-// basisHarness is an architect harness gating steps, holding R as a recorded tree root with its
-// live architect.
 func basisHarness(t *testing.T, steps []record.DesignStep) (*harness, *factRecorder, *statusRecorder, liveClaim) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, steps, nil, nil)
@@ -185,8 +152,6 @@ func basisHarness(t *testing.T, steps []record.DesignStep) (*harness, *factRecor
 	return h, facts, statuses, newLiveClaim(t, h, basisR, claim.RoleArchitect)
 }
 
-// gateEventsOf is how many register_gate facts the intake has taken for issue: what a refused
-// registration must leave as it found it.
 func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	t.Helper()
 	var count int
@@ -197,10 +162,6 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at, at treeGeneration
-// (recordtest.SeedAt), and deletes, when the test ends, its issue row, its plan versions with their
-// tasks and steps (on delete cascade) and its runs (step_starts). A branch name its seed assigned
-// (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
@@ -220,23 +181,9 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	})
 }
 
-// Every case R1 names as a refusal is refused with its own code and a message naming what Dispatch
-// shows, and records nothing: no fact reaches the intake, R's record and its Dispatch issue are as
-// they were before the call, and Dispatch takes no write. That holds the cases only this fake can
-// build, a session's approval, Dispatch's own and P's live text past its approved version, to what
-// the scratch Dispatch rig holds its own cases to. Each case is the world k2's negative control
-// names with that one case put in, so each refusal comes from its case and not from the world;
-// TestBasisGateOpenings opens the step on that same world.
-//
-// An unapproved root whose basis names P's version approved by a session, or by a person's plan
-// review (kind plan_review), is refused BASIS_NOT_BY_PERSON, whose message names the kind where the
-// kind is the cause, and the daemon logs the one approval it passed over: one
-// NotAPersonsApprovalLine naming P's review, as the ancestor's approval read showed it, and not
-// R's.
 func TestBasisGateRefusals(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
-	// ancestorsLine is the line that names P's version 3 approved by by, of kind, as the read of
-	// the ancestor's approval showed it.
 	ancestorsLine := func(by dispatch.Actor, kind string) []map[string]string {
 		return []map[string]string{{"issue": basisP, "artifact": pSpec, "version": "3", "actor": by.Name(), "review_kind": kind, "read": "ancestor"}}
 	}
@@ -244,16 +191,12 @@ func TestBasisGateRefusals(t *testing.T) {
 	for index, tc := range []struct {
 		name   string
 		change func(world *statusRecorder, body map[string]any)
-		// record, when set, is the phase the daemon records P in for the case.
 		record phase.Phase
 		status int
 		code   string
 		says   []string
-		// lines, where set, is every NotAPersonsApprovalLine the call logs, one for each entry,
-		// each holding every field of its entry.
-		lines []map[string]string
+		lines  []map[string]string
 	}{
-		// The call.
 		{name: "a basis with no reason", change: func(_ *statusRecorder, body map[string]any) { delete(body, "reason") },
 			status: http.StatusBadRequest, code: "BASIS_INCOMPLETE", says: []string{"leaves out reason"}},
 		{name: "a reason with no basis", change: func(_ *statusRecorder, body map[string]any) {
@@ -270,7 +213,6 @@ func TestBasisGateRefusals(t *testing.T) {
 			body["reason"] = "R serves P2.\n\n" + theDecisionBlock + "\n"
 		}, status: http.StatusBadRequest, code: "REASON_HOLDS_DECISION_BLOCK", says: []string{"holds a decision block", "(ask)"}},
 
-		// R's own document.
 		{name: "a version of R's document below its latest", change: func(world *statusRecorder, _ map[string]any) {
 			world.approvals[rSpec] = dispatch.Approval{State: "draft", LatestVersion: 5}
 		}, status: http.StatusConflict, code: "ROOT_VERSION_NOT_LATEST", says: []string{"version 5", "names version 4"}},
@@ -284,7 +226,6 @@ func TestBasisGateRefusals(t *testing.T) {
 			body["version"] = 5
 		}, status: http.StatusConflict, code: "ROOT_CHANGES_REQUESTED", says: []string{"changes request on version 4 by user:bob", "whatever its approval shows"}},
 
-		// The chain.
 		{name: "a sibling's document", change: func(_ *statusRecorder, body map[string]any) {
 			body["basisArtifactId"], body["basisVersion"] = sSpec, 1
 		}, status: http.StatusConflict, code: "BASIS_NOT_ON_CHAIN", says: []string{sSpec, "on LEGION-160", "LEGION-208 under LEGION-150"}},
@@ -308,7 +249,6 @@ func TestBasisGateRefusals(t *testing.T) {
 			body["basisArtifactId"], body["basisVersion"] = gSpec, 5
 		}, status: http.StatusConflict, code: "BASIS_NOT_NEAREST", says: []string{"LEGION-150 stands between", "open approval request (ask ask-p3)"}},
 
-		// The ancestor.
 		{name: "P without the legion label", change: func(world *statusRecorder, _ map[string]any) {
 			issue := world.issues[basisP]
 			issue.Labels = []string{"infra"}
@@ -358,7 +298,6 @@ func TestBasisGateRefusals(t *testing.T) {
 			world.withVersion(pSpec, 3, requirementBlocks()...)
 		}, status: http.StatusConflict, code: "BASIS_NO_REQUIREMENTS", says: []string{"version 3 marks no requirement block"}},
 
-		// The view.
 		{name: "R's primary document holding a requirement block", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(rSpec, 4, requirementOf("r1"))
 		}, status: http.StatusConflict, code: "VIEW_HOLDS_REQUIREMENT", says: []string{"LEGION-208's primary document spec at version 4 holds requirement block r1"}},
@@ -401,7 +340,6 @@ func TestBasisGateRefusals(t *testing.T) {
 		}, status: http.StatusConflict, code: "VIEW_SERVES_OUTSIDE_BASIS",
 			says: []string{"check k1", "serves dispatch://LEGION-150/spec#b-p5", "LEGION-150's primary document at version 3 (it marks p1, p2, p3, p:4)"}},
 
-		// A read Dispatch fails.
 		{name: "a failed read of P's approved version", change: func(world *statusRecorder, _ map[string]any) {
 			delete(world.plans, planVersion(pSpec, 3))
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"version 3 of " + basisP + "'s document " + pSpec, "retry register_gate"}},
@@ -412,8 +350,6 @@ func TestBasisGateRefusals(t *testing.T) {
 			world.artifactFails = map[string]error{basisR: errors.New("connection reset")}
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"the documents of LEGION-208"}},
 
-		// Who approved P's version: R holds no review, and the basis names P's latest version 3,
-		// which Dispatch shows approved by one that is no person.
 		{name: "an unapproved root on P's version approved by a session", change: func(world *statusRecorder, _ map[string]any) {
 			world.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 3, Version: new(3), By: elsewhere, Seq: 21, At: basisApprovedAt,
 				Kind: new("person"), CarryKnown: true}
@@ -436,8 +372,6 @@ func TestBasisGateRefusals(t *testing.T) {
 			if tc.record != "" {
 				putBasisRecord(t, h, tc.record)
 			}
-			// R's record and its Dispatch issue as they stand before the call, which a refusal
-			// leaves as they were: it writes nothing to either.
 			kept, shown := readIssue(t, h, basisR), statuses.issues[basisR]
 			if kept == nil {
 				t.Fatalf("%s is not recorded, so its record cannot be held to the refusal", basisR)
@@ -475,8 +409,6 @@ func TestBasisGateRefusals(t *testing.T) {
 	}
 }
 
-// gUnderP makes G the parent of P, approved by a person at its latest version 5, and R's one check
-// a check of G's requirement g1.
 func gUnderP(world *statusRecorder) {
 	world.withParent(basisP, basisG)
 	world.approvals[gSpec] = dispatch.Approval{State: "approved", LatestVersion: 5, Version: new(5), By: basisAlice, Seq: 51, At: basisApprovedAt}
@@ -490,18 +422,13 @@ func setStatus(world *statusRecorder, key, status string) {
 	world.issues[key] = issue
 }
 
-// The step opens on a basis exactly where R1 says it does: the world k2's negative control names
-// opens it, with a reason of exactly 1,000 characters, and so do the cases R1 counts as fine. Each
-// records one registration fact naming the basis it rests on, the requirement references R's
-// checks serve, the reason and the registering session, and the view fact naming the ancestor.
 func TestBasisGateOpenings(t *testing.T) {
-	// A deployment that gates no step reads nothing of the root's older reviews (olderReview).
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepSpec})
 	served := func(refs ...string) []string { return refs }
 	for index, tc := range []struct {
 		name   string
 		change func(world *statusRecorder, body map[string]any)
-		// record, when set, is the phase the daemon records P in for the case.
 		record phase.Phase
 		want   func(seq int64) intake.GateRegistered
 		id     string
@@ -562,8 +489,6 @@ func TestBasisGateOpenings(t *testing.T) {
 			fact.OlderApproval = &record.PersonApproval{Version: 3, Mark: record.EventMark{Seq: 6, At: basisApprovedAt}}
 			return fact
 		}},
-		// P's live text past the version the person approved drops p2: the view is judged at the
-		// approved version 3, which marks p2, so R's one check of p2 opens the step on it.
 		{name: "P's live text past its approved version: a check serving P2, which the live text drops", change: func(world *statusRecorder, _ map[string]any) {
 			liveTextPastApproval(world)
 		}, want: func(seq int64) intake.GateRegistered { return basisFact(seq, architect) }},
@@ -579,9 +504,6 @@ func TestBasisGateOpenings(t *testing.T) {
 			fact.ViewOf = basisG
 			return fact
 		}, id: ":basis:" + gSpec + ":5:view-of:LEGION-120"},
-		// A pending basis: P's latest version 4 adds requirement p5, and its approval request waits
-		// on the person with no review at that version. The registration names the request, and
-		// carries no approval and no approver.
 		{name: "P's open request of its latest version, waiting on the person", change: func(world *statusRecorder, body map[string]any) {
 			world.approvals[pSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt,
 				AskID: "ask-p4", WaitingOn: "human"}
@@ -595,8 +517,6 @@ func TestBasisGateOpenings(t *testing.T) {
 			fact.Basis.Pending = &record.PendingBasis{Ask: "ask-p4"}
 			return fact
 		}, id: ":basis:" + pSpec + ":4:pending:ask-p4:view-of:LEGION-150"},
-		// R's latest version holds the person's approval: the step opens on it as today, and the
-		// call records no basis, only the view fact every spec registration carries.
 		{name: "R's latest version approved by the person, with a basis named as well", change: func(world *statusRecorder, _ map[string]any) {
 			world.approvals[rSpec] = dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), By: basisAlice, Seq: 7, At: basisApprovedAt}
 			world.reviews[rSpec] = []dispatch.Review{{Version: 4, State: "approved", Actor: basisAlice}}
@@ -632,11 +552,6 @@ func TestBasisGateOpenings(t *testing.T) {
 	}
 }
 
-// basisFact is the registration the world every basis case starts from records, read at R's event
-// sequence seq by `by`, the architect's live claim, of R at treeGeneration: R's document at version
-// 4 on P's approved version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by
-// alice; R's one check serves P2; the view fact names P; and the fact carries the claim that made
-// the call (api's gateRegister).
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
 		Since: record.EventMark{Seq: seq}, By: by.token, Generation: treeGeneration,
@@ -645,11 +560,8 @@ func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 		ViewOf: basisP}
 }
 
-// A deployment that gates the criteria step takes, as its basis, P's Verification document a
-// person approved: the step's document of the ancestor, as stepDocument binds one. R's checks are
-// held to the requirement blocks of P's primary document at its latest version, which a basis of
-// another document never names. A registration of the criteria step reads no view fact.
 func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec})
 	*statuses = basisWorld(300)
 	body := basisBody(architect.grant(t))
@@ -665,8 +577,6 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 		t.Fatalf("criteria registration facts = %#v, want %#v", got, want)
 	}
 
-	// P's primary document is the basis of the spec step alone: named for the criteria step it is
-	// another step's document, and refused as one.
 	body = basisBody(architect.grant(t))
 	body["step"], body["artifactId"], body["version"] = "criteria", rVerification, 2
 	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", body, nil), http.StatusConflict, "GATE_STEP_DOCUMENT_MISMATCH")
@@ -675,13 +585,8 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 	}
 }
 
-// Every registration of the spec step records the view fact (R4), with a basis or without: the
-// nearest reviewed ancestor on the root's chain, where it marks requirement blocks at its latest
-// version and the root's documents read as a view on them, and "" otherwise. A read of those
-// documents Dispatch fails refuses the registration with DISPATCH_FAILED, and a version Dispatch
-// gives without its blocks with BLOCKS_UNREADABLE; each records nothing, so no registration
-// records a view fact it could not read.
 func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	noBasis := func() map[string]any {
 		return map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
@@ -771,10 +676,8 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 	})
 }
 
-// A registration on a basis and one with none, of one version at one sequence, are two facts: the
-// fact's id names the basis document, its version and whether it is pending, so the second is not
-// taken as a duplicate that answers 200 and changes nothing. A retry of the same basis stays one.
 func TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	*statuses = basisWorld(500)
 	for range 2 {
@@ -799,9 +702,6 @@ func TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact(t *testing.T) {
 	}
 }
 
-// pendingP gives P's primary document a latest version 4, which adds requirement p5, with its
-// approval request ask-p4 waiting on the person and no review at that version, and R's one check a
-// check of P5: a registration naming that version rests on a pending basis.
 func pendingP(world *statusRecorder) {
 	world.approvals[pSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt,
 		AskID: "ask-p4", WaitingOn: "human"}
@@ -809,11 +709,6 @@ func pendingP(world *statusRecorder) {
 	world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/spec#b-p5@v4"))
 }
 
-// basisEngineHarness serves the routes over world with the daemon's workflow deciding each fact
-// they apply, beside the recorder of every fact, and holds R as a recorded tree root of generation
-// 1 (seedTree, at treeGeneration), the run a pending basis's seed names, with its live architect.
-// seam, nil for none, is the route's GateRegistrationRead. The server logs to the harness's
-// serverLog, which a test reads.
 func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.Context, string)) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -830,7 +725,6 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 	return h, facts, newLiveClaim(t, h, basisR, claim.RoleArchitect)
 }
 
-// specGateOf is R's spec step as the record holds it, nil for none.
 func specGateOf(t *testing.T, h *harness) *record.DesignGate {
 	t.Helper()
 	var gate *record.DesignGate
@@ -844,14 +738,8 @@ func specGateOf(t *testing.T, h *harness) *record.DesignGate {
 	return gate
 }
 
-// Calls at one sequence of the root that move the step's basis back and forth are each a fact the
-// workflow applies, never a duplicate of an earlier call of the same body that answers 200 and
-// changes nothing: the fact's id names how many times the step's basis has moved
-// (record.DesignGate.BasisMoves). A registration with no basis over a step that a pending basis
-// left waiting ends that wait, and a registration on the pending basis again after that puts the
-// step back on it. A call made again over a step whose basis its first attempt left as it was
-// stays one fact.
 func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
+	t.Parallel()
 	noBasis := func(architect liveClaim) map[string]any {
 		return map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
 	}
@@ -863,15 +751,11 @@ func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
 	for index, tc := range []struct {
 		name  string
 		calls []func(liveClaim) map[string]any
-		// facts is how many facts the intake holds after each call.
 		facts []int
-		// waits says whether the step waits on the pending basis after the last call.
 		waits bool
 	}{
 		{"no basis, a pending basis, no basis", []func(liveClaim) map[string]any{noBasis, pending, noBasis}, []int{1, 2, 3}, false},
 		{"a pending basis, no basis, the pending basis again", []func(liveClaim) map[string]any{pending, noBasis, pending}, []int{1, 2, 3}, true},
-		// The second call of each pair is the first made again: a registration with no basis over a
-		// step with none, and the pending basis again over the step it already left pending on it.
 		{"each call made again where its first attempt changed no basis", []func(liveClaim) map[string]any{noBasis, noBasis, pending, pending, pending},
 			[]int{1, 1, 2, 3, 3}, true},
 	} {
@@ -895,12 +779,8 @@ func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
 	}
 }
 
-// register_gate reads the ancestor not accepted, and the ancestor's sign-off commits before the
-// registration's fact does: at the seam between the route's reads and its fact, the daemon records
-// P in retro, as the sign-off leaves it. The workflow reads P again in the fact's own transaction
-// and refuses the registration as the route refuses an accepted ancestor, with 409 BASIS_ACCEPTED,
-// and nothing is recorded: no gate row for R, and no register_gate fact marked as applied.
 func TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused(t *testing.T) {
+	t.Parallel()
 	world := basisWorld(530)
 	var h *harness
 	h, _, architect := basisEngineHarness(t, &world, func(context.Context, string) { putBasisRecord(t, h, phase.Retro) })
@@ -918,19 +798,12 @@ func TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused(t *testing.T) {
 	}
 }
 
-// versionAnswer is Dispatch's answer to the read of one version of a document: its status and body,
-// and attachment where Dispatch serves the version as a stored file's bytes (Content-Disposition:
-// attachment).
 type versionAnswer struct {
 	status     int
 	body       []byte
 	attachment bool
 }
 
-// servedBlocks is the blocks of version of the document artifactID as the daemon's own Dispatch
-// client reads them (dispatch.HTTPClient.VersionBlocks) from answer, in one request. The stand-in
-// answers the version's path whatever its query, as Dispatch serves the same Markdown with and
-// without ?blocks=true, and fails the test on any other path.
 func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version int) ([]dispatch.DocumentBlock, error) {
 	t.Helper()
 	path := "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(version)
@@ -951,38 +824,13 @@ func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version
 	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).VersionBlocks(t.Context(), artifactID, version)
 }
 
-// The gate basis is read from Dispatch's block read of each version (dispatch.Client.VersionBlocks),
-// never from the version's Markdown. Each version is Dispatch's own answer of a build whose
-// requirements and checks hold any block (TestAVersionReadListsRequirementsAndChecksThatHoldAList in
-// packages/envoy/internal/dispatch/api), read through the daemon's own client: P is ACME-1, whose
-// primary document marks, at version 2, p2 and p:4, each holding a bullet list, and R's
-// Verification document holds, at version 1, k1 serving p2 and k2 serving p:4, each holding a list.
-//
-//   - A registration on P's approved version 2 opens with the basis serving p2 and p:4, pinned to
-//     that version, and one with no basis records the view fact on P.
-//   - R's primary document at the version that marks p2 and p:4: 409 VIEW_HOLDS_REQUIREMENT.
-//   - P's version answered with its markdown holding p2 and its blocks leaving it out: the daemon
-//     counts no p2, so k1 serves no requirement of P, 409 VIEW_SERVES_OUTSIDE_BASIS.
-//   - P's version given without its blocks, with no blocks key or as a build's 409 DOC_SCHEMA or
-//     409 DOC_NEWER_CONTENT: 502 BLOCKS_UNREADABLE naming the version and Dispatch's answer, and
-//     saying that a retry can pass once a roll of Dispatch ends and that otherwise Dispatch needs an
-//     upgrade or the version a fix. P's version served as a stored file's bytes: 409
-//     VERSION_STORED_FILE naming the version and P, and saying that no retry passes and that the
-//     document needs a version written as Markdown. A failed request, a 503, is 502
-//     DISPATCH_FAILED. Each refusal names P's document by its issue. None records anything.
-//
-// The fault is a reader of the version's Markdown with a block reader older than the Dispatch that
-// wrote it: it drops p2, p:4, k1 and k2, so the first registration is refused
-// BASIS_NO_REQUIREMENTS and R's own requirements read as none; and a reader of the Markdown counts
-// the p2 the blocks leave out.
 func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	const acme = "ACME-1"
 	requirements := dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")
 	checks := dispatchtest.VersionBlocksFixture(t, "checks-holding-lists.json")
 	listed := versionAnswer{status: http.StatusOK, body: requirements}
-	// served gives the world document's version the blocks the daemon's client reads from answer,
-	// and the client's failed read as the fake's answer to every version read.
 	served := func(document string, version int, answer versionAnswer) {
 		t.Helper()
 		blocks, err := servedBlocks(t, answer, document, version)
@@ -991,8 +839,6 @@ func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
 		}
 		statuses.withVersion(document, version, blocks...)
 	}
-	// listWorld is basisWorld with P as ACME-1, approved by the person at its latest version 2,
-	// answered as p, and R's Verification document at version 1, holding the checks Dispatch served.
 	listWorld := func(seq int64, p versionAnswer) {
 		t.Helper()
 		*statuses = basisWorld(seq)
@@ -1066,8 +912,6 @@ func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
 			t.Fatalf("refusal = %q, want k1's p2 named outside P's version 2, which marks p:4 alone", refusal)
 		}
 	})
-	// passes is what BLOCKS_UNREADABLE tells the architect: a retry can pass once a roll of Dispatch
-	// ends, and otherwise Dispatch needs an upgrade or the version a fix.
 	passes := func(says ...string) []string {
 		return append(says, "can pass once a roll of Dispatch ends", "Dispatch needs an upgrade", "the version needs a fix")
 	}

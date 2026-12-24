@@ -175,8 +175,6 @@ func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names
 	if len(exchangeTakes) == 0 {
 		return nil, nil
 	}
-	// namesRefused is err, a refusal of the names the entry gives, saying as well which field
-	// holds those names and which of the list's issuers the exchange takes.
 	namesRefused := func(err error) error {
 		return fmt.Errorf(`%w; %s, so a fixed session that holds "=" is written with the issuer field after it, %s; the exchange takes the issuers BROKER_EXCHANGE_K8S_ISSUER names, %s`, err, form.field, form.sessionWithIssuers, oidc.IssuerNames(exchangeTakes))
 	}

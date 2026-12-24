@@ -9,17 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/ctxlock"
 )
 
-// TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives: LockContext takes a
-// free lock even on an ended context, as sync.Mutex's Lock would; a held lock on an ended context
-// answers that context's error and leaves the caller holding nothing; and a caller waiting on a
-// live context gets the lock once its holder unlocks it. Each case runs in a synctest bubble, so
-// the waiter is waiting (synctest.Wait) before the holder lets go.
 func TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives(t *testing.T) {
 	cases := []struct {
 		name    string
-		held    bool // another holder has m locked when LockContext is called
-		ended   bool // LockContext's context has ended before the call
-		release bool // the holder unlocks m once LockContext waits
+		held    bool
+		ended   bool
+		release bool
 		want    error
 	}{
 		{name: "a free lock is taken on an ended context", ended: true},
@@ -54,8 +49,6 @@ func TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives(t 
 					t.Fatal("LockContext is still waiting")
 				}
 
-				// Whether the caller holds m: once a holder still holding m lets go, nobody else can,
-				// and a lock on an ended context succeeds only on a free m.
 				if c.held && !c.release {
 					m.Unlock()
 				}

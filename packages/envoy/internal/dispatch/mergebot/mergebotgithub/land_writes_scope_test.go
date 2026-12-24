@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Every placeholder of the broker is held and recorded under the one rate scope of App 5341240's
-// installation, whatever its profile, and counted under that installation: a secondary rate limit
-// GitHub answers a merge with, made with GITHUB_MERGE_BOT_LAND's placeholder, holds the next check
-// post, made with GITHUB_DISPATCH_CHECKS's, and that post is not sent. The control: the merge was
-// sent before the limit.
 func TestLandWritesShareTheWriterInstallationsRateScope(t *testing.T) {
 	database := storetest.Open(t)
 	var mu sync.Mutex

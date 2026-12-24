@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load(":history_fixture.bzl", "baseline_history")
 
 go_library(
     name = "baseline_lib",
@@ -57,6 +58,7 @@ go_test(
     services = ["postgres"],  # keep
     # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
     tools = [
+        "git",
         "go",
         "postgresql",
     ],  # keep
@@ -69,11 +71,28 @@ go_test(
     ],
 )
 
-# The proof reads the checkout's history and builds its pinned commits with the host Go cache.
+# Keep the real commits from a fixed, independently chosen point on upstream main to the oldest
+# pin. The source and release pins come from the embedded baseline SQL; for each one the digest is
+# `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum`.
+# keep
+baseline_history(
+    name = "baseline_history",
+    depth = 11,
+    main = "055ea8883d68512432aa89faf5919e96b39781fa",
+    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
+    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
+    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
+    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
+    tags = ["manual"],
+)
+
+# The proof builds both historical drivers from the declared Git fixture and its Go module proxy.
 # It runs in every merge group, not on each pull request that reaches the store.
 # keep
 go_test_part(
     name = "baseline_prove_test",
+    size = "medium",
+    timeout = "moderate",
     of = "baseline_test",
     args = [
         "-test.run",
@@ -82,12 +101,17 @@ go_test_part(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],
-    deadline = 1800,
+    data = [":baseline_history"],
+    deadline = 240,
+    env = {
+        "BASELINE_HISTORY": "$(rlocationpath :baseline_history)",
+        "CGO_ENABLED": "0",
+    },
     tags = [
-        "no-sandbox",
         "x86_64",
     ],
     tools = [
+        "git",
         "go",
         "postgresql",
     ],

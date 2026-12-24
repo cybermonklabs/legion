@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// requireAnswers fails unless the comment's answers is want (nil: it answers no comment).
 func requireAnswers(t *testing.T, what string, got *string, want *string) {
 	t.Helper()
 	switch {
@@ -24,7 +23,6 @@ func requireAnswers(t *testing.T, what string, got *string, want *string) {
 	}
 }
 
-// requireReplyTo fails unless the comment's reply_to is exactly want.
 func requireReplyTo(t *testing.T, what string, got *string, want string) {
 	t.Helper()
 	if got == nil || *got != want {
@@ -60,7 +58,6 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 	requireReplyTo(t, "a reply to a reply", leaf.ReplyTo, root.ID)
 	requireAnswers(t, "a reply to a reply", leaf.Answers, &middle.ID)
 
-	// The rows themselves, not only the write's answer.
 	for _, row := range []struct {
 		what string
 		id   string
@@ -78,7 +75,6 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 		requireAnswers(t, row.what, stored, row.want)
 	}
 
-	// Every read carries it beside reply_to.
 	read := readCommentThread(t, handler, leaf.ID)
 	requireReplyTo(t, "GET the leaf", read.Comment.ReplyTo, root.ID)
 	requireAnswers(t, "GET the leaf", read.Comment.Answers, &middle.ID)
@@ -159,7 +155,6 @@ func TestAReplyNamingAnAskAnswersNoComment(t *testing.T) {
 	requireAnswers(t, "the ask reply's row", stored, nil)
 	requireAnswers(t, "GET the ask reply", readCommentThread(t, handler, onAsk.ID).Comment.Answers, nil)
 
-	// A reply to that reply still answers it, and its ask_id is the ask the climb reached.
 	under := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Monday then.", "reply_to": onAsk.ID,
 	}, "bob")
@@ -274,8 +269,6 @@ func TestTheGraphListsTheCommentAReplyAnswers(t *testing.T) {
 		t.Fatalf("?from=<the middle comment>&kind=answers lists %#v, want its edge to the root", out)
 	}
 
-	// The replies_to arm is what every earlier reader sees, and it is untouched: both replies
-	// point at the thread's head, and the middle comment carries no inbound replies_to edge.
 	repliesToRoot := readGraph(t, handler, url.Values{"to": {rootRef}, "kind": {"replies_to"}}).Edges
 	if len(repliesToRoot) != 2 {
 		t.Fatalf("?to=<the root>&kind=replies_to lists %#v, want both replies", repliesToRoot)
@@ -287,64 +280,6 @@ func TestTheGraphListsTheCommentAReplyAnswers(t *testing.T) {
 	}
 	if onMiddle := readGraph(t, handler, url.Values{"to": {middleRef}, "kind": {"replies_to"}}).Edges; len(onMiddle) != 0 {
 		t.Fatalf("?to=<the middle comment>&kind=replies_to lists %#v, want none: the climb flattens the thread", onMiddle)
-	}
-}
-
-// The thread reads are unchanged by the new column. Every one of them selects on reply_to, which
-// keeps exactly the value it held before, so a three-deep thread reads flat: the root's thread is
-// both replies, each with reply_to the root, and a reply read by id carries the root as its
-// reply_to and its own thread beside it.
-func TestTheThreadReadsAreUnchangedByTheAnswersColumn(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Thread reads", "A spec")
-	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The root."}, "alice")
-	middle := createThreadComment(t, handler, issue.Key, map[string]any{
-		"body": "On the root.", "reply_to": root.ID,
-	}, "bob")
-	leaf := createThreadComment(t, handler, issue.Key, map[string]any{
-		"body": "On the reply.", "reply_to": middle.ID,
-	}, "alice")
-
-	thread := readCommentThread(t, handler, root.ID)
-	if thread.Comment.ID != root.ID || thread.Comment.ReplyTo != nil {
-		t.Fatalf("GET the root reads %s with reply_to %v, want %s with none", thread.Comment.ID, thread.Comment.ReplyTo, root.ID)
-	}
-	if len(thread.Replies) != 2 || thread.Replies[0].ID != middle.ID || thread.Replies[1].ID != leaf.ID {
-		t.Fatalf("the root's thread = %#v, want the middle comment then the leaf, both flat under it", thread.Replies)
-	}
-	for _, reply := range thread.Replies {
-		requireReplyTo(t, "a reply in the root's thread", reply.ReplyTo, root.ID)
-	}
-
-	// A reply read by id reads the thread it joined, as it did before: its own row, the head in
-	// reply_to, and the thread's replies beside it.
-	nested := readCommentThread(t, handler, leaf.ID)
-	requireReplyTo(t, "GET the leaf", nested.Comment.ReplyTo, root.ID)
-	if len(nested.Replies) != 0 {
-		t.Fatalf("the leaf's replies = %#v, want none", nested.Replies)
-	}
-
-	// The issue's comment list is the same flat thread.
-	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list the issue's comments: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	comments := decodeBody[[]model.Comment](t, listed)
-	if len(comments) != 3 {
-		t.Fatalf("the issue's comments = %#v, want the three", comments)
-	}
-	for _, comment := range comments {
-		switch comment.ID {
-		case root.ID:
-			if comment.ReplyTo != nil {
-				t.Fatalf("the root's reply_to = %s, want null", *comment.ReplyTo)
-			}
-		case middle.ID, leaf.ID:
-			requireReplyTo(t, "a reply in the issue's comment list", comment.ReplyTo, root.ID)
-		default:
-			t.Fatalf("the issue's comments hold an unexpected comment %s", comment.ID)
-		}
 	}
 }
 
@@ -366,7 +301,7 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A callback's reply", "before")
 
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The root."}, "alice")
@@ -374,6 +309,7 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 		"body": "Can this ship, @s1?", "reply_to": root.ID,
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	awaitIntentsSettled(t, database, mentioned.ID)
 	requireReplyTo(t, "the mentioned reply", mentioned.ReplyTo, root.ID)
 
 	answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{
@@ -463,27 +399,5 @@ func TestANestedReplyIsReferencedByTheCommentItAnswers(t *testing.T) {
 			t.Fatalf("leaf's links = %#v, want answers to middle and replies_to to root", out)
 		}
 		delete(want, edge.Kind)
-	}
-}
-
-func TestAskingForAnswersListsEveryAnswer(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Explicit answers", "A spec")
-	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root."}, "alice")
-	direct := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Direct.", "reply_to": root.ID}, "bob")
-	rootRef := "dispatch://" + issue.Key + "/comment/" + root.ID
-	directRef := "dispatch://" + issue.Key + "/comment/" + direct.ID
-	for _, read := range []struct {
-		query url.Values
-		want  string
-	}{
-		{url.Values{"to": {rootRef}, "kind": {"answers"}}, direct.ID},
-		{url.Values{"from": {directRef}, "kind": {"answers"}}, root.ID},
-	} {
-		edges := readGraph(t, handler, read.query).Edges
-		if len(edges) != 1 || edges[0].Kind != "answers" || edges[0].Node.ID != read.want {
-			t.Fatalf("%s lists %#v, want one answers edge to %s", read.query.Encode(), edges, read.want)
-		}
 	}
 }

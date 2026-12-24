@@ -1,12 +1,5 @@
 package main
 
-// The rig several of this package's tests share: a bus client of the test's own, the envelopes it
-// publishes through it, the wait for a durable to have settled, the wait for a started listener
-// to list a session as registered through a machine, the still clock a listener's routes run on,
-// and a post sent again as a deployed client sends it again. They are here, in a file that tests
-// nothing itself, because the tests that use them are spread across this package and no one of
-// those files owns them.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -29,11 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectPublisher opens a bus client of the test's own, apart from the listener's: a publish
-// through it reaches NATS as one from any session holding its own connection does, core NATS for a
-// topic the stream does not store and JetStream for one it does (bus.Client.Publish). Its JetStream
-// requests wait to the shared give-up (answeredRequests), and so does each publish
-// (eventPublisherBounds).
 func connectPublisher(t *testing.T, uri string) *bus.Client {
 	t.Helper()
 	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithName("listener-test-publisher"), answeredRequests(t)}, eventPublisherBounds(t)...)...)
@@ -44,13 +32,6 @@ func connectPublisher(t *testing.T, uri string) *bus.Client {
 	return client
 }
 
-// eventPublisherBounds are the options of a bus client that publishes a test's own events, which
-// are the test's setup and not what it measures: each publish waits until the test's give-up
-// (clocktest.TimeoutsAtGiveUp), not the bus's own 5 s bound on the wall clock (publishBound),
-// which a loaded machine's answer can pass. Publish and a core publish arm that bound on the
-// client's clock, a stored publish on the acknowledgement clock
-// (docs/testing/a-product-bound-a-test-does-not-measure.md). The listener's own client never
-// takes them: its bounds are what the tests measure.
 func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
@@ -58,9 +39,6 @@ func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
 	}
 }
 
-// newEnvelope is a valid envelope from source on topic carrying message, with ids of its own. Its
-// dedupe key keeps the prefix it was written with: role_lane_test.go compares a role forward's
-// dedupe key against that prefix, so the two are one choice.
 func newEnvelope(source, topic, message string) contracts.Envelope {
 	eventID := "evt-" + id.New()
 	return contracts.Envelope{
@@ -76,7 +54,6 @@ func newEnvelope(source, topic, message string) contracts.Envelope {
 	}
 }
 
-// publish publishes item through client and flushes, so the server holds it when publish returns.
 func publish(t *testing.T, client *bus.Client, item contracts.Envelope) {
 	t.Helper()
 	if err := client.Publish(item); err != nil {
@@ -87,10 +64,6 @@ func publish(t *testing.T, client *bus.Client, item contracts.Envelope) {
 	}
 }
 
-// awaitDurableState waits for durable to hold pending messages for an ack with every message
-// through floor acked. The wait ends on that state, through the shared wait with no bound of its
-// own (testwait.Until): the state follows the listener's ack of each message, which a loaded
-// machine delays without anything being wrong.
 func awaitDurableState(t *testing.T, client *bus.Client, durable string, pending int, floor uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the durable %s to hold %d pending ack with everything through %d acked", durable, pending, floor), func() (string, bool) {
@@ -102,20 +75,11 @@ func awaitDurableState(t *testing.T, client *bus.Client, durable string, pending
 	})
 }
 
-// awaitSessionConsumerStored waits for the state file of sessionID's consumer to hold the position
-// the server reports for it, read through conn, a connection of the test's on the consumer's
-// account (testnats.AwaitConsumerStored, which says why a delete of a one-copy consumer followed by
-// a create of its name waits for that). A test calls it right before the step that has the
-// listener delete the consumer after it delivered or was acked - a deregistration, a delete and
-// its restore, a relay restart at the ack floor - once the server has taken every ack the test's
-// session sent: the wait sees only the state the server already holds.
 func awaitSessionConsumerStored(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
 	testnats.AwaitConsumerStored(t, conn, bus.Stream, fixedConsumerName(t, sessionID))
 }
 
-// fixedConsumerName is sessionID's consumer name in the fixed consumer naming mode, which these
-// rigs run in unless they say otherwise: s-<session id> (bus.SessionConsumerName).
 func fixedConsumerName(t *testing.T, sessionID string) string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
@@ -125,11 +89,6 @@ func fixedConsumerName(t *testing.T, sessionID string) string {
 	return name
 }
 
-// awaitSessionMachine waits for listener's GET /v1/sessions to list sessionID as registered
-// through machineID, so a delivery through this listener reads that session entry. The wait ends
-// on that listing, through the shared wait with no bound of its own (testwait.Until): the entry
-// reaches the listener through its watch of the session bucket, which a loaded machine delays
-// without anything being wrong.
 func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the listener on port %d to list %s as registered through %s", p.port, sessionID, machineID), func() (string, bool) {
@@ -149,15 +108,6 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 	})
 }
 
-// onStillClock puts d's routes on still, a fake no row moves while d serves a request
-// (listenerDeps.clock), and with them the registration consumer calls of the session-consumer
-// connection d holds, if any (sessionDelivery.clock): every budget and read bound timed on either
-// clock then stands still, so none of them ends a request because the machine is slow, the send
-// route's budget (listenerSendRequestBudget) and the publish route's role delivery window
-// (publishDeliveryWindow) among them. A bound a route times on the wall clock (GET /v1/sessions'
-// read bound) runs as it does in production. It is called before d serves its first request. A row
-// that waits one of the bounds on still out passes a fake of its own and moves it itself. It
-// answers d.
 func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
 	d.clock = still
 	if d.consumers != nil {
@@ -166,24 +116,8 @@ func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
 	return d
 }
 
-// clientResendPause is this rig's fallback wait before sending a refused call again: the longest
-// wait envoy-client draws, LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts).
 const clientResendPause = contracts.ListenerCallRetryDelay
 
-// registerAsTheClientDoes posts body to the listener's /v1/interests/subscribe as the test's
-// shared-token caller and returns once the listener takes it (200), sending a 5xx again as the
-// client a session runs does (postAsTheClientDoes). envoy-client sends a 5xx once more after a
-// uniform wait of 125–250 ms (createEnvoyClient's request in packages/envoy-client/src/transport.ts;
-// LISTENER_CALL_RETRY_DELAY_MS and LISTENER_CALL_ATTEMPTS in packages/contracts/src/envoy-session.ts),
-// and pi-envoy and claude-envoy register again 20 to 40 s after a failed registration and then at
-// every heartbeat (each plugin's heartbeat and its armRetry, whose delay is heartbeatRetryDelayMs
-// of packages/envoy-client/src/envoy-settings.ts: ensureHeartbeat in
-// packages/pi-envoy/extensions/envoy.ts, heartbeat in
-// packages/claude-envoy/src/envoy-channel-server.ts). So a registration refused because the
-// server answered the listener late - the 503 consumer_error of a session consumer call past its
-// bound, or the bus-unavailable 503 of store work past its own - is a registration the session
-// makes again, not one it never makes. A row that asserts a registration is refused must not use
-// this helper.
 func registerAsTheClientDoes(t *testing.T, port int, body string) {
 	t.Helper()
 	var request struct {
@@ -195,16 +129,6 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 	postAsTheClientDoes(t, port, "/v1/interests/subscribe", body, "the registration of "+request.SessionID)
 }
 
-// postAsTheClientDoes posts body to the listener's path as the test's shared-token caller and
-// returns once the listener takes it (200), sending again an answer a deployed client sends again
-// (sentAgainByAClient). what names the call in the failure's text.
-//
-// Each such answer is sent again after its Retry-After when it carries one, else after this rig's
-// fallback wait (clientResendPause), the client's longest draw. testwait.Until reports the last
-// refusal. The client ignores Retry-After, but its plugins wait 20 to 40 s before the next
-// registration. Honoring Retry-After here avoids retrying at 250 ms when the bus-unavailable
-// response asks for a second. Any other status fails the row at once: the client does not retry
-// it. A row that asserts the call is refused must not use this helper.
 func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -263,9 +187,6 @@ func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
 	})
 }
 
-// sentAgainByAClient reports whether a deployed client sends again a request the listener answered
-// with status: a 5xx or a 408, after which the request may have reached the server
-// (mayHaveReachedServer, packages/contracts/src/http-status.ts).
 func sentAgainByAClient(status int) bool {
 	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout
 }

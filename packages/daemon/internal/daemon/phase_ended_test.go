@@ -14,47 +14,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// endedByTheWait is the phase-ended message the admission pass queues when it stops a parent's
-// tester in the middle of testing because a Dispatch child of it is open (workflow's
-// StopForChildren, dispatch://INFRA-3320 R10).
 var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 	Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 
-// A released role's woken session claims its role only after the row's next attempt has
-// published, so that attempt meets a role no live session holds: the row publishes with keep, the
-// listener keeps the message for the role's next holder, which the woken session is, and the row
-// ends with the listener as the message's keeper, the pod woken once. Published with keep: false,
-// the message would meet the no-holder answer and the row would end with it kept nowhere, and the
-// stopped worker would go on with the phase the wait ended.
 func TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession(t *testing.T) {
 	t.Parallel()
 	keptAcrossTheWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
 }
 
-// A phase-ended message to a released role waits out the resume the wake pacing parks, as a hook
-// prompt does (TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod): the row reads the claim
-// again at the wake's turn or parkedWakeBound on, whichever comes first, as a routine wait, and
-// publishes nothing while the park holds, and the attempt after the turn has launched the resume
-// publishes the message with keep, once, and ends the row.
 func TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 	t.Parallel()
 	keptAfterTheParkedWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
 }
 
-// An operator's resume of a released role whose resume the wake pacing parked launches the claim
-// at once (supervise's dropWakeFor), and the turn the row read goes with the dropped wake: the
-// row, which reads the claim again at the bound rather than sleeping to that turn, publishes the
-// message with keep, once, at its next attempt, and ends, as a hook prompt does
-// (TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound).
 func TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *testing.T) {
 	t.Parallel()
 	keptAfterAnOperatorsResume(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
 }
 
-// A relaunch the wake pacing parks over a process the claim still records holds no phase-ended
-// row, as it holds no hook prompt (TestARelaunchParkedOverALiveProcessHoldsNoRow): the claim's live
-// session can take a publish now, so the row's first attempt publishes the message to the
-// stopped worker's topic and ends.
 func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,20 +54,14 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 	}
 }
 
-// The three answers of the confirmed publish route are other failures, and keep the ordinary retry:
-// a holder that did not confirm the message in time can take it on the next attempt, a holder that
-// does not advertise the delivery mode can be replaced by another session on the role, and a
-// forward the listener's own NATS grant denies goes through once an operator changes that grant.
-// A role with no live holder is a wait while the hour after the row was made runs
-// (publishKeptToRole), since a listener that refuses to keep a publish naming no source session
-// keeps nothing for it.
 func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now()))
+	row.CreatedAt = time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string

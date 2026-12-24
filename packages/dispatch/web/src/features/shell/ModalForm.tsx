@@ -4,12 +4,6 @@ import { textPrimaryOnSurface } from "../../theme/classes";
 import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
 import { useDialog } from "./useDialog";
 
-/**
- * The page's small modal form: it traps the focus, closes on Escape and on the backdrop, and
- * gives the focus back to the control that opened it (`useDialog`). 512 px wide from `xl`, the
- * whole width below it. Its title wraps rather than being cut, so a long name stays whole in it:
- * a phone has no hover to show a name cut short.
- */
 export function ModalForm({
   children,
   initialFocusRef,
@@ -21,7 +15,6 @@ export function ModalForm({
   initialFocusRef?: RefObject<HTMLElement | null>;
   onCancel: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  /** The dialog's own heading and accessible name. */
   title: string;
 }): ReactNode {
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef, onClose: onCancel, open: true });

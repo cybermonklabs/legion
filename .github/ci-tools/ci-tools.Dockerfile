@@ -10,7 +10,7 @@
 #   - the programs the measurement's image lacked, which failed 12 cacheable targets that pass on
 #     CI's runner (the INFRA-6469 document RemoteExec-2026-12-19-final.md): yq, ssh-keygen, gh,
 #     file (Bazel's test-setup.sh runs it after every test), and a tmux whose libraries match.
-#     The build graph declares tmux (bazel/deb/packages.lock.json's tmux, 3.4-1ubuntu0.3 of
+#     The build graph declares tmux (bazel/deb/tmux.lock.json, 3.4-1ubuntu0.3 of
 #     noble, run with the system's libc and libtinfo), so this image's system is noble's, whose
 #     libtinfo is the one that tmux was built against, and the tmux on PATH is that same package
 #     version for the tests that run the first tmux on PATH (stage1-skeleton.sh). The CI tool
@@ -48,7 +48,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG UBUNTU_SNAPSHOT=20261219T000000Z
-# The declared tmux's version (bazel/deb/packages.lock.json).
+# The declared tmux's version (bazel/deb/tmux.lock.json).
 ARG TMUX_VERSION=3.4-1ubuntu0.3
 # hadolint ignore=DL3008
 RUN set -eu; \

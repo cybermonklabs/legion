@@ -28,6 +28,7 @@ A deployment that sets it also gives the daemon these:
 
 - **The secrets broker** lists the daemon's ServiceAccount in `BROKER_EXCHANGE_ACCOUNTS` with an entry that names the daemon's project, a person and the fixed session `legion-daemon:<PROJECT>`:
   `<the daemon's ServiceAccount>=<PROJECT>=<person>=legion-daemon:<PROJECT>`.
+  The person in the entry must have permission to read the project in Dispatch.
   Dispatch refuses a write to a target that resolves to no project or to nothing (`403 PROJECT_SCOPE`), and every write the daemon makes as `legion-daemon:<PROJECT>` with a token of another session (`403 ACTOR_SESSION_MISMATCH`).
   The project that the entry names does not limit the token's writes to that project.
   An entry that fixes its session needs no pod-session registration.
@@ -44,9 +45,11 @@ A deployment that sets it also gives the daemon these:
 **The boot.**
 The daemon makes its first trade at boot, before it opens its store, for a token of the session `legion-daemon:<PROJECT>` (`tradeBrokerCredential` and `dispatchCredential`, `packages/daemon/internal/daemon/daemon_credentials.go`).
 Then it reads `GET /api/v1/whoami` with that token.
+After checking the identity in that answer, the daemon checks project access with `GET /api/v1/projects/{key}/legion/daemon`.
+Dispatch must return JSON `null` if the project has no daemon setting, or a daemon setting that names the requested project.
 It waits out a broker or a Dispatch that does not answer, and no boot budget bounds that wait.
 From then on every Dispatch call of the daemon carries `Authorization: DPoP <token>` and a proof of the call's URL.
-Once `whoami` passes, the daemon renews its token in the background, with no restart (`renewBrokerCredential`): it trades again when the boot's token comes due, five minutes before it expires or halfway through the life of a token that lives less than five minutes, and likewise for each token after it.
+Once the boot's credential checks pass (`settleCredentials`), the daemon renews its token in the background, with no restart (`renewBrokerCredential`): it trades again when the boot's token comes due, five minutes before it expires or halfway through the life of a token that lives less than five minutes, and likewise for each token after it.
 It asks a broker that does not answer again from 15 s, doubling to 5 minutes, and meanwhile each Dispatch call presents the token in hand, without waiting on that trade, until 10 s before the token expires (`cipherclient.NewTokenTransport`).
 Only a call that finds no token good for that long trades for one itself.
 After a `503` with `Retry-After`, which the broker answers while it cannot read the discovery document or the key set of the token's issuer, no trade goes before that wait, read as at most a minute, has passed: the renewal waits the longer of its own step and the wait, and a call with no unexpired token in hand waits the wait out within its own deadline.
@@ -65,6 +68,10 @@ The boot refuses, in words that name the cause:
   The project refusal says that the token's project is not the daemon's, which is a fault of the exchange entry.
   The owner refusal says that an exchange entry that names a project names the person it acts for.
   Each refusal says to fix the daemon's `BROKER_EXCHANGE_ACCOUNTS` entry.
+
+- a `404 PROJECT_NOT_FOUND` on the project read.
+  The error names the project and the person from `BROKER_EXCHANGE_ACCOUNTS` before the daemon lists any issues.
+  Check that the project exists and that this person can read it.
 
 The boot logs one line that names the credential, and never a token: `legion daemon's Dispatch credential`, with `credential=broker`, the `session` and, where one is named, `transitionFile`.
 A daemon without `dispatch_url` makes no Dispatch call, trades nothing for Dispatch and logs no such line.
@@ -159,15 +166,19 @@ Under the setting the daemon also logs `sandbox: live launches carrying a Dispat
 Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0` and `liveLaunchesComplete` is `true`, and keep `dispatch_token_broker: true`.
 A generation started with the shared token keeps it until the generation ends, whether or not a new launch goes into its pod, and the launcher deletes the token's file with the generation.
 
-**The controller's status and P0 writes.**
+**The controller's status, P0 and settings writes.**
 At each registration, capability mint and boot, a broker-enabled daemon publishes `status_session` on `PUT /api/v1/projects/<KEY>/controller`.
 Dispatch uses that registered session to authorize the controller to reopen closed children where the parent status rule applies.
 Unregistering the controller clears both bindings.
 
 `controller_p0: true` in `legion.yaml` also publishes the session as `session`, which lets the controller make work in its own project priority zero without the `p0` scope.
-With the setting off, its default, the daemon sends `session: null` and the controller cannot make work P0 without that scope.
+The same binding lets it write one of its own project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources) without the `settings` scope; it writes no deployment setting and no other project's setting this way.
+With the setting off, its default, the daemon sends `session: null` and the controller can neither make work P0 nor write a setting without those scopes.
 Turning the setting off takes effect at the next daemon boot without revoking the controller's status authority.
 A daemon on `dispatch_token_file` publishes neither binding.
+A controller that presents the shared bearer `dispatch_token_file` names, as every pane does under `runtime: tmux`, proves no session: Dispatch holds its settings and P0 writes to the scopes of its token.
+Ticking `settings` and `p0` on that bearer lets every pane write the deployment's settings and make work P0, and where the file holds a shared agent token there is no box to tick.
+So tick the two scopes only on a token that the controller alone holds, the `dispatch_token_file` of an operator-launched controller's own file ([Operator-launched controller](operator-launched-controller.md#operator-launched-controller)), never the panes' bearer.
 
 Complete the Dispatch rollout before deploying daemons that publish `status_session`.
 An older Dispatch server ignores `status_session` and does not grant P0 if `session` is null.

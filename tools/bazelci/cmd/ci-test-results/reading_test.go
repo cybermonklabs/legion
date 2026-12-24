@@ -45,7 +45,6 @@ func TestScanTrainLinesRefusesEveryLineOutsideItsForms(t *testing.T) {
 	}
 }
 
-// needPython skips where the pod's Python is absent; the reducer runs only in the issue pod.
 func needPython(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -53,9 +52,6 @@ func needPython(t *testing.T) {
 	}
 }
 
-// v23TrainLines is the oracle: the pinned version 23 copy's own train_lines over a whole comment
-// list, served as its cached Dispatch read, so it makes no call. Its JSON answer holds lines,
-// no_pr, no_head and error, or raised, the exception v23 raised, when it cannot read the list.
 func v23TrainLines(t *testing.T, comments []byte) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), "ci-reading.py")
@@ -130,9 +126,6 @@ func TestReduceTrainCommentsWritesWhatV23Reads(t *testing.T) {
 func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	t.Parallel()
 	needPython(t)
-	// The nine cases of the review at f17b6d96: an ASCII control, then Unicode separators,
-	// decimal digits and word boundaries, Python's wider strip() and an integer outside int64,
-	// where a Go mirror of v23's patterns read another result than v23.
 	for _, c := range []struct{ name, body string }{
 		{"ASCII_no_PR", "WITHDRAWN as discussed"},
 		{"NBSP_no_PR", "\u00a0WITHDRAWN as discussed"},
@@ -179,9 +172,6 @@ func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	}
 }
 
-// v23Read is the oracle's answer decoded: each line as v23 holds it, [time, kind, pull request,
-// head] with the time in epoch seconds or null and the head null for a withdraw, or the exception
-// v23 raised.
 type v23Read struct {
 	Lines  [][]json.RawMessage `json:"lines"`
 	NoPR   int                 `json:"no_pr"`
@@ -198,9 +188,6 @@ func readV23(t *testing.T, comments []byte) v23Read {
 	return got
 }
 
-// approvedForm renders one of v23's own lines in the public form that would have to carry it,
-// from v23's values alone; it is empty when v23 holds no time for the line, since every approved
-// form ends with one.
 func approvedForm(t *testing.T, line []json.RawMessage) string {
 	t.Helper()
 	if len(line) != 4 {
@@ -225,8 +212,6 @@ func approvedForm(t *testing.T, line []json.RawMessage) string {
 	return form + " " + time.Unix(int64(*at), 0).UTC().Format("2006-01-02T15:04:05Z")
 }
 
-// noPublicLineCases are train comments for which v23's own read has no approved public line: a
-// line v23 reads whose pull request or time no approved form writes, or a comment v23 raises on.
 var noPublicLineCases = []struct {
 	name      string
 	body      any
@@ -256,7 +241,6 @@ func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 	needPython(t)
 	for _, c := range noPublicLineCases {
 		raw := noPublicLineComments(t, c.body, c.createdAt)
-		// What v23 itself reads: it raises, or the candidate's line has no approved public form.
 		got := readV23(t, raw)
 		if c.raises {
 			if got.Raised == "" {
@@ -274,7 +258,6 @@ func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 				}
 			}
 		}
-		// The adapter refuses the whole file and names the candidate.
 		content, err := reduceTrainComments(context.Background(), raw, "KEY-1")
 		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate (") {
 			t.Errorf("%s: version 23 reads %+v; file %q, %v, want no file and a refusal naming the candidate's link", c.name, got, content, err)
@@ -362,8 +345,6 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 	}
 }
 
-// windowGitHubStandIn answers a reading's GitHub calls: the rate limits, then three pages of the
-// window's merges into main; WINDOW_PAGES counts the pages asked.
 const windowGitHubStandIn = `#!/bin/sh
 if [ "$1" != api ]; then exit 2; fi
 if [ "$2" = rate_limit ]; then
@@ -392,14 +373,8 @@ else
 fi
 `
 
-// checkPrivateNamesEnv names the repository's check-private-names.sh by the runfiles path its
-// target's env gives it ($(rlocationpath //.github/scripts:check-private-names.sh)), so under
-// Bazel a test reads the script from its runfiles rather than from a checkout it has none of.
 const checkPrivateNamesEnv = "CHECK_PRIVATE_NAMES_SCRIPT"
 
-// realPrivateNamesScript is the repository's check-private-names.sh: under Bazel (TEST_SRCDIR
-// set) the runfile checkPrivateNamesEnv names, and a target that names none fails the test by
-// name; outside Bazel the checkout's, as the reading itself finds it.
 func realPrivateNamesScript(t *testing.T) string {
 	t.Helper()
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
@@ -427,7 +402,6 @@ func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The planted host is built from parts, so the repository's own text names no such host.
 	planted := "a job on runner." + strings.Join([]string{"internal", "quartz"}, ".")
 	for _, c := range []struct {
 		name, line, refusal string

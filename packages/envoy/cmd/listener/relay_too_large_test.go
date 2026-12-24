@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendTextOfSize is the message text whose send to sessionID, under no idempotency key and no
-// source session, makes the envelope the route builds (contracts.AgentSendEnvelope) encode to
-// exactly size bytes (bandText).
 func sendTextOfSize(t *testing.T, sessionID string, size int) string {
 	t.Helper()
 	return bandText(t, func(text string) int {
@@ -37,10 +34,6 @@ func sendTextOfSize(t *testing.T, sessionID string, size int) string {
 	}, size)
 }
 
-// storeSized stores an envelope of exactly size bytes on subject, which must be the session's own
-// agent subject or a topic its consumer filters, and returns it with its stream sequence. It is a
-// publish of the stream's own, under no message id, so it can store what no route would accept: a
-// message in the band whose frame the relay cannot publish.
 func storeSized(t *testing.T, rig *relayRig, subject string, size int) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
@@ -60,16 +53,6 @@ func storeSized(t *testing.T, rig *relayRig, subject string, size int) (contract
 	return item, ack.Sequence
 }
 
-// tooLargeRig is a relay rig with one session in consumer delivery whose stand-in answers each
-// frame done, and the message of the server's max payload to the byte stored on the session's own
-// subject once a first message has reached the session whole (the row's control: a session that
-// received nothing cannot pass it).
-//
-// That message is the largest the stream takes under no message id. No route takes it, so it is
-// stored by a publish of the stream's own. It stands for a message one of this
-// build's writes held to the stream's bound alone still stores (bus.RelayFrameHeaderBytes names
-// them), for one an older build stored, and for one stored under a max payload the server has
-// since lowered.
 type tooLargeRig struct {
 	*relayRig
 	sessionID, agent string
@@ -107,27 +90,8 @@ func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayed
 	return tooLargeRig{relayRig: rig, sessionID: sessionID, agent: agent, standIn: standIn, maxPayload: maxPayload, banded: banded, bandSeq: bandSeq}, fake
 }
 
-// A stored message whose relay frame is past the server's max payload - the message within the
-// bound, its frame past it by the relay's own headers - reaches its session as one notice naming
-// it.
-//
-// What the row asks: the notice reaches the session in the frame's place, under the message's own
-// stream sequence, naming its event id, its topic, its size and the frame's size past the max
-// payload, and cutting nothing of a message whose texts are short; it decodes as an envelope that
-// passes contracts.Envelope.Validate, whose summary says the message was too large to deliver;
-// its frame carries the relay's own five headers and no other, each the message's, and the
-// frame's own reply subject, whose done settles the message; nothing else reaches the session
-// before a later marker, moving only retry deadlines the relay arms, at most four; and the
-// listener writes exactly one line for it. It asks nothing of the session's later messages, which
-// are the next row's.
-//
-// The done's settlement is read behind a fence: a message stored after the session's done to the
-// notice, which the stand-in answers done on the same connection, so requireSettledBefore reads
-// the consumer once that done is processed and a notice whose done settled nothing fails at once.
 func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	t.Parallel()
-	// Answer received alone on the notice until after the marker check, so done cannot race a
-	// failed publish's restart and hide a second send of the notice.
 	var holdDone atomic.Bool
 	holdDone.Store(true)
 	rig, fake := newTooLargeRigWith(t, "ses_too_large_notice", func(frame relayedFrame) []string {
@@ -160,8 +124,6 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stored message at sequence %d: %v", rig.bandSeq, err)
 	}
-	// noticeAckWindow keeps automatic redelivery beyond the bounded test binary's deadline.
-	// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run (noticeAckWindow).
 	wantHeader := map[string]string{
 		bus.RelayHeaderSubject:   rig.agent,
 		bus.RelayHeaderStreamSeq: strconv.FormatUint(rig.bandSeq, 10),
@@ -190,8 +152,6 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 			return nil, true
 		}
 		armed, moved := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			// Only the next retry may move, with no earlier deadline crossed. In particular,
-			// a receipt wait must not pause a session whose done is still being processed.
 			if retries == 4 || len(armed) == 0 || !armed[0].Equal(now.Add(retry)) {
 				return time.Time{}, false
 			}
@@ -204,8 +164,6 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		return armed, len(rig.standIn.frames) != 0
 	})
 	rig.standIn.noneBefore(t, marker)
-	// The exact WARN count uses the same noticeAckWindow as the delivery header above.
-	// The measured 41.788 s run leaves more than 3558 s below that window's 1 h floor.
 	rig.requireOneLogLine(t, "WARN", relayTooLargeLine, rig.sessionID, map[string]any{
 		"stream_seq": rig.bandSeq,
 		"event_id":   rig.banded.EventID,
@@ -217,16 +175,6 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	requireSettledBefore(t, rig.consumers, rig.sessionID, rig.bandSeq, fenceSeq)
 }
 
-// A stored message whose relay frame is past the server's max payload holds none of its session's
-// later messages: the two later messages reach the session behind its notice, in the order the
-// stream stored them, and the consumer's ack floor passes the message and both, so nothing of
-// them is sent again.
-//
-// The session answers each frame done and the relay's fake clock never moves, so nothing restarts
-// the relay: the notice comes once, then each later message, and nothing else.
-// The second message is the fence that reads the notice's settlement: the session answers it done
-// after the notice, on the same connection, so requireSettledBefore reads the consumer once that
-// done is processed.
 func TestTheSessionsLaterMessagesArriveBehindAFrameTooLargeToPublish(t *testing.T) {
 	t.Parallel()
 	rig, _ := newTooLargeRig(t, "ses_too_large_later")
@@ -236,33 +184,6 @@ func TestTheSessionsLaterMessagesArriveBehindAFrameTooLargeToPublish(t *testing.
 	requireSettledBefore(t, rig.consumers, rig.sessionID, rig.bandSeq, secondSeq)
 }
 
-// A frame too large to publish is noticed once, however often the session's relay restarts after
-// the session answered the notice: the session's done to the notice acknowledges the message
-// (the notice's reply subject maps to the frame, noticeReply), so the consumer's
-// ack floor passes it and a restart at that floor has nothing of it to deliver again. A notice
-// whose answer settled nothing would be sent again by every restart - a new epoch, a pause after a
-// missed receipt - and logged again each time.
-//
-// The first row restarts the relay with a registration of a new epoch once the notice is in, then
-// requires the later message followed by a marker, with no second notice, and exactly one notice
-// line. Before the restart, a fence shows the notice's answer settled the message: the session
-// answers done to a message stored after it, after its answer to the notice and on the same
-// connection, and requireSettledBefore reads the consumer once that done is processed, so a notice
-// whose answer settled nothing fails at once.
-//
-// The second row restarts the relay the same way before the session answered the notice: the
-// relay hands the message back to the server (handOver) and the next run's restart at the ack floor
-// sends it again, so the session is sent the notice again, a frame of its own under the same event
-// id and stream sequence, and the listener writes a second line for that send; the ack floor stays
-// short of the message until the session's one done, to the notice it holds now, settles it, and
-// then nothing of it comes again. Two fences read the floor, the two frames of one message stored
-// after the notice. Before the restart the session answers the notice received alone and the fence
-// done, and requireUnsettledBefore shows the message still unacknowledged, so a relay that
-// acknowledged it itself fails at once rather than leaving the row to wait for a notice it never
-// sends again. The restart creates the consumer again at the floor, below the message, so the new
-// consumer delivers the fence's message again behind the notice, at its first delivery, though the
-// old one acknowledged it out of order; the session answers it done after its done to the notice,
-// and requireSettledBefore shows the settlement as in the first row.
 func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart after the session answered", func(t *testing.T) {
@@ -288,8 +209,6 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		requireEventuallyDelivered(t, standIn, after, listenerWaitBound(t))
 		rig.noneThroughMarker(t, standIn, sessionID)
 		window.require(t, rig.consumers, sessionID)
-		// Only the explicit relay restart can repeat broker work inside noticeAckWindow.
-		// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 		if lines := len(rig.logLines(t, relayTooLargeLine, sessionID)); lines != 1 {
 			t.Errorf("across the restart the listener wrote %d lines %q for sequence %d, want one after the message was settled",
 				lines, relayTooLargeLine, bandSeq)
@@ -326,8 +245,6 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 				again.seq, again.msg.Reply, first.msg.Reply, bandSeq)
 		}
 		window.require(t, rig.consumers, sessionID)
-		// The recreated consumer retains noticeAckWindow; this is its first delivery, not an expiry.
-		// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 		if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
 			t.Errorf("the notice sent after the consumer is recreated carries %s %q, want its first delivery", bus.RelayHeaderDelivered, delivered)
 		}
@@ -336,8 +253,6 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		}
 		standIn.reply(again, relayReplyReceived)
 		standIn.reply(again, relayReplyDone)
-		// The consumer created again at the floor delivers the fence's message again behind the
-		// notice: the old consumer's acknowledgement of it was out of order.
 		fenceAgain := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{fenceAgain}, fence)
 		standIn.reply(fenceAgain, relayReplyReceived)
@@ -348,29 +263,11 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 	})
 }
 
-// The session's answer to the notice of a frame too large to publish settles the message as its
-// answer to the frame would (onReply): nak has the server deliver the message again, so the relay
-// sends the notice again, and progress only restarts the message's ack wait, so the relay sends
-// nothing more; done acknowledges it. The redelivery after a nak is the NATS server's own timer
-// (NakWithDelay), not the relay's fake clock, so the row shortens the nak's first rung as
-// shortenEdgeNakLadder does and waits for the second notice with only the shared give-up bound.
-//
-// The first row answers nak, then done to the notice sent again: that notice carries the same
-// event id and stream sequence and delivery 2, and the listener writes a second line for it, since
-// each send writes its own; the ack floor stays short of the message until the done and passes it
-// after. The second row answers progress, then done: nothing more before a later marker, one line,
-// and the floor short of the message until the done.
-// In both rows a fence, a later frame the session answers done, reads the floor. Before the session
-// answers the notice nak or progress, the fence shows the message still unacknowledged
-// (requireUnsettledBefore), so a relay that acknowledged it itself fails at once rather than leaving
-// the first row to wait for a notice sent again that never comes; after the session's done to the
-// notice, a second fence shows the floor past it (requireSettledBeforeFence).
 func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, sessionID, answer string
-		// sends is how often the notice is sent, each send with its line.
-		sends int
+		sends                   int
 	}{
 		{"nak then done", "ses_too_large_nak", relayReplyNak, 2},
 		{"progress then done", "ses_too_large_progress", relayReplyProgress, 1},
@@ -400,8 +297,6 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 				again := standIn.receive(t, 1)[0]
 				requireFrames(t, []relayedFrame{again}, notice)
 				window.require(t, rig.consumers, row.sessionID)
-				// noticeAckWindow excludes automatic expiry; the explicit nak causes delivery 2.
-				// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 				if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); again.seq != bandSeq || delivered != strconv.Itoa(send) {
 					t.Errorf("the notice sent again after the session's %s carries stream sequence %d and %s %q, want the message's own %d and delivery %d",
 						row.answer, again.seq, bus.RelayHeaderDelivered, delivered, bandSeq, send)
@@ -420,23 +315,6 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 	}
 }
 
-// A relay whose own connection cannot hold even the bare notice of a message, with its subject
-// and the relay's headers, sends no notice (errRelayNoticeTooLarge) and answers the frame as every
-// failed publish: it restarts at the ack floor, where the same message comes first again, and
-// leaves it unacknowledged. It is the one frame too large to publish that holds back the session's
-// later messages. The row holds the connection the relay publishes on, the session-consumer
-// connection, to such a max payload with bus.WithMaxPayloadCap, which the listener's own code never
-// sets, given in newSessionConsumerRigWithConnections' deliveryOptions, on the package's shared
-// server: SessionConsumers.Publish holds the frame to that bound first (checkSend), and
-// publishTooLargeNotice takes the notice's room from that refusal.
-//
-// It asks that the relay logs the failed publish, that once the fake clock reaches the retry the
-// relay arms (relayRetryFirst) it restarts and fails the same message again, that the consumer's
-// ack floor stays short of the message, and that nothing of it reaches the session: a marker
-// published afterwards on the relay's own connection, which orders it behind every frame the relay
-// could have published there, is the session's next frame. Each wait for a failed publish reads
-// the floor too, and fails at once where it has passed the message: a relay that acknowledged the
-// message never meets it again, so the failure it waits for could never come.
 func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 	t.Parallel()
 	const limit = 512
@@ -463,7 +341,6 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 			info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 			switch {
 			case errors.Is(err, bus.ErrSessionConsumerNotFound):
-				// A restart deletes the consumer before it creates it again at the ack floor.
 			case err != nil:
 				t.Fatalf("read the consumer of %s: %v", sessionID, err)
 			default:
@@ -505,17 +382,6 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 	standIn.noneBefore(t, marker)
 }
 
-// A frame too large to publish becomes its notice wherever the relay meets it, and the session's
-// later messages follow it. In the first row the message is stored on a topic the session
-// follows, not its own agent subject: the notice is on that topic, its frame names that subject,
-// and the later messages, one on the topic and one on the agent subject, follow it in stream
-// order. In the second row the message is the first frame after a restart below the stream's first
-// sequence: the session's consumer stands at a sequence the stream has since discarded when the
-// relay starts, so the frame it sends first marks the gap, with the reason the relay names for the
-// stream's own gap (bus.RelayGapRetention), and the notice carries that mark as the message's frame
-// would have; the later messages follow it unmarked.
-// In both rows the last later message is the fence that reads the notice's settlement: the session
-// answers it done after the notice, on the same connection (requireSettledBefore).
 func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T) {
 	t.Parallel()
 	t.Run("a message on a topic the session follows", func(t *testing.T) {
@@ -546,10 +412,6 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		const sessionID = "ses_too_large_gap"
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-		// The relay starts only once the stream has moved past the consumer's start: what stood
-		// below the start is purged, which leaves the consumer as it is, and every message from the
-		// start on is deleted, so the stream's first sequence is past it and the restart that starts
-		// the relay is one below that first sequence.
 		start := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		if start.Delivery == nil || start.Delivery.ConsumerStart == 0 {
 			t.Fatalf("UNKNOWN: the registration answered %s, with no consumer start", start.raw)
@@ -591,8 +453,6 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 	})
 }
 
-// ackFloorOf is the stream sequence through which sessionID's consumer holds every message
-// acknowledged (bus.AckFloor), read once.
 func ackFloorOf(t *testing.T, consumers *bus.SessionConsumers, sessionID string) uint64 {
 	t.Helper()
 	info, err := consumers.Info(testwait.Context(t), sessionID)
@@ -606,12 +466,6 @@ func ackFloorOf(t *testing.T, consumers *bus.SessionConsumers, sessionID string)
 	})
 }
 
-// requireTooLargeLines fails the test unless the listener wrote exactly n lines relayTooLargeLine
-// for sessionID, one for each send of the notice of banded, stored at seq: each a WARN naming the
-// message's event id and stream sequence.
-// Callers configure noticeAckWindow before any consumer is created and read it back after a
-// restart: automatic acknowledgement expiry cannot add a send before the binary's deadline.
-// The measured 41.788 s run leaves more than 3558 s below the window's conservative 1 h floor.
 func requireTooLargeLines(t *testing.T, rig *relayRig, sessionID string, banded contracts.Envelope, seq uint64, n int) {
 	t.Helper()
 	lines := rig.logLines(t, relayTooLargeLine, sessionID)
@@ -626,9 +480,6 @@ func requireTooLargeLines(t *testing.T, rig *relayRig, sessionID string, banded 
 	}
 }
 
-// noticeEventOf is the envelope a test waits for in place of the message stored at seq: only its
-// event id is read, which the notice derives from the stream and the sequence
-// (relayTooLargeNotice).
 func noticeEventOf(t *testing.T, rig *relayRig, seq uint64) contracts.Envelope {
 	t.Helper()
 	data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: seq, Subject: "x", Data: []byte("{}")}, rig.streamID(t), 0, 0, 1<<20, relayNoticeTestIssuedAt)
@@ -642,8 +493,6 @@ func noticeEventOf(t *testing.T, rig *relayRig, seq uint64) contracts.Envelope {
 	return notice
 }
 
-// requireTooLargePayload fails the test unless frame carries the notice of the message banded,
-// stored on subject at seq and taking size bytes against maxPayload, and returns its payload.
 func requireTooLargePayload(t *testing.T, frame relayedFrame, banded contracts.Envelope, subject string, seq uint64, size int, maxPayload int64) relayTooLargePayload {
 	t.Helper()
 	var payload relayTooLargePayload
@@ -664,11 +513,6 @@ func requireTooLargePayload(t *testing.T, frame relayedFrame, banded contracts.E
 	return payload
 }
 
-// requireRelayedWhole fails the test unless frame carries, byte for byte, the message the stream
-// stored and the request sent: its data must be the stored copy at the subject and stream sequence
-// the frame names (bus.RelayHeaderSubject, bus.RelayHeaderStreamSeq), read back from the stream
-// with client, and that copy's payload must be text whole, the message the request carried. A
-// frame of the right length whose bytes differ fails it, as one cut short does.
 func requireRelayedWhole(t *testing.T, client *bus.Client, frame relayedFrame, text string) {
 	t.Helper()
 	seq, err := strconv.ParseUint(frame.msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
@@ -695,13 +539,6 @@ func requireRelayedWhole(t *testing.T, client *bus.Client, frame relayedFrame, t
 	}
 }
 
-// A message the send route accepts for a session reaches that session whole: the route's size
-// check reserves the bytes the relay's headers add to the frame (bus.RelayFrameHeaderBytes), so
-// the largest message it accepts is relayed, byte for byte the message the stream stored and the
-// request sent (requireRelayedWhole), and one byte more is answered 413 in the words of the relay
-// frame's refusal: the message's size, the relay frame it reaches a session in and the max
-// payload. Without the reserve the route would accept the larger one, the stream would store it,
-// and no frame of it could ever be published.
 func TestTheLargestMessageTheRouteAcceptsIsRelayedWholeAndOneBytePastIs413(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)
@@ -712,9 +549,6 @@ func TestTheLargestMessageTheRouteAcceptsIsRelayedWholeAndOneBytePastIs413(t *te
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
 	largest := maxPayload - bus.RelayFrameHeaderBytes(agent)
 
-	// A send carrying no source_session takes no sender stamp, so the envelope the route checks
-	// is the one it stores: its text is grown until that envelope takes exactly the bytes the
-	// frame leaves it.
 	text := sendTextOfSize(t, sessionID, largest)
 	accepted := sendThroughRoutes(t, rig.mux, sessionID, map[string]any{"source_session": "", "message": text})
 	if accepted.status != http.StatusOK {
@@ -736,20 +570,9 @@ func TestTheLargestMessageTheRouteAcceptsIsRelayedWholeAndOneBytePastIs413(t *te
 	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// A role send to a live holder is held to the room its forward's relay frame leaves
-// (bus.Client.RelayFrameTooLarge): the forward is the role message under the role forward's
-// dedupe key, stored on the holder's agent subject, and its sender is still waiting for the answer.
-// The largest role send whose forward leaves the relay's headers exactly their room is answered 200
-// and reaches the holder whole, byte for byte the forward the stream stored (requireRelayedWhole);
-// one byte more is the 413 naming the frame's size and the max payload, with nothing forwarded. The
-// route's own size check of the role message passes both, since a role lane is no stored topic, so
-// only the forward's check can tell them apart. The forwards no sender waits on make no such check
-// (sendToRole says why), and their holder is handed them whole or as the relay's notice.
 func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)
-	// The publish route's role sends and POST /v1/roles/set need the delivery config main wires
-	// for them; the relay keeps the rig's own.
 	withPublishRoute(t, rig.deps)
 	const holder, role = "ses_role_forward_bound", "forward-bound-holder"
 	topic := contracts.RoleTopicPrefix + role
@@ -759,11 +582,11 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
 	largest := maxPayload - bus.RelayFrameHeaderBytes(contracts.LegacyAgentSubject(holder))
 
-	// A publish under no key gets a minted one of a fixed width (publishHandler), so the forward's
-	// size is the same for every text of one length.
+	epoch := envelopeHolderEpoch(epochLeaderClaim(t, rig.deps.registry, role).HolderEpoch())
 	text := bandText(t, func(text string) int {
 		item := contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+id.New())
 		item.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
+		item.HolderEpoch = epoch
 		return len(marshalListenerEnvelope(t, item))
 	}, largest)
 	publish := func(message string) *httptest.ResponseRecorder {

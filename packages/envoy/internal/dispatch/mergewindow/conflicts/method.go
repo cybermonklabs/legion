@@ -15,22 +15,14 @@ import (
 	"strings"
 )
 
-// StackNotUpToDatePrefix identifies an answer whose head does not contain its lower layer.
 const StackNotUpToDatePrefix = "the stack is not up to date:"
 
-// errStackNotUpToDate answers a question whose Below is not an ancestor of its Head: the upper
-// layer does not hold the lower layer's last commits, so how its landing lands is not judged.
 var errStackNotUpToDate = errors.New(StackNotUpToDatePrefix + " below is not an ancestor of head, so head's landing is not judged until head holds below")
 
 type landingKey struct {
 	base, below, head string
 }
 
-// A landing is how (base, below, head) lands, which a repository keeps until its base moves
-// (enterBase): the commit the change lands on, base or the squash of below on it, and the squash
-// of the change, the squashes being loose objects a landing writes, which a base move moves aside
-// as it drops the landing; or the files a conflicting landing names; or stale, for a stack that is
-// not up to date.
 type landing struct {
 	parent     string
 	change     string
@@ -56,9 +48,6 @@ type changeDiffKey struct {
 	parent, change string
 }
 
-// diffSummary is the raw tree diff from a landing's parent to its change. eligible is false when
-// the change deletes a path, changes a mode or type, adds anything but a regular file, or touches
-// .gitattributes or .gitmodules.
 type diffSummary struct {
 	eligible bool
 	entries  []diffTreeEntry
@@ -100,9 +89,6 @@ type mergeResult struct {
 	stages        map[string][]string
 }
 
-// merge preserves the script's named refs, conflict entries and conflict-message
-// paths. Private refs let comparisons run concurrently without moving a name
-// another comparison is using, including the labels written into conflict text.
 func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftSHA, rightName, rightSHA string) (mergeResult, error) {
 	if g.unchanged {
 		for _, ref := range [][2]string{{leftName, leftSHA}, {rightName, rightSHA}} {
@@ -145,9 +131,6 @@ func newMergeResult(tree string, conflicted bool) mergeResult {
 	return mergeResult{tree: tree, conflicted: conflicted, paths: make(map[string]bool), marked: make(map[string]bool), stages: make(map[string][]string)}
 }
 
-// parseConflictEntries reads the stage entries of a conflicted `git merge-tree --write-tree -z`
-// record into result, from fields[i] up to the section's empty separator. It returns the index
-// it stops at, len(fields) when the output ends first, and false on an unread entry.
 func parseConflictEntries(result *mergeResult, fields [][]byte, i int) (int, bool) {
 	for ; i < len(fields) && len(fields[i]) > 0; i++ {
 		meta, path, ok := bytes.Cut(fields[i], []byte{'\t'})
@@ -162,10 +145,6 @@ func parseConflictEntries(result *mergeResult, fields [][]byte, i int) (int, boo
 	return i, true
 }
 
-// parseConflictMessages reads the conflict message blocks of a conflicted record into result,
-// from fields[i] up to the section's empty separator, then unmarks binary conflicts and sorts
-// each path's stages. It returns the index it stops at, len(fields) or more when the output ends
-// first, and false on an unread message.
 func parseConflictMessages(result *mergeResult, fields [][]byte, i int) (int, bool) {
 	binaryPaths := make(map[string]bool)
 	for i < len(fields) && len(fields[i]) > 0 {
@@ -197,8 +176,6 @@ func parseConflictMessages(result *mergeResult, fields [][]byte, i int) (int, bo
 	return i, true
 }
 
-// squash writes tree as one commit on parent. The runner fixes the author, the committer and the
-// date, so a squash of the same tree on the same parent has the same SHA every time.
 func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, error) {
 	return g.squashMessage(ctx, parent, tree, "priority-conflicts\n")
 }
@@ -208,8 +185,6 @@ func (g *gitRunner) squashMessage(ctx context.Context, parent, tree, message str
 	return strings.TrimSpace(string(out)), err
 }
 
-// judge answers whether landing q.Head on base adds a conflict to q.Protected: the change lands
-// as the queue lands it (land), then the script's three steps judge it (steps).
 func (g *gitRunner) judge(ctx context.Context, base string, q Question) (Verdict, []string, error) {
 	parent, change, conflicts, err := g.land(ctx, base, q)
 	if err != nil {
@@ -221,11 +196,6 @@ func (g *gitRunner) judge(ctx context.Context, base string, q Question) (Verdict
 	return g.steps(ctx, parent, change, q.Protected)
 }
 
-// land answers the change the queue lands for q and its parent. A bottom layer's parent is base.
-// A stacked layer's parent is the squash of Below on base, and the change merges Head onto it
-// over Below, the commit Head's own layer starts from: the squash holds none of Below's ancestry,
-// so git's own merge base would judge from an older fork point. Where a landing conflicts, land
-// answers its files, sorted and never nil, and no commits.
 func (g *gitRunner) land(ctx context.Context, base string, q Question) (parent, change string, conflicts []string, err error) {
 	parent = base
 	var options []string
@@ -263,8 +233,6 @@ func (g *gitRunner) land(ctx context.Context, base string, q Question) (parent, 
 	return parent, change, nil, nil
 }
 
-// land resolves and caches the landing of (base, below, head) in r's kept landings, which keep it
-// until r's base moves (enterBase). Callers must hold r.objects.RLock().
 func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head string) (landing, error) {
 	key := landingKey{base: base, below: below, head: head}
 	return r.landings.get(ctx, key, func() (landing, error) {
@@ -318,8 +286,6 @@ func (g *gitRunner) computeBefore(ctx context.Context, parent, protected string)
 	return beforeEntry{before: before, landed: landed}, nil
 }
 
-// beforeStep resolves and caches Step 2's merge of (parent, protected) and, when conflicted,
-// its squash onto parent. Callers must hold r.objects.RLock().
 func (r *repository) beforeStep(ctx context.Context, g *gitRunner, parent, protected string) (beforeEntry, error) {
 	key := beforeKey{parent: parent, protected: protected}
 	return r.befores.get(ctx, key, func() (beforeEntry, error) {
@@ -327,10 +293,6 @@ func (r *repository) beforeStep(ctx context.Context, g *gitRunner, parent, prote
 	})
 }
 
-// mergeTreeFullBatch runs one `git merge-tree --write-tree -z --stdin` invocation for the pairs
-// on stdin, one per line, and parses every clean or conflicted merge result. On any error or
-// unexpected output shape it returns ok=false so the caller falls back to individual steps.
-// Callers send at least one pair.
 func (g *gitRunner) mergeTreeFullBatch(ctx context.Context, stdin []byte) ([]mergeResult, bool) {
 	out, err := g.run(ctx, stdin, "merge-tree", "--write-tree", "-z", "--stdin")
 	if err != nil {
@@ -339,12 +301,6 @@ func (g *gitRunner) mergeTreeFullBatch(ctx context.Context, stdin []byte) ([]mer
 	return parseMergeTreeFullStdin(out, bytes.Count(stdin, []byte{'\n'}))
 }
 
-// parseMergeTreeFullStdin parses the NUL-delimited output of
-//
-//	git merge-tree --write-tree -z --stdin
-//
-// for n pairs. Clean records are "1\0<tree>\0\0"; conflicted records are
-// "0\0<tree>\0[<stage>\0...]\0[<count>\0<paths>...\0<kind>\0<msg>\0...]\0".
 func parseMergeTreeFullStdin(out []byte, n int) ([]mergeResult, bool) {
 	if n == 0 {
 		return nil, len(out) == 0
@@ -374,8 +330,6 @@ func parseMergeTreeFullStdin(out []byte, n int) ([]mergeResult, bool) {
 			results = append(results, mergeResult{tree: string(tree)})
 		case "0":
 			res := newMergeResult(string(tree), true)
-			// Each section must end at its empty separator: the parsers stop only there or at
-			// the end of the output.
 			end, ok := parseConflictEntries(&res, fields, idx)
 			if !ok || end >= len(fields) {
 				return nil, false
@@ -396,8 +350,6 @@ func parseMergeTreeFullStdin(out []byte, n int) ([]mergeResult, bool) {
 	return results, true
 }
 
-// hasMovedAsideSuffix reports whether any path in r carries git's moved-aside suffix for
-// leftRef or rightRef (e.g. "path~<sha>" or "path~<sha>_...").
 func hasMovedAsideSuffix(r mergeResult, leftRef, rightRef string) bool {
 	leftSuffix, rightSuffix := "~"+leftRef, "~"+rightRef
 	leftInfix, rightInfix := leftSuffix+"_", rightSuffix+"_"
@@ -410,10 +362,7 @@ func hasMovedAsideSuffix(r mergeResult, leftRef, rightRef string) bool {
 	return false
 }
 
-// steps is the script's judge: whether change, one commit on base, adds a conflict to protected,
-// by the script's three steps.
 func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (Verdict, []string, error) {
-	// Step 1: merge the change with the priority head, using git's merge base.
 	ours, err := g.merge(ctx, nil, "change", change, "priority", protected)
 	if err != nil {
 		return "", nil, err
@@ -421,7 +370,6 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	if !ours.conflicted {
 		return VerdictClean, []string{}, nil
 	}
-	// Step 2: an already-stale priority head owns its conflicts with the base.
 	var b beforeEntry
 	if g.unchanged {
 		b, err = g.computeBefore(ctx, base, protected)
@@ -434,9 +382,6 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	if !b.before.conflicted {
 		return VerdictConflict, normalNames(ours.paths), nil
 	}
-	// Step 3: apply the change's edits to the priority head merged into the base.
-	// Retry at 1% rename similarity. The retry may only clear the verdict; the
-	// first attempt keeps the paths when neither attempt clears it.
 	comparison := comparison{g: g}
 	if g.unchanged {
 		comparison.entries = make(map[treePath]treeEntry)
@@ -469,8 +414,6 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	return VerdictConflict, normalNames(first), nil
 }
 
-// normalNames is the script's unaside: each path without the ~change, ~priority or ~landed git
-// adds to a path it moves aside, once each, sorted.
 func normalNames(paths map[string]bool) []string {
 	names := make(map[string]bool, len(paths))
 	for path := range paths {
@@ -493,7 +436,6 @@ type comparison struct {
 	g       *gitRunner
 	entries map[treePath]treeEntry
 	blobs   map[string][]byte
-	// renamed is the change's renames, read once as the script reads them; nil until read.
 	renamed map[string]string
 }
 
@@ -519,8 +461,6 @@ func (c *comparison) entry(ctx context.Context, tree, path string) (treeEntry, e
 	return entry, nil
 }
 
-// unlabelled is the script's unlabelled: the file at path in tree with the label taken off each
-// conflict marker line, and nil for a path that is no file in tree.
 func (c *comparison) unlabelled(ctx context.Context, tree, path string) ([]byte, error) {
 	entry, err := c.entry(ctx, tree, path)
 	if err != nil {
@@ -540,8 +480,6 @@ func (c *comparison) unlabelled(ctx context.Context, tree, path string) ([]byte,
 	return c.blobs[entry.oid], nil
 }
 
-// stripConflictLabels removes labels from git conflict marker lines while keeping the 7-byte
-// marker. It preserves a missing final newline, binary bytes, and literal marker-like content.
 func stripConflictLabels(blob []byte) []byte {
 	if !bytes.Contains(blob, conflictLeftPrefix) &&
 		!bytes.Contains(blob, conflictRightPrefix) &&
@@ -569,8 +507,6 @@ func stripConflictLabels(blob []byte) []byte {
 	return result.Bytes()
 }
 
-// readRenames is the script's read_renames: each path the change renamed, mapped to the path it
-// renamed it from.
 func (g *gitRunner) readRenames(ctx context.Context, base, change string) (map[string]string, error) {
 	out, err := g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", "--end-of-options", base, change, "--")
 	if err != nil {
@@ -599,8 +535,6 @@ func (g *gitRunner) readRenames(ctx context.Context, base, change string) (map[s
 	return renamed, nil
 }
 
-// readRenames resolves and caches the change's renames in r's rename cache.
-// Callers must hold r.objects.RLock().
 func (r *repository) readRenames(ctx context.Context, g *gitRunner, base, change string) (map[string]string, error) {
 	key := renameKey{base: base, change: change}
 	return r.renames.get(ctx, key, func() (map[string]string, error) {
@@ -625,7 +559,6 @@ func isPlainFileMode(mode string) bool {
 	return mode == "100644" || mode == "100755"
 }
 
-// addAncestorDirs records every directory prefix of path into dst ("a/b/c.go" adds "a" and "a/b").
 func addAncestorDirs(dst map[string]bool, path string) {
 	for i := range len(path) {
 		if path[i] == '/' {
@@ -634,11 +567,6 @@ func addAncestorDirs(dst map[string]bool, path string) {
 	}
 }
 
-// parseDiffTreeRaw parses the NUL-delimited output of
-//
-//	git diff-tree -r --no-renames --raw --no-abbrev -z --end-of-options <oldTree> <newTree> --
-//
-// where each record is ":<oldMode> <newMode> <oldOID> <newOID> <status>\0<path>\0".
 func parseDiffTreeRaw(out []byte) ([]diffTreeEntry, error) {
 	if len(out) == 0 {
 		return nil, nil
@@ -698,8 +626,6 @@ func hasDisallowedStatus(entries []diffTreeEntry) bool {
 	return false
 }
 
-// changeDiff computes and caches the raw tree diff from parent to change.
-// Callers must hold r.objects.RLock().
 func (r *repository) changeDiff(ctx context.Context, g *gitRunner, parent, change string) (*diffSummary, error) {
 	key := changeDiffKey{parent: parent, change: change}
 	return r.changeDiffs.get(ctx, key, func() (*diffSummary, error) {
@@ -730,9 +656,6 @@ func (r *repository) changeDiff(ctx context.Context, g *gitRunner, parent, chang
 	})
 }
 
-// protSummary computes and caches whether (parent, protected) is eligible for the disjoint-path
-// short-circuit (single merge base, zero deletions on either side) and the path/directory sets
-// touched by protected and by Step 2's base merge. Callers must hold r.objects.RLock().
 func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, protected string) (*protSummary, error) {
 	key := beforeKey{parent: parent, protected: protected}
 	return r.protMeta.get(ctx, key, func() (*protSummary, error) {
@@ -757,11 +680,6 @@ func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, prot
 			return &protSummary{eligible: false}, nil
 		}
 
-		// This diff needs only its status check, and its paths may meet those of the diff from the
-		// merge base to protected. An eligible change adds or edits only regular files, at paths
-		// apart from protected's, the step-2 result's and step 2's conflicts (canShortCircuitClean),
-		// so step 1 has step 2's merge base and merges each path outside the change as step 2
-		// does. A deletion here could make git detect a rename in either merge, so it is refused.
 		dp, err := g.diffTreeRaw(ctx, mb, parent)
 		if err != nil {
 			return nil, err
@@ -808,14 +726,6 @@ func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, prot
 	})
 }
 
-// canShortCircuitClean reports whether an eligible change, cd, can be answered VerdictClean
-// without its own Step-1 merge and so without Step 3. The kept Step-2 merge of
-// (parent, protected) that ps reads still runs, once per pair. Four raw diffs are checked: ps is
-// eligible when (parent, protected) has a single merge base and the diffs from it to parent and
-// to protected and from parent to the Step-2 result hold only A/M/T entries, and cd, the diff
-// from parent to the change, adds or edits only regular files. The change's paths and
-// directories must be disjoint from those of protected and the Step-2 result; a change with no
-// entries (identical trees) always is.
 func canShortCircuitClean(cd *diffSummary, ps *protSummary) bool {
 	if !ps.eligible {
 		return false
@@ -833,8 +743,6 @@ func canShortCircuitClean(cd *diffSummary, ps *protSummary) bool {
 	return true
 }
 
-// parseCatFileBatch parses stdout of `git cat-file --batch` for wantOIDs, verifying each object
-// is a blob, stripping conflict marker labels, and hashing the result with SHA-256.
 func parseCatFileBatch(out []byte, wantOIDs []string) (map[string][32]byte, error) {
 	hashes := make(map[string][32]byte, len(wantOIDs))
 	rest := out
@@ -878,8 +786,6 @@ func parseCatFileBatch(out []byte, wantOIDs []string) (map[string][32]byte, erro
 	return hashes, nil
 }
 
-// unlabelledBlobHashes resolves the SHA-256 of conflict-label-stripped bytes for each blob OID,
-// reading any cache misses in one `git cat-file --batch` call. Callers must hold r.objects.RLock().
 func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oids []string) (map[string][32]byte, error) {
 	hashes, missing := r.unlabelledHashes.lookupBatch(oids)
 	if len(missing) == 0 {
@@ -904,9 +810,6 @@ func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oid
 	return hashes, nil
 }
 
-// compare is the script's compare: after a clean step 3, each file where step 1's result differs
-// from step 3's, the labels of conflict markers aside, and each conflict git writes no markers for
-// whose stages differ from step 2's for the same path and for the path the change renamed it from.
 func (c *comparison) compare(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
 	if c.g.unchanged {
 		return c.compareUnchanged(ctx, base, change, ours, before, applied)

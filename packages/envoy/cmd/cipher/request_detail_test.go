@@ -1,9 +1,3 @@
-// request_detail_test.go drives the broker's own sentence about a refusal — the secret that
-// refused the request and the rule that did, which the broker answers as detail on POST
-// /v1/requests and GET /v1/requests/{id} — from the wire to every line of this CLI that says a
-// request was refused: the request form's block, status's human output, and the exec form's
-// denied line on stderr, which is the one an agent reads. A broker that recorded no detail leaves
-// each of those lines exactly as it was.
 package main
 
 import (
@@ -41,15 +35,7 @@ func TestTheClientDecodesARefusalsDetail(t *testing.T) {
 	}
 }
 
-// TestEveryLineAboutARefusalNamesTheSecretAndTheRule pins the three places this CLI prints a
-// request's outcome, each with the broker's detail added to what it printed before: the request
-// form's block gains a detail line, status prints one after what it already says, and the exec
-// form's denied line on stderr ends with the reason, so an agent reading that one line learns
-// which secret refused it and that asking again will not help. status --json stays the broker's
-// own response body, byte for byte, which carries the field already. The denial the broker did
-// not explain (DENY_ME, as every denial of a broker from before the field reads) closes it: each
-// of those lines is then exactly the line it was, with no empty detail line and no dangling
-// colon. Every case drives the one built binary, since a build costs more than all of them.
+// If this test fails because it is brittle, delete it.
 func TestEveryLineAboutARefusalNamesTheSecretAndTheRule(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

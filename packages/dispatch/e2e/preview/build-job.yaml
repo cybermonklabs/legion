@@ -1,7 +1,3 @@
-# The preview's build (README.md, "Build"): one pod that checks out cybermonklabs/legion at the
-# commit, runs packages/dispatch/e2e/preview/build.sh from that checkout and publishes the built tree
-# as one object of the build bucket. serve.sh fills each name between at signs, dry-runs it on
-# the server and creates it on the MultiKueue manager.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -54,9 +50,7 @@ spec:
               resources: {requests: {storage: 40Gi}}
       containers:
       - name: build
-        # The browser image of .github/ci-images.yaml: the image the Dispatch browser suite runs
-        # in, with PostgreSQL 18 and pgvector. serve-job.yaml runs the same digest.
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
         env:
         - {name: COMMIT, value: '@COMMIT@'}
         - {name: ARCHIVE_PREFIX, value: '@ARCHIVE_PREFIX@'}

@@ -49,37 +49,14 @@ import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
 
-// The entries of the issue's history as `IssueHistory.tsx` draws them: each kind of entry, and
-// the key each run of uploads is drawn under.
-
-/** One entry, the prototype's `.hev`: 12 px on 18 px in the muted grey, 14 px from a 2 px rule
- *  at its left in the page's line, the rule 4 px from the column's edge, 4 px above and 6 px
- *  below. The prototype's rule is #EEEAE3, which no page token holds; `page-line` is #ECEAE7. */
 const ENTRY = `ml-1 border-l-2 pt-1 pb-1.5 pl-3.5 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
 
-/** When an entry was made, which opens it (`.ht`), 6 px before what follows: the quiet grey, as
- *  the prototype's #A8A29E reads 2.52:1 on the paper, under the 4.5:1 text needs. */
 const TIME = `mr-1.5 ${pageQuietText}`;
 
-/** Who made the entry (`.hev b`). */
 const AUTHOR = `font-semibold ${pageInkText}`;
 
-/** An agent's words (`.hb`): 14 px on 20 px in the issue's own colour, the prototype's
- *  #44403C, 2 px under the entry's line. */
 const WORDS = `mt-0.5 min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${pageKindTag.issue}`;
 
-/**
- * The key each run of uploads among `days` is drawn under, by the run's id. The model names a
- * run by its newest upload (`HistoryEntry`), so a newer upload that joins a run renames it;
- * drawn under that name, the run would be mounted anew, and a focus on one of its files' links
- * or Pins would fall to the page. So a run keeps the key it was first drawn under: the key one
- * of its files was drawn under (`held`, by each file's upload) unless another run here took it,
- * else its own id, with a count where that is taken too. A newer upload can split a run drawn
- * before (`buildHistory`): the runs are read newest first, so the part that holds the newer
- * upload keeps the run's key, and the files split off, more than a minute older than that
- * upload, are drawn anew under their own run's id, which can be the very key the newer part
- * kept. Every file of the run is then held under its key.
- */
 export function runKeys(
   days: readonly HistoryDay[],
   held: Map<number, string>
@@ -106,7 +83,6 @@ export function runKeys(
   return keys;
 }
 
-/** One entry of the history (`HistoryEntry`). */
 export function Entry({
   addressed,
   bodies,
@@ -118,15 +94,10 @@ export function Entry({
   onPin,
   pinned,
 }: {
-  /** The id of the entry a handoff's address names, which is drawn marked, as the turn an
-   *  address names is (`Turn`). */
   addressed: string | undefined;
-  /** The reads of the bodies of the history's handoffs (`useHandoffBodies`). */
   bodies: HandoffBodyReads;
-  /** The id the entry is drawn under: its own, or a run's key (`runKeys`). */
   drawnId: string;
   entry: HistoryEntry;
-  /** The handoffs the reader folded on the issue's page (`useHandoffFold`). */
   fold: HandoffFold;
   issueKey: string;
   item: string | undefined;
@@ -146,12 +117,8 @@ export function Entry({
       </li>
     );
   }
-  // The entry a handoff's address names is marked, as the turn an address names is (`Turn`).
   const marked = addressed === entry.id;
   const mark = marked ? ` rounded-r-md ${pageMarkBg}` : "";
-  // A run is its task and its fields, and the handoff it reports, open as every handoff is. A run
-  // that reports none holds no control, so that entry itself takes the focus Show more hands to
-  // the first entry it drew (`IssueHistory.tsx`), out of the tab order, named by its task and step.
   if (entry.kind === "run") {
     const bare = entry.handoff === undefined;
     return (
@@ -203,7 +170,6 @@ export function Entry({
       </li>
     );
   }
-  // What a dated entry opens with (`.hev`): when, then who, then what they did.
   const head = (
     <>
       <Timestamp at={entry.at} className={TIME} />
@@ -220,14 +186,10 @@ export function Entry({
         data-event-seq={entry.seq}
         {...{ [HISTORY_ENTRY_ATTRIBUTE]: drawnId }}
       >
-        {/* Marked as a node's words, so any link an inline renderer draws inside a quoted text
-            (an approval request's question, a resolution's reason) takes the words' own ink and
-            underline (`styles.css`), never the old application's link blue. */}
+        {}
         <span className="min-w-40 flex-1 break-words" data-node-words="">
           {head}
-          {/* `main`'s line links a document's name in the application's link blue, which
-              Details draws in no line: those three lines are the history's own. So is a line
-              that names a block by its node's words, where `main`'s names it by its id. */}
+          {}
           {entry.event.type === "artifact.created" ||
           entry.event.type === "artifact.renamed" ||
           entry.event.type === "artifact.restored" ? (
@@ -247,11 +209,6 @@ export function Entry({
       </li>
     );
   }
-  // Each file of a run is one event's upload, so each has that event's Pin and Unpin, as every
-  // line of the history has its event's: the run's line says who uploaded, and each file
-  // stands under it on a line of its own, beside its pin, as an event's words stand beside theirs.
-  // Each file is an entry the reader's place is held by (`ViewportAnchor`), so an older page
-  // that adds files under the one they read leaves it where it was.
   if (entry.kind === "uploads") {
     return (
       <li
@@ -318,9 +275,6 @@ export function Entry({
   );
 }
 
-/** The line of a handoff of the list, which names its phase and its version, in the words of
- *  `main`'s line of its event (`activityDescription`), which carries the same three members: the
- *  handoff's entry is drawn from the list, never from that event. */
 function handoffLine(handoff: HandoffSummary): SentencePart[] {
   return activityDescription({
     actor: handoff.author,
@@ -334,15 +288,6 @@ function handoffLine(handoff: HandoffSummary): SentencePart[] {
   });
 }
 
-/**
- * A handoff of the issue as the list of its handoffs gives it, in its own entry or in the entry of
- * the run that reports it: when it was written, who wrote it - and, where the record names one, the
- * session of the step it reports (`step_session`: the issue's Legion daemon writes a step's
- * handoff as itself, for the session that held the step) - and its phase and version, as the line
- * of its event reads (`handoffLine`), with the Pin of that event where the log holds it
- * (`recorded`), then its fields, open until the reader folds them (`HistoryHandoff`), which stand
- * on a row of their own in the flex line the caller draws them in.
- */
 function HandoffParts({
   bodies,
   fold,
@@ -394,15 +339,9 @@ function HandoffParts({
   );
 }
 
-/** The label of each field of a run, and how a run ended, in the page's words. */
 const STEP_FIELDS = CONTROL_LABELS.step_fields;
 const STEP_RESULTS = CONTROL_LABELS.step_results;
 
-/** The colour each result Details has a word for is drawn in, as Details' other states are
- *  drawn: a run that runs in the in-progress blue, one that passed in the passed green, one that
- *  failed in the failed red, and one that stopped in the ink every value of a run is drawn in
- *  (`RunField`). Each is a state of `StepEnd` but `other`, so a state `StepEnd` adds fails to
- *  compile until it has a colour here. */
 const RESULT_COLOURS: Record<Exclude<StepRow["state"], "other">, string> = {
   failed: pageStateText.failed,
   passed: pageStateText.passed,
@@ -410,9 +349,6 @@ const RESULT_COLOURS: Record<Exclude<StepRow["state"], "other">, string> = {
   stopped: "",
 };
 
-/** How a run ended, or that it runs, in its colour (`RESULT_COLOURS`): a state a run's result and
- *  a planned step share (`ShownState`). A state this build has no word for shows the server's
- *  own. */
 export function StateWords({ shown }: { shown: ShownState }): ReactNode {
   if (shown.state === "other") return <span {...authorText}>{shown.result}</span>;
   return (
@@ -422,9 +358,6 @@ export function StateWords({ shown }: { shown: ShownState }): ReactNode {
   );
 }
 
-/** One labelled value of a run: its label in the quiet grey, as Details labels its rows, and the
- *  value in the ink beside it, given the width Details has left so it wraps rather than runs
- *  past it. `field` names it for a reader of the page's markup. */
 function RunField({
   children,
   field,
@@ -444,8 +377,6 @@ function RunField({
   );
 }
 
-/** An agent token or a model id in the type every id of a run is drawn in, broken as the Steps
- *  tab breaks it (`Identifier`), or None for one the record does not hold. */
 function IdentifierValue({ value }: { value: string }): ReactNode {
   return value === "" ? (
     <NoValue />
@@ -456,8 +387,6 @@ function IdentifierValue({ value }: { value: string }): ReactNode {
   );
 }
 
-/** When a run started or ended, as the Steps tab writes it (`Time`), or None for a time the
- *  record does not hold. */
 export function TimeValue({ at }: { at: string | null }): ReactNode {
   return at === null ? (
     <NoValue />
@@ -468,15 +397,6 @@ export function TimeValue({ at }: { at: string | null }): ReactNode {
   );
 }
 
-/**
- * One run's task and the ten values the Steps section drew of it (the plan's D10), as a list of
- * labelled values rather than a row of a table, so each value has the width of Details to wrap
- * in: its step, role, type, agent, model, attempt, start, end and result, and where a failed or
- * stopped run sent its task back, where it sent it (`StepEnd.returnedTo`), which wraps at any
- * width. Its agent, model, start and end are drawn as the Steps tab draws them (`Identifier`,
- * `Time`), as text the page did not author, and one the record does not hold reads None. A
- * result this build has no word for shows the server's own.
- */
 function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   return (
     <dl className="flex min-w-0 flex-col gap-0.5 text-xs leading-[18px]">
@@ -525,9 +445,6 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   );
 }
 
-/** The line of a document added or renamed, as `ActivityLine` draws it - its words, with the
- *  last reading of the document's name a link to its page, the new title of a rename, whose slug
- *  does not move - in the page's ink and its rows' underline, as an upload's file is. */
 function DocumentLine({
   artifact,
   description,
@@ -565,9 +482,6 @@ function DocumentLine({
   );
 }
 
-/** The line of a block repaired or found invalid that names the block by its node's one line
- *  (`HistoryEntry.block`), as `DocumentLine` draws a document's: its words, with the block's -
- *  the part of the line `block.part` names - drawn as that line (`BlockName`). */
 function BlockLine({
   block,
   description,
@@ -585,11 +499,6 @@ function BlockLine({
   );
 }
 
-/** The one line of the node that carries a block a line of the history names, as the outline
- *  draws a node's (`node-line.tsx`'s `useNodeLine`): its first line, each reference in it read as
- *  its target's name, and the page's word for its kind where its words hold none; a link to the
- *  node in the page's ink and its rows' underline, where its address reads as one. Nothing of it
- *  until the projection has answered. */
 function BlockName({ block }: { block: HistoryBlock }): ReactNode {
   const { line, reads } = useNodeLine(block.node, { surface: "issue-page-history-block" });
   const marks = line === "" ? pageChrome : authorText;
@@ -612,14 +521,6 @@ function BlockName({ block }: { block: HistoryBlock }): ReactNode {
   );
 }
 
-/**
- * One turn of a thread the history holds: when, who, and ` · edited` after the author where
- * the author edited it (`EditedMark`); its words whole at any length, or, where its author
- * deleted it, the deleted line in their place, as the outline's rows draw it (`DeletedLine`);
- * and Reply, which a deleted turn has not, as Dispatch takes no reply to it, and which no turn
- * draws under Threads, where the page mounts no box at the foot for it to aim
- * (`useThreadsOpen`).
- */
 function Turn({
   issueKey,
   marked,
@@ -655,9 +556,7 @@ function Turn({
         </span>
         <EditedMark at={turn.editedAt} deleted={turn.deleted} marks={pageChrome} />
       </p>
-      {/* Marked as a node's words, so `styles.css` keeps a wide table or line of code scrolling
-          sideways inside itself and gives the words the rhythm, links, chips and pictures of a
-          node's words elsewhere on the page. */}
+      {}
       <div className={WORDS} data-node-words="">
         {turn.deleted === null ? (
           <MarkdownBody
@@ -678,8 +577,6 @@ function Turn({
             className={`dispatch-inline-link text-xs font-medium ${pageMutedText} ${pageRowAct}`}
             data-history-reply={turn.id}
             onClick={() => {
-              // On a phone Details covers the outline whose foot the line is at, so it closes
-              // for the reader to write there.
               if (phone) drawer?.setOpen(false, "reader");
               writer.replyTo({
                 author: turn.author,

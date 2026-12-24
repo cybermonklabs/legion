@@ -34,13 +34,6 @@ func main() {
 	}
 }
 
-// run provisions the server args name, and prints what it provisioned to stdout. A refusal is
-// fixed text that names what was wrong and prints no part of the URL: a rig can hand it a URL an
-// operator gave, from which nats.go reads a password or a token, a rejected URL can hold such text
-// where the parser reads a host, and the rig keeps the output in a log and prints it on a failure.
-// The success line names the server by the host and port the loopback check read from the URL
-// (bus.LoopbackNATSServer, the one parse bus.LocalNATSURL makes), and nothing else of the URL.
-// The server is -url's, or FIXTUREBUCKETS_URL's when -url is not given.
 func run(args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("fixturebuckets", flag.ContinueOnError)
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
@@ -55,10 +48,6 @@ func run(args []string, stdout io.Writer) error {
 	if *url == "" || flags.NArg() > 0 {
 		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N], or FIXTUREBUCKETS_URL in place of -url")
 	}
-	// nats.go splits its URL on ',' into a pool it dials in random order, while the loopback check
-	// below reads one host, the one after the authority's last '@'. A fixture provisions one
-	// server, its own, so a list is refused whole rather than each server read: nothing a fixture
-	// runs gives it one, and no reading of the list can drift from the one nats.go makes.
 	if strings.Contains(*url, ",") {
 		return fmt.Errorf("the URL names a list of servers (it holds a ','), and nats.go would dial any of them: a fixture provisions one server, its own, so give it that server alone")
 	}

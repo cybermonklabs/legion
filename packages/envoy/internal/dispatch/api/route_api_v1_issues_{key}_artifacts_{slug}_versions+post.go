@@ -13,6 +13,7 @@ var _ = declareRoute(routeDecl{
 	Sight:       sightPath,
 	Description: "Name the current version of an issue document, by slug or unambiguous filename. A retired document, which only its slug finds, is 409 DOCUMENT_RETIRED, and the issue's decisions document once it is retired 409 DECISIONS_ARE_NODES, as POST /api/v1/artifacts/{id}/versions answers them.",
 	Handler:     (*server).createNamedVersion,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   deletedFor(http.MethodPost, "/artifacts/{id}/versions"),
 	WriteClass:  scopeProject,
 	Shape: routeShape{

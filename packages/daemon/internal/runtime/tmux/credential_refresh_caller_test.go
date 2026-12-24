@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The runtime's refresh of the panes' credentials builds each pane's bundle, whose mints read
-// GitHub, on a context tagged credential_refresh, so none of those mints counts under other.
 func TestTheCredentialRefreshCountsUnderItsOwnKind(t *testing.T) {
 	widgets := ghrepo.MustParse("acme/widgets")
 	apps := appauth.RoleApps{Plan: planOf43}

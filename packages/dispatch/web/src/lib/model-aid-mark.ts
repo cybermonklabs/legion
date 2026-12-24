@@ -3,37 +3,20 @@ import { useLayoutEffect, useRef } from "react";
 import { rumMark } from "./rum";
 import { type ModelAid, TIMING_MARK } from "./timing-contract";
 
-/** What a component draws of a press at one render: the press still out, the press still out with
- *  part of its words drawn (a model's draft), its words, its failure, or none of them, as before
- *  any press. */
 export type ModelAidShowing = "running" | "draft" | "words" | "failure" | "idle";
 
-/** One press of a model aid, stamped with `performance.now()` as the person pressed: a new object
- *  is a new press, and every component that draws the same press draws the same object. */
 export interface ModelAidPress {
   readonly at: number;
 }
 
-/** The presses whose one action was sent, by any component: a popover opened again on a press
- *  still out draws the press its first opening ended, and must not measure it again. */
 const endedPresses = new WeakSet<ModelAidPress>();
 
 interface OpenPress {
   readonly press: ModelAidPress;
-  /** A render drew the press still out: a state drawn before it is what an earlier press left. */
   running: boolean;
-  /** When a render first drew part of the press's words, its first word. */
   firstWordAt?: number;
 }
 
-/**
- * Sends the page's one `dispatch.model-aid` action for each press of `aid` (`press`) that a
- * component draws (`showing`): `shown` at the first layout render that draws its words after a
- * render drew it still out, timed from the press to the first render that drew any of its words,
- * a draft's or the whole answer's, and to that render; `failed` at the first such render that
- * draws its failure; `abandoned` when another press, no press, or the component's unmount comes
- * first. A press that ended is never measured again, by this component or another.
- */
 export function useModelAidMark(
   aid: ModelAid,
   press: ModelAidPress | undefined,
@@ -79,8 +62,6 @@ export function useModelAidMark(
     mounted.current = true;
     return () => {
       mounted.current = false;
-      // StrictMode runs a mount's cleanup and effect again within the same task in development
-      // (`main.tsx`), so only a component still gone a microtask on was left by the person.
       queueMicrotask(() => {
         const left = open.current;
         if (mounted.current || left === undefined) return;

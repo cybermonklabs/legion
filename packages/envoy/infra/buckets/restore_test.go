@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// snapshotOf takes a snapshot of stream as JetStream's API gives one, through conn, an operator's
-// connection: the stream's config and state, and its chunks joined.
 func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage, json.RawMessage, []byte) {
 	t.Helper()
 	inbox := natsgo.NewInbox()
@@ -46,9 +44,6 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 			t.Fatalf("read the snapshot's chunks: %v", err)
 		}
 		if len(chunk.Data) == 0 {
-			// nats-server ends a snapshot with an empty message, headed 204 once a full chunk
-			// went before it, unheaded when the whole snapshot fit in its last, partial chunk,
-			// and headed 408 or 500 when it failed (stream.go streamSnapshot).
 			if status := chunk.Header.Get("Status"); status != "" && status != "204" {
 				t.Fatalf("the snapshot ended with status %q", status)
 			}
@@ -63,9 +58,6 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 }
 
-// restoreAs restores stream from config, state and data through conn as `nats stream restore`
-// does: the restore request, each chunk sent to the subject it answers, and an empty message to
-// end. It answers the first refusal or missing answer.
 func restoreAs(conn *natsgo.Conn, stream string, config, state json.RawMessage, data []byte) error {
 	request, _ := json.Marshal(map[string]json.RawMessage{"config": config, "state": state})
 	reply, err := conn.Request("$JS.API.STREAM.RESTORE."+stream, request, 5*time.Second)
@@ -97,11 +89,6 @@ func restoreAs(conn *natsgo.Conn, stream string, config, state json.RawMessage, 
 	return nil
 }
 
-// The restore that follows `check` - one copied bucket restored from its snapshot as `nats stream
-// restore --inbox-prefix=_INBOX_envoy_buckets` restores it - runs as a user granted exactly
-// Grant(). The control drops the subject the restore's chunks go to
-// ($JS.SNAPSHOT.RESTORE.KV_<bucket>.*) and the restore is refused. A grant that names neither
-// restore subject fails this test.
 func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 	publish, subscribe := Grant()
 	stream := "KV_" + bus.SessionBucket

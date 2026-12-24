@@ -1,15 +1,6 @@
-/**
- * An IntersectionObserver a test drives: every element any observer watches is recorded, and
- * `show` / `hide` report an element entering or leaving the viewport to every observer watching
- * it, as the browser would once it crossed one of the observer's thresholds. happy-dom implements
- * no intersection, so a component's on-screen rule only runs where a test says what is on screen.
- */
-
 import { act } from "@testing-library/react";
 import { jump } from "./fake-clock";
 
-/** How an element sits on a screen, in pixels; by default a 100 px element wholly on an 800 px
- *  screen. */
 export interface Placement {
   readonly height?: number;
   readonly screen?: number;
@@ -17,7 +8,6 @@ export interface Placement {
 }
 
 export interface IntersectionControl {
-  /** Every element an observer currently watches. */
   readonly observed: () => readonly Element[];
   readonly show: (element: Element, placement?: Placement) => void;
   readonly hide: (element: Element) => void;
@@ -61,7 +51,6 @@ export function installIntersectionObserver(): IntersectionControl {
     const visible = placement === undefined ? height : (placement.visible ?? height);
     for (const observer of [...live]) {
       if (!observer.targets.has(element)) continue;
-      // The rule reads the heights alone, so the stub fills the vertical geometry.
       const entry = {
         boundingClientRect: { height },
         intersectionRatio: height === 0 ? 0 : visible / height,
@@ -85,8 +74,6 @@ export function installIntersectionObserver(): IntersectionControl {
   };
 }
 
-/** `element` stays on screen as `placement` says for a second, and every write that dwell starts
- *  lands. The test installs the fake clock this moves. */
 export async function dwellOn(
   control: IntersectionControl,
   element: Element,

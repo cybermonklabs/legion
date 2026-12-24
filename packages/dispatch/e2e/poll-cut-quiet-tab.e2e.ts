@@ -35,17 +35,9 @@ import {
 const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, WAITING_COUNT];
 const POLL_MS = 15_000;
 const WAIT_MS = 60_000;
-/** How long the tab stays hidden on the page's clock: past the default `staleTime` of 30 s
- *  (`api/query-client.ts`), since TanStack refetches only a stale read on focus. */
 const HIDDEN_MS = 31_000;
-// Keep a production-sized undrawn roster so an accidental whole-list read exceeds the wire budget.
 const ROSTER_SIZE = 1_565;
 
-/** A session with no `last_seen`, so the fake listener stamps each read's own time on it
- *  (`asSeen`, `fake-envoy.ts`): a heartbeat on every read. Its id sorts before every id of the
- *  roster (random UUIDs), so with the states read changed to answer every session, the check's
- *  negative control, its first page of 100, in id order, still holds the four sessions below: the
- *  page still draws the drawn ones, and a join or a leave changes that page. */
 const session = (number: number, title: string): FakeSession =>
   boxSession(`00000000-0000-4000-8000-00000000000${number}`, title, {
     dir: `/srv/quiet-${number}`,
@@ -55,9 +47,6 @@ const reviewer = session(2, "Reviewer");
 const leaving = session(3, "Leaves unseen");
 const joining = session(4, "Joins unseen");
 
-/** `ROSTER_SIZE` sessions the page does not draw, each with the fields a production row carries -
- *  a title, a directory, a machine and a tmux pane - so a read of the whole list is about as long
- *  on the wire as production's. */
 function undrawnRoster(): FakeSession[] {
   return Array.from({ length: ROSTER_SIZE }, (_, index) => {
     const issue = `INFRA-${4000 + index}`;
@@ -85,7 +74,6 @@ function agentsAnswers(reads: WireReads, after: number) {
 }
 
 // SLOW(>=2s): a registry of production's size seeded, the issue's Conversation loaded, three polls
-// moved on the page's clock, and the tab hidden and shown.
 test("a quiet issue page receives no body: every agents, credential and count read after its first load answers 304 under 1 KB, across heartbeats, joins, leaves and a hide", async ({
   browser,
 }) => {
@@ -158,7 +146,6 @@ test("a quiet issue page receives no body: every agents, credential and count re
       if ((await pageNow(page)) - from >= WAIT_MS) break;
       await setLiveSessions([builder, reviewer, round % 2 === 1 ? joining : leaving, ...roster]);
       await page.clock.fastForward(POLL_MS);
-      // TanStack's notifyManager batches its delivery on a zero-delay page timer.
       await page.clock.runFor(1);
       await reads.settle(RECORDED);
     }
@@ -177,7 +164,6 @@ test("a quiet issue page receives no body: every agents, credential and count re
       .catch(() => undefined);
     await reads.settle(RECORDED);
 
-    // The figures, printed before any judgement, so a failing run still reports them.
     const recorded = RECORDED.flatMap((pathname) => reads.answers(pathname, loaded)).sort(
       (left, right) => left.seq - right.seq
     );

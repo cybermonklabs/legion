@@ -20,8 +20,6 @@ const under = (prefix: string, members: string) =>
     .map((field) => `${prefix}.${field}`)
     .join(" ");
 
-// OpenAPI string fields that the scorer and T40 leave out. Match whole field paths; a known
-// object name does not exempt new members of that object.
 const BODY = exclusions(
   [
     "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
@@ -33,7 +31,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[]",
     "references to other records",
   ],
   [
@@ -49,7 +47,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] member_kind phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
@@ -279,6 +277,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/settings/new-issue"],
+      ["PUT", "/api/v2/settings/new-issue"],
+    ]),
+    fields: exclusions([
+      "label",
+      "the label the search bar's new issues carry, a deployment configuration selector",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -336,8 +344,6 @@ const SCOPED_BODY = [
     ),
   },
   {
-    // The project daemon's outage write: its `last_error` is the start error the outage issue's
-    // comment quotes, a text field of the route (dispatch-routes.ts).
     match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
@@ -345,7 +351,6 @@ const SCOPED_BODY = [
     ),
   },
   {
-    // A command-bar run: its `words` is a text field of the route (dispatch-routes.ts).
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [

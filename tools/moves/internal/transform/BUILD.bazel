@@ -31,6 +31,7 @@ go_library(
 
 go_test(
     name = "transform_test",
+    size = "medium",  # keep
     srcs = [
         "bazelformat_internal_test.go",
         "goextract_test.go",
@@ -44,14 +45,8 @@ go_test(
         "typescript_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":transform"],
-    # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
-    # they extract, go test of each tree whose moved external test they carry, and go list -export
-    # of the standard library), which write the build cache that GOCACHE names: outside the
-    # sandbox, which mounts the runner's HOME read-only (.bazelrc). Its TypeScript tests start a
-    # bridge in Bun, which installs the bridge's TypeScript with `bun install --frozen-lockfile`
-    # from npm's registry.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -68,7 +63,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_specifiers_all",

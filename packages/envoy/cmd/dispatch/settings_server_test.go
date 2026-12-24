@@ -30,13 +30,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_LISTEN_FD": func(t *testing.T) {
 		descriptor, address := listeningFD(t, "tcp4", "127.0.0.1:0")
 		port := strconv.Itoa(address.Port)
-		// Unset, the server binds the address the other two settings build.
 		if boot := resolveWith(t, nil); boot.ListenSocket != nil {
 			t.Errorf("unset: ListenSocket = %v, want none", boot.ListenSocket)
 		}
-		// Set, the server serves on the socket at its own address, with neither other setting
-		// set, with both naming that address, or with both empty, which is unset: an empty
-		// DISPATCH_LISTEN_HOST does not ask for every interface of a socket on one address.
 		for _, overrides := range []map[string]string{
 			{"DISPATCH_LISTEN_FD": descriptor},
 			{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_PORT": port},
@@ -49,8 +45,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%v: ListenAddr = %q, ListenSocket = %v; want the socket on %s", overrides, boot.ListenAddr, boot.ListenSocket, address)
 			}
 		}
-		// A setting that names another address than the socket's is refused, naming the
-		// setting and the socket; so is port 0, which never names a socket's port.
 		otherPort := strconv.Itoa(address.Port%65535 + 1)
 		for name, value := range map[string]string{
 			"DISPATCH_PORT":        otherPort,
@@ -62,8 +56,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 		refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, "DISPATCH_PORT=0")
-		// A descriptor that is not a listening socket is refused, and nothing is bound in its
-		// place.
 		notASocket, err := os.Open(os.DevNull)
 		if err != nil {
 			t.Fatal(err)
@@ -103,10 +95,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_SERVED_ORIGINS":             servedOriginsReachTheirReaders,
 	"DISPATCH_FORMER_ORIGINS":             formerOriginsReachTheirReaders,
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS": conversationFrameOriginsReachTheRouter,
-	// Boot parses each entry, trimmed, as a CIDR, and the router is handed them as boot parsed
-	// them, under which it resolves every request's caller address
-	// (TestAConfiguredPeerIsReadSecondFromTheRight drives that end to end, and
-	// TestTheTrustedProxyRangesSettingRefusals each refusal).
 	"DISPATCH_TRUSTED_PROXY_RANGES": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": " 192.0.2.0/24 , 2001:db8:100::/48 "})
 		const want = "[192.0.2.0/24 2001:db8:100::/48]"

@@ -54,6 +54,10 @@ func TestARoleTargetedMessageGivesItsRoleANodeAndAPage(t *testing.T) {
 //     second is resolved and keeps its held_by; the first has none.
 //   - A comment's @role: mention on an issue routed to no role: the comment's event names the
 //     mention's target, and comment_deliveries.target holds it, which no route reaches.
+//   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
+//     table): the comment names no role when it is created, and its edit adds a mention of one,
+//     with the mention's attempt; the edit's comment.edited event lists the comment's mentions
+//     after the edit, and so names the role, which no earlier event of the batch does.
 //   - A role a targeted message names that a later event of the same batch routes to: the route
 //     resolves the role's holder, and the message's naming of it, read first, does not take that
 //     resolution away, so the role keeps its held_by.
@@ -132,6 +136,39 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		requireRoleNodeAndPage(t, database, mentioned, created.ID)
 		if claims := claimTuples(t, database, mentioned); len(claims) != 0 {
 			t.Fatalf("the role a mention names holds the claims %+v, want none: nothing read its claim", claims)
+		}
+	})
+
+	t.Run("a role mention an edit adds", func(t *testing.T) {
+		const added, reader = "added-by-an-edit", "ses_holds_the_added_role"
+		database := storetest.Open(t)
+		broker := events.NewBroker()
+		seedIssue(t, database, "T-1", nil)
+		alice := model.Actor{Kind: "user", ID: "alice"}
+		target := "role:" + added
+		commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
+		created := appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: commentID, IssueKey: new("T-1"), Author: alice, Body: "A word for nobody yet.",
+				Mentions: []model.Mention{},
+			}},
+		})
+		seedDelivery(t, database, commentID, target, reader, "sent")
+		edited := appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "comment.edited", Actor: alice,
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: commentID, IssueKey: new("T-1"), Author: alice, Body: "A word for @role:" + added + " now.",
+				Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
+			}},
+		})
+
+		holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker}).scan(context.Background(), unfenced{})
+		requirePublished(t, database, created, true)
+		requirePublished(t, database, edited, true)
+		requireRoleNodeAndPage(t, database, added, edited.ID)
+		if claims := claimTuples(t, database, added); len(claims) != 0 {
+			t.Fatalf("the role an edit's mention names holds the claims %+v, want none: nothing read its claim", claims)
 		}
 	})
 

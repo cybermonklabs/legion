@@ -16,8 +16,6 @@ import (
 	"strings"
 )
 
-// table is .github/ci/test-times.json. head and runs name the runs `table` measured;
-// supplemental_heads names each later run `supplement` folded rows from, with its head.
 type table struct {
 	Head              string            `json:"head"`
 	Runs              tableRuns         `json:"runs"`
@@ -48,13 +46,11 @@ type options struct {
 	artifacts, popFile   string
 }
 
-// packed is a target's measurement across runs: its largest sample and the runs that executed it.
 type packed struct {
 	seconds float64
 	runs    []string
 }
 
-// addSamples folds run id's samples into pack.
 func addSamples(pack map[string]*packed, id string, samples map[string]*sample) {
 	for label, sample := range samples {
 		p := pack[label]
@@ -67,7 +63,6 @@ func addSamples(pack map[string]*packed, id string, samples map[string]*sample) 
 	}
 }
 
-// row is the target's table row: its largest sample, rounded to 0.1 s, and its runs in order.
 func (p *packed) row() *row {
 	return &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
 }
@@ -112,7 +107,6 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// tablePath is --out, or .github/ci/test-times.json in the checkout root.
 func tablePath(root, out string) string {
 	if target := fromWorkingDirectory(out); target != "" {
 		return target
@@ -159,7 +153,6 @@ func runSupplement(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// readTable reads a table. A key the table does not know is refused, since a rewrite would drop it.
 func readTable(path string) (*table, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -177,16 +170,11 @@ func readTable(path string) (*table, error) {
 	return &t, nil
 }
 
-// supplemented is what supplementTable did: the rows it replaced, added and kept, and each run it
-// read, in the order given.
 type supplemented struct {
 	replaced, added, kept int
 	runs                  []*runRead
 }
 
-// supplementTable folds runs of any event and head into t (readPartialRun): each target they
-// executed gets the row of its largest sample across them, and each run joins supplemental_heads
-// with its head. Rows of targets no run executed, head, runs and limits stay as they were.
 func supplementTable(t *table, ids []string, artifacts string, warn io.Writer) (*supplemented, error) {
 	s := &supplemented{}
 	measured := map[string]*packed{}
@@ -216,8 +204,6 @@ func supplementTable(t *table, ids []string, artifacts string, warn io.Writer) (
 	return s, nil
 }
 
-// marshalTable follows the repository's Biome JSON style: two-space indentation,
-// with string arrays on one line when they fit within the 100-column limit.
 func marshalTable(t *table) ([]byte, error) {
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {

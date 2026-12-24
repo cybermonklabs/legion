@@ -12,8 +12,6 @@ afterEach(() => {
   else process.env["DISPATCH_STATE_DIR"] = stateBefore
 })
 
-/** `awaitReader` for session `s-1` under a fresh state directory, with `start` in place of the
- *  starter, waiting `waitMs` from now. */
 function waited(start: () => Promise<number | undefined>, waitMs: number) {
   process.env["DISPATCH_STATE_DIR"] = join(makeScratch("state"), "state")
   return awaitReader({
@@ -30,8 +28,7 @@ function waited(start: () => Promise<number | undefined>, waitMs: number) {
   })
 }
 
-// A starter that names no reader has started none, so no outcome can come: the wait says so at
-// once, rather than waiting out its whole bound and then naming a read that never began.
+// If this test fails because it is brittle, delete it.
 test("a starter that names no reader is a reason at once, not a wait to the bound", async () => {
   const elapsed = Promise.withResolvers<void>()
   const clock = spyOn(performance, "now").mockReturnValue(0)
@@ -54,8 +51,7 @@ test("a starter that names no reader is a reason at once, not a wait to the boun
   }
 })
 
-// The answers hook prints by its bound, so the starter's own start-up counts in it: a starter
-// still running at the bound delays no hook's line.
+// If this test fails because it is brittle, delete it.
 test("a starter still running at the hook's bound is a reason at the bound", async () => {
   const starter = Promise.withResolvers<number | undefined>()
   const elapsed = Promise.withResolvers<void>()

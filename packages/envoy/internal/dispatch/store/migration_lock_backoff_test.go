@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// TestTheMigrationLockPollKeepsItsSchedule: a boot that finds the migration key held by another
-// runner (lockMigrations) sleeps 50 ms before its second try, twice as long before each try after
-// it, and 1 s before every try once the doubling reaches it, read as lockMigrations reads it:
-// migrationLockBackoff's Next of nothing, then Next of the pause it last took.
 func TestTheMigrationLockPollKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
 	want := []time.Duration{

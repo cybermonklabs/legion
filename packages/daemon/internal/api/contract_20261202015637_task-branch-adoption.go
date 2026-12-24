@@ -5,11 +5,6 @@ package api
 // still adopts the issue's working copy.
 const taskBranchAdoptionContract = 20261202015637
 
-// DaemonAPITaskBranchAdoption is the number this build gives the task-branch-adoption entry. Each
-// issue pod records the contract of the daemon that made it (`internal/runtime/sandbox`'s
-// `contractAnnotation`), and a pod made at or above this number runs an Oh My Pi known to take
-// --resume-in-cwd, which a resume in such a pod passes (`sandbox.Contracts.ResumeInCWD`,
-// `sandbox.Contracts.BelowResumeInCWD`).
 func DaemonAPITaskBranchAdoption() int { return entryNumber(taskBranchAdoptionContract) }
 
 func init() {

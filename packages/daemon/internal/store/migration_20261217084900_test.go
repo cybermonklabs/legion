@@ -10,26 +10,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// signOffTimeVersion is the version of the migration this file tests, which adds the moment of
-// each sign-off to step_sign_offs, the table 20261207052831_step_runs makes, so every database
-// applies it after that one.
 const signOffTimeVersion = 20261217084900
 
-// signOffTimeRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const signOffTimeRelease = "the release that keeps the moment of a sign-off"
 
-// signOffInsert is a sign-off of the acceptance of the issue $1 names at generation 1, written in
-// the columns of the release before the migration, which name no moment.
 const signOffInsert = `insert into step_sign_offs (issue, task, kind, place, generation, unproved)
 	values ($1, 'default', 'step', 5, 1, null)`
 
-// 20261217084900 keeps the moment of each sign-off (step_sign_offs.signed_at), so a recorded
-// sign-off never reads as not completed. A sign-off recorded before the migration takes the
-// migration's moment, at or after the moment the test read before migrating; afterwards the column
-// is not null with no default, so a write that names no moment is refused (SQLSTATE 23502 on
-// signed_at), and the same write naming its moment is taken and keeps it. That control holds the
-// refusal to the missing moment and not to another column.
 func TestASignOffKeepsItsMomentFromTheMigrationOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -68,17 +55,6 @@ func TestASignOffKeepsItsMomentFromTheMigrationOn(t *testing.T) {
 	}
 }
 
-// The way back of 20261217084900, the last paragraph of its header (migrations.WayBack), leaves the
-// store the release before runs: step_sign_offs holds no signed_at, so that release's write, which
-// names no moment, is taken. Run twice, and again after 20261207052831's way back has dropped the
-// table, it runs with no error and leaves no version row of the migration. The roll forward applies
-// the migration again over the sign-off the release before wrote, which takes the roll forward's
-// moment, and the schema is the one the migration first made.
-//
-// The faults it catches are a header whose way back is not its last paragraph, which runs the
-// header's prose as SQL; a way back with no `if exists`, which aborts its second run or its run
-// after the step runs' way back; and a way back that leaves the column, under which the release
-// before's write is refused.
 func TestTheSignOffMomentWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -107,7 +83,6 @@ func TestTheSignOffMomentWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.
 		t.Fatalf("the release before's sign-off after the roll forward reads %q, want it with a moment", got)
 	}
 
-	// After the step runs' way back has dropped step_sign_offs, the way back still runs.
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 		wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease),
 		wayBackOf(t, signOffTimeVersion, signOffTimeRelease))

@@ -1,87 +1,23 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # kind_node and kind_cluster are lib/kind-sandbox.sh's, which the caller sources first.
-# The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA of the
-# run's own: packages/dispatch/e2e/fake-broker.ts (kind_broker_start), whose pod exchange
-# (packages/dispatch/e2e/fake-broker-exchange.ts) serves the daemon's registrations of its pods'
-# sessions and each pod's trade of its exchange identity, and whose launcher routes
-# (packages/dispatch/e2e/fake-broker-launcher.ts) serve the daemon's token login and its
-# enrolments of its pods' keys; or the real broker, packages/envoy's cmd/cipherd
-# (kind_broker_start_cipherd), which verifies every token against the cluster's own issuer. The
-# daemon on dispatch_token_broker trades its own Dispatch token at its driver's broker, as every
-# proof's daemon does, or at the real broker; this broker is its runtime.kubernetes.agent_secrets.
-# Sourced by the entry script after lib/kind-sandbox.sh, never run. The entry script defines
-# `note MESSAGE` and `fail MESSAGE` before it calls a function here.
-#
-# kind_broker_start ROOT WORK IMAGE, after kind_sandbox_load_image IMAGE and
-# kind_sandbox_internal_kubeconfig: bundles the fake with bun from the checkout ROOT (installing its
-# packages first), makes the run's CA and a server certificate for the node's address on the kind
-# network with openssl, and runs the bundle on IMAGE's bun (the worker image, which the node already
-# holds) as the Deployment fake-broker of the namespace legion-broker, behind the NodePort Service
-# fake-broker on kind_broker_node_port, so the daemon in its container on the kind network and the
-# pods reach it at one address. It makes the ServiceAccounts legion-daemon and legion-worker in the
-# legion namespace, and writes a token the cluster issues legion-daemon for the broker's audience,
-# the daemon's own, which logs in and registers pods: an hour long, since the broker refuses a token
-# that lives longer, and written again every 20 minutes for as long as the entry script runs, as a
-# kubelet renews a projected token. It puts the CA in WORK/broker/ca/ca.pem and in the legion
-# namespace's ConfigMap legion-broker-ca, which every pod mounts (role_profile_config_test.go's
-# kindBroker), and every pod runs as legion-worker (kindBrokerPodAccount there); checks the broker
-# answers over https under the CA and refuses a client without it; and sets kind_broker_url,
-# kind_broker_ca_dir (the directory SSL_CERT_DIR names for the daemon) and kind_broker_token_file.
-#
-# kind_broker_start_cipherd ROOT WORK IMAGE BINARY SETTINGS does the same with the real broker:
-# BINARY, cmd/cipherd built static, copied into the node and run on IMAGE as the Deployment broker,
-# whose plain http on the pod's loopback lib/kind-broker-front.ts serves over https under the run's
-# CA, as a deployment's load balancer does. Every token it verifies is checked against the issuer
-# the cluster's discovery document names, which the broker reads from inside the cluster as a
-# caller with no credential. SETTINGS is the caller's own broker settings, one NAME=value a line:
-# the database (BROKER_DATABASE_URL) and the exchange entries (BROKER_EXCHANGE_ACCOUNTS and what
-# goes beside them). It also writes, and renews with the daemon's token, Dispatch's own token for the
-# broker's introspection (kind_broker_dispatch_token_file, the account dispatch of legion-broker) and
-# the daemon's own exchange identity (kind_broker_exchange_token_file), a token of legion-daemon
-# for the exchange audience bound to the pod legion-daemon-identity, which runs as that account so
-# a daemon off the cluster trades as a daemon pod does.
-#
-# kind_broker_registrations prints how many registrations the broker wrote, read from its log.
-# kind_broker_logs FILE writes the broker's log to FILE; nothing before a start.
 
 kind_broker_namespace=legion-broker
 kind_broker_node_port=30443
-# The broker's audiences: runtime.kubernetes.agent_secrets' default audience, of the daemon's own
-# token and of the pod token a registration carries, and the exchange_audience the proofs' files
-# name (kindBrokerExchangeAudience), of the token each pod trades.
 kind_broker_audience=cipher
 kind_broker_exchange_audience=legion-broker-exchange
-# The daemon's account, which logs in as legion-daemon and registers, and the account every pod of
-# the proofs runs as (kindBrokerPodAccount), which legion-daemon launches and which trades. A
-# namespace's default account would do neither: the broker refuses it in every setting, since every
-# pod of the namespace that names no account runs as it. The fake's one exchange entry for it names
-# the project KIND, and no Dispatch of those proofs reads a token a pod trades for its project: the
-# scratch Dispatch of first-message-pod-kind.sh reads broker tokens back only at the driver's own
-# broker, and the other proofs' Dispatch front answers no pane's call. The real broker's entries
-# are the caller's.
 kind_broker_registrar=system:serviceaccount:legion:legion-daemon
 kind_broker_pod_account=system:serviceaccount:legion:legion-worker
-# The namespaces whose legion-worker account the broker serves: `legion` alone unless the entry
-# script set more before it calls kind_broker_start (gateway-class-kind.sh runs its controls in
-# namespaces of their own). Each gets a legion-worker ServiceAccount and the run's CA, and one
-# service entry.
 kind_broker_pod_namespaces=${kind_broker_pod_namespaces:-legion}
 kind_broker_url=
 kind_broker_ca_dir=
 kind_broker_token_file=
-# The real broker's: Dispatch's token for the introspection, and the daemon's own exchange
-# identity, bound to the pod kind_broker_daemon_pod (kind_broker_start_cipherd).
 kind_broker_dispatch_token_file=
 kind_broker_exchange_token_file=
 kind_broker_daemon_pod=legion-daemon-identity
 kind_broker_daemon_pod_uid=
-# The Deployment the started broker runs as, and the line its log writes for each registration.
 kind_broker_deployment=
 kind_broker_registered=
 
-# kind_broker_lists sets the broker's per-namespace lists: one service, exchange account and
-# registrar pair per pod namespace. For `legion` alone the lists hold one entry each; a proof with
-# control namespaces of its own (gateway-class-kind.sh) adds one entry each.
 kind_broker_lists() {
   local ns subject svc
   kind_broker_pod_registrars='' kind_broker_exchange_accounts='' kind_broker_services='' kind_broker_service_enrollers=''
@@ -95,9 +31,6 @@ kind_broker_lists() {
   done
 }
 
-# kind_broker_certificate DIR makes the run's CA, DIR/ca/ca.pem, and a server certificate it signs
-# for the node's address on the kind network alone, DIR/tls.crt and DIR/tls.key, and stores the pair
-# as the Secret NAME of the broker's namespace, which it makes. It sets kind_broker_node_ip.
 kind_broker_certificate() {
   local dir=$1 name=$2
   mkdir -p "$dir/ca"
@@ -118,9 +51,6 @@ kind_broker_certificate() {
     fail "could not store the broker's certificate"
 }
 
-# kind_broker_accounts DIR makes the daemon's ServiceAccount and, in each pod namespace, the pods'
-# ServiceAccount and the ConfigMap of the run's CA, then writes the tokens (kind_broker_write_tokens)
-# and renews them while the entry script runs.
 kind_broker_accounts() {
   local dir=$1 ns
   kind_k -n legion create serviceaccount legion-daemon >/dev/null || fail "could not create the daemon's ServiceAccount"
@@ -132,8 +62,6 @@ kind_broker_accounts() {
   done
 }
 
-# kind_broker_answers PATH WANT checks that the broker answers PATH with WANT under the run's CA
-# within 30 seconds, and that a client without the CA is refused; it sets kind_broker_ca_dir.
 kind_broker_answers() {
   local path=$1 want=$2 dir=$3 answered=''
   for _ in $(seq 1 30); do
@@ -222,10 +150,6 @@ kind_broker_start_cipherd() {
   dir=$work/broker
   mkdir -p "$dir"
   kind_broker_certificate "$dir" broker-tls
-  # The cluster's issuer, as its tokens name it, and the discovery document and key set the API
-  # server serves for it, which the broker reads with no credential, as it reads a managed
-  # cluster's public issuer: Kubernetes serves them to a caller with no credential only where a
-  # binding lets it.
   discovery=$(kind_k get --raw /.well-known/openid-configuration) || fail "the API server serves no discovery document"
   issuer=$(jq -er .issuer <<<"$discovery") || fail "the cluster's discovery document names no issuer: $discovery"
   printf '%s\n' "$discovery" >"$dir/openid-configuration.json"
@@ -239,8 +163,6 @@ kind_broker_start_cipherd() {
     fail "could not store the broker's empty secrets file"
   kind_k -n "$kind_broker_namespace" create serviceaccount dispatch >/dev/null || fail "could not create Dispatch's ServiceAccount"
   kind_broker_url=https://$kind_broker_node_ip:$kind_broker_node_port
-  # The settings reach the broker through a Secret made from a file only this user reads, never
-  # through an argument.
   (
     umask 077
     {
@@ -315,9 +237,6 @@ YAML
   kind_k -n "$kind_broker_namespace" rollout status deployment/broker --timeout=300s >/dev/null ||
     fail "the broker did not become ready within 300s: $(kind_k -n "$kind_broker_namespace" get pods -o wide 2>&1 | tail -n 3)"
   kind_broker_accounts "$dir"
-  # The daemon off the cluster trades its own Dispatch token as a daemon pod does, with a token of
-  # its account bound to a pod of that account: the broker refuses an exchange token bound to no
-  # pod.
   kind_k apply -f - >/dev/null <<YAML || fail "could not apply the pod the daemon's exchange identity is bound to"
 apiVersion: v1
 kind: Pod
@@ -345,11 +264,6 @@ YAML
   note "the real broker serves $kind_broker_url under the run's CA ($kind_broker_ca_dir/ca.pem) and refuses a client without it; it reads the cluster's issuer $issuer; the daemon's login token is $kind_broker_token_file, its exchange identity $kind_broker_exchange_token_file (bound to the pod $kind_broker_daemon_pod) and Dispatch's $kind_broker_dispatch_token_file, each an hour long and written again every 20 minutes"
 }
 
-# kind_broker_write_tokens: one token of legion-daemon for the broker's audience, an hour long, into
-# kind_broker_token_file, and, where kind_broker_start_cipherd named them, one of dispatch for the
-# same audience into kind_broker_dispatch_token_file and one of legion-daemon for the exchange
-# audience, bound to kind_broker_daemon_pod, into kind_broker_exchange_token_file; each by a
-# rename, so a reader, which reads the file at each use, never reads half of one.
 kind_broker_write_tokens() {
   (umask 077 && kind_k -n legion create token legion-daemon --audience "$kind_broker_audience" --duration 1h >"$kind_broker_token_file.next") &&
     mv -f "$kind_broker_token_file.next" "$kind_broker_token_file" || return 1
@@ -365,8 +279,6 @@ kind_broker_write_tokens() {
   fi
 }
 
-# kind_broker_renew_tokens PID: writes the tokens again every 20 minutes while PID, the entry
-# script, runs, and ends within 30 seconds of it.
 kind_broker_renew_tokens() {
   local since=0
   while kill -0 "$1" 2>/dev/null; do
@@ -382,7 +294,6 @@ kind_broker_renew_tokens() {
 kind_broker_logs() {
   [ -n "$kind_broker_url" ] && [ -n "$kind_broker_deployment" ] || return 0
   if [ "$kind_broker_deployment" = broker ]; then
-    # The real broker's pod runs the broker and its https front: each line names its container.
     kind_k -n "$kind_broker_namespace" logs "deployment/$kind_broker_deployment" --all-containers --prefix --tail=-1 >"$1" 2>&1 || true
   else
     kind_k -n "$kind_broker_namespace" logs "deployment/$kind_broker_deployment" --tail=-1 >"$1" 2>&1 || true

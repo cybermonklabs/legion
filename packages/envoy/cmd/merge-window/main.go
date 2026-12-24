@@ -1,11 +1,3 @@
-// Command merge-window serves Dispatch's conflict worker: the merge window's conflict and
-// forward-merge questions, answered from bare, blobless clones by the method of CI's former
-// priority check (packages/envoy/README.md, "Merge window conflict worker").
-//
-//	MERGE_WINDOW_LISTEN    the address it serves on (:8780)
-//	MERGE_WINDOW_GIT_DIR   where it keeps its clones (/var/lib/merge-window)
-//	MERGE_WINDOW_ORIGIN    the server it fetches from (https://github.com)
-//	MERGE_WINDOW_PARALLEL  how many comparisons run at once (GOMAXPROCS: the container's CPU limit)
 package main
 
 import (
@@ -53,8 +45,6 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// A signal drains the server for up to 10 s: Shutdown makes Serve return at once, and
-	// run returns only once the requests in flight have answered or the drain's time is up.
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)

@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The decisions of one task read that task's own standing, not the issue's phase, which names the
-// least finished task of a plan of several (issuePhaseOfTasks). Each case runs task a ahead of
-// task b, which keeps the issue at b's phase.
-
-// aheadOfB is the root holding tasks a and b, each `implementer reviewer` with agents of its
-// own (a: implementer-2 and reviewer-2, b: implementer-3 and reviewer-3), each running at its
-// implementer's step, and c, needing both, waiting. a's own pull request is #44, on the branch the
-// first start gives it; stepRoot's #42 is gone, so #44 is the one row of a's branch.
 func aheadOfB(t *testing.T) (*Engine, record.Issue, *pgxpool.Pool) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -38,11 +30,6 @@ func aheadOfB(t *testing.T) (*Engine, record.Issue, *pgxpool.Pool) {
 	return returnEngine(), root, pool
 }
 
-// A start of a's reviewer while b still implements names the agent of a's reviewer step
-// (record.SuperviseRequest.Agent), so the claim it reaches starts that agent in a session of its
-// own. The fault: the start read the step at the issue's phase, implementing, which a's walk does
-// not stand in, and named no agent, so the claim kept a session another agent may hold (its
-// control: stepAgent reading record.StandsAt of the issue).
 func TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -58,10 +45,6 @@ func TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent(t *testing.T) {
 	assertStartAgent(t, pool, root.Key, claim.RoleReviewer, want)
 }
 
-// A confirmed conflict on a's pull request while a reviews and b implements is told to the agent
-// of a's reviewer step, at reviewing, the phase a stands in. The fault: the notice read the
-// issue's phase, implementing, and went to the implementer's claim at implementing, a step a no
-// longer stands at (its control: tellConfirmedConflict reading record.StandsAt of the issue).
 func TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -94,14 +77,6 @@ func TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep(t *testing.T) {
 	}
 }
 
-// A confirmed conflict on a pull request the issue links, which no task holds, while a and b
-// implement is read on the scope of c, the task that merges, whose agent works the issue's links
-// (ofAgentTask), and is told where c stands: c waits for a and b at no act, in admitted, which the
-// architect works, so the notice goes to the architect that owns the issue, at admitted. The fault:
-// the notice of a link read the issue's phase, implementing, where a and b stand, and went to the
-// worker of c's implementer step at implementing, a step c has not started, whose claim then falls
-// back to the implementer's own token (its control: conflictAt reading record.StandsAt of the issue
-// for a pull request no task holds).
 func TestAConflictOfALinkIsToldWhereTheTaskThatMergesStands(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -145,12 +120,6 @@ func TestAConflictOfALinkIsToldWhereTheTaskThatMergesStands(t *testing.T) {
 	}
 }
 
-// While the parent waits in awaiting_children for the start of b, the wait's owner, and no task
-// runs, the owner's stop of a, a waiting task that is not the owner, stops a and leaves the wait
-// standing; the stop of b, the owner, is still refused WAITING_ON_CHILDREN, since the wait holds
-// it and no hold is from awaiting_children. The fault: the stop read the parent's phase, and
-// refused every task's stop with a reason false for a (its control: taskStopped refusing every
-// stop while issue.Phase is awaiting_children).
 func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -178,12 +147,6 @@ func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.
 	}
 }
 
-// The expiry of a deferred review on task b's reviewer step tells the architect of b's stuck round
-// while task a, behind it, implements and keeps the issue in implementing: the due rows are read
-// of every issue of the project, and each row's task is judged where it stands. The fault: the
-// due rows were read only of issues whose phase is reviewing, so b's stuck review was not read
-// until a reached its review too (its control: dueReviewRows keeping `member.phase =
-// 'reviewing'`).
 func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -210,18 +173,6 @@ func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 	}
 }
 
-// The wait of a deferred review outlives a hold of its task from reviewing, on a plan of two tasks
-// (b held while a still reviews) and on a plan of one: while the task is held the entry sweep's
-// gate reads no due review, so the hold runs no sweep each period, the expiry sends no notice and
-// the wait stands; once the task's release puts it back at its review, the gate reads it due again
-// and the next expiry tells the architect of the stuck round. A row that names no task is read on
-// the task where the issue stands (standingScopeOn), which no row of the plan names for the gate,
-// so the gate reads it due through the hold, and the expiry still keeps its wait. The fault: the
-// expiry cleared the wait of every row whose task stood outside reviewing, a held task's at held
-// among them, so the release found no wait and the round's review-stuck notice was lost (its
-// controls: dueReviewRows reading the row of a held task, and expireDeferredReviews clearing a row
-// whose task's standing is held); and the gate read a held task's row due, which kept the sweep
-// running for the whole hold.
 func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 	t.Parallel()
 	oneTask := func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
@@ -234,9 +185,7 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// seed seeds the plan with task held from reviewing and the open pull request number at
-		// head, and answers the engine and the release of task's hold.
+		name       string
 		seed       func(t *testing.T, pool *pgxpool.Pool) (engine *Engine, release func())
 		task, head string
 		number     int

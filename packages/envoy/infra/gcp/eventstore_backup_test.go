@@ -28,16 +28,12 @@ const (
 	eventStoreBackupURL  = "https://storage.googleapis.com/" + eventStoreBucketName + "/events/"
 )
 
-// eventStoreKeeperHosts are the Keeper members of the store eventStoreArgs names, at their stable
-// names.
 var eventStoreKeeperHosts = []string{
 	"event-store-keeper-0.event-store-keeper.event-store.svc.cluster.local",
 	"event-store-keeper-1.event-store-keeper.event-store.svc.cluster.local",
 	"event-store-keeper-2.event-store-keeper.event-store.svc.cluster.local",
 }
 
-// newEventStoreMocks is newMocks with what the gcp provider computes for the backup's objects: an
-// account's project and fully qualified name, and the name the provider gives a bucket of no name.
 func newEventStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
@@ -55,8 +51,6 @@ func newEventStoreMocks() *pulumitest.Mocks {
 	return m
 }
 
-// backedUpReplicatedArgs are eventStoreArgs with two replicas and a backup at 03:25 UTC into a
-// bucket the component makes.
 func backedUpReplicatedArgs() *gcp.EventStoreArgs {
 	args := eventStoreArgs()
 	args.Replicas = pulumi.IntRef(2)
@@ -64,8 +58,6 @@ func backedUpReplicatedArgs() *gcp.EventStoreArgs {
 	return args
 }
 
-// runBackedUpEventStore constructs a store named example-store from args under the mocks, with the
-// gcp and random providers a consumer's program gives it.
 func runBackedUpEventStore(t *testing.T, args *gcp.EventStoreArgs) *pulumitest.Mocks {
 	t.Helper()
 	m := newEventStoreMocks()
@@ -84,7 +76,6 @@ func runBackedUpEventStore(t *testing.T, args *gcp.EventStoreArgs) *pulumitest.M
 	return m
 }
 
-// replicaFiles are the files whose digests a replica's pod annotations hold.
 func replicaFiles() []templateFile {
 	return []templateFile{
 		{"envoy-infra.sjawhar.dev/config", "eventstore.EnsembleConfigXML(keeper hosts)", eventstore.EnsembleConfigXML(eventStoreKeeperHosts)},
@@ -93,32 +84,23 @@ func replicaFiles() []templateFile {
 	}
 }
 
-// This golden is the declaration of a store of two replicas with a backup: every resource it
-// registers, with the name and the parent each is given.
 func TestEventStoreWithReplicasAndBackupRegistrationsMatchTheGolden(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, readGolden(t, "event-store-replicas-backup-registrations.golden"), dispatchRegistrations(runBackedUpEventStore(t, backedUpReplicatedArgs())))
 }
 
-// A replica lists the Keeper ensemble, names itself by its pod's stable name, waits for the
-// ensemble's quorum, spreads over the zones and, with backup, runs as the account whose Google token
-// signs its backups.
 func TestEventStoreReplicaPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	m := runBackedUpEventStore(t, backedUpReplicatedArgs())
 	requireTemplateGolden(t, podTemplateOf(t, m, eventStoreStateful, "event-store"), "event-store-replica-pod.golden", replicaFiles()...)
 }
 
-// A Keeper member runs ClickHouse Keeper on the server's image with its Raft id from its ordinal,
-// ready only in the quorum, spread over the zones, with its log on its own claim.
 func TestEventStoreKeeperPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	m := runBackedUpEventStore(t, backedUpReplicatedArgs())
 	requireTemplateGolden(t, podTemplateOf(t, m, eventStoreStateful, "event-store-keeper"), "event-store-keeper-pod.golden", replicaFiles()...)
 }
 
-// The backup job's pod runs the script on the server's image as the server's user, with the
-// client file from its Secret, the backups' account's token and no Kubernetes token.
 func TestEventStoreBackupPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	m := runBackedUpEventStore(t, backedUpReplicatedArgs())
@@ -129,11 +111,6 @@ func TestEventStoreBackupPodMatchesGolden(t *testing.T) {
 	require.Equal(t, readGolden(t, "event-store-backup-pod.golden"), string(got)+"\n")
 }
 
-// A store of one server keeps its Keeper's log on its own claim, data, which a store of several
-// does not run: the servers of several take the claim template replica, so a move between one and
-// several changes the protected StatefulSet's claim template, which pulumi-kubernetes replaces and
-// Pulumi's protect refuses at preview. Between two and three the template stays, and the change is
-// the replica count alone.
 func TestEventStoreMovingBetweenOneAndSeveralReplicasChangesTheProtectedClaimTemplate(t *testing.T) {
 	t.Parallel()
 	claimOf := func(replicas int) (string, float64) {
@@ -163,9 +140,6 @@ func TestEventStoreMovingBetweenOneAndSeveralReplicasChangesTheProtectedClaimTem
 	require.Equal(t, []float64{1, 2, 3}, []float64{n1, n2, n3})
 }
 
-// Each server of several lists the three Keeper members in its config.d and names itself to the
-// others by its pod's name under the headless Service; the Keeper members read one file naming the
-// three; and the servers' and members' disruption budgets keep all but one up.
 func TestEventStoreReplicasRunAKeeperEnsemble(t *testing.T) {
 	t.Parallel()
 	args := eventStoreArgs()
@@ -193,9 +167,6 @@ func TestEventStoreReplicasRunAKeeperEnsemble(t *testing.T) {
 	}
 }
 
-// Above one replica the servers admit the interserver port from each other and the members admit
-// Keeper's client port from the servers and its Raft port from each other alone; with backup the
-// servers admit the native port from the backup job, whose own pods admit nothing.
 func TestEventStoreReplicasAndBackupNetworkPolicies(t *testing.T) {
 	t.Parallel()
 	m := runBackedUpEventStore(t, backedUpReplicatedArgs())
@@ -226,11 +197,6 @@ func TestEventStoreReplicasAndBackupNetworkPolicies(t *testing.T) {
 	require.Equal(t, keeper, template["metadata"].(map[string]any)["labels"])
 }
 
-// With backup, the server's config.d holds the backups' endpoint, signed with the pod's Google
-// token, and users.d legion_backup, by its generated password and the bucket's prefix; the job's
-// Secret holds its client file for that password and its ConfigMap the script; the CronJob runs on
-// backup.schedule in UTC, one run at a time, keeping backup.keep; and every Kubernetes object of it
-// waits on the Google grants its pods' tokens need.
 func TestEventStoreBackupObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	t.Parallel()
 	args := backedUpReplicatedArgs()
@@ -245,7 +211,6 @@ func TestEventStoreBackupObjectsHoldWhatEventstoreRenders(t *testing.T) {
 		value, _ := pulumitest.Plain(data.ObjectValue()[resource.PropertyKey(key)])
 		return value.StringValue()
 	}
-	// The mocks give each RandomPassword the result <name>-result.
 	generated := "event-store-backup-" + "password-result"
 	require.Equal(t, eventstore.BackupEndpointXML(eventStoreBackupURL, "<http_client>gcp_oauth</http_client>"), data(configMapType, "event-store-config", "data")["backup.xml"])
 	require.Equal(t, eventstore.BackupUsersXML(generated, eventStoreBackupURL), secretValue("event-store-users", "backup.xml"))
@@ -282,7 +247,6 @@ func TestEventStoreBackupObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	}
 }
 
-// containsSuffix says whether any of urns ends in suffix.
 func containsSuffix(urns []string, suffix string) bool {
 	for _, urn := range urns {
 		if strings.HasSuffix(urn, suffix) {
@@ -292,10 +256,6 @@ func containsSuffix(urns []string, suffix string) bool {
 	return false
 }
 
-// The backups' account signs the servers' writes and the job's deletes through Workload Identity:
-// both Kubernetes ServiceAccounts name it, it may act for exactly those two, and it holds
-// roles/storage.objectUser on the bucket. A bucket the component makes is protected and closed to
-// the public; with backup.bucket the component makes none and grants on that one.
 func TestEventStoreBackupGrantsTheBucketToItsOwnAccountAlone(t *testing.T) {
 	t.Parallel()
 	m := runBackedUpEventStore(t, backedUpReplicatedArgs())
@@ -328,9 +288,6 @@ func TestEventStoreBackupGrantsTheBucketToItsOwnAccountAlone(t *testing.T) {
 	require.Equal(t, "example-backups", inputsOf(m.Named(t, bucketMemberType, "event-store-backups-object-user"))["bucket"])
 }
 
-// The backup's bucket and Google account are the gcp provider's, so a store with backup requires
-// it, and refuses before it registers anything when none is given; a store without backup needs
-// none.
 func TestEventStoreWithBackupRequiresTheGCPProviderBeforeRegistering(t *testing.T) {
 	t.Parallel()
 	args := eventStoreArgs()
@@ -341,8 +298,6 @@ func TestEventStoreWithBackupRequiresTheGCPProviderBeforeRegistering(t *testing.
 	require.NotContains(t, runDefaultEventStore(t).Types(), accountType)
 }
 
-// constructBackedUpEventStore serves the plugin in process and constructs a store named
-// example-store from inputs, with the random and gcp providers a consumer's program gives it.
 func constructBackedUpEventStore(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newEventStoreMocks()
@@ -351,7 +306,6 @@ func constructBackedUpEventStore(t *testing.T, inputs map[string]property.Value,
 	return m, resp, err
 }
 
-// backupInput is backup as a consumer sends it.
 func backupInput() property.Value {
 	return property.New(property.NewMap(map[string]property.Value{
 		"schedule": property.New("25 3 * * *"),
@@ -359,9 +313,6 @@ func backupInput() property.Value {
 	}))
 }
 
-// The plugin's Construct copies replicas and backup into EventStoreArgs, and the outputs name the
-// bucket the component made and the prefix; at preview the made bucket's name is unknown, and the
-// store still registers.
 func TestConstructTakesEventStoreReplicasAndBackup(t *testing.T) {
 	t.Parallel()
 	for _, dryRun := range []bool{false, true} {
@@ -384,8 +335,6 @@ func TestConstructTakesEventStoreReplicasAndBackup(t *testing.T) {
 	}
 }
 
-// replicas and backup's plain fields are for literals: Construct refuses one from another resource,
-// naming the top-level input, before the store registers anything.
 func TestConstructRefusesEventStoreReplicasOrABackupPlainFieldFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	deps := []resource.URN{upstream}
@@ -411,7 +360,6 @@ func TestConstructRefusesEventStoreReplicasOrABackupPlainFieldFromAnotherResourc
 	}
 }
 
-// existingBucketInput is backup naming bucket, an output of another resource.
 func existingBucketInput(bucket property.Value) property.Value {
 	return property.New(property.NewMap(map[string]property.Value{
 		"schedule": property.New("25 3 * * *"),
@@ -419,10 +367,6 @@ func existingBucketInput(bucket property.Value) property.Value {
 	}))
 }
 
-// backup.bucket may be a bucket another resource of the consumer's makes: Construct takes its name
-// from that resource's output, the grant, the job's environment, the server's endpoint file and the
-// output name it and wait for that resource, and the component makes no bucket of its own. At
-// preview the name may be unknown, and the store still registers.
 func TestConstructTakesTheEventStoreBackupBucketFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := eventStoreConstructInputs()
@@ -451,9 +395,6 @@ func TestConstructTakesTheEventStoreBackupBucketFromAnotherResource(t *testing.T
 	require.Empty(t, registrationsOf(m, bucketType))
 }
 
-// backup.bucket is read only once it resolves: a name that is no bucket's, or that holds an nkey
-// seed, fails the update naming backup.bucket, never quoting a seed, and the grant is given no
-// bucket; a bucket's name passes.
 func TestEventStoreRefusesAnInvalidBackupBucketOnceItResolves(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -487,9 +428,6 @@ func TestEventStoreRefusesAnInvalidBackupBucketOnceItResolves(t *testing.T) {
 	}
 }
 
-// Setting backup on a running store of one server changes none of the StatefulSet's fields a change
-// of which replaces it, so the update rolls the server and is no replacement, which the protection
-// would refuse.
 func TestEventStoreBackupLeavesTheStatefulSetsReplacingFieldsAsTheyAre(t *testing.T) {
 	t.Parallel()
 	replacing := func(m *pulumitest.Mocks) map[string]any {

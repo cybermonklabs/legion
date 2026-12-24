@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// approvalMovedTwoPaths is approvalMoved as it was written before it tested the documents key
-// first: both path queries on every approval row, or-ed. It is the oracle the rule is held to.
 const approvalMovedTwoPaths = `(a.kind = 'approval'
 		and (jsonb_path_exists(a.approval, '$.documents[*] ? (@.requested_version < @.version)')
 			or jsonb_path_exists(a.approval, '$ ? (!exists(@.documents) && @.requested_version < @.version)')))`
@@ -18,6 +16,7 @@ const approvalMovedTwoPaths = `(a.kind = 'approval'
 // older payload can hold: SQL null, JSON null, an array, an object with no documents key (moved
 // and not moved), an object whose documents is null, and documents of which one is moved or none
 // is, and for an ask that is not an approval.
+// If this test fails because it is brittle, delete it.
 func TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -62,7 +61,6 @@ func TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid(t *testing.T) {
 	}
 }
 
-// describeBool is a nullable boolean as SQL prints it.
 func describeBool(value *bool) string {
 	switch {
 	case value == nil:

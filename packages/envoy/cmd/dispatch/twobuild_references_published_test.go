@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The previous server reads the new row through its global log, excludes it from an owner's
-// history, and processes a subsequent known write through its keyword fill. The control assigns
-// the publication an issue owner: the previous server must then fail the history assertion.
 func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -49,7 +46,6 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// The previous build alone serves this store, including the event relay and keyword fill.
 	testwait.Until(t, "the previous build's global log to read the committed publication", func() ([]model.Event, bool) {
 		body := previous.call(t, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(publication.ID-1, 10), "", http.StatusOK)
 		var rows []model.Event

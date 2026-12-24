@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
-// TestARosterWithNoFreshReadIsUnavailableAndAFreshRefusalIsFinal: a person's pod refused because
-// its namespace's roster group has no fresh read is answered 503 ROSTER_UNAVAILABLE with a
-// Retry-After, which the pod sends again, at its login and enrolment (writePodPersonRefusal) and
-// at any proof of its login or its enrollment (rosterUnavailable, which launcherCaller and
-// sessionCaller ask). A fresh read that does not list the person is 403 PERSON_NOT_ENTITLED and
-// no proof's unavailable answer: final, and not retried.
 func TestARosterWithNoFreshReadIsUnavailableAndAFreshRefusalIsFinal(t *testing.T) {
 	t.Parallel()
 	stale := fmt.Errorf("%w: the roster group engineering@example.com of the namespace engineering has no read two hours old or newer", podperson.ErrRosterUnavailable)

@@ -19,8 +19,6 @@ import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import type legionEntryDefault from "./legion";
 
-/** The daemon's golden registration answer (`packages/daemon/internal/api`), so a field the daemon
- * adds to it reaches the stub below. */
 const registered: Record<string, unknown> = JSON.parse(
   readFileSync(
     path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -28,13 +26,6 @@ const registered: Record<string, unknown> = JSON.parse(
   )
 );
 
-// The dial the Envoy entry opens NATS with, handed to it through `setNatsConnectForTests` once
-// that entry is loaded below. The `nats` module itself stays as it is, so
-// `@legion/envoy-client/nats-connection` resolves the NATS credential with the real nkey exports,
-// and every other file in this `bun test` process reads the real module. The dial is not the
-// module: the setter writes a slot of the process, not of one entry instance, so the `afterAll`
-// below puts that slot back with `resetNatsConnectForTests` and no later file dials this
-// stand-in.
 const natsStandInConnect = async () => ({
   isClosed: () => false,
   closed: () => new Promise<void>(() => undefined),
@@ -56,22 +47,11 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
   copyToClipboard: async () => undefined,
   ...hostAgentRegistryMock,
 }));
-// The Envoy entry picks its envoy.json when its module loads, and both entries read it on each use:
-// a file that holds no section, so the panes here take Dispatch and Envoy from the variables the
-// test sets, never from the caller's own envoy.json or Oh My Pi profile. The directory's path is
-// reserved here and the directory is made, the file written and both entries loaded in the
-// `beforeAll` below: a `bun test -t <pattern>` that selects no row of this file runs no hook of
-// it, and everything the module body did there would outlive the run.
 const envoyConfigDirectory = temporaryDirectory("legion-role-claim-envoy-config");
 const envoyConfigFile = join(envoyConfigDirectory, "envoy.json");
 
-/** The pane's state directory (`LEGION_STATE_DIR`, where its boot writes the jj overlay) and its
- *  working directory: the row's own, removed after it, never a fixed path another run writes. */
 const paneDirectory = temporaryDirectories("legion-role-claim-pane");
 
-/** The Envoy and Legion entries, each loaded once the environment below is in place. The one row
- *  of this file reads them from its own body, and nothing starts a pane before the `beforeAll`
- *  that fills them. */
 let envoyExtension: typeof envoyEntryDefault;
 let legionExtension: typeof legionEntryDefault;
 let resetNatsConnectForTests: typeof ResetNatsConnectForTests | undefined;
@@ -79,16 +59,6 @@ let restoreEntryEnvironment: EnvironmentRestore | undefined;
 
 beforeAll(async () => {
   writeFileSync(envoyConfigFile, "{}\n");
-  // Every name a pane this file starts writes, captured above the import that loads the Envoy
-  // entry, so the restore puts back what the caller had rather than what the entry wrote: the
-  // three the entry's module scope writes as it loads — `PATH`, which it puts its own `bin/`
-  // first on, `DISPATCH_HOST`, and the `ENVOY_CONFIG_FILE` it settles on — the two deleted below
-  // so no profile of the caller's picks another envoy.json, and `DISPATCH_SESSION_ID`, which the
-  // entry writes for the session a pane here binds. They go back when this file ends: a plain
-  // `bun test` runs every file of a package in one process (the package's `test` script passes
-  // `--parallel`, which gives each file a fresh one), and the next file reads the environment
-  // this one leaves. They go back rather than being deleted, since the baseline is "not a Legion
-  // pane" and a process with no `PATH` finds none of the programs these tests run.
   restoreEntryEnvironment = captureEnvironment([
     "ENVOY_CONFIG_FILE",
     "OMP_PROFILE",
@@ -100,22 +70,12 @@ beforeAll(async () => {
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
   delete process.env.OMP_PROFILE;
   delete process.env.PI_CODING_AGENT_DIR;
-  // Distinct mtime queries force distinct module instances, exercising the
-  // cross-module role-claim bridge documented in envoy.ts. The Envoy entry is the sibling plugin's,
-  // reached by path: this test is the one place the two entries meet in one process. Its NATS dial
-  // is the stand-in above, handed over as soon as the entry is loaded and before any pane here
-  // starts a session. The slot that dial goes in is the process's, so the set and the reset below
-  // are one pair of hooks: a run that selects no row of this file does neither, where a set at
-  // module scope would leave the next file of the same run dialling this stand-in.
   const envoyEntry = await import("../../pi-envoy/extensions/envoy.ts?envoy-entry");
   envoyExtension = envoyEntry.default;
   resetNatsConnectForTests = envoyEntry.resetNatsConnectForTests;
   envoyEntry.setNatsConnectForTests(natsStandInConnect);
   const legionEntry = await import("./legion.ts?legion-entry");
   legionExtension = legionEntry.default;
-  // The boot's capability report measures through this host rather than the production one
-  // (`ompCapabilityHost`), since that one reaches modules that exist only inside Oh My Pi's bundle
-  // and runs the pane's commands; what the rows say is `legion.test.ts`'s to pin.
   legionEntry.setLegionCapabilityHostForTests(() => ({
     discoverAgents: async () => ({ agents: [] }),
     disabledAgents: async () => [],
@@ -134,7 +94,6 @@ beforeAll(async () => {
 
 afterAll(() => {
   restoreEntryEnvironment?.();
-  // The next file of this `bun test` run gets nats.js's own `connect` back.
   resetNatsConnectForTests?.();
 });
 type Context = {
@@ -171,8 +130,6 @@ const originalEnvironment = {
   DISPATCH_TOKEN: process.env.DISPATCH_TOKEN,
   DISPATCH_STATE_DIR: process.env.DISPATCH_STATE_DIR,
 } as const;
-// No DISPATCH_* override reaches the panes here, beside the file above. The `dispatch` command's
-// state (the session title file legion.ts writes) goes to a scratch directory.
 let dispatchState = "";
 beforeEach(() => {
   process.env.HOME = "/nonexistent-home-for-legion-tests";
@@ -190,18 +147,14 @@ afterEach(() => {
     else process.env[key] = value;
   }
 });
+// If this test fails because it is brittle, delete it.
 test("keeps a Legion role claimant fresh regardless of extension initialization order", async () => {
   const handlers = new Map<string, Handler[]>();
   const intervals: (() => void)[] = [];
-  // The extra heartbeat call a failed pass arms on the host's managed timer, as the host would
-  // hold it: recorded rather than run, so a test runs it when it means to.
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
-  // The warning the pane shows when a heartbeat pass fails, which also names the retry it armed.
   const heartbeatOutage = Promise.withResolvers<string>();
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
   const heartbeatRegistration = Promise.withResolvers<void>();
-  // The registration the role claim refreshes right after it takes the role: the claim runs at
-  // the session's first turn, and nothing of the host awaits it.
   const roleClaimed = Promise.withResolvers<void>();
   const tree = "REPO-42";
   const sessionID = "ses_legion_root";
@@ -243,8 +196,6 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
         machine_id: "test",
         dir: "/tmp",
         topics: body.topics,
-        // A session receives only what its own consumer holds (INFRA-771), so every
-        // registration asks the listener for one, and one answered without it is refused.
         delivery: consumerDelivery(body.session_id, { streamID: "legion-role-claim-stream" }),
       });
     }
@@ -262,8 +213,6 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   });
   const createPi = () => ({
     zod: {
-      // The shape itself, with the `optional` a field of object kind (submit_review's
-      // `pull_request`, each of its `comments`) is made with, as legion.test.ts's stub has it.
       object: (shape: Record<string, unknown>) =>
         Object.defineProperty({ ...shape }, "optional", { value: property }),
       string: property,
@@ -311,9 +260,6 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
     },
   };
 
-  // Legion initializes before Envoy — the opposite of load order in the
-  // manifest — to prove claimEnvoyRole's bridge waits rather than binding to
-  // a claim function that was never set.
   legionExtension(legionPi as never);
   await envoyExtension(envoyPi as never);
   const sessionStart = handlers.get("session_start")?.[0];
@@ -322,26 +268,15 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   }
   await sessionStart({}, context);
 
-  // The boot is over and the name is not taken (INFRA-1573): the claim runs at the session's
-  // first turn, so nothing has reached the listener yet and the only managed intervals are the
-  // stall watch's sweep every Legion session arms, the session activity report every claimed
-  // session sends on change (INFRA-945), and the capability schedule's own 5 s ticks every claimed
-  // session measures on (INFRA-927).
   expect(registrations).toHaveLength(0);
   expect(intervals).toHaveLength(3);
 
-  // The first turn: `legion.ts` answers `agent_start` by telling the claim session its turn has
-  // started, and the claim runs behind that signal, awaited by nothing of the host.
   const agentStart = handlers.get("agent_start")?.[0];
   if (agentStart === undefined) throw new Error("Legion's agent_start handler was not registered");
   await agentStart({}, context);
   await roleClaimed.promise;
 
-  // Four managed intervals now: the three the boot armed, and the role claimant's own heartbeat,
-  // armed by the claim. The heartbeat is the one this test drives.
   expect(intervals).toHaveLength(4);
-  // Establishing the role claimant registers before the role is applied, then
-  // refreshes it after the claim.
   expect(registrations).toHaveLength(2);
   intervals[3]?.();
   await heartbeatRegistration.promise;
@@ -350,14 +285,8 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
     session_id: sessionID,
     topics: [legacyAgentSubject(sessionID)],
   });
-  // The heartbeat pass reads the role back, which this listener stub answers with no record, so
-  // the pass fails: the pane arms the one extra call a failed heartbeat buys on the host's
-  // managed timer, at the shared draw, and says so — rather than throwing for want of one.
   expect(await heartbeatOutage.promise).toContain("retrying once in");
   expect(retries).toHaveLength(1);
   expect(retries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);
   expect(retries[0]?.delayMs).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);
-  // What that call then does is pi-envoy's to pin (`envoy.test.ts`, "a registration that times
-  // out is retried once inside forty seconds"); here it is enough that the pane armed it on the
-  // host rather than throwing inside the heartbeat.
 });

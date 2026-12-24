@@ -1,33 +1,7 @@
-// The records of the daemon API contracts a build serves, as this package's schema tests read them.
-//
-// The numbered entries' records are frozen: `fixtures/daemon-api/contract-shapes.json` holds what
-// each answer carries at each contract from the floor to L, the greatest number of
-// `released-contracts.json`, and `request-shapes.json` what each route a plugin calls reads, and
-// `answers.json` and `enumerated-fields.json` hold the rows of those entries alone. Each contract
-// change after L is one entry with one fixture, `fixtures/daemon-api/contracts/<id>_<slug>.json`,
-// which records what that entry changes and holds no number (`EntryFixture` says what it holds).
-// An entry's number is L plus its rank in the build's order, and the record of a number above L is
-// L's record with the fixture of each entry at or below it applied in that order. A build stamped
-// with main's merge order (`internal/api`'s `contractOrder`) ranks its entries by the stamp; this
-// package has no stamp, so it ranks them by id, as an unstamped daemon build does. The daemon's
-// shape gate composes records the same way (`internal/api`'s `composeEntries`), and the two are
-// held to one set of example fixtures, `testdata/entry-fixture-examples/`, each to the one record
-// those compose. The examples are test data, never among the entry fixtures of
-// `fixtures/daemon-api/contracts/`, so no count of entries includes them.
-//
-// Each operation of a fixture has one condition, read against the record before the entry: an added
-// key path, field path, domain value, answer or route is absent from it, a removed one present, and
-// an opened row of `enumerated-fields.json` present and open from no contract yet.
-// A fixture that breaks one is refused, naming the entry and the operation, because it was written
-// over another set of entries than the ones before it here: an entry that changes what another
-// added comes after that entry both in merge order and in id order.
-
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-/** The name of an entry fixture: the entry's id, the UTC time `YYYYMMDDHHMMSS` its author made
- *  it, and its slug. The directory of entry fixtures holds such files and nothing else. */
 export const ENTRY_FIXTURE_NAME = /^(\d{14})_([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
 
 const word = z.string().min(1);
@@ -60,7 +34,6 @@ const EntryAnswerRow = z.strictObject({
     .optional(),
 });
 
-/** One row an entry adds to `enumerated-fields.json`, as `EntryFixture` says. */
 const EntryEnumeratedRow = z.strictObject({
   answer: word,
   keyPath: word,
@@ -68,37 +41,6 @@ const EntryEnumeratedRow = z.strictObject({
   open: z.literal(true).optional(),
 });
 
-/**
- * One entry fixture, `fixtures/daemon-api/contracts/<id>_<slug>.json`: what one entry changes of
- * the contract, with no number in it. `go test ./internal/api -update` writes it, as what the
- * daemon serves at the entry's number less the record the entries before it compose. Every list
- * is sorted, by answer, route, key path or value, and a key with nothing to say is left out:
- *
- * - `answers`: one element for each answer the entry changes. `change` is `add` where the entry
- *   adds the answer and `remove` where it removes it, and is absent where the answer stands before
- *   and after. `noBody` is, on `add`, whether the new answer writes no body at all; otherwise it is
- *   present only where the entry changes it, and holds the value after. `addKeyPaths` and
- *   `removeKeyPaths` are the key paths of the answer's body the entry adds and removes, and
- *   `addValues` and `removeValues` the values it adds to and removes from the domain held under each
- *   key path. An added answer's record is its `addKeyPaths` and `addValues` alone, and a removed
- *   answer's element holds nothing but its `change`.
- * - `routes`: one element for each route a plugin calls whose request the entry changes, with
- *   `change` as above, and `addFieldPaths` and `removeFieldPaths` the field paths it adds and
- *   removes.
- * - `answerRows`: the rows the entry adds to `answers.json`, without `since`: the entry is their
- *   arrival. A row of an answer no row before it names is the whole row. A row of an answer a row
- *   before it names holds only the routes and the typed settings the entry adds to that row, and
- *   that row's own `noBody`. A typed setting is its key alone: it is typed from the entry on.
- *   `until: true` beside the key says the entry takes the key off the settings instead: the row's
- *   typing of it with no end, which the row before it holds, ends at the contract below the
- *   entry's number and stays where it stands in the row.
- * - `enumeratedRows`: the rows the entry adds to `enumerated-fields.json`, without `since`: one for
- *   each enumerated field the entry adds a value to or opens, its `values` being those the entry
- *   adds. A field no row before it declares is a new row. `open: true` says the entry ends the
- *   field's enumeration at its own number, the row's `openFrom`: from there a reader takes any
- *   word of a grammar no list holds. Such a row is one a row before it declares and no entry
- *   before it opened, and its `values` are empty unless the entry adds a value too.
- */
 export const EntryFixture = z.strictObject({
   answers: z.array(AnswerChange),
   routes: z.array(RouteChange),
@@ -107,8 +49,6 @@ export const EntryFixture = z.strictObject({
 });
 export type EntryFixture = z.infer<typeof EntryFixture>;
 
-/** One record of `contract-shapes.json`: one answer as one contract reads it. A record that holds
- *  no domain for an enumerated field admits no value of it, as one holding an empty domain. */
 export interface ContractShape {
   readonly contract: number;
   readonly answer: string;
@@ -135,9 +75,6 @@ export interface AnswerRow {
   }[];
 }
 
-/** One row of `enumerated-fields.json` (`internal/api`'s `EnumeratedField`). `openFrom`, absent
- *  for a field that is an enumeration at every contract, is the contract from which it is none:
- *  `values` are its domain below that contract, and a reader at or above it takes any value. */
 export interface EnumeratedFieldRow {
   readonly answer: string;
   readonly keyPath: string;
@@ -145,9 +82,6 @@ export interface EnumeratedFieldRow {
   readonly openFrom?: number;
 }
 
-/** Everything of one contract an entry fixture changes: the record of each answer and of each
- *  route at `contract`, and the rows of `answers.json` and `enumerated-fields.json` as they stand
- *  there. The example fixtures' `base.json` and `expected.json` are written in this form. */
 export interface ContractRecords {
   readonly contract: number;
   readonly records: readonly ContractShape[];
@@ -156,16 +90,12 @@ export interface ContractRecords {
   readonly enumeratedFields: readonly EnumeratedFieldRow[];
 }
 
-/** One entry fixture at its place in the build's order: `name` is its file's name without
- *  `.json` (`<id>_<slug>`), `number` the contract it is. */
 export interface NumberedEntry {
   readonly name: string;
   readonly number: number;
   readonly fixture: EntryFixture;
 }
 
-/** The order the fixtures sort lists in, which is Go's `slices.Sort` over strings for the key
- *  paths, routes and words they hold. */
 function byString(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -347,8 +277,6 @@ function applyAnswers(
         }
         held?.delete(value);
       }
-      // A domain the entry empties is no domain: a record that holds none for a field admits no
-      // value of it, as one holding an empty domain does.
       if (held?.size === 0) record.domains.delete(keyPath);
     }
     answers.set(change.answer, record);
@@ -483,10 +411,6 @@ function withAnswerRows(
   return after;
 }
 
-/** `rows` with `entry`'s rows of `enumerated-fields.json` added, each value arriving at the
- *  entry's number and each row's values sorted by value, and each row it opens open from that
- *  number; `refused` names a row that adds a value the row already holds, and a row it opens that
- *  no row before it declares or that an entry before it opened. */
 function withEnumeratedRows(
   entry: NumberedEntry,
   rows: readonly EnumeratedFieldRow[],
@@ -516,8 +440,6 @@ function withEnumeratedRows(
       }
       openFrom = entry.number;
     }
-    // The row grows value by value, as the daemon's gate grows it (`withEnumeratedRows` in
-    // `internal/api`), so a value an added row names twice is refused as one the row before held.
     const held = new Set(before?.values.map(({ value }) => value));
     for (const value of added.values) {
       if (held.has(value)) {

@@ -30,10 +30,6 @@ var ErrMalformedInterest = errors.New("malformed interest record")
 // session's own key, as it replaces a record it cannot decode.
 var ErrInterestUnbound = errors.New("the interest record is no row of its key")
 
-// boundInterest decodes value, the record stored under key, as key's interest row, keeping the
-// keys this build does not name (decodeInterestValue): a value that does not decode is the decode
-// error. A row naming another session, no machine without the stopped mark, a machine with the
-// stopped mark, or no update time is ErrInterestUnbound.
 func boundInterest(key string, value []byte) (Interest, error) {
 	item, err := decodeInterestValue(value)
 	if err != nil {
@@ -105,96 +101,27 @@ func (r *Registry) ReadInterestFromLeader(ctx context.Context, sessionID string)
 	return item, err
 }
 
-// interestRead is where readRow and getLatest read a session's row from.
 type interestRead uint8
 
 const (
-	// readCache answers from the cache, and reads the bucket as readBucket does on a miss.
 	readCache interestRead = iota
-	// readBucket reads the bucket by a direct get, whatever the cache holds.
 	readBucket
-	// readLeader reads the key's newest message from the stream's leader, markers and the headers
-	// the stream stored with it included (bus.KeyValue.NewestFromLeader): the read a write makes
-	// again after the bucket refused it at the revision a direct get reported (UpsertWithin,
-	// PlanInterestAfterConflict, removeInterestTopics).
 	readLeader
 )
 
-// getWithRevision is readRow with the row alone, for a caller that writes nothing over it.
 func (r *Registry) getWithRevision(ctx context.Context, sessionID string, read interestRead) (Interest, uint64, error) {
 	stored, revision, err := r.readRow(ctx, sessionID, read)
 	return stored.Interest, revision, err
 }
 
-// readRow is Get with the bucket revision the record it answers was read at, the revision a write
-// of the record is fenced on (putInterestAt), and the layout it is stored in, which a write over
-// it or a delete of it reads to remove the chunks it leaves unnamed: the revision the copy's fence
-// holds on a cache hit, and the record's own on a bucket read. A record this build cannot decode,
-// a record naming another session among them (ErrInterestUnbound), carries its revision too, since
-// the write that replaces it is conditional on it; which reads carry a layout is decodeEntry's to
-// say. A session the bucket holds no record for answers nats.ErrKeyNotFound at revision 0 from a
-// direct get, a session whose record a delete or purge marker ended included: this is the read of
-// a caller that writes only over a record it found, or writes nothing, and a caller that plans a
-// write over a record it found missing reads getLatest. A cache hit whose fence belongs to another
-// epoch answers 0 as well (kvwatch.Copy.FenceFor): the write that names it is refused over any
-// record the bucket holds (ErrInterestPlanConflict), and the plan made again over the bucket's own
-// row carries the revision that write needs. No record is stored under a chunk's key
-// (kvchunk.Prefix), so a session id under it is answered nats.ErrKeyNotFound with no read.
-//
-// read says where the row is read from (interestRead). readBucket reads the bucket even when the
-// cache holds the record, for a caller whose cache may be behind a write its answer must hold: one
-// reading the topics a registration on another listener has just stored (RefreshAt). The planned
-// write's own read of the row it is fenced on (UpsertPlanned) reads the bucket so too, through
-// getLatest.
-//
-// A record the direct get answers that is no row of the session's is read again from the stream's
-// leader (bus.KeyValue.GetFromLeader), and that read is what this answers, its revision included.
-// The direct get reports the first Nats-Sequence header of the message it answers, and a record
-// the server stored as its answer to a direct get of another key carries that key's header ahead
-// of its own: the read reports the source record's revision, not the one the copy is stored at.
-// A write replacing the copy at the revision the direct get reported is refused with wrong last
-// sequence on every attempt, and the session's every registration answers 503 for as long as the
-// copy stands; the leader's stream message get reports the sequence the message is stored at.
-// Only such a record costs the second read, so a session's own row is read once, as before. A
-// manifest is such a row when the view it carries for an earlier build names the session
-// (ChunkedRecordView), as every manifest this build writes does.
-//
-// A record that does read as the session's row can still be one the server wrote: a RePublish of
-// another stream naming the key's subject stores whatever body that stream was given, with that
-// stream's Nats-Sequence header, so a direct get reports it at that stream's sequence and a write
-// fenced there is refused at every attempt. readLeader, the read a write makes after such a
-// refusal, reads it from the leader with the headers it is stored with, and answers a record the
-// server wrote (bus.LeaderServerWritten) as no row of the session's (ErrInterestUnbound, wrapped in
-// ErrMalformedInterest) at the sequence it is stored at, with no layout, which the write then
-// replaces with the session's own row; and a delete or purge marker as no row (nats.ErrKeyNotFound)
-// at its own sequence, which the write replaces the same way. A writer's put the leader answers is
-// decoded as a bucket read's entry is (decodeEntry), its chunks joined.
 func (r *Registry) readRow(ctx context.Context, sessionID string, read interestRead) (storedRow, uint64, error) {
 	return r.readInterest(ctx, sessionID, read, false)
 }
 
-// getLatest is readRow for a caller that plans a write over what it read, a record it found
-// missing included (UpsertWithin, PlanInterest, UpsertPlanned): a bucket read that finds no record
-// answers a revision beside nats.ErrKeyNotFound. GetLatest's (bus.KeyValue.GetLatest) is a delete
-// or purge marker's for a record one ended, and 0 for a session whose key holds no entry at all;
-// latestStored's leader read, made where GetLatest found a value that is no row of the session's,
-// answers 0 over a marker; and readLeader's is a marker's own sequence, and 0 for a key the stream
-// holds no message for. A write planned on a deleted record therefore lands only over that very
-// delete, and one planned on no entry only where none was stored since: a write at revision 0 is
-// refused over any entry, a marker included (putInterestAt), so a plan that read a marker as
-// revision 0 would be refused until it read the leader. The marker costs a second read of the
-// bucket on every miss, and a failure of that read fails the whole read, which is why a caller
-// that writes nothing over a missing record reads readRow instead. A direct get's marker read
-// reports a marker the server copied from another key's at that key's sequence, as it reports a
-// copied row; the write fenced there is refused, and the plan made again reads the leader
-// (readLeader), which reports the sequence the marker is stored at.
 func (r *Registry) getLatest(ctx context.Context, sessionID string, read interestRead) (storedRow, uint64, error) {
 	return r.readInterest(ctx, sessionID, read, true)
 }
 
-// readInterest is readRow, and getLatest where latest is set. Every bucket read waits no longer
-// than ctx and ends at the loss of the connection it went out on (bus.BoundedOn): the read of the
-// session's key here, and the leader reads of a chunked record's chunks (decodeEntry, kvchunk.Read).
 func (r *Registry) readInterest(ctx context.Context, sessionID string, read interestRead, latest bool) (storedRow, uint64, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return storedRow{}, 0, nats.ErrKeyNotFound
@@ -257,12 +184,6 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 	return fresh, revision, nil
 }
 
-// latestStored is bus.KeyValue.GetLatest with bus.KeyValue.ReadStored's second read: a value that
-// is no row of sessionID (boundInterest) is read again from the stream's leader
-// (bus.KeyValue.GetFromLeader), and that read is what it answers, at the sequence the value is
-// stored at. A leader read that finds the key holding no value since is nats.ErrKeyNotFound at
-// revision 0, as ReadStored answers it; a write planned on it is refused over any marker the key
-// holds, and the plan made again reads the leader (readLeader).
 func latestStored(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.LatestEntry, error) {
 	read, err := kv.GetLatest(sessionID)
 	if err != nil {
@@ -353,10 +274,6 @@ func (r *Registry) AnyStopped(topic string, match func(sessionID string) bool) b
 	return found
 }
 
-// matchLocked collects the cached interests walk visits, once each (oncePerKey): a session's
-// interest can hold several patterns that match one subject, and the index visits its key once
-// per matching pattern. A registry with no index yet, which a test can build as a literal,
-// matches nothing. Callers hold r.mu.
 func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 	out := []Interest{}
 	if r.index == nil {

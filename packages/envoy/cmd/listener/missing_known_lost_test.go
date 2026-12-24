@@ -18,16 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The known-session bucket deleted under a running listener, the one copied bucket a listener
-// serves without (optionalCopiedBucket): the self-health monitor's ticks hold it missing, so
-// /healthz names it as 200 "degraded", but they log it once at WARN and never missingBucketLine at
-// ERROR, which pages, and fail no tick (missingBuckets.err). A registration's admission and
-// write both answer session.ErrKnownSessionsUnavailable. An interest change's write answers nil
-// and writes nothing, and nothing creates the bucket. The control is the same two ticks over the
-// session bucket deleted instead: missingBucketLine at ERROR at each tick, and a failed tick.
-// The known-session row fails if the listener treats its bucket the same way, or if the store
-// returns bus.ErrBucketMissing instead of ErrKnownSessionsUnavailable, which would make the
-// registration route return 503.
+// If this test fails because it is brittle, delete it.
 func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

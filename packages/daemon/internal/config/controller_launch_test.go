@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// Who launches the project's controller is the deployment's choice: the operator, with `legion
-// controller start` on a machine of theirs, unless the file says `controller: daemon`, so a
-// deployment that runs the operator's controller elsewhere keeps working with no edit.
 func TestTheOperatorLaunchesTheControllerUnlessTheFileSaysTheDaemonDoes(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
 	if err != nil {
@@ -29,10 +26,6 @@ func TestTheOperatorLaunchesTheControllerUnlessTheFileSaysTheDaemonDoes(t *testi
 	}
 }
 
-// The controller works the project's Dispatch issues — an Agent Sandbox pod's under kubernetes, a
-// pane's under tmux — so `controller: daemon` is refused where the daemon has no Dispatch to hand
-// it, naming why, and so is a value that is neither launcher, named as written only where it has a
-// key's shape, as the empty value has not.
 func TestTheControllerKeyIsRefusedWhereTheDaemonCannotLaunchOne(t *testing.T) {
 	const noDispatch = "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
 	for _, tc := range []struct {
@@ -51,11 +44,6 @@ func TestTheControllerKeyIsRefusedWhereTheDaemonCannotLaunchOne(t *testing.T) {
 	}
 }
 
-// The controller's pod is sized as an issue pod is, by its own key under
-// runtime.kubernetes.resources, which only a daemon that launches the controller reads: under
-// `controller: operator` the key would size nothing, so it is refused, naming why, an entry that
-// sets no field included — and only the key the file wrote is, never the default every settled
-// block holds for the controller.
 func TestTheControllersPodIsSizedOnlyWhereTheDaemonLaunchesIt(t *testing.T) {
 	const sized = "    resources: {controller: {cpu: 2, memory: 8Gi}}\n"
 	cfg, err := LoadForValidation(writeConfigFile(t, "controller: daemon\n"+kubernetesFile+sized), noEnv)
@@ -90,14 +78,6 @@ func TestTheControllersPodIsSizedOnlyWhereTheDaemonLaunchesIt(t *testing.T) {
 	}
 }
 
-// The controller's pod runs as an account of its own where runtime.kubernetes.pod names one
-// (controller_service_account), beside the one every other pod runs as, which only a daemon that
-// launches the controller reads: under `controller: operator` the key would name the account of
-// no pod, so it is refused, naming why, as resources.controller is. A file that names none settles
-// it empty, which leaves the controller on service_account. Like service_account, it may be
-// neither blank nor a ${…} placeholder nothing expands. And it must be a ServiceAccount's name:
-// no pod at boot runs as it (the image probe's runs as service_account), so the loader is the one
-// place before the controller's launch that can refuse a name the API server would.
 func TestTheControllersServiceAccountIsReadOnlyWhereTheDaemonLaunchesIt(t *testing.T) {
 	const named = "    pod: {service_account: legion-worker, controller_service_account: legion-controller}\n"
 	cfg, err := LoadForValidation(writeConfigFile(t, "controller: daemon\n"+kubernetesFile+named), noEnv)

@@ -27,6 +27,7 @@ type (
 	cliBinding        = CLIBinding
 	dataCheck         = DataCheck
 	delegationWrite   = DelegationWrite
+	scopeRule         = ScopeRule
 
 	routeIndexPosition = RouteIndexPosition
 	routeAnswer        = StatusBody
@@ -54,8 +55,7 @@ const (
 	asOfCaller      = AsOfCaller
 	asOfMemberReads = AsOfMemberReads
 
-	bothVersions = BothVersions
-	onlyV2       = OnlyV2
+	onlyV2 = OnlyV2
 
 	kindCollection  = KindCollection
 	kindLog         = KindLog
@@ -91,13 +91,16 @@ const (
 	projectPathSession        = ProjectPathSession
 	projectPathMarkedDocument = ProjectPathMarkedDocument
 
-	sightUnset        = SightUnset
-	sightPath         = SightPath
-	sightFiltered     = SightFiltered
-	sightUntilPrivate = SightUntilPrivate
-	sightOpenOnly     = SightOpenOnly
-	sightOwn          = SightOwn
-	sightDeployment   = SightDeployment
+	noScopeRule          = NoScopeRule
+	controllerRule       = ControllerRule
+	sightUnset           = SightUnset
+	sightPath            = SightPath
+	sightFiltered        = SightFiltered
+	sightUntilPrivate    = SightUntilPrivate
+	sightOpenOnly        = SightOpenOnly
+	sightOwn             = SightOwn
+	sightDeployment      = SightDeployment
+	sightProjectSettings = SightProjectSettings
 
 	documentOwnerNone    = DocumentOwnerNone
 	documentOwnerIssue   = DocumentOwnerIssue

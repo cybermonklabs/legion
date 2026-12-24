@@ -25,8 +25,6 @@ const (
 	anchorsPkg  = "example.com/m/wire/anchors"
 )
 
-// anchorsMap moves the anchor family of package model, its test file included, into package
-// anchors, with forwarders at model where aliases is set.
 func anchorsMap(aliases bool) manifest.Manifest {
 	return manifest.Manifest{
 		ID: anchorsID, Kind: manifest.GoDeclExtract,
@@ -123,9 +121,6 @@ type Unmoved struct{ ID string }
 func Describe(a Anchor) string { return fmt.Sprint(a.Version, a.Label()) }
 `
 
-// modelFiles is a module whose package model holds the anchor family, a production method on
-// Anchor in a file of its own, the anchor tests the map moves, tests that stay, and callers of
-// model in another package and in model's external test package.
 func modelFiles() map[string]string {
 	return map[string]string{
 		"go.mod":                        "module example.com/m\n\ngo 1.27\n",
@@ -160,7 +155,6 @@ var Kept = model.Unmoved{}
 	}
 }
 
-// lacks fails the test where content holds any of unwanted.
 func lacks(t *testing.T, name, content string, unwanted ...string) {
 	t.Helper()
 	for _, u := range unwanted {
@@ -170,7 +164,6 @@ func lacks(t *testing.T, name, content string, unwanted ...string) {
 	}
 }
 
-// sameBlobs fails the test where any of paths is not the same object in a and b.
 func sameBlobs(t *testing.T, dir, a, b string, paths ...string) {
 	t.Helper()
 	for _, p := range paths {
@@ -180,8 +173,6 @@ func sameBlobs(t *testing.T, dir, a, b string, paths ...string) {
 	}
 }
 
-// refusedAs fails the test unless err is a refusal of kind whose subject starts with subject,
-// with a Next line.
 func refusedAs(t *testing.T, err error, kind, subject string) *refuse.Refusal {
 	t.Helper()
 	var refusal *refuse.Refusal
@@ -200,6 +191,7 @@ func TestGoExtractTransform(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("moves the declarations and their methods and leaves forwarders", func(t *testing.T) {
+		t.Parallel()
 		r, dir, tree := repo(t, modelFiles())
 		got, err := transform.Apply(ctx, r, tree, anchorsMap(true))
 		if err != nil {
@@ -252,6 +244,7 @@ func TestGoExtractTransform(t *testing.T) {
 	})
 
 	t.Run("moves an entire const block without changing iota values", func(t *testing.T) {
+		t.Parallel()
 		files := modelFiles()
 		files[modelDir+"/model.go"] = strings.Replace(modelGo, "KindQuote Kind = iota\n\tKindMark", "_ Kind = iota\n\tKindQuote\n\tKindMark", 1)
 		files["api/kinds.go"] = `package api
@@ -272,9 +265,7 @@ var _ [2 - model.KindMark]struct{}
 	})
 
 	t.Run("without aliases every reference moves to the destination", func(t *testing.T) {
-		// The analysis types package wait as a package with no members, so a value received
-		// through wait.Receive and the type wait.Queue are invalid there: go/types records no use
-		// of the type such a value is asserted to, nor of wait.Queue's type argument.
+		t.Parallel()
 		files := modelFiles()
 		files["internal/wait/wait.go"] = `// Package wait waits for values on channels.
 package wait
@@ -416,6 +407,7 @@ func TestReceived(t *testing.T) {
 	})
 
 	t.Run("a moved external test calls a test method through an imported function", func(t *testing.T) {
+		t.Parallel()
 		const external = "external_test.go"
 		for _, row := range []struct {
 			name, file, receiver string
@@ -816,9 +808,6 @@ func TestGoExtractRefusalKindsNameOffendingLines(t *testing.T) {
 		files["go.mod"] = "module example.com/m\n\ngo 1.27\n"
 		return files
 	}
-	// The analysis types package wait as one with no members, so go/types visits no key of a
-	// wait.Table literal: legion-carry can neither tell whether a bare key names a field or a
-	// value, nor bind a name inside a function literal in a key.
 	const waitTable = "package wait\n\n// Table maps kinds to names.\ntype Table map[int]string\n"
 	kindMark := extractMap(nil, nil, false)
 	kindMark.Consts = []string{"KindMark"}

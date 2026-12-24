@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The record keeps the newest completed run of ci-ok's that began before contracts.CIOKEvidenceEnd
-// beside a later own run of the name (Check.BeforeCIOKEnd): through the later run's progress to its
-// end, and where the earlier run arrives after the later one, which re-arms a settled record as any
-// change the check states settler reads does. A run that began before the end and completed after
-// it is one from before the end by its start, and decides its check itself. Two pull requests'
-// records at one commit, one holding each run, fold to the same kept run in either order.
 func TestTheRecordKeepsTheCIOKRunFromBeforeTheEndBesideALaterOne(t *testing.T) {
 	t.Parallel()
 	s := &Store{clock: clocktest.New(time.Date(2026, time.December, 20, 0, 0, 0, 0, time.UTC))}

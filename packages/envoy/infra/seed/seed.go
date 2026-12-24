@@ -32,22 +32,10 @@ import (
 // A new store implements Store, joins the stores map in cmd/envoy-infra/main.go and runs
 // testStoreContract (store_contract_test.go).
 type Store interface {
-	// Label names the version the store serves by default, in check's and verify's lines.
 	Label() string
-	// Describe reports, from the secret's metadata alone, whether it exists, whether it is
-	// scheduled for deletion and when, and which version the store names as its default.
 	Describe(ctx context.Context, name string) (Description, error)
-	// Versions counts every version the secret holds, deprecated ones included.
 	Versions(ctx context.Context, name string) (int, error)
-	// Put writes value as the secret's first version and returns its version id. An error with a
-	// version id means that version was written; one matching ErrRefused means nothing was, since
-	// another writer's first version is already there; any other may follow a write that landed.
-	// A store's Put must refuse a second first version with an error matching ErrRefused, or two
-	// overlapping generate runs both write and the second's seed is served (testStoreContract).
 	Put(ctx context.Context, name string, value []byte) (version string, err error)
-	// Current reads the version the store serves by default. The value is the caller's, who
-	// clears it once read. When the store finds no version to serve, the error matches
-	// ErrNotServed; when it names one it will not serve, the error is an *Unserved.
 	Current(ctx context.Context, name string) (version string, value []byte, err error)
 }
 
@@ -61,7 +49,7 @@ type Version struct{ ID, State string }
 type Description struct {
 	Exists, ScheduledForDeletion bool
 	DeletionDate                 string
-	Default                      *Version // nil when the store names no version as its default
+	Default                      *Version
 }
 
 // Unserved is a Store's Current error when the version the store names as its default is one it
@@ -92,14 +80,10 @@ var ErrMismatch = errors.New("seed: the stored value does not derive the public 
 // serve, such as a disabled newest version on Secret Manager, is a failure of its own.
 var ErrNotServed = errors.New("seed: the store serves no version")
 
-// notServed is a store's error that reads as its own and matches ErrNotServed.
 type notServed struct{ error }
 
 func (notServed) Is(target error) bool { return target == ErrNotServed }
 
-// readBackWaits are the pauses generate takes, in turn, while the store does not yet show the
-// version it wrote: both stores' reads are eventually consistent, Secrets Manager's and Secret
-// Manager's listings and its latest alias, so a listing or a read right after a write can miss it.
 var readBackWaits = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
 type refusal struct{ msg string }
@@ -111,8 +95,6 @@ func refuse(format string, args ...any) error {
 	return &refusal{msg: fmt.Sprintf(format, args...)}
 }
 
-// afterWrite is an error once Put has returned. It wraps nothing, so no store error it quotes can
-// make it a refusal.
 type afterWrite struct{ msg string }
 
 func (e *afterWrite) Error() string { return e.msg }
@@ -121,10 +103,6 @@ func afterWritef(format string, args ...any) error {
 	return &afterWrite{msg: fmt.Sprintf(format, args...)}
 }
 
-// seededName refuses a secret's name that holds an nkey seed (bus.HoldsSeed), naming no part of it:
-// every line, refusal and error after a write that a mode or a store makes quotes the name, and the
-// exported API, unlike the command, takes the name as its caller gives it. Check, Generate, Verify
-// and each store's methods call it first.
 func seededName(name string) error {
 	if bus.HoldsSeed(name) {
 		return refuse("the secret's name holds an nkey seed, which is never a secret's name (not echoed)")
@@ -151,8 +129,6 @@ func Check(ctx context.Context, s Store, name string) (string, error) {
 	return defaultLine(name, s.Label(), d.Default), nil
 }
 
-// defaultLine is Check's line for a secret that exists: that the store names no default version,
-// the version it names, or that version and the state that keeps the store from serving it.
 func defaultLine(name, label string, v *Version) string {
 	switch {
 	case v == nil:
@@ -163,7 +139,6 @@ func defaultLine(name, label string, v *Version) string {
 	return fmt.Sprintf("%s: present; %s: yes (version %s)", name, label, v.ID)
 }
 
-// existing refuses a secret that is absent or scheduled for deletion.
 func existing(d Description, name string) error {
 	if !d.Exists {
 		return refuse("%s does not exist. The consumer declares it, with no value; apply that declaration first", name)
@@ -174,8 +149,6 @@ func existing(d Description, name string) error {
 	return nil
 }
 
-// pythonDate is t in loc as Python's str prints a datetime: microseconds only when there are some,
-// then the offset as ±hh:mm. check prints a deletion date in this form.
 func pythonDate(t time.Time, loc *time.Location) string {
 	t = t.In(loc)
 	text := t.Format("2006-01-02 15:04:05")
@@ -209,8 +182,6 @@ func Generate(ctx context.Context, s Store, name string, announce func(publicKey
 		return "", "", err
 	}
 	if v := d.Default; v != nil {
-		// The listing below is eventually consistent; the default the metadata names is a witness
-		// it cannot miss, so it is refused first, served or not.
 		what := fmt.Sprintf("serves version %s by default (%s)", v.ID, s.Label())
 		if v.State != "" {
 			what = fmt.Sprintf("holds version %s, which %s names though it is %s", v.ID, s.Label(), v.State)
@@ -272,11 +243,6 @@ func Generate(ctx context.Context, s Store, name string, announce func(publicKey
 	return publicKey, version, nil
 }
 
-// readBack lists the secret's versions after generate wrote version, then reads the version the
-// store serves by default. A listing of no version, or a store serving none, is a store that has
-// not caught up with the write yet, so it looks again after each of readBackWaits. More than one
-// version is another writer's race at once; so is a version served by default other than the
-// written one, which the caller reports. Every error is an error after the write.
 func readBack(ctx context.Context, s Store, name, version string) (read string, stored []byte, err error) {
 	for attempt := 0; ; attempt++ {
 		held, err := s.Versions(ctx, name)
@@ -374,8 +340,6 @@ type StoreType struct {
 // Stores are the store types the command's --store names, by that name.
 type Stores map[string]StoreType
 
-// mode is one of the command's modes. It prints its result on stdout and returns its error; a
-// result it cannot print is an error too, so the command never exits 0 having said nothing.
 type mode func(ctx context.Context, s Store, name, publicKey string, stdout io.Writer) error
 
 var modes = map[string]mode{
@@ -396,8 +360,6 @@ var modes = map[string]mode{
 	},
 }
 
-// printResult prints the result line of a mode that writes nothing, then returns err. A line it
-// cannot print leaves the caller with no result, so that is a refusal: running again is safe.
 func printResult(stdout io.Writer, name, line string, err error) error {
 	if _, printErr := fmt.Fprintln(stdout, line); printErr != nil {
 		return refuse("%s: could not print the result: %v", name, printErr)
@@ -405,10 +367,6 @@ func printResult(stdout io.Writer, name, line string, err error) error {
 	return err
 }
 
-// generateMode prints the public key on stdout before the write, so it is on the terminal whatever
-// the write and the checks after it do, the process ending among them, and the version id once the
-// write was tried: "unknown" when Put answered no version. A key it cannot print stops it before
-// the write; a version id it cannot print is a failure after the write.
 func generateMode(ctx context.Context, s Store, name, _ string, stdout io.Writer) error {
 	announced := false
 	_, version, err := Generate(ctx, s, name, func(publicKey string) error {
@@ -419,7 +377,6 @@ func generateMode(ctx context.Context, s Store, name, _ string, stdout io.Writer
 		return nil
 	})
 	if !announced || errors.Is(err, ErrRefused) {
-		// A refusal after the key was printed is a write the store refused: no version holds the key.
 		return err
 	}
 	if version == "" {
@@ -453,8 +410,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 	names := slices.Sorted(maps.Keys(stores))
 
 	fs := flag.NewFlagSet("envoy-infra seed", flag.ContinueOnError)
-	// Parse's own messages echo an undefined flag word whole, and a seed pasted with a leading dash
-	// would be that word, so Parse writes nowhere and Command prints every problem and the usage.
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	var store, name, region, account, publicKey string
@@ -464,8 +419,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 	fs.StringVar(&account, "expect-account", "", "refuse, before any other call, unless the credentials are this account's, "+
 		"for a store that has accounts (below)")
 	fs.StringVar(&publicKey, "public-key", "", "verify only: the U… public key the stored seed must derive")
-	// The usage, a problem with the arguments and the outcome go to stderr, where a failed write
-	// has nowhere left to be told; the exit code still says what happened.
 	printUsage := func() {
 		_, _ = fmt.Fprint(stderr, usageText)
 		fs.SetOutput(stderr)
@@ -492,7 +445,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 	}
 	run, ok := modes[mode]
 	if !ok {
-		// Not echoed: a seed pasted in its place must not reach the terminal.
 		return usage("the mode is check, generate or verify")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -501,15 +453,10 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 			printUsage()
 			return 0
 		case strings.HasPrefix(err.Error(), "flag needs an argument: -"):
-			// The flag package says this only of a flag it defines, so the name is one of ours.
 			return usage(err.Error())
 		}
 		return usage("a flag this command does not take, or a malformed one (not echoed: a seed may have been pasted there)")
 	}
-	// A flag's value reaches the result lines, the refusals and the store's requests (--name is
-	// every line's subject and the secret id it sends, --region the endpoint the SDK resolves), so a
-	// value that holds an nkey seed (bus.HoldsSeed), whole or inside it, is refused naming the
-	// flag, before the store opens. Visit visits the flags in name order.
 	given := map[string]bool{}
 	var seeded []string
 	fs.Visit(func(f *flag.Flag) {
@@ -534,7 +481,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 	case mode != "verify" && given["public-key"]:
 		return usage("--public-key is accepted by verify only")
 	case given["expect-account"] && account == "":
-		// `--expect-account "$ACCOUNT"` with the variable unset would otherwise skip the check.
 		return usage("--expect-account is given empty; it is a 12-digit AWS account id, or leave the flag out")
 	}
 	if mode == "generate" && nullDevice(stdout) {
@@ -554,10 +500,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 	return exitCode(stderr, run(ctx, s, name, publicKey, stdout))
 }
 
-// nullDevice reports whether w is the null device, comparing its device and inode numbers with
-// os.DevNull's (os.SameFile, on Unix). A closed stdout is the null device too: the Go runtime opens a
-// closed fd 0-2 on it at start (runtime/fds_unix.go checkfds). A writer that is no file, or a file
-// that cannot be stat'd, is not: a write that then fails is caught where generate prints.
 func nullDevice(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
@@ -571,10 +513,6 @@ func nullDevice(w io.Writer) bool {
 	return err == nil && os.SameFile(got, null)
 }
 
-// exitCode writes err on stderr and returns the command's exit code: 0 for none; 1 for ErrMismatch,
-// whose line is already on stdout, so it writes nothing; 2 for a refusal; and 1 for any other error,
-// which comes after a write. A write to stderr that fails has nowhere left to be told, and the exit
-// code says what happened without it.
 func exitCode(stderr io.Writer, err error) int {
 	switch {
 	case err == nil:

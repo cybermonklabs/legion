@@ -1,10 +1,3 @@
-/**
- * The writing boxes the textarea list specs (`textarea-list-*.e2e.ts`,
- * `textarea-box-heights.e2e.ts`) drive: each box's name, how a row opens it, how a row sets and
- * reads its caret, and where its send goes and how a row reads what Dispatch stored or delivered
- * for it.
- */
-
 import { getSentMessages } from "./agents";
 import { getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
@@ -16,10 +9,6 @@ import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page } from "./test";
 import { ANCHOR, type BoxWorld, SESSION } from "./writing-boxes";
 
-/** Every textarea where a person writes, the new issue page's line at the foot of its outline
- *  last. The Message box and that line set the new issue page for the context
- *  (`withIssuePage`), so a row that opens the boxes one after another in one page opens them in
- *  this order: the boxes of the default issue page before both. */
 export const boxes = [
   "comment",
   "reply",
@@ -33,21 +22,14 @@ export const boxes = [
 ] as const;
 export type Box = (typeof boxes)[number];
 
-/** Enter sends in the live composer and on the new issue page's line, so their newline key is
- *  Shift+Enter. Every other box, the default issue page's comment box among them, sends on
- *  Ctrl/Cmd+Enter and adds a line on Enter. */
 export function sendsOnEnter(box: Box): boolean {
   return box === "agent live composer" || box === "issue page composer";
 }
 
-/** The box's newline key: Shift+Enter where Enter sends, else Enter. */
 export function newlineKey(box: Box): "Enter" | "Shift+Enter" {
   return sendsOnEnter(box) ? "Shift+Enter" : "Enter";
 }
 
-/** Writes `text` into `field` as a restored draft does, in one write of the box's value: `fill`
- *  types it as input, which on a text of the box's size outlasts Playwright's 45 s action
- *  timeout. */
 export async function load(field: Locator, text: string): Promise<void> {
   await field.evaluate((textarea, value) => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
@@ -70,7 +52,6 @@ export async function openBox(page: Page, world: BoxWorld, box: Box) {
     await page.goto("/");
     scope = await askCard(page, world.ask);
     if (box === "decline note") {
-      // The card offers Decline to answer in the menu its split button's chevron opens.
       await pressMenuItem(scope, "decline");
       scope = page.getByRole("dialog", { name: "Decline to answer" });
       field = scope.getByRole("textbox", { name: "Note (optional)" });
@@ -115,7 +96,6 @@ export async function openBox(page: Page, world: BoxWorld, box: Box) {
   return { field, scope };
 }
 
-/** Focuses `field` and puts its caret at `at`. */
 export async function caret(field: Locator, at: number) {
   await field.focus();
   await field.evaluate((element, offset) => {
@@ -124,7 +104,6 @@ export async function caret(field: Locator, at: number) {
   }, at);
 }
 
-/** `field` keeps the focus, with its caret at `at`. */
 export async function expectCaret(field: Locator, at: number) {
   await expect(field).toBeFocused();
   expect(
@@ -135,15 +114,12 @@ export async function expectCaret(field: Locator, at: number) {
   ).toEqual([at, at]);
 }
 
-/** Every string in `value`, however deep. */
 export function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (value === null || typeof value !== "object") return [];
   return Object.values(value).flatMap(strings);
 }
 
-/** Where `box` sends its draft: the end of the path its send POSTs to, and a read of what
- *  Dispatch stored or delivered for it. */
 export function sendTarget(world: BoxWorld, box: Box) {
   if (box === "ask answer" || box === "decline note") {
     return {
@@ -164,8 +140,6 @@ export function sendTarget(world: BoxWorld, box: Box) {
   };
 }
 
-/** Sends `field`'s draft with its box's send key, and reads `markdown` in what Dispatch stored or
- *  delivered for it. */
 export async function expectSent(
   page: Page,
   world: BoxWorld,

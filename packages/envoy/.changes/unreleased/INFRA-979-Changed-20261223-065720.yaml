@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  `events.issue_roots`, `events.issue_roots_public`, `events.first_starts` and
+  `events.first_starts_public` read stored rows: every minute a refreshable view stores each issue's
+  tree as time intervals and its first start in `events.tree_fact_rows`, from `events.issue_facts
+  FINAL` with the live views' rules, and a read of any `at` reads one row per issue by the table's
+  key. On a store of 3 million facts over 25,000 issues, one issue's tree takes about 60 ms instead
+  of 4.7 s as `legion_dispatch_reader`. A stored answer is as of the newest whole snapshot, so a
+  fact reaches the views within a minute of its write. The reads stay out of ClickHouse's query
+  condition cache whatever the reader's roles and settings, and a read with no whole snapshot left
+  fails with an error that names `events.tree_fact_rows`. The views' names, parameters, columns and
+  grants do not change. Migration `20261223065720_tree_facts_stored` stores the first snapshot
+  itself and needs no grant the schema login lacks.
+time: 2026-12-23T06:57:20Z
+custom:
+    Issue: INFRA-979

@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// Each v2 read has a driven request, even where the main-side v1 drive's SQL assertion
-// applies unchanged. New paths and query keys are written explicitly where they differ.
 func init() {
 	copyRead := func(v2, v1, target string) {
 		drive := readRowDrives["GET /api/v1"+v1]
@@ -42,8 +40,6 @@ func init() {
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
-	// The body read sends the blocks read's one statement (itemBlockRowsQueries), which joins
-	// comment_block_state.
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
@@ -103,7 +99,6 @@ func init() {
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
-	// Even when the first reader populated the response cache, the handler reads its watermark.
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
@@ -113,10 +108,13 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
-	// P's command-bar run, which the seed stopped (driveWorld.stoppedGoingRun): its owner's read of
-	// the run, and of its frames, whose stream sends the stopped run's ending and closes.
 	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
+	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
+		target:    "/api/v2/going-runs/$goingRun/plan",
+		statement: statementOf(`\bfrom\s+going_plans\s+p\b`),
+		status:    http.StatusNotFound,
+	}
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
@@ -125,10 +123,6 @@ func init() {
 	readRowDrives["GET /api/v2/openapi"] = rowDrive{
 		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
-	// Rows served at both versions by one declaration take the same drive at each mount. The CI
-	// verification stamp's head is of driveRepo, the drive issue's repository by its project's
-	// default, and the drive's CI reader stamps every head (stampedCIStamps); the read resolves
-	// that repository through the walk of the issue's chain (refs.IssueRepoTerms).
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
@@ -140,8 +134,6 @@ func init() {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}
 	}
-	// A deployment reads the map from dashboard_assets through the router's asset store; the
-	// drive's store is a fake that holds its map in memory.
 	readRowDrives["GET /api/v2/source-maps/{file}"] = rowDrive{
 		target:     "/api/v2/source-maps/" + driveSourceMap,
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
@@ -158,16 +150,12 @@ func init() {
 	for _, pattern := range []string{"/credential-grants", "/credential-requests"} {
 		key := "GET /api/v2" + pattern
 		drive := readRowDrives[key]
-		drive.target = "/api/v2" + pattern // the one caller needs no approver=me selector
+		drive.target = "/api/v2" + pattern
 		if pattern == "/credential-requests" {
 			drive.status = http.StatusNotFound
 		}
 		readRowDrives[key] = drive
 	}
-	// One row serves the covered repositories at both versions. It answers two callers alone
-	// (provesServiceAlone): a verified service-account token, and the broker token of an account
-	// entry that names no person and no project. Every credential of both pairs acts for P, so
-	// each is refused before the handler reads anything.
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		readRowDrives["GET "+version+"/covered-repositories"] = rowDrive{
 			target:     version + "/covered-repositories",
@@ -175,9 +163,27 @@ func init() {
 			status:     http.StatusForbidden,
 		}
 	}
-	// The project's repositories, served at /api/v2 alone, answer a verified service-account token
-	// whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names alone, and every
-	// credential of both pairs acts for P, so each is refused before the handler reads anything.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/projects/{key}/access"] = rowDrive{
+			target:    version + "/projects/$project/access",
+			statement: statementOf(`\bfrom\s+project_access\s+listed\b`),
+		}
+		readRowDrives["GET "+version+"/members"] = rowDrive{
+			target:     version + "/members",
+			fromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
+			status:     http.StatusForbidden,
+		}
+		for _, answer := range []struct{ pattern, target string }{
+			{"/access/person", "/access/person?person=$person"},
+			{"/projects/{key}/membership", "/projects/$project/membership?person=$person"},
+		} {
+			readRowDrives["GET "+version+answer.pattern] = rowDrive{
+				target:     version + answer.target,
+				fromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",
+				status:     http.StatusForbidden,
+			}
+		}
+	}
 	readRowDrives["GET /api/v2/access/projects/{key}/repositories"] = rowDrive{
 		target:     "/api/v2/access/projects/$project/repositories",
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",

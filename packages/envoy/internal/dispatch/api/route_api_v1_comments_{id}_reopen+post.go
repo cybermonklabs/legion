@@ -13,10 +13,11 @@ var _ = declareRoute(routeDecl{
 	Sight:   sightPath,
 	Description: "Reopen a resolved comment thread. The reopen records the writer: a session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing." +
 		" To reopen a thread, name its root comment, not a reply or a comment in an ask thread.",
-	Handler:    (*server).reopenComment,
-	Reread:     (*server).rereadComment,
-	Successor:  successorIs(http.MethodPut, "/comments/{id}/state"),
-	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	Shape:      routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: actorInput{}, OptionalRequest: true},
+	Handler:     (*server).reopenComment,
+	GoingExempt: goingWriteLeftOutToolCall,
+	Reread:      (*server).rereadComment,
+	Successor:   successorIs(http.MethodPut, "/comments/{id}/state"),
+	WriteClass:  scopeProject,
+	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	Shape:       routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: actorInput{}, OptionalRequest: true},
 })

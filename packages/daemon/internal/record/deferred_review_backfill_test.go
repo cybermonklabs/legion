@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// A stuck review's wait is due once its reviewer's completion is older than the sweep's cutoff
-// (dueReviewRows, completed_at <= the cutoff). Before the backfill a completion a daemon older than
-// 0026 wrote holds the zero time, so its wait is due at once. The backfill keeps that: the
-// reviewer's row is no implementer's row at a step, so it gets 1970-01-01T00:00:00.001Z. A time at
-// the row's raise, ten minutes before the sweep, would leave the wait undue for twenty minutes more.
 func TestABackfilledStuckReviewIsDueAsTheZeroTimeIs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -14,17 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A step that runs together with the step before it keeps that mark in the store (PlanStep.Together,
-// plan_steps.together): PutPlan writes it, Plan and PlanStepsOf read it back, a carry copies it
-// with where each task stands and without, and the steps the record names (NamedSteps) print as
-// the plan gave them (plan.Written) while each keeps its own place. A step row written in the
-// columns of the release before, which names no mark, reads as not joined, and a write that marks
-// the first step of a task is refused by the store's check, since that step runs together with no
-// step before it.
-//
-// The fault it catches is a read, a write or a carry that drops the mark, which would walk a join
-// as steps one after the other and compare a later version that gives the join again as a change.
 func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := joinedPlan(planIssue, 1)

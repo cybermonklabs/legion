@@ -1,10 +1,3 @@
-// broker_values_line_test.go drives every broker-answer value this CLI prints to a terminal -
-// request and grant ids, a request's state, who decided it and the broker's sentence about it, the
-// approver a pending request waits on, the ids enroll, a pod's enrolment and a sign-in print, a
-// pod refusal's code, and the cells of the machine and grant tables - with a control character in
-// it, each of which must print on one line. The ids register prints are driven in
-// hostmode_linux_test.go (TestRegisterPrintsTheBrokersEnrollmentOnOneLine), beside register's
-// other tests, since register takes the helper's answer only on Linux.
 package main
 
 import (
@@ -32,11 +25,8 @@ import (
 // line of its own and then rewrite it.
 const forged = "v-1\nagent-secrets: FORGED\x1b[2K"
 
-// quotedForged is forged as each line must print it.
 var quotedForged = strconv.Quote(forged)
 
-// everyLineIsOne fails for a line of out that holds a control character inside it, and for out
-// that does not name the forged value Go-quoted at least want times.
 func everyLineIsOne(t *testing.T, what, out string, want int) {
 	t.Helper()
 	for _, line := range strings.SplitAfter(out, "\n") {
@@ -49,8 +39,6 @@ func everyLineIsOne(t *testing.T, what, out string, want int) {
 	}
 }
 
-// forgedBroker answers each route with the body the test gives it, and 404 for any other (the
-// settings call among them, so a source names the broker alone).
 func forgedBroker(t *testing.T, bodies map[string]any) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,14 +61,6 @@ func forgedBroker(t *testing.T, bodies map[string]any) *httptest.Server {
 	return srv
 }
 
-// reachedAs is srv's address with its host spelled host, a name this test resolves itself: for
-// the rest of t, each request this process sends to host and srv's port through
-// http.DefaultTransport, which the CLI's broker client sends through (newClient leaves its
-// Transport unset), dials srv's own listener and takes no proxy. Every other request goes on as
-// it would. So no machine decides whether a request to that name reaches srv. A name the machine
-// resolves would not do: Go does not match localhost. to the usual /etc/hosts entry, which
-// spells localhost with no dot, so that spelling goes to the machine's DNS, which answers it, or
-// not, as that machine is set up.
 func reachedAs(t *testing.T, srv *httptest.Server, host string) string {
 	t.Helper()
 	at, err := url.Parse(srv.URL)
@@ -123,7 +103,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"request", "--reason", "need it", "SOME_SECRET"}, &stdout, &stderr); code != exitPending {
 			t.Fatalf("request = %d (stderr %q), want %d", code, stderr.String(), exitPending)
 		}
-		// request_id, detail and the approver.
 		everyLineIsOne(t, "request's stdout", stdout.String(), 3)
 	})
 	t.Run("request, a state the broker made up", func(t *testing.T) {
@@ -140,7 +119,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"request", "--reason", "need it", "--ttl", "60s", "SOME_SECRET"}, &stdout, &stderr); code != 1 {
 			t.Fatalf("request --ttl = %d (stderr %q), want 1", code, stderr.String())
 		}
-		// The request id and the grant id the refusal names.
 		everyLineIsOne(t, "request --ttl's stderr", stderr.String(), 2)
 	})
 	t.Run("status", func(t *testing.T) {
@@ -152,7 +130,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"status", "req-1"}, &stdout, &stderr); code != 0 {
 			t.Fatalf("status = %d (stderr %q), want 0", code, stderr.String())
 		}
-		// session, reason, secrets, grant_id, decided_by and detail.
 		everyLineIsOne(t, "status's stdout", stdout.String(), 6)
 	})
 	t.Run("status, pending", func(t *testing.T) {
@@ -173,7 +150,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"self"}, &stdout, &stderr); code != 0 {
 			t.Fatalf("self = %d (stderr %q), want 0", code, stderr.String())
 		}
-		// The enrollment, its kind and operator, and each grant's two ids.
 		everyLineIsOne(t, "self's stdout", stdout.String(), 7)
 	})
 	t.Run("the exec form, denied", func(t *testing.T) {
@@ -182,7 +158,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"--reason", "need it", "SOME_SECRET", "--", "true"}, &stdout, &stderr); code != exitDenied {
 			t.Fatalf("the exec form = %d (stderr %q), want %d", code, stderr.String(), exitDenied)
 		}
-		// The request id and the broker's sentence on the denied line.
 		everyLineIsOne(t, "the exec form's stderr", stderr.String(), 2)
 	})
 	t.Run("the exec form, still pending", func(t *testing.T) {
@@ -193,15 +168,10 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"--wait", "0s", "--reason", "need it", "SOME_SECRET", "--", "true"}, &stdout, &stderr); code != exitPending {
 			t.Fatalf("the exec form = %d (stderr %q), want %d", code, stderr.String(), exitPending)
 		}
-		// The request id on the waiting line, the approver, and the id twice on the line that
-		// says nothing was run.
 		everyLineIsOne(t, "the exec form's stderr", stderr.String(), 4)
 	})
 }
 
-// TestTheTablesPrintTheBrokersValuesOnOneLine: a cell of the grant and machine tables is the
-// broker's value as it came where it holds no control character, and Go-quoted where it holds
-// one, a tab among them, which would split the cell.
 func TestTheTablesPrintTheBrokersValuesOnOneLine(t *testing.T) {
 	t.Parallel()
 	slot := forged
@@ -302,9 +272,6 @@ func TestTheBrokersValuesPrintNothingBesideACredentialedAddress(t *testing.T) {
 	})
 }
 
-// TestTheEnrollmentIDsPrintOnOneLine: the enrollment enroll and a pod's enrolment print, which the
-// broker made, prints as it came where it holds no control character and Go-quoted where it holds
-// one. TestRegisterPrintsTheBrokersEnrollmentOnOneLine does the same for register.
 func TestTheEnrollmentIDsPrintOnOneLine(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at broker_values_line_test.go:309).
 	t.Run("enroll", func(t *testing.T) {
@@ -378,13 +345,6 @@ func TestTheEnrollmentIDsPrintOnOneLine(t *testing.T) {
 	})
 }
 
-// TestTheExecFormNamesARequestItLeavesWaitingBesideAnUncleanAddress: beside an AGENT_SECRETS_URL
-// that Clean refuses and that carries no credential - a host name with a trailing dot, which the
-// test resolves to its forged broker itself (reachedAs) - the exec form that stops while its
-// request waits still prints the request's id where it is a UUID, the shape of every id the
-// broker makes, and the command that reads it again, which runs when pasted. An id of another
-// shape, 32 hex digits among them, is not printed, and the hint says so in place of a command
-// that would not run.
 func TestTheExecFormNamesARequestItLeavesWaitingBesideAnUncleanAddress(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at broker_values_line_test.go:408); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it replaces a value of the whole process (main.reachedAs, http.DefaultTransport set at broker_values_line_test.go:101); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	const shaped = "0f3b6c2e-5a1d-4e7f-9b80-2c4d6e8f0a1b"
@@ -418,21 +378,6 @@ func TestTheExecFormNamesARequestItLeavesWaitingBesideAnUncleanAddress(t *testin
 	}
 }
 
-// TestAUUIDTheAddressHoldsIsNotPrinted: beside an AGENT_SECRETS_URL whose password is a UUID, as
-// many API tokens are, an answerer that echoes the password as the request's id has it printed
-// nowhere: not on the request form's request_id line, nor in the exec form's lines and status
-// hint, where an id of the broker's shape prints beside an address Clean refuses for its host
-// alone; nor a 32-hex password it echoes with a UUID's dashes put in; nor a password written with
-// a percent-escape beside a query with a malformed one, which net/http still sends decoded; nor a
-// grant or machine table's id cell that is the password; nor a UUID in the path of an address a
-// '+' makes unclean with no credential in it, where an id of the broker's shape would otherwise
-// print, and only addressHolds keeps it out. Beside an address with a credential no id prints by
-// its shape at all, a UUID the address does not hold among them. Controls: each echo reached the
-// answer (the answerer saw the password as Basic auth, or none where the address has none); a
-// UUID the address does not hold prints beside the same '+' address and beside a clean one, and in
-// both tables beside the addresses the exception exists for, a host with a trailing dot and one
-// with an underscore, where the tables print a grant's id by the same rule as self; beside those
-// two, a UUID the address's path holds prints as Words in both tables.
 func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at broker_values_line_test.go:515); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	uuidPassword := "3f1c9a2b" + "-7d4e-4a6b-9c21-" + "0e8f5d7a6b42"
@@ -444,7 +389,6 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 	const other = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 	request := []string{"request", "--reason", "need it", "SOME_SECRET"}
 	exec := []string{"--reason", "need it", "--wait", "0s", "SOME_SECRET", "--", "true"}
-	// credentialed is the stand-in's address with password as its user info's password.
 	credentialed := func(password string) func(string) string {
 		return func(address string) string {
 			parsed, err := url.Parse(address)
@@ -455,15 +399,11 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 			return parsed.String()
 		}
 	}
-	// escaped is the stand-in's address with a UUID password written with its first character
-	// percent-escaped (%61 for its a, an escape that does not end in the character it stands for),
-	// and a query whose escape is malformed, which url.Parse takes.
 	escPassword := "a1c9e2b0" + "-7d4e-4a6b-9c21-" + "0e8f5d7a6b42"
 	escaped := func(address string) string {
 		return strings.Replace(address, "http://", "http://tokuser:%"+fmt.Sprintf("%X", escPassword[0])+escPassword[1:]+"@", 1) + "/?x=%zz"
 	}
 	clean := func(address string) string { return address }
-	// pathed is the stand-in's address with path after it, and no credential in it.
 	pathed := func(path string) func(string) string {
 		return func(address string) string { return address + path }
 	}
@@ -497,7 +437,6 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 			var echoed atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				// Any POST: an address with a query sends the request's path after it.
 				if r.Method == http.MethodPost {
 					id := other
 					if _, pw, _ := r.BasicAuth(); row.echo != nil {
@@ -526,8 +465,6 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 			if row.echo != nil && !echoed.Load() {
 				t.Fatal("control: the answerer did not receive the address's password (or none, for an address with none), so the row is blind")
 			}
-			// Every value the answerer echoed is hidden, but none: an address with no password, and
-			// a control's id, which the row says prints.
 			var hidden []string
 			if row.echo != nil {
 				for _, value := range []string{row.password, row.echo(row.password)} {
@@ -548,9 +485,6 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 		}
 		withPassword := cipheraddr.New("http://tokuser:" + uuidPassword + "@broker.example")
 		wantNamedNotPrinted(t, "the id cells of the password", cells(withPassword, uuidPassword), []string{cipheraddr.WordsNotPrinted + "|" + cipheraddr.WordsNotPrinted}, uuidPassword)
-		// The hosts the id exception exists for, a trailing dot and an underscore, each refused by
-		// Clean for its host alone: a UUID the address does not hold prints whole, and one its path
-		// holds, which only addressHolds keeps out, prints as Words.
 		for _, host := range []string{"http://broker.example.", "http://broker_x.example"} {
 			plain := cipheraddr.New(host)
 			if plain.Clean() {

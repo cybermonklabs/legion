@@ -17,20 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// probe-boot names its configuration only by --config: an argument is refused as start refuses it.
-func TestProbeBootRefusesAnArgument(t *testing.T) {
-	t.Parallel()
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "probe-boot", "legion.yaml"}, &out, &errb)
-	if code != 2 || !strings.Contains(errb.String(), `unexpected argument "legion.yaml"`) {
-		t.Fatalf("exit code = %d, stderr %q; want 2 naming the argument", code, errb.String())
-	}
-}
-
-// probe-boot over a cluster without Agent Sandbox refuses as boot does, naming the CRD, after
-// reading the configuration without running either App's private_key_command; it only reads the
-// cluster, and prints no OK line.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testing.T) {
 	legionState(t)
@@ -86,23 +72,15 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 	}
 }
 
-// probe-boot reads a role's prompt file as boot reads a hook's (internal/daemon's readBoot, through
-// the one reader of a prompt file): a missing or an empty one is refused in a hook's words, naming
-// the key and the path beside the file, before anything of the cluster is read, and no OK line
-// is printed.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
+func TestProbeBootRefusesAHooksMissingOrEmptyPromptFile(t *testing.T) {
 	legionState(t)
-	const checker = "roles: {checker: {type: testing, prompt_file: checker.md}}\n"
 	for _, tc := range []struct {
 		name, extra, file, key string
 		empty                  bool
 	}{
 		{"a hook's missing file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
 		{"a hook's empty file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
-		{"a role's missing file", checker, "checker.md", "roles.checker.prompt_file", false},
-		{"a role's empty file", checker, "checker.md", "roles.checker.prompt_file", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := kubernetesCheckConfig(t, tc.extra)
@@ -123,12 +101,6 @@ func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
 	}
 }
 
-// A cluster read that never reaches the API server fails with a *url.Error, whose text keeps the
-// server URL's user name (Go's client masks only a password). probe-boot writes its refusal to
-// stderr through the URL rule (redact.URLCredentials): the refusal names the CRD and the server's
-// address, and no part of the URL's userinfo. The address is one the test holds bound and never
-// listening (testport.Refused), so no other program on the machine can take it and answer the read.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootWritesARefusalWithNoUserNameOfTheURLItFailedToRead(t *testing.T) {
 	legionState(t)

@@ -199,8 +199,8 @@ cat > "$work/simulate.py" << 'PY'
 and as root alone (the stand-in sudo's STANDIN_PRIVILEGED). It writes, in $STANDIN_STATE, a line
 `<namespace> <daemon>` in events, where the namespace is the stand-in unshare's it runs in
 (STANDIN_MOUNT_NAMESPACE), or host outside any; <daemon>.options, an option a line, its name, a
-space and its value; and <daemon>.cgroup, the cgroup.procs of the copy of /sys/fs/cgroup, as the
-script names it, that lists the daemon, or else its parent, since a process starts in its parent's
+space and its value; and <daemon>.cgroup, the path found in the fake cgroup filesystem for the
+daemon's cgroup.procs, or else its parent's, since a process starts in its parent's
 cgroup: a daemon is in the cgroup its shell joined only where the shell joined it first. Then
 containerd records its command line, as pkill reads it, in containerd.up and binds a unix socket at
 its --address; dockerd, which takes a containerd socket that is there, writes its --pidfile and
@@ -241,8 +241,8 @@ def write(name, text, mode="w"):
 
 
 def cgroup():
-    """The cgroup.procs of the copy that lists this process, else the one that lists its parent,
-    by the path the script names; nothing where neither is listed."""
+    """The cgroup.procs found in the copy that lists this process, else the one for its parent.
+    Return nothing where neither is listed."""
     copy = os.path.join(state, "fs")
     listed = []
     for directory, _, files in os.walk(os.path.join(copy, "sys", "fs", "cgroup")):
@@ -667,8 +667,10 @@ check "it runs no other unshare and no other bash through sudo" "$(is "$(matchin
 check "its shell covers /run/docker.sock with /dev/null and /run/containerd with an empty tmpfs, then starts one containerd, then one dockerd" \
   "$(is "$(events 2-)" "$(printf '%s\n' "${launched[@]}")")"
 check "the two covers, containerd and dockerd are all in the mount namespace of that one unshare" "$(is "$(events 1 | sort -u)" 1)"
+# The filesystem walk records a single slash even when the job's cgroup is `/`.
+dockerd_procs="/sys/fs/cgroup${job%/}/legion-test-net/dockerd/cgroup.procs"
 check "both daemons are in the cgroup's dockerd child from their start" \
-  "$(is "$(cat "$state/containerd.cgroup" "$state/dockerd.cgroup")" "$dir/dockerd/cgroup.procs"$'\n'"$dir/dockerd/cgroup.procs")"
+  "$(is "$(cat "$state/containerd.cgroup" "$state/dockerd.cgroup")" "$dockerd_procs"$'\n'"$dockerd_procs")"
 check "containerd runs with --config <root>/containerd.toml" "$(is "$(option containerd --config)" "$root/containerd.toml")"
 check "containerd listens on its own socket, <root>/containerd.sock" "$(is "$(option containerd --address)" "$root/containerd.sock")"
 check "dockerd runs on that containerd, --containerd <root>/containerd.sock" "$(is "$(option dockerd --containerd)" "$root/containerd.sock")"

@@ -30,6 +30,11 @@ def parse_pins(text, path):
 def _dispatch_build_pins_impl(rctx):
     path = str(rctx.attr.pins)
     pins = parse_pins(rctx.read(rctx.attr.pins), path)
+    previous = rctx.getenv("TWO_BUILDS_PREVIOUS", "")
+    if previous:
+        if len(previous) != 40 or any([char not in "0123456789abcdef" for char in previous.elems()]):
+            fail("TWO_BUILDS_PREVIOUS must be a full commit (40 lower-case hex characters)")
+        pins["PREVIOUS_RELEASE_COMMIT"] = previous
     rctx.file("BUILD.bazel", "")
     rctx.file("pins.bzl", "\"\"\"The values of %s (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\n" % (path, json.encode_indent(pins, indent = "    ")))
 
@@ -38,5 +43,5 @@ dispatch_build_pins = repository_rule(
     attrs = {
         "pins": attr.label(allow_single_file = True, mandatory = True, doc = "The pins file: //packages/envoy/scripts:dispatch-build-pins.txt."),
     },
-    doc = "pins.bzl, whose PINS holds each NAME=value line of the pins file.",
+    doc = "pins.bzl, with checked-in pins and a previous release override from TWO_BUILDS_PREVIOUS.",
 )

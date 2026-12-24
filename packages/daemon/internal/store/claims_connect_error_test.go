@@ -11,30 +11,6 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// What a claim write refused by a database the daemon cannot reach really carries, measured
-// against pgx rather than described: this is the one error identity the incident behind this
-// change actually produced, and the rule that decides whether such a write is owed
-// (internal/supervise) rests on these three facts about it.
-//
-// The write carries the prefix the incident's own log line carried, so the line an operator read
-// is the line this statement writes. It unwraps to *pgconn.ConnectError, a pgx type of its own.
-// No *pgconn.PgError unwraps from it, which is the half that decides it: no server answered about
-// the statement at all, so there is no SQLSTATE to judge, and the row is certainly unwritten.
-// pgconn.SafeToRetry is false for it, although nothing was ever sent — it reports whether pgx
-// knows the statement never reached the server, not whether the server decided against it.
-//
-// Those last two are why the rule in internal/supervise is neither a list of error types nor
-// pgconn.SafeToRetry. A list would have to name this pgx type, the standard library's deadline
-// error and the server's own answers, and be kept in step with all three; SafeToRetry would drop
-// the write that is most plainly owed, this one. Asking whether a server answered covers them
-// all. The rule itself is unexported and lives in internal/supervise, which imports this package,
-// so this test measures the error rather than the rule: it is the evidence the rule is written
-// against.
-//
-// It needs no database, and must not have one: an address nothing listens on is the whole point.
-// Open is not the way in, because it waits for the server to answer before it hands back a Store;
-// the pool it would have built is built here instead, which connects lazily, so the claim write
-// is what meets the refusal — exactly as a daemon whose database went away meets it.
 func TestTheOwedWriteErrorsOfAnUnreachableDatabaseCarryNoSQLSTATE(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

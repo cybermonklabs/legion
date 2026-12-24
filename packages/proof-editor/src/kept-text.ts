@@ -1,27 +1,7 @@
-/**
- * The text of the rows a page keeps and cannot send, as the view of kept rows shows it: each row
- * holds one Yjs update, and a row whose document is gone, or that parks, carries none of the text
- * around its own, so its typing can only be shown as text whose place in the document is unknown.
- *
- * The rows of one client whose sequence numbers follow each other are one entry, with the time
- * range of its rows; a row's client is the one whose id the row is stored under. An entry's text
- * is the text its rows insert and do not delete. Each item its rows carry, of any client, is
- * placed among the others by its left and right origins, as Yjs places it: after its left origin
- * where that is one of the entry's items, among items with the same left origin by Yjs's rule,
- * else just before its right origin where that is one of them. An item with neither origin among
- * them starts a run of its own: the entry cannot place one run against another, because the rows
- * do not carry the text between them. Runs follow the order of the rows that first carry them,
- * then the order of their first item's clock. So a run reads as the page last showed it, also
- * where a person typed inside their own earlier typing and where a restore saved a row again.
- */
-
 import * as Y from "yjs";
 
 import type { KeptRow, PendingKey } from "./pending-edits";
 
-/** One entry of kept rows: the rows it joins, their time range, and the runs of text they carry
- *  and did not delete, empty where they carry no text: a deletion, a formatting change, or content
- *  of another kind, an image among them. */
 export interface KeptEntry {
   keys: PendingKey[];
   from: number;
@@ -29,30 +9,21 @@ export interface KeptEntry {
   runs: string[];
 }
 
-/** A count of the steps the placing of an entry's items takes (`keptEntries`): one for each item
- *  placed, each item a placing walks past, and each item the placing takes up or reads again. A
- *  test reads it to tell a placing that costs the run's length from one that costs its square,
- *  which no deadline tells apart from a slow machine. */
 export interface KeptTextSteps {
   count: number;
 }
 
-/** One clock of an item: the unit Yjs's origins point at. */
 interface Unit {
   left: string | null;
   right: string | null;
   client: number;
-  /** This unit's own clock, which orders the units of one client. */
   clock: number;
-  /** The character this unit inserts, or undefined for what is not text: a format, an element. */
   character: string | undefined;
-  /** The index of the first row of the entry that carries it. */
   row: number;
 }
 
 const idOf = (client: number, clock: number): string => `${client}:${clock}`;
 
-/** The rows of one client whose sequence numbers follow each other, in the order given. */
 function entriesOf(rows: readonly KeptRow[]): KeptRow[][] {
   const entries: KeptRow[][] = [];
   for (const row of [...rows].sort(
@@ -78,7 +49,6 @@ function entriesOf(rows: readonly KeptRow[]): KeptRow[][] {
   return entries;
 }
 
-/** The runs of text an entry's rows carry and did not delete. */
 function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): string[] {
   const step =
     steps === undefined
@@ -98,7 +68,6 @@ function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): str
       }
     }
     for (const struct of structs) {
-      // A map entry's value names its key; it is no member of a sequence of text.
       if (!(struct instanceof Y.Item) || struct.parentSub !== null) {
         continue;
       }
@@ -133,9 +102,6 @@ function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): str
     }
   });
 
-  // Each run is a doubly linked list of its ids, so an insert costs the walk Yjs's rule makes and
-  // nothing more: an array of ids would cost a search and a shift of every id after it, which is
-  // the length of the run for each of its units.
   interface Node {
     id: string;
     unit: Unit;
@@ -150,8 +116,6 @@ function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): str
   const runs: Run[] = [];
   const placed = new Map<string, Node>();
   const inEntry = (id: string | null): id is string => id !== null && units.has(id);
-  /** Places the unit `id` in `run`, just after `after`, or at the run's head where `after` is
-   *  undefined. */
   const link = (id: string, unit: Unit, after: Node | undefined, run: Run): void => {
     step();
     const next = after === undefined ? run.head : after.next;
@@ -164,9 +128,6 @@ function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): str
   const integrate = (id: string, unit: Unit): void => {
     const leftNode = inEntry(unit.left) ? placed.get(unit.left) : undefined;
     if (leftNode !== undefined) {
-      // Yjs's own integration, among the items the entry holds (`Item.integrate`): from just
-      // after the left origin, past each item that sits before this one by its client or by an
-      // origin of its own among the items passed.
       let after = leftNode;
       let at = leftNode.next;
       const passed = new Set<string>();
@@ -206,9 +167,6 @@ function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): str
     link(id, unit, undefined, run);
   };
 
-  // An item's origins existed before it, so each is placed once the origins it holds are. An item
-  // whose origin is in the entry and not yet placed waits on that origin and is taken again when
-  // it is placed, rather than the list being searched for one that is ready.
   const order = [...units].sort(
     ([, left], [, right]) =>
       left.row - right.row || left.client - right.client || left.clock - right.clock
@@ -244,8 +202,6 @@ function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): str
     if (placed.has(entry[0])) continue;
     take(entry);
   }
-  // An item left waiting is one whose origins are in a cycle, which no order places: it is
-  // integrated where it stands, as the search this replaced did when nothing was ready.
   for (const [id, unit] of order) {
     step();
     if (!deferred.has(id) || placed.has(id)) continue;
@@ -266,8 +222,6 @@ function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): str
     .filter((text) => text.length > 0);
 }
 
-/** The earliest and the latest time of `rows`, read in one pass: spreading every row's time into
- *  one call's arguments throws past the runtime's argument limit. */
 function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
   let from = Number.POSITIVE_INFINITY;
   let to = Number.NEGATIVE_INFINITY;
@@ -278,8 +232,6 @@ function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
   return { from, to };
 }
 
-/** The entries of `rows`, one for each run of one client's consecutive rows; `steps`, where given,
- *  counts the steps their placing takes (`KeptTextSteps`). */
 export function keptEntries(rows: readonly KeptRow[], steps?: KeptTextSteps): KeptEntry[] {
   return entriesOf(rows).map((entry) => ({
     ...timeRange(entry),

@@ -27,11 +27,11 @@ const apiDir = "../api"
 // the module list serves (api's rows and test hooks, v1legacy's frozen routes), or an unversioned
 // mount, whose row names its module. Its log lists each route with its module, and the count of
 // each module's routes. It fails, naming what it finds, for a registered pattern no module
-// declares, a route two declarations claim, a composed route the server does not register, and a
-// route file of package api that declares nothing; the composition (app.Compose) refuses a route
-// with no handler, a route whose policy is not resolved, a handler key no module binds and a line
-// that serves another module's route before the server is built. Each sub-test plants one of
-// these and the walk names it.
+// declares, a route two declarations claim, a composed route the server does not register, a route
+// of v1legacy, the frozen /api/v1 routes, outside /api/v1, and a route file of package api that
+// declares nothing; the composition (app.Compose) refuses a route with no handler, a route whose
+// policy is not resolved, a handler key no module binds and a line that serves another module's
+// route before the server is built. Each sub-test plants one of these and the walk names it.
 func TestEachRouteIsDeclaredByOneModule(t *testing.T) {
 	t.Parallel()
 	server := apptest.New(t)
@@ -79,6 +79,12 @@ func TestEachRouteIsDeclaredByOneModule(t *testing.T) {
 		_, faults := declaringModules(unmounted, server.Composed)
 		requireFault(t, faults, "GET /api/v1/issues/{key} is declared by v1legacy and the server does not register it")
 	})
+	t.Run("a route of v1legacy outside /api/v1", func(t *testing.T) {
+		moved := routeOf(t, server.Composed, "POST /api/v2/issues")
+		moved.Module = "v1legacy"
+		_, faults := declaringModules(server.Mux.Mounts, append(slices.Clone(server.Composed), moved))
+		requireFault(t, faults, "POST /api/v2/issues is a route of v1legacy outside /api/v1")
+	})
 	t.Run("a route file that declares nothing", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "route_api_v2_widgets+get.go"), []byte("package api\n\nvar widgets = 1\n"), 0o644); err != nil {
@@ -89,15 +95,18 @@ func TestEachRouteIsDeclaredByOneModule(t *testing.T) {
 }
 
 // declaringModules is the module that declares each pattern the mounts register, and a fault for
-// each pattern that no module declares or two declarations claim, and for each composed route no
-// mount registers.
+// each pattern that no module declares or two declarations claim, for each composed route no mount
+// registers, and for each route of v1legacy outside /api/v1.
 func declaringModules(mounts []routing.RecordedMount, composed []app.ComposedRoute) (map[string]string, []string) {
 	byKey := map[string]string{}
+	var faults []string
 	for _, route := range composed {
 		byKey[route.Key()] = route.Module
+		if pattern := route.Pattern(); route.Module == "v1legacy" && pattern != "/api/v1" && !strings.HasPrefix(pattern, "/api/v1/") {
+			faults = append(faults, route.Key()+" is a route of v1legacy outside /api/v1")
+		}
 	}
 	declared := map[string]string{}
-	var faults []string
 	for _, mount := range mounts {
 		module, composedHere := byKey[mount.Pattern]
 		switch {

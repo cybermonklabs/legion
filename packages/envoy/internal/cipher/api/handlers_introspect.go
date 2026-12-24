@@ -1,8 +1,3 @@
-// handlers_introspect.go: POST /v1/oauth/introspect — RFC 7662 token introspection, the route a
-// resource server (Dispatch) reads one of the broker's opaque access tokens back through. It is
-// authenticated by the caller's own Kubernetes ServiceAccount token (introspectorAuth, of
-// accountAuth's class), which is what RFC 7662 Section 2.1 allows in place of OAuth client
-// authentication, so the provider answers it directly, for the account that token proved.
 package api
 
 import (
@@ -62,8 +57,6 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader ident
 		writeError(w, http.StatusBadRequest, "TOKEN_REQUIRED", "token is required")
 		return
 	}
-	// answer is declared with this package's own name for the provider's answer so the generated
-	// HTTP reference can read the route's body type off it.
 	var answer introspectionResponse
 	answer, err := s.deps.OAuth.IntrospectAs(r.Context(), r.PostForm.Get("token"), reader)
 	var uncheckable *oauth.HoldUncheckableError

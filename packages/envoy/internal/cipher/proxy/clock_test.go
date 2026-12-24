@@ -87,8 +87,6 @@ func writeOffset(t *testing.T, path string, offset time.Duration) {
 // reverts fail that row's context subtest too, since its wait returns true before its context ends.
 func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 	const heldSteps = 3
-	// rewrite is how often the clock is moved back while it is held. It is less than a minute,
-	// so the clock, which runs on with the bubble's between two moves, does not reach the moment.
 	const rewrite = time.Second
 	for _, row := range []struct {
 		name string

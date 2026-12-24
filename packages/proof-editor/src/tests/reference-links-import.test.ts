@@ -21,11 +21,6 @@ function inlineOf(doc: JsonNode): JsonNode[] {
 
 console.log("\n=== Reference-style links import ===");
 
-// LEGION-540 round 2. A reference-style link (`[text][id]` with `[id]: url` anywhere in the
-// body) is ordinary CommonMark that people and agents write; the schema has no node for the
-// unresolved reference, so the parser threw, the whole body fell back to its literal source,
-// and the throw left the shared engine refusing the next parses too. The reference is resolved
-// to the link it names before the schema sees it.
 await test("a full reference link resolves to a link mark with the definition's url and title", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   const doc = parseMarkdown('See [the docs][d] now.\n\n[d]: https://docs.example "Docs"').toJSON();

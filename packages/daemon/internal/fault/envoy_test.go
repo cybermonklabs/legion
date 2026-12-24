@@ -14,9 +14,6 @@ import (
 
 func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 	t.Parallel()
-	// This listener returns each status unchanged to the client, including a
-	// redirect without a Location. The policy gets the status and body the
-	// HTTP client actually receives.
 	const deniedMessage = "envoy: the message bus denied the publish under this listener's own permissions: test topic"
 	const denied = `{"error":"` + deniedMessage + `"}`
 	const holder = `{"reason":"holder_lapsed","holder_state":"unresponsive","holder":"ses_a"}`
@@ -132,29 +129,33 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 			checkFault(t, &got, fault.EnvoyBoundary, row.op, row.class, row.code, cause)
 		})
 	}
-	// An op with no row of envoyPublishRows is classified by no row of another op:
-	// EnvoyStatePublish's denied 403 is Unknown here, never EnvoyPublish's publish_denied.
 	refusal := errors.New("state publish failed")
 	stray := fault.EnvoyPublishFailure(fault.EnvoyStatePublish, http.StatusForbidden, []byte(denied), refusal)
 	checkFault(t, &stray.Error, fault.EnvoyBoundary, fault.EnvoyStatePublish, fault.Transient, fault.UnknownCode, refusal)
 	if got, want := fault.EnvoyStatePublishFailure(nil), (fault.Error{Boundary: fault.EnvoyBoundary, Op: fault.EnvoyStatePublish}); got != want {
 		t.Errorf("nil state publish error = %+v, want %+v", got, want)
 	}
-	for _, row := range []struct {
-		err   error
-		class fault.Class
-		code  string
+	for _, lane := range []struct {
+		op       fault.Op
+		classify func(error) fault.Error
 	}{
-		{fault.EnvoyPublishDenied{Message: "topic"}, fault.Permanent, "publish_denied"},
-		{fault.EnvoyMessageRefused{Status: 413, Message: "size"}, fault.Permanent, "message_refused"},
-		{errors.New("listener could not be reached"), fault.Transient, "unknown"},
+		{fault.EnvoyStatePublish, fault.EnvoyStatePublishFailure},
+		{fault.EnvoyWorkerPublish, fault.EnvoyWorkerPublishFailure},
 	} {
-		cause := fmt.Errorf("publish state: %w", row.err)
-		got := fault.EnvoyStatePublishFailure(cause)
-		checkFault(t, &got, fault.EnvoyBoundary, fault.EnvoyStatePublish, row.class, row.code, cause)
+		for _, row := range []struct {
+			err   error
+			class fault.Class
+			code  string
+		}{
+			{fault.EnvoyPublishDenied{Message: "topic"}, fault.Permanent, "publish_denied"},
+			{fault.EnvoyMessageRefused{Status: 413, Message: "size"}, fault.Permanent, "message_refused"},
+			{errors.New("listener could not be reached"), fault.Transient, "unknown"},
+		} {
+			cause := fmt.Errorf("publish %s: %w", lane.op, row.err)
+			got := lane.classify(cause)
+			checkFault(t, &got, fault.EnvoyBoundary, lane.op, row.class, row.code, cause)
+		}
 	}
-	// The boot asks again only where the lookup can clear while it waits; the listener's own 500
-	// shows the credential passed, and every other answer refuses the boot.
 	if got := fault.EnvoyBootLookup(http.StatusInternalServerError); got != nil {
 		t.Errorf("the boot's lookup answered the listener's own 500 = %+v, want no failure", got)
 	}

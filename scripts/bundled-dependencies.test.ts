@@ -40,7 +40,6 @@ test("each bundled package and every package it depends on, in a flat install", 
     dependencies: { c: "^1" },
   });
   writePackage(join(plugin, "node_modules", "c"), { name: "c", version: "1.0.0" });
-  // An installed package the plugin does not bundle, nor any bundled one need, ships nothing.
   writePackage(join(plugin, "node_modules", "unbundled"), { name: "unbundled", version: "1.0.0" });
   expect(bundledDependencyRoots(plugin)).toEqual(
     ["a", "b", "c"].map((name) => join(plugin, "node_modules", name))

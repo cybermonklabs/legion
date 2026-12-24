@@ -512,8 +512,8 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 const fixturePath = "../../../../daemon/internal/intake/testdata/dispatch/server-started.json"
 
 // The envelope of announcement 7 of commit 0f1e2d3… at a fixed time, of a build that says what this
-// one says it emits (the step and plan events, and no field added to an existing event), is, field
-// for field, the shared fixture.
+// one says it emits (the step and plan events, and handoff.recorded's waits_for), is, field for
+// field, the shared fixture.
 func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(fixturePath)

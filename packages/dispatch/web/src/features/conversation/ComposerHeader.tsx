@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dismissButtonText } from "../../theme/shell-classes";
 
-/** Only the composer floating over a quote needs a Close button and a title above the field. */
 export function ComposerHeader({
   onClose,
   title,

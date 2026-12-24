@@ -37,11 +37,6 @@ var ciReadingV23 []byte
 //go:embed reading-clock.py
 var readingClock []byte
 
-// readingPins are the canonical CI readings this provider runs, each over one window. Each is a
-// copy of its Dispatch version made by one transform, readingCopy, in two parts: each Dispatch
-// citation reads as a neutral marker, every other issue key of this deployment's projects reads
-// ACME-<n>, and nothing else changes. readingOriginals holds the hash of the version each copy
-// came from.
 var readingPins = map[string]readerPin{
 	"ci-reading-v18": {Profile: "ci-reading-v18", Version: "18", Filename: "ci-reading.py", SHA256: "61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b", Source: "ci-reading.py@18, its citations as markers and its keys as ACME-<n>"},
 	"ci-reading-v23": {Profile: "ci-reading-v23", Version: "23", Filename: "ci-reading.py", SHA256: "296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6", Source: "ci-reading.py@23, its citations as markers and its keys as ACME-<n>"},
@@ -59,8 +54,6 @@ func isReadingProfile(profile string) bool {
 	return ok
 }
 
-// readingInput is a reading's window, in one of the two merge-relative forms the consumers'
-// checks name, and for version 23 the reduced train lines the private adapter wrote.
 type readingInput struct {
 	End        string     `json:"end,omitempty"`
 	Days       int        `json:"days,omitempty"`
@@ -69,17 +62,14 @@ type readingInput struct {
 	TrainLines *boundFile `json:"train_lines,omitempty"`
 }
 
-// boundFile is a file of this repository at the manifest's commit, bound by its digest and length.
 type boundFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
 	Bytes  int64  `json:"bytes"`
 }
 
-// readingTime is the window time the readings print: UTC seconds.
 var readingTime = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
 
-// readingArguments is the reader's own window argv; every other option keeps the reader's default.
 func (w *readingInput) arguments() []string {
 	if w.Merges > 0 {
 		return []string{"--start", w.Start, "--merges", fmt.Sprint(w.Merges)}
@@ -121,11 +111,8 @@ func (m *proofManifest) validateReading() error {
 	return nil
 }
 
-// trainIssueLine is the line of a reader's source that names the train's issue.
 var trainIssueLine = regexp.MustCompile(`(?m)^TRAIN_ISSUE = "([A-Z][A-Z0-9]*-[0-9]+)"$`)
 
-// trainCommentsPath is the Dispatch read a reader keeps in its cache beside GitHub's answers, for
-// the train issue its source names; version 18 names none.
 func trainCommentsPath(source []byte) (string, error) {
 	m := trainIssueLine.FindSubmatch(source)
 	if m == nil {
@@ -134,12 +121,8 @@ func trainCommentsPath(source []byte) (string, error) {
 	return "/api/v1/issues/" + string(m[1]) + "/comments", nil
 }
 
-// trainLine is one line of the reduced train file: the only forms the private adapter writes. A
-// READY or STACKED line without a SHA stands for a comment that names a pull request but no full
-// head SHA, which version 23 counts as such.
 var trainLine = regexp.MustCompile(`^(?:(READY|STACKED) #([1-9][0-9]*)(?: ([0-9a-f]{40}))?|(WITHDRAW) #([1-9][0-9]*)) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$`)
 
-// scanTrainLines refuses a reduced train file holding anything but the allowed line forms.
 func scanTrainLines(content []byte) error {
 	if len(content) == 0 || content[len(content)-1] != '\n' {
 		return fmt.Errorf("train lines must be newline-terminated lines")
@@ -152,8 +135,6 @@ func scanTrainLines(content []byte) error {
 	return nil
 }
 
-// trainCache is the reduced file in the form version 23 keeps its Dispatch read in: a list of
-// comments, each with its first line and its creation time.
 func trainCache(content []byte) ([]byte, error) {
 	if err := scanTrainLines(content); err != nil {
 		return nil, err
@@ -170,17 +151,12 @@ func trainCache(content []byte) ([]byte, error) {
 	return json.Marshal(comments)
 }
 
-// issueKey is the shape of an issue key: a capital, more capitals or digits, a "-" and a number.
-// acmeKeys counts a match as a key only with no ASCII letter or digit on either side.
 var issueKey = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
 
 func alnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
-// acmeKeys is the transform's second part: each issue key of one of the projects, LEGION never
-// among them, with no ASCII letter or digit on either side, becomes ACME-<n>. back maps each ACME
-// key to the key it stands for; two keys with one number refuse the transform.
 func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, error) {
 	if bytes.Contains(original, []byte("ACME-")) {
 		return nil, nil, fmt.Errorf("the reader already holds an ACME key")
@@ -207,22 +183,10 @@ func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, er
 	return out.Bytes(), back, nil
 }
 
-// citation is a Dispatch citation in a reader's source: dispatch:// with an issue key, or with the
-// reader's own {TRAIN_ISSUE} in an f-string, and the rest of its path. A comment id carried on in
-// the next adjacent string literal (`.../comment/"` then `"<id>...`) belongs to it. The bare
-// scheme that version 23's ctl_fixed checks and ctl_terms_ref's pattern matches, and the help
-// text's placeholders, name no Dispatch item, so they do not match and stay as they are.
 var citation = regexp.MustCompile(`dispatch://(?:[A-Z][A-Z0-9]*-[0-9]+|\{TRAIN_ISSUE\})(?:/[A-Za-z0-9_-]+)*(?:@v?[0-9]+)?(?:/("\s*")([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?`)
 
-// citationMarker is the neutral text a copy prints where its Dispatch version cites an item.
 var citationMarker = regexp.MustCompile(`\[citation [1-9][0-9]*\]`)
 
-// citationMarkers is the transform's first part: each Dispatch citation becomes a marker numbered
-// in source order, one for each distinct citation. The pinned copies are this transform's output,
-// and a replay maps each marker back (mapKeysBack), so a change to it is a change to every pin.
-// A citation split across two string literals keeps the literals' break, and its comment id
-// leaves with it. back maps each marker to the citation it stands for, with the reader's
-// TRAIN_ISSUE spelled out.
 func citationMarkers(original []byte) ([]byte, map[string]string, error) {
 	if citationMarker.Match(original) {
 		return nil, nil, fmt.Errorf("the reader already holds a citation marker")
@@ -261,8 +225,6 @@ func citationMarkers(original []byte) ([]byte, map[string]string, error) {
 	return out.Bytes(), back, nil
 }
 
-// readingCopy is the one transform from a reader's Dispatch version to its embedded copy:
-// citationMarkers, then acmeKeys over what is left. back maps each marker and each ACME key back.
 func readingCopy(original []byte, projects []string) ([]byte, map[string]string, error) {
 	marked, back, err := citationMarkers(original)
 	if err != nil {
@@ -276,8 +238,6 @@ func readingCopy(original []byte, projects []string) ([]byte, map[string]string,
 	return copied, back, nil
 }
 
-// originalKeys checks that original is the Dispatch version a reading's copy came from and that
-// the transform turns it into the embedded copy byte for byte, and returns the map back.
 func originalKeys(profile string, original []byte, projects []string) (map[string]string, error) {
 	if digest := fmt.Sprintf("%x", sha256.Sum256(original)); digest != readingOriginals[profile] {
 		return nil, fmt.Errorf("the original of %s: expected sha256 %s, actual %s", profile, readingOriginals[profile], digest)
@@ -292,8 +252,6 @@ func originalKeys(profile string, original []byte, projects []string) (map[strin
 	return back, nil
 }
 
-// mapKeysBack turns each citation marker and each ACME key of a printed text back into what it
-// stands for.
 func mapKeysBack(text string, back map[string]string) string {
 	restore := func(k string) string {
 		if was, ok := back[k]; ok {
@@ -304,7 +262,6 @@ func mapKeysBack(text string, back map[string]string) string {
 	return issueKey.ReplaceAllStringFunc(citationMarker.ReplaceAllStringFunc(text, restore), restore)
 }
 
-// projectsOf lists the projects whose keys a map back holds as ACME keys.
 func projectsOf(back map[string]string) []string {
 	var projects []string
 	for acme, key := range back {
@@ -319,8 +276,6 @@ func projectsOf(back map[string]string) []string {
 	return projects
 }
 
-// readProjects lists this deployment's Dispatch projects from the answer of `dispatch api --path
-// /api/v1/projects`, which only the issue pod can read, taken before the recording starts.
 func readProjects(name string) ([]string, error) {
 	out, err := os.ReadFile(name)
 	if err != nil {
@@ -351,7 +306,6 @@ func readProjects(name string) ([]string, error) {
 	return keys, nil
 }
 
-// readKeys reads a key map a recording wrote.
 func readKeys(name string) (map[string]string, error) {
 	raw, err := os.ReadFile(name)
 	if err != nil {
@@ -364,8 +318,6 @@ func readKeys(name string) (map[string]string, error) {
 	return back, nil
 }
 
-// privateNamesScript is the repository's check-private-names.sh: in Actions in the checkout the
-// workflow made, elsewhere in the repository the command runs in.
 func privateNamesScript(ctx context.Context) (string, error) {
 	root := os.Getenv("GITHUB_WORKSPACE")
 	if root == "" {
@@ -382,8 +334,6 @@ func privateNamesScript(ctx context.Context) (string, error) {
 	return name, nil
 }
 
-// privateNames runs check-private-names.sh's public-only rules over the summary's printed lines,
-// written to a private file in scratch. It names no match: the script's output may quote one.
 func privateNames(ctx context.Context, script, scratch string, lines []string) error {
 	name := filepath.Join(scratch, "summary-scan.txt")
 	if err := writePrivate(name, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
@@ -404,8 +354,6 @@ func printedLines(raw string) []string {
 	return strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
 }
 
-// readingSummary is the public summary of one reading: every line the embedded copy printed, which
-// holds no key of this deployment's projects, the window's merges into main, and how long it ran.
 type readingSummary struct {
 	Profile        string        `json:"profile"`
 	Reader         readerPin     `json:"reader"`
@@ -426,11 +374,8 @@ type readingSummary struct {
 	Differential   string        `json:"differential,omitempty"`
 }
 
-// readingHeader is the reader's own first line, which names the window it computed.
 var readingHeader = regexp.MustCompile(`^# CI and merge-path reading of cybermonklabs/legion, ([0-9T:Z-]{20}) to ([0-9T:Z-]{20})$`)
 
-// readingStates maps the reader's documented exits: 3 stops below a budget floor, 4 is a
-// merge-counted window that is not complete yet.
 func readingState(code int) string {
 	switch code {
 	case 0:
@@ -445,12 +390,6 @@ func readingState(code int) string {
 
 const refuseDispatch = "#!/bin/sh\necho 'the public reading reads no Dispatch' >&2\nexit 1\n"
 
-// runReading runs one pinned reading over the manifest's window. proof runs the embedded copy in
-// Actions with the job's own token; diagnose replays a recorded gh session under the clock it
-// froze. record runs the reader's Dispatch version live in the issue pod, once its transform is the
-// embedded copy, records every gh call, and the Dispatch read when no train lines are bound, into
-// sessionPath, and writes the keys to map back. A diagnose given that version and those keys also
-// replays the version and requires its report to equal the copy's with the keys mapped back.
 func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath, sessionPath, scratch string, o readingOptions, r *invocation) (int, error) {
 	pin := readingPins[m.Profile]
 	source := readingSources[m.Profile]
@@ -493,13 +432,10 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			return 1, fmt.Errorf("train lines: %w", err)
 		}
 		summary.TrainLines, summary.TrainLineCount = t, bytes.Count(trainLines, []byte("\n"))
-		// The reduced train file is public already; the uploaded directory keeps it beside the summary.
 		if err := writePrivate(filepath.Join(r.output, "train-lines.txt"), trainLines); err != nil {
 			return 1, err
 		}
 	}
-	// The train data a version 23 run reads from its Dispatch cache: the reduced lines bound in the
-	// manifest, or in the pod the train issue's full Dispatch read, taken outside the recording.
 	var seed []byte
 	if trainLines != nil {
 		if seed, err = trainCache(trainLines); err != nil {
@@ -556,7 +492,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	mergeFloor := 0
 	switch mode {
 	case "proof":
-		// The reading's gh calls are the job's own: its token goes to gh alone.
 		env = append(childEnv(), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN"))
 		floors, floor, err := readingFloors(ctx, env)
 		if err != nil {
@@ -578,14 +513,12 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		script = original
 		frozen := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 		if _, err := os.Stat(sessionPath); err == nil {
-			// A resumed recording keeps the clock it froze first, so its calls stay one session.
 			if frozen, err = sessionClock(sessionPath); err != nil {
 				return 1, err
 			}
 		}
 		summary.Clock = frozen
 		state = cache + "-record"
-		// The pod's gh runs only as the first gh on PATH, so the recorded call gets the pod's PATH back.
 		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+state, "CI_READING_REAL_PATH="+os.Getenv("PATH"))
 		real, err := exec.LookPath("gh")
 		if err != nil {
@@ -613,7 +546,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	if o.limit > 0 {
 		readCtx, cancel = context.WithTimeout(ctx, o.limit)
 	}
-	// The limit also bounds the window's merge inventory, which reads after the reader.
 	defer cancel()
 	run, env, err := runScript(readCtx, work, cache, state, script, arguments, shims, env, seed)
 	limited := readCtx.Err() == context.DeadlineExceeded
@@ -628,8 +560,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	}
 	summary.Report, summary.Stderr = printedLines(run.stdout), printedLines(run.stderr)
 	if status == 3 && mode != "record" {
-		// A stopped reading fails and publishes nothing: no report, and no cache or raw answer
-		// leaves the runner; a later dispatch starts again from nothing.
 		summary.Report = []string{}
 		run.stdout = ""
 	}
@@ -701,9 +631,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	return status, nil
 }
 
-// readTime is a range of times at which a reading read what it counts: the clock the run had, never
-// a number of the window. budgetLeft is the core budget the last answer it saw had left, which the
-// order of its concurrent calls decides.
 var (
 	readTime   = regexp.MustCompile(`at read time, \S+ to \S+`)
 	budgetLeft = regexp.MustCompile(`core budget left \d+`)
@@ -717,9 +644,6 @@ func comparable(report string) []string {
 	return lines
 }
 
-// differential compares a replay of the reader's Dispatch version with a replay of its copy: the
-// same exit and the same printed lines once the copy's keys are mapped back, read times and the
-// budget left aside.
 func differential(was, run readingRun, back map[string]string) string {
 	a, b := comparable(was.stdout), comparable(mapKeysBack(run.stdout, back))
 	if was.status == run.status && slices.Equal(a, b) {
@@ -732,27 +656,13 @@ func differential(was, run readingRun, back map[string]string) string {
 	return fmt.Sprintf("the Dispatch version exits %d and the copy %d; their reports first differ at line %d", was.status, run.status, line+1)
 }
 
-// readingRun is what one run of a reader printed and how it exited.
 type readingRun struct {
 	stdout, stderr string
 	status         int
 }
 
-// readingStopGrace is how long a stopped reading's process group has between its SIGTERM and its
-// SIGKILL. It outlasts legion gh's own stop, which gives each helper it runs in a group of its own
-// about a second of grace and a second of wait, so a gh call ends those helpers before it is killed.
 const readingStopGrace = 30 * time.Second
 
-// stopGroup stops the process group that leader leads: SIGTERM, readingStopGrace for the group to
-// be gone, then SIGKILL to what is left and the same wait again. exec's Wait returns only once
-// this returns, so a call of the reading does not outlive runScript into a deleted working
-// directory or, while recording, append to the session after the reading has returned. A SIGTERM
-// that finds no group answers os.ErrProcessDone, exec's answer for a process that had already
-// finished. Any other SIGTERM error is returned, and the SIGKILL still follows the grace.
-//
-// The group number may outlive a leader Cmd.Wait has reaped, but no new group takes it while any
-// member lives, and the poll stops at the first ESRCH, so a reuse needs a PID wrap-around inside
-// one 20 ms poll; packages/daemon/internal/procgroup accepts the same window.
 func stopGroup(leader int) error {
 	group := -leader
 	err := syscall.Kill(group, syscall.SIGTERM)
@@ -766,28 +676,18 @@ func stopGroup(leader int) error {
 	return err
 }
 
-// ownGroup puts cmd, the reader or a call of the window's merge listing, in a process group of its
-// own, which the end of cmd's context stops whole (stopGroup). In record mode the stop first
-// writes the recording's stopped mark, so record commits no call the stop ends, even one whose
-// failure reaches record-call before its own context ends.
 func ownGroup(cmd *exec.Cmd, state string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		// Join's arguments run in order: the mark is written before the group is signalled.
 		return errors.Join(setStopped(state, true), stopGroup(cmd.Process.Pid))
 	}
 	cmd.WaitDelay = 30 * time.Second
 }
 
-// stoppedMark is the file of a recording's state directory that says the reading was stopped.
 const stoppedMark = "stopped"
 
-// errReadingStopped is record's answer for a call the reading's stop interrupted.
 var errReadingStopped = errors.New("the reading stopped; this call is not recorded")
 
-// setStopped writes or clears the stopped mark of state under the lock record commits each call
-// under, so a call committed before the mark is whole and none commits after it. With no state,
-// outside record mode, there is no mark.
 func setStopped(state string, stopped bool) error {
 	if state == "" {
 		return nil
@@ -807,9 +707,6 @@ func setStopped(state string, stopped bool) error {
 	})
 }
 
-// groupGone asks, until wait is over, whether the process group has no member left: signal 0
-// sends nothing and answers ESRCH then. A member that has ended but that its parent has not
-// reaped still answers, and it runs no more code.
 func groupGone(group int, wait time.Duration) bool {
 	for deadline := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
 		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
@@ -821,12 +718,6 @@ func groupGone(group int, wait time.Duration) bool {
 	}
 }
 
-// runScript runs a reader's bytes once over the window in dir, with its own cache, the shims
-// first on its PATH, and the train lines seeded at the Dispatch path its source names. It returns
-// the environment the run had, which the window's merges read with too. state is the recording's
-// state directory, which only record mode passes: the run clears its stopped mark first, and the
-// run's stop writes it. Every other mode passes "", so a CI_READING_RECORD_STATE that env inherits
-// takes no lock and no mark in a recording the run does not own.
 func runScript(ctx context.Context, dir, cache, state string, script []byte, arguments []string, shims map[string]string, env []string, seed []byte) (readingRun, []string, error) {
 	bin := filepath.Join(dir, "bin")
 	for _, d := range []string{dir, bin, cache} {
@@ -852,9 +743,7 @@ func runScript(ctx context.Context, dir, cache, state string, script []byte, arg
 			return readingRun{}, nil, err
 		}
 	}
-	// The last PATH in the environment is the one the run sees.
 	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// A resumed recording starts with no stopped mark from the stop that ended the last one.
 	if err := setStopped(state, false); err != nil {
 		return readingRun{}, nil, err
 	}
@@ -862,9 +751,6 @@ func runScript(ctx context.Context, dir, cache, state string, script []byte, arg
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &stdout, &stderr
-	// The reading leads a process group of its own, so its stop reaches every gh call it started.
-	// Each reader writes a cache file under a temporary name and renames it into place, so a stop
-	// leaves no cache file half written, at most a stray temporary file.
 	ownGroup(cmd, state)
 	run := readingRun{}
 	var exit *exec.ExitError
@@ -880,9 +766,6 @@ func runScript(ctx context.Context, dir, cache, state string, script []byte, arg
 	return run, env, nil
 }
 
-// readingCaptures reads the local inputs of a diagnostic or a recording. diagnose names the
-// recorded gh session, and may name the reader's Dispatch version as original with the keys its
-// recording wrote; record names that version; each names the local file of bound train lines.
 func readingCaptures(mode string, m *proofManifest, capturesPath, output string) (map[string]string, error) {
 	if mode == "proof" {
 		return nil, nil
@@ -937,9 +820,6 @@ func writeShim(name, content string) error {
 	return programfile.Write(name, os.O_TRUNC, 0o700, strings.NewReader(content))
 }
 
-// sessionCall is one recorded call of a gh session: the tool, its exact argv, its occurrence
-// among calls with that argv, and what it answered. The session's first line is the clock the
-// capture froze: {"tool": "clock", "now": "<UTC seconds>"}.
 type sessionCall struct {
 	Tool       string   `json:"tool"`
 	Now        string   `json:"now,omitempty"`
@@ -948,8 +828,7 @@ type sessionCall struct {
 	Exit       int      `json:"exit"`
 	Stdout     string   `json:"stdout,omitempty"`
 	Stderr     string   `json:"stderr,omitempty"`
-	// Gzip says Stdout and Stderr are gzipped before base64: a run listing page is about 1.4 MB.
-	Gzip bool `json:"gzip,omitempty"`
+	Gzip       bool     `json:"gzip,omitempty"`
 }
 
 func callKey(tool string, argv []string) string {
@@ -958,8 +837,6 @@ func callKey(tool string, argv []string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// indexSession splits a recorded session into one file per call, so each replayed call reads
-// only its own answer, and returns the frozen clock and the session's identity.
 func indexSession(name, index string) (string, fileIdentity, error) {
 	digest, size, err := hashFile(name)
 	if err != nil {
@@ -1006,7 +883,6 @@ func indexSession(name, index string) (string, fileIdentity, error) {
 	return frozen, identity, nil
 }
 
-// withLock runs f holding the exclusive lock of dir, which the reading's concurrent calls share.
 func withLock(dir string, f func() error) error {
 	lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -1020,7 +896,6 @@ func withLock(dir string, f func() error) error {
 	return f()
 }
 
-// nextOccurrence counts a call among the calls with the same tool and argv, from 0, when it starts.
 func nextOccurrence(dir, key string) (int, error) {
 	n := 0
 	err := withLock(dir, func() error {
@@ -1033,10 +908,6 @@ func nextOccurrence(dir, key string) (int, error) {
 	return n, err
 }
 
-// record runs one call of a reading with the real tool and appends the call and its answer to
-// the recorded session, from which a diagnose replays it. ctx ends on the reading's stop, whose
-// SIGTERM main's signal handler takes. The stop writes the state's stopped mark before its
-// SIGTERM, so a call whose failure the stop made, before ctx ended, finds the mark when it commits.
 func record(ctx context.Context, tool string, argv []string) int {
 	session, state := os.Getenv("CI_READING_RECORDING"), os.Getenv("CI_READING_RECORD_STATE")
 	real := os.Getenv("CI_READING_REAL_" + strings.ToUpper(tool))
@@ -1050,8 +921,6 @@ func record(ctx context.Context, tool string, argv []string) int {
 	}
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, real, argv...)
-	// SIGTERM rather than exec's SIGKILL, so legion gh stops the helpers it runs in groups of
-	// their own before it ends.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &stdout, &stderr
 	cmd.Env = append(os.Environ(), "PATH="+os.Getenv("CI_READING_REAL_PATH"))
@@ -1065,17 +934,10 @@ func record(ctx context.Context, tool string, argv []string) int {
 		fmt.Fprintln(os.Stderr, "record:", err)
 		return 1
 	}
-	// A call the reading's stop interrupted answers with the stop, not with GitHub: it is not
-	// recorded, so the resumed recording asks it again.
 	if ctx.Err() != nil {
 		fmt.Fprintln(os.Stderr, "record:", errReadingStopped)
 		return 1
 	}
-	// A call that the session REST budget of a pod made before daemon API contract entry
-	// 20261215031312 refused is that pod's answer, not GitHub's: it is not recorded, so the resumed
-	// recording asks it again and records the answer. Such a pod keeps its budget until it is made
-	// again, so this check is removed only once DaemonAPIFloor (packages/daemon/internal/api) is at
-	// or above entry 20261215031312, when no pod with the budget can run roles.
 	if exit != 0 && strings.Contains(stderr.String(), "LEGION_GH_SESSION_REST_BUDGET") {
 		os.Stderr.Write(stderr.Bytes())
 		return exit
@@ -1115,8 +977,6 @@ func record(ctx context.Context, tool string, argv []string) int {
 	return exit
 }
 
-// replay answers one call of a reading from its recorded session: the next occurrence of the
-// same tool and argv. A call the session does not hold fails, never reaches the network.
 func replay(tool string, argv []string) int {
 	index := os.Getenv("CI_READING_SESSION")
 	if index == "" {
@@ -1159,7 +1019,6 @@ func replay(tool string, argv []string) int {
 	return c.Exit
 }
 
-// gzip64 is a recorded answer as the session keeps it: gzipped, then base64.
 func gzip64(b []byte) string {
 	var out bytes.Buffer
 	z := gzip.NewWriter(&out)
@@ -1168,7 +1027,6 @@ func gzip64(b []byte) string {
 	return base64.StdEncoding.EncodeToString(out.Bytes())
 }
 
-// windowMerge is one pull request merged into main inside the reading's window.
 type windowMerge struct {
 	Number   int64  `json:"number"`
 	MergedAt string `json:"merged_at"`
@@ -1176,12 +1034,6 @@ type windowMerge struct {
 
 const mergedSearch = `query($q:String!,$after:String){rateLimit{remaining cost} search(query:$q,type:ISSUE,first:100,after:$after){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number mergedAt baseRefName}}}}`
 
-// windowMerges lists the pull requests merged into main in [start, end), by day slices halved
-// while a slice holds more than the 1,000 results GitHub's search returns. The consumer's
-// concurrent CI changes are checked against it. With a floor, the proof's GraphQL floor, it reads
-// the points left from rate_limit before the first page and from each page's rateLimit after it,
-// and takes no page unless readerQueryPoints, the most a page may cost, still leave the floor.
-// state is runScript's: the recording's state directory in record mode, else "".
 func windowMerges(ctx context.Context, gh, state string, env []string, start, end string, floor int) ([]windowMerge, error) {
 	from, err := time.Parse(time.RFC3339, start)
 	if err != nil {
@@ -1259,8 +1111,6 @@ func windowMerges(ctx context.Context, gh, state string, env []string, start, en
 			}
 			if s.Data.Search.IssueCount > 1000 && b.Sub(a) > 10*time.Minute {
 				mid := a.Add(b.Sub(a) / 2).Truncate(time.Second)
-				// A failed first half stops the inventory: its last request may have been charged
-				// with no budget read, so the second half would spend on a stale remaining.
 				if err := walk(a, mid); err != nil {
 					return err
 				}
@@ -1295,16 +1145,11 @@ func windowMerges(ctx context.Context, gh, state string, env []string, start, en
 	return merges, nil
 }
 
-// readingOptions are an invocation's reading limits: how long the reading may run before it stops
-// and fails, and in record mode the persistent cache directory a recording resumes from.
 type readingOptions struct {
 	limit    time.Duration
 	cacheDir string
 }
 
-// refuse names an option the mode and profile do not take: a window reading in proof needs
-// --reading-limit, which the workflow passes for the dispatch's reading input alone, and no other
-// profile takes it; only record takes --cache-dir, and record runs only a reading profile.
 func (o readingOptions) refuse(mode, profile string) error {
 	switch {
 	case mode == "proof" && isReadingProfile(profile) != (o.limit > 0):
@@ -1317,34 +1162,18 @@ func (o readingOptions) refuse(mode, profile string) error {
 	return nil
 }
 
-// readerInFlight is how many calls a pinned reader has open at once. Each reader checks the
-// budget it last saw against its floor before it takes one of its 4 call slots, so by the time a
-// call is charged up to 4 others may be charged too.
 const readerInFlight = 4
 
-// readerQueryPoints is the most GraphQL points one query of a pinned reader was charged in the
-// pod's version 23 train-window recording: its batched commit and pull request queries.
 const readerQueryPoints = 8
 
-// readingFloor is the --floor of a proof reading for a job token with this hourly core limit: a
-// third of the limit, rounded up, plus the calls that may be charged after the reader last saw the
-// budget at the floor (the 4 in flight and the one it is about to make), so what is left never
-// drops below a third.
 func readingFloor(limit int) int {
 	return (limit+2)/3 + readerInFlight + 1
 }
 
-// graphqlFloor is the --graphql-floor of a proof reading for a job token with this hourly GraphQL
-// limit, by the same rule in points: the queries that may be charged after the reader last saw
-// the budget at the floor each cost at most readerQueryPoints. The copy's own default of 1,000
-// points is never used, since a token whose limit is near it could not read at all.
 func graphqlFloor(limit int) int {
 	return (limit+2)/3 + (readerInFlight+1)*readerQueryPoints
 }
 
-// readingFloors reads the job token's hourly core and GraphQL limits from rate_limit, which costs
-// no call, at the start of a proof reading, and returns the reader's arguments for both floors and
-// the GraphQL floor, which the window's merge inventory keeps after the reader.
 func readingFloors(ctx context.Context, env []string) ([]string, int, error) {
 	cmd := exec.CommandContext(ctx, "gh", "api", "rate_limit", "--jq", ".resources.core.limit, .resources.graphql.limit")
 	cmd.Env = env
@@ -1360,7 +1189,6 @@ func readingFloors(ctx context.Context, env []string) ([]string, int, error) {
 	return []string{"--floor", fmt.Sprint(readingFloor(core)), "--graphql-floor", fmt.Sprint(floor)}, floor, nil
 }
 
-// sessionClock is the frozen clock of a recorded session, its first line.
 func sessionClock(name string) (string, error) {
 	f, err := os.Open(name)
 	if err != nil {

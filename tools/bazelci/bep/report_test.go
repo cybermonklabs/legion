@@ -14,7 +14,6 @@ import (
 
 type nativePair struct{ BEP, ExecLog string }
 
-// stage redirects captured report references into a test-owned testlogs directory.
 func stage(t *testing.T, shape string, edit func(event map[string]any)) nativePair {
 	t.Helper()
 	dir := t.TempDir()
@@ -105,7 +104,6 @@ func TestInlineAndURIReportsResolveToTheirOwnResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Alter the captured artifact in place, without depending on the retired collector.
 	editManifest(t, dir, func(m *bep.Manifest) {
 		for i := range m.Results {
 			r := &m.Results[i]

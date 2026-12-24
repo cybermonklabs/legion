@@ -21,10 +21,9 @@ import (
 type reviewedRequests struct {
 	*requests.Machine
 	beforeScope func()
-	// atScope runs as the run reads its scope, before the machine reads it.
-	atScope   func()
-	scopeRead atomic.Bool
-	digest    string
+	atScope     func()
+	scopeRead   atomic.Bool
+	digest      string
 }
 
 func (m *reviewedRequests) JudgeRequestState(ctx context.Context, id string) (string, error) {
@@ -141,15 +140,6 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 	}
 }
 
-// TestAJudgeDenialWhoseRequestersTagChangedAfterItsChecksWritesNothing: DEEL_KEY lists the
-// session's person in its requesters tag when the session asks, and the request waits on the
-// judge. The tag then names another person, so the run's policy check denies the key to the
-// session for good, and the run goes on to refuse the request on that check. As the run reads its
-// scope, the broker loads a revision that lists the person again: a requesters tag, which the
-// scope digest does not hold, is all that changed. The refusal rests on the run's check and on no
-// verdict of the model's, and the checks the decision makes again under its fenced set let the
-// judge decide the request, so it writes nothing, and the run hands the request to its person,
-// whom the policy now lets ask.
 func TestAJudgeDenialWhoseRequestersTagChangedAfterItsChecksWritesNothing(t *testing.T) {
 	st := storetest.Open(t)
 	listed := func(requesters string) memory.Secret {

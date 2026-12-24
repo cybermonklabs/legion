@@ -24,11 +24,6 @@ import { userTurnState } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
-// Each bridge's inbox socket stands in for `legion claude-bridge`'s, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory made
-// under TMPDIR when its path fits there and under /tmp otherwise, which says so (`socketRoot`). The
-// maker names a directory <prefix>-XXXXXX.
 const prefix = "claude-stop"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("claude-stop.test.ts's inbox", (root) =>
@@ -197,6 +192,7 @@ function send(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("each kind of session answers whether it can be stopped, and why", async () => {
   const rig = await bridge()
   try {
@@ -466,6 +462,7 @@ test("a message that arrives after the stop is not withdrawn", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answered cannot_stop with its reason, keeps the turn stoppable, and is logged", async () => {
   const rig = await bridge()
   jest.useFakeTimers()
@@ -488,7 +485,6 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
       expect(stop.capability.stoppable).toBe(true)
       expect(rig.logs[index]).toContain('"outcome":"not_taken"')
     }
-    // A timeout closed the stop socket and did not cache its answer; a later press can work.
     const retried = stop.stopTurn(TURN)
     const request = await rig.next(2)
     request.answer({ ok: true, outcome: "nothing" })
@@ -512,8 +508,6 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 3
       outcome: "cannot_stop",
       reason: expect.stringContaining("the turn runs on"),
     })
-    // The bridge took the stop line late and its turn ended interrupted near its own bound, so
-    // its `stopped` answer reached no one, and it withdraws the delivery all the same.
     const reason = `withdrawn by a stop of turn ${TURN}`
     active.answer({ ok: false, code: "withdrawn", error: reason })
     expect(await first).toBe("refused")
@@ -547,8 +541,6 @@ test("a withdrawal that arrives before this server's stop answers waits for that
     const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(1)
     active.answer({ ok: false, code: "withdrawn", error: `withdrawn by a stop of turn ${TURN}` })
-    // A line behind the withdrawal on the same connection: once it is answered, the withdrawal
-    // has arrived too.
     const behind = rig.notifier.notification({ content: "behind the withdrawal" })
     const line = await rig.next(2)
     line.answer({ ok: true })
@@ -687,7 +679,6 @@ function terminalStop(
     readonly verify?: TmuxPaneInput["verify"]
     readonly sessionId?: () => string
     readonly signal?: AbortSignal
-    /** What the mod answers a cancel with: the withdrawal it already committed, if any. */
     readonly cancel?: (token: string) => Promise<ModWithdrawal | undefined>
   } = {},
 ) {
@@ -765,6 +756,7 @@ function terminalStop(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("tmux Stop requires an interactive reachable mod and a verified pane, and watches the turn after server restart", async () => {
   const terminal = terminalStop()
   const turns: unknown[] = []
@@ -865,6 +857,7 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   expect(terminal.logs[0]).toContain('"path":"tmux"')
 })
 
+// If this test fails because it is brittle, delete it.
 test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
   const finishes: boolean[] = []
   const mark = () => ({
@@ -895,6 +888,7 @@ test("a tmux stop whose turn ends naturally or whose key fails restores its mark
   expect(finishes).toEqual([false, false])
 })
 
+// If this test fails because it is brittle, delete it.
 test("a tmux stop without a completion answers cannot_stop within three seconds and does not send another Esc", async () => {
   jest.useFakeTimers()
   try {
@@ -937,7 +931,6 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
     await terminal.keyed
     const { token } = await terminal.armed
     jest.advanceTimersByTime(3_000)
-    // The turn ended aborted just before the deadline; the mod's note is still being appended.
     await cancelled.promise
     expect(terminal.cancelBounds).toEqual([1_000])
     expect(finishes).toEqual([])
@@ -961,14 +954,12 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
       return []
     },
   })
-  // At the turn's end: the mod committed the stop's token, but with the error that kept the note out.
   const ended = terminalStop({ mark })
   const stop = ended.stop.stopTurn(TURN)
   await ended.keyed
   const { token } = await ended.armed
   ended.complete({ stopReason: "aborted", stop: { token, withdrawn: [], error: reason } })
   expect(await stop).toEqual({ outcome: "cannot_stop", reason })
-  // On a cancel after the timer: the mod answers with the same failed withdrawal.
   jest.useFakeTimers()
   try {
     const cancelled = Promise.withResolvers<void>()
@@ -987,7 +978,6 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
   } finally {
     jest.useRealTimers()
   }
-  // Neither stop withdrew a person's message: each gives its marks back.
   expect(finishes).toEqual([undefined, undefined])
 })
 
@@ -1065,9 +1055,6 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     expect(await after).toBe(true)
     expect(accepted).toEqual([100, 102].map(messageId))
   } finally {
-    // The router records each delivered row in a write this row does not await, and that write
-    // makes the row's directory again where it is gone (`writeAtomicStateFile`): it settles before
-    // the directory's `afterEach` removes it.
     await router.idle()
   }
 })

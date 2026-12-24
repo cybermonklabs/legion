@@ -18,8 +18,6 @@ type StagingReads interface {
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
-	ExecutedTargets(context.Context, string, int64) ([]ExecutedTarget, error)
-	AttemptStarted(context.Context, string, int64, int) (time.Time, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.
@@ -29,7 +27,13 @@ type StagingStore interface {
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
-	StartStaging(ctx context.Context, s Staging) (bool, error)
+	// StagingEvidenceNumbers is the number of each member of every in-flight staging and of every
+	// pending (unconsumed) half of repo, in order: the pull requests whose window evidence a group
+	// keeps (Input.EvidenceFor).
+	StagingEvidenceNumbers(ctx context.Context, repo string) ([]int, error)
+	// StartStaging starts s; a half's start (s.HalfOf) consumes the half and records drops as
+	// departures of its split in the same transaction (StagingDrop). A start of no half takes none.
+	StartStaging(ctx context.Context, s Staging, drops []StagingDrop) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
@@ -42,8 +46,12 @@ type StagingStore interface {
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string) (bool, error)
 	NextHalf(ctx context.Context, repo string, inspect StagingPullReader) (split Staging, members []int, ok bool, err error)
 	RecordedStagingPull(ctx context.Context, repo string, number int) (StagingPullFact, error)
+	// RetireStagingHalf retires an obsolete half and records, in the same transaction, the drop of
+	// each member whose fact shows a new head (RetiredStagingHalfDrops).
 	RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []StagingPullFact) (bool, error)
-	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int) (bool, error)
+	// ConsumeStagingHalf retires a half no staging can start from and records drops as departures
+	// of the split in the same transaction.
+	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []StagingDrop) (bool, error)
 	SettleStageEraHalves(ctx context.Context, repo string) error
 	Staging(ctx context.Context, repo string, id uuid.UUID) (Staging, bool, error)
 	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)
@@ -51,5 +59,4 @@ type StagingStore interface {
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
 	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
-	RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (FailureContext, error)
 }

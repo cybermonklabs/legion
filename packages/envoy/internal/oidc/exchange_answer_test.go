@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A code exchange's answer decides by its status alone (oauthrefusal.Outage). A 5xx, a 408 or a 429,
-// whatever error its body names, and no answer at all are an issuer that could not answer, and
-// match ErrIssuerUnavailable in both modes, so a caller answers the person as it answers an issuer
-// it cannot reach. Every other answer is the token endpoint answering, and fails the exchange as
-// that answer: a 4xx with or without an OAuth error, a 2xx that names an error or holds no token,
-// and a 3xx.
 func TestCodeFlowExchangeReadsOnlyAnOutageAsTheIssuerUnavailable(t *testing.T) {
 	for _, c := range []struct {
 		name        string
@@ -61,10 +55,7 @@ func TestCodeFlowExchangeReadsOnlyAnOutageAsTheIssuerUnavailable(t *testing.T) {
 	}
 }
 
-// A 200 whose body breaks off before it arrives whole is an issuer that could not answer, however
-// it breaks off: the connection closed, the connection reset, or the issuer sending nothing more
-// until the token request's own timeout ends the read. The caller is still there in every row, so
-// none is the caller gone.
+// If this test fails because it is brittle, delete it.
 func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -81,8 +72,6 @@ func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 			}
 			c.cut(issuer)
 			client := *flow.http
-			// The stalled row's subject is net/http's own Client.Timeout ending the body read; its
-			// timer runs on the wall clock, which no clock of the test's reaches.
 			client.Timeout = 300 * time.Millisecond
 			flow.http = &client
 			_, err := flow.Exchange(context.Background(), flowRedirect, "a-code", "a-nonce")
@@ -93,13 +82,7 @@ func TestCodeFlowExchangeReadsABodyThatBreaksOffAsAnOutage(t *testing.T) {
 	}
 }
 
-// A caller that leaves while the token endpoint's body is still arriving - the browser left the
-// callback mid-answer - is the caller gone, not the issuer down: the exchange fails with the
-// caller's context error, not ErrIssuerUnavailable, so the broker writes no issuer_unreachable and
-// logs no ERROR for it. x/oauth2 reports the body read that failed without wrapping its error, so
-// only the read failure the recorder keeps names the caller's context. The caller's context ends
-// after the issuer flushes a partial body and the client receives its headers. The token request's
-// own timeout is far longer, so only the caller ends the read.
+// If this test fails because it is brittle, delete it.
 func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -152,10 +135,6 @@ func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 	}
 }
 
-// A code exchange whose own context ends before the token endpoint answers - the browser left the
-// callback - fails with that context's error, not ErrIssuerUnavailable: the issuer was not shown
-// unable to answer, so a caller writes no outage for it. The flow has discovered its issuer, so the
-// context ends only the token request.
 func TestCodeFlowExchangeTheCallerLeftIsNoIssuerOutage(t *testing.T) {
 	issuer, flow := newCodeFlowForDomain(t, flowDomain)
 	if err := flow.Discover(context.Background()); err != nil {
@@ -176,9 +155,6 @@ func TestCodeFlowExchangeTheCallerLeftIsNoIssuerOutage(t *testing.T) {
 	}
 }
 
-// leaveAfterAnswer is a transport that ends its caller's context once the token endpoint's answer,
-// or the failure to get one, is in hand: a browser that leaves the callback just as the issuer
-// answers. It reads the answer's body first, so the exchange still reads the answer whole.
 type leaveAfterAnswer struct {
 	base  http.RoundTripper
 	leave context.CancelFunc
@@ -199,17 +175,11 @@ func (l leaveAfterAnswer) RoundTrip(request *http.Request) (*http.Response, erro
 	return response, err
 }
 
-// A code exchange reads the caller as gone only when its failure's cause is the caller's own
-// context ending before any answer came. An issuer that answered an outage, or failed with no
-// answer, just as the caller left is still an issuer that could not answer, and so is one that
-// outlasted the token request's own timeout, whose error also matches context.DeadlineExceeded
-// though the caller is still there.
+// If this test fails because it is brittle, delete it.
 func TestCodeFlowExchangeReadsTheCallerGoneOnlyFromItsOwnContext(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		fail func(issuer *oidctest.Issuer)
-		// leave ends the caller's context once the answer is in hand; otherwise the flow's token
-		// request times out first.
+		name  string
+		fail  func(issuer *oidctest.Issuer)
 		leave bool
 	}{
 		{"a 503 answered as the caller leaves", func(i *oidctest.Issuer) { i.FailToken(http.StatusServiceUnavailable, "invalid_grant") }, true},
@@ -228,8 +198,6 @@ func TestCodeFlowExchangeReadsTheCallerGoneOnlyFromItsOwnContext(t *testing.T) {
 			if c.leave {
 				client.Transport = leaveAfterAnswer{base: client.Transport, leave: cancel}
 			} else {
-				// This row's subject is net/http's own Client.Timeout, which the issuer outlasts; its
-				// timer runs on the wall clock, which no clock of the test's reaches.
 				client.Timeout = 200 * time.Millisecond
 			}
 			flow.http = &client

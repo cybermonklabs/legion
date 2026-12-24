@@ -12,22 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stillClock is a census's clock that reads at and never fires a wait, so a census on it takes its
-// first census alone and then waits for its context's end.
 type stillClock struct{ at time.Time }
 
 func (c stillClock) Now() time.Time                     { return c.at }
 func (stillClock) After(time.Duration) <-chan time.Time { return nil }
 
-// An issue pod's launcher runs the process census beside its guard (dispatch://INFRA-9324), with
-// the pod's own classifier and the launcher's own lines. Over a role whose gopls runs under Oh My
-// Pi's LSP multiplexer, a helper the classifier protects, the census's first census writes the
-// role's line with every process of the role counted, the protected role-init, shim, agent and
-// helpers among them, and the role's largest command tree rooted at gopls, the process under the
-// protected helper; the launcher's own process, protected and of no role, has a line of no role
-// with no tree. The guard runs as before and ends nothing, and serveMemoryGuard returns once the
-// census has. The controller pod's launcher builds no census.
-//
 //nolint:paralleltest // it writes the package variables containerInit (useContainerInit), newMemoryGuard (useGuardPod) and newCensus, which every launcher reads.
 func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 	t.Run("an issue pod", func(t *testing.T) {

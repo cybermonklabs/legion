@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A page deletes the root of a legacy tree nested far past the read's depth bound. The chain is
-// stored before the room loads, not inserted by the page, whose insertion would be refused.
-// The pinned fork walks deletion iteratively rather than using one stack frame per child.
-//
-// The cap below is far under Go's one-gigabyte default, so the chain stays cheap to build: a frame
-// of the recursive delete is 208 bytes, so at this depth it needs about 40 MiB, two and a half
-// times the cap.
-//
 //nolint:paralleltest // under the race detector this test grows the binary by about 1.3 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB.
 func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 	stacktest.Under(t, 16<<20, func(t *testing.T) {
@@ -38,9 +30,6 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 			t.Fatal(err)
 		}
 		var opening []byte
-		// Admission reads the valid seed first. The append below makes that preload stale
-		// before the room loads, so takePreload's head comparison discards it. This keeps the
-		// page admitted before the content becomes outside-schema, as a legacy page can be.
 		service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
 			if room != artifactID {
 				return
@@ -89,8 +78,6 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		if held := deleterFragment.Len(); held != 2 {
 			t.Fatalf("the deleting document holds %d blocks, want the chain's root and the paragraph", held)
 		}
-		// The delete is checked by what it left: one that deleted nothing would make no update,
-		// and the room would be sent nothing to test.
 		deletion := docspeer.Transact(deleter, func(txn *crdt.Transaction) {
 			deleterFragment.Delete(txn, 0, 1)
 		})

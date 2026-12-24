@@ -12,29 +12,10 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// settle applies the settle rules a file_split map declares to each per-entry file of that map
-// that the merge left in conflict: a path under the map's destinations, never its skeleton. The
-// map that owns a path is the first of the moves, in their order, whose destinations hold it.
-// Each such path is settled by the first declared rule, in transform.SettleRules' order, that
-// applies, and is then written as the rule says and is no longer unmerged; every other conflict
-// stays. A comment line is one whose first byte is #, as in the shell, Python and YAML entries
-// these rules were written for: a map whose entries are in another language declares none.
-//
-//   - removed: one side removed the entry and the other changed only its comment lines. The
-//     entry is removed, its comments with it.
-//   - reason: both sides added the entry with the same lines other than comments, and only one
-//     of them wrote comment lines. That side's copy is kept.
-//   - appended: one side only added comment lines to the entry, and in every copy the comment
-//     lines come before all other lines. The other side's copy is kept, with the added lines
-//     after its own comment lines. The branch's addition is tried first.
-//
-// Stage 1 is T(B), stage 2 U (main) and stage 3 T(H) (the branch), as merge-tree numbers them.
 func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error) {
 	if merged.Clean {
 		return merged, nil
 	}
-	// Each conflicted per-entry file of a map with settle rules, its stages by number, and every
-	// stage's blob, read in one git cat-file.
 	type candidate struct {
 		path  string
 		owner *manifest.Loaded
@@ -133,8 +114,6 @@ func settle(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries 
 	return out, nil
 }
 
-// settleOwners gives each path the first file_split map whose destinations hold it, excluding
-// each map's shared file. Selection is batched once per map, not once per conflicted path.
 func settleOwners(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, paths []string) (map[string]*manifest.Loaded, error) {
 	owners := map[string]*manifest.Loaded{}
 	for i := range moves {
@@ -155,8 +134,6 @@ func settleOwners(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, pa
 	return owners, nil
 }
 
-// settleCopy is one side's copy of an entry: its mode, its lines, each with its newline, and its
-// blob, which a copy built by a rule has none of.
 type settleCopy struct {
 	mode, oid string
 	lines     []string
@@ -172,9 +149,6 @@ func settleLines(content []byte) []string {
 
 func settleComment(line string) bool { return strings.HasPrefix(line, "#") }
 
-// body is c's lines that are not comments, without their newlines and without the empty lines it
-// ends with: an entry in the middle of the shared file ends with the blank line before the next
-// one, which is no part of what the entry says.
 func (c *settleCopy) body() []string {
 	var body []string
 	for _, l := range c.lines {
@@ -194,7 +168,6 @@ func (c *settleCopy) sameBodyAndMode(other *settleCopy) bool {
 
 func (c *settleCopy) commented() bool { return slices.ContainsFunc(c.lines, settleComment) }
 
-// leading reports whether every comment line of c comes before its first other line.
 func (c *settleCopy) leading() bool {
 	other := false
 	for _, l := range c.lines {
@@ -207,8 +180,6 @@ func (c *settleCopy) leading() bool {
 	return true
 }
 
-// added is the lines of c that base does not have, where c holds every line of base in its order
-// (base's lines matched to c's from the left), and false where it does not.
 func (c *settleCopy) added(base *settleCopy) ([]string, bool) {
 	var extra []string
 	i := 0
@@ -222,9 +193,6 @@ func (c *settleCopy) added(base *settleCopy) ([]string, bool) {
 	return extra, i == len(base.lines)
 }
 
-// settleRule is the first of the declared rules that settles an entry whose copies are base
-// (T(B)), main (U) and branch (T(H)), nil for a side that has no copy: the rule's name, the copy
-// to write (nil to remove the entry) and why, or "" where none applies.
 func settleRule(declared []string, base, main, branch *settleCopy) (string, *settleCopy, string) {
 	sides := []struct {
 		name        string
@@ -249,8 +217,6 @@ func settleRule(declared []string, base, main, branch *settleCopy) (string, *set
 					!base.leading() || !s.this.leading() || !s.other.leading() {
 					continue
 				}
-				// Only comment lines added: a trailing blank line the body comparison ignores is no
-				// comment, and an empty addition settles nothing.
 				extra, ok := s.this.added(base)
 				if !ok || len(extra) == 0 || slices.ContainsFunc(extra, func(l string) bool { return !settleComment(l) }) {
 					continue

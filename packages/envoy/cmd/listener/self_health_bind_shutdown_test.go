@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The monitor's rebuild must stop on SIGTERM even if nats.go's bind lookup has no answer.
-// Restoring a synchronous startListenerSubscription call in rebuildListenerDependencies makes
-// the monitor wait for that lookup and the shutdown log its still-running warning instead.
 func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind(t *testing.T) {
 	t.Parallel()
 	const machine = "self-health-unanswered-bind"
@@ -42,11 +39,6 @@ func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind(t *testing.T) {
 	config := info.Config
 	config.DeliverSubject = natsgo.NewInbox()
 
-	// Change the durable immediately before a monitor lookup reaches the server. There are no
-	// health requests after waitHealthy. The first two lookups confirm the unbound durable, the
-	// next two are the rebuild's confirming probe, the fifth checks its policy and the sixth is
-	// nats.go's bind lookup. Arm both operations under the relay lock so no lookup can fall
-	// between resetting the counter and installing the hook.
 	trigger := "PUB $JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer + " "
 	changed := make(chan error, 1)
 	relay.mu.Lock()
@@ -80,9 +72,6 @@ func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind(t *testing.T) {
 		t.Fatalf("the monitor did not enter its rebuild with the lookup held:\n%s", output)
 	}
 
-	// Holding the relay also holds later traffic on that link. Drop and reconnect it without
-	// replaying the captured lookup, so the unanswered bind stays in flight but shutdown's drain
-	// can communicate with the server. Recovery reports that it left the bind to its owner.
 	relay.drop()
 	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, `envoy nats resubscribe left to the bind in flight name="envoy-listener `)
 	listener.Terminate(t)

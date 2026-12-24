@@ -56,28 +56,11 @@ consumer_names: fixed                  # how the daemon names its durable consum
 #                                      # no live controller is stopped for it, and an operator's own
 #                                      # resume keeps the session. 72 by default, decimals allowed,
 #                                      # 0 the rule off
-worker_wakes_per_minute: 8             # how many wakes a minute the daemon lets out: the role processes it
-                                       # starts, and the tasks and notices it queues to wake a session that is
-                                       # already running. Each wake has its session read its whole context
-                                       # again, which the provider charges as uncached input: a mean of
-                                       # 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-                                       # 1,327,888, measured over 261 sessions. Without the pacing a restart
-                                       # or a plugin wave puts all of that on one minute and an Anthropic
-                                       # organization refuses the calls over its per-minute uncached-input
-                                       # cap. The rate is a ceiling, not the rate a wave keeps: each wake
-                                       # waits its turn and then a random part of up to one interval more, so
-                                       # a long wave sustains about two thirds of the rate, which is about 5 a
-                                       # minute at this default of 8. 8 a minute with worker_wake_burst 1
-                                       # holds any minute to 9 paced wakes, which at the mean is 5.2M tokens,
-                                       # split over the two Anthropic organizations one gateway key reaches,
-                                       # against an acceptance bar of 8M an organization a minute. It also
-                                       # leaves room beside the pod-update round rate (INFRA-1116): one round
-                                       # opening a minute costs up to about 3.4M, which with 5.2M of wakes and
-                                       # a median minute of about 0.55M is about 9.2M over two organizations.
-                                       # The rate is per daemon, so divide it when your contexts grow and when
-                                       # two deployments run against one organization. 0 turns the pacing off:
-                                       # nothing is paced then and no bound of this kind holds, which is what
-                                       # the live proofs under scripts/e2e set.
+# worker_wakes_per_minute: 8            # omit this key or set it to 0 to turn pacing off. A positive rate
+                                       # limits how many wakes a minute the daemon lets out: processes
+                                       # it starts, and tasks and notices it queues to wake a session that is
+                                       # already running. The rate is a ceiling: each wake waits its turn
+                                       # and then a random part of up to one interval more.
 worker_wake_burst: 1                   # how many wakes may leave at once before the rate holds the next one
                                        # back; 1 by default, and a value below 1 is refused
 # worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
@@ -222,10 +205,12 @@ projects:
 #   repository: example-org/deployment # the daemon reads at the worker image's pin
 #   manifest_sha256: <64 hex digits>   # (LEGION_LEAK_CHECK_TAG) and pushes to every pod: the
 #                                      # repository it is published from, and the check's
-#                                      # manifest digest at that tag, which
+#                                      # manifest digest of the tag's home files in
+#                                      # shared/leakcheck/install-files.txt order:
 #                                      # `(cd leak-check && sha256sum public-leak-check.sh
-#                                      # public_leak_check.py README.md must-pass-lines.txt) |
-#                                      # sha256sum` prints. Set both or neither;
+#                                      # public_leak_check.py README.md must-pass-lines.txt
+#                                      # gitleaks.toml) | sha256sum`. Omit gitleaks.toml
+#                                      # for tags before leak-check-v69. Set both or neither;
 #                                      # LEGION_LEAK_CHECK_REPOSITORY and
 #                                      # LEGION_LEAK_CHECK_MANIFEST_SHA256 in the daemon's
 #                                      # environment are the same two values, which these
@@ -304,7 +289,7 @@ projects:
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
 #                                      # writes to, at least one, each implementer, tester,
-#                                      # reviewer, planner, merger or a role of `roles`. The
+#                                      # reviewer, planner or merger. The
 #                                      # architect is refused, since the daemon's own wake to an
 #                                      # architect is a notice.
 #                                      # The words are prompt here or prompt_file below, never
@@ -351,7 +336,7 @@ github_apps:
     app_id: "100002"
     private_key_command: cat ./review-app.pem
 # worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
-#   implementer: claude                # merger, or a role of roles) on omp, the default, or claude:
+#   implementer: claude                # or merger) on omp, the default, or claude:
 #                                      # Claude Code under `legion claude-bridge`, which runs under either
 #                                      # runtime. In a pod, as in this file, the worker image carries the
 #                                      # claude-envoy plugin and Claude Code's pin, not Claude Code. Each
@@ -361,14 +346,13 @@ github_apps:
 #                                      # environment. Legion holds no model route for it either: put
 #                                      # ANTHROPIC_API_KEY in provider_keys (pod.env refuses a
 #                                      # credential-shaped name) and ANTHROPIC_BASE_URL and
-#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env. A role of roles
-#                                      # that names a model is launched with --model and that model.
+#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
 # role_config_files:                   # Oh My Pi overlays one role names and no other: here a model
 #   implementer: [/etc/legion-operator-roles/fallback.yml] # fallback chain (retry.modelFallback and
 #   tester: [/etc/legion-operator-roles/fallback.yml]      # retry.fallbackChains) for the roles whose
 #   merger: [/etc/legion-operator-roles/fallback.yml]      # output a machine checks. Keys: an issue
 #                                      # role (architect, planner, implementer, tester, reviewer,
-#                                      # merger, or a role of roles), or controller under controller: daemon;
+#                                      # merger), or controller under controller: daemon;
 #                                      # values: absolute paths, named in that role's PI_CONFIG_FILES after
 #                                      # pod.env's (or runtime.tmux.pi_config_files). Under runtime:
 #                                      # kubernetes each file
@@ -385,7 +369,7 @@ github_apps:
 #                                      # turn was serving goes back to waiting and the session comes
 #                                      # back and is sent it again, with nothing charged to the
 #                                      # claim. Keys: an issue role (architect, planner, implementer,
-#                                      # tester, reviewer, merger, or a role of roles), or controller;
+#                                      # tester, reviewer or merger), or controller;
 #                                      # values: a decimal number of hours, and 0 the backstop off for
 #                                      # that role, which nothing else does. A role left out runs on
 #                                      # twice the bound
@@ -530,6 +514,23 @@ runtime:
     #                                  # launch that installs nothing, and legion claims suspend,
     #                                  # then legion claims resume, of its claim moves it at once
     #                                  # where the resume installs nothing.
+    #   virtual:                       # optional: microVM issue pods that mount a virtual workspace
+    #                                  # at /vws/workspaces/<owner>/<repo>/<issue>, served by a
+    #                                  # privileged vws sidecar, in place of a checkout. The image
+    #                                  # must hold vwsd at /opt/lattice/bin/vwsd. Refused beside
+    #                                  # microvm.keep_volume: true, which would not keep a virtual
+    #                                  # pod's edits jj has not snapshotted (a-virtual-workspace.md).
+    #     issues: [WIDGETS-12]         # exact issue keys, each named once. Each must run in a microVM.
+    #     repositories: [acme/widgets] # every issue of each. Refused unless type is microvm.
+    #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
+    #                                  # storage_class. The default is 64Gi.
+    #     listing: whole               # whole or lazy. The default is whole.
+    #     git_cache: https://git-cache-serving.git-cache.svc.cluster.local
+    #                                  # the git cache's base URL (INFRA-4651), which serves each
+    #                                  # repository at /<owner>/<name> and checks each pod's GitHub
+    #                                  # lease; the pod trusts the CA in ConfigMap git-cache-client.
+    #                                  # The default is the value shown.
+    #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,
     #   refresh_minutes: 10            # holding a bare clone; how often it fetches GitHub; how long it outlives

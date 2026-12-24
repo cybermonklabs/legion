@@ -84,7 +84,9 @@ const acceptanceEdgesMigration = "20261222070702_acceptance_edges.up.sql"
 func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
+	holdBlockerRefreshes(t, store)
 	acceptanceEdgesIssues(t).send(store)
+	refreshBlockers(t, store)
 	return store
 }
 
@@ -136,11 +138,20 @@ func TestTheCheckResultsOfAnIssue(t *testing.T) {
 		drop[i] = "DROP COLUMN " + column
 	}
 	admin, schema := store.Client(telemetrytest.Admin), store.Client(telemetrytest.Schema)
+	// The check attempts' migration reads result_id through events.check_results_mv, which
+	// ClickHouse does not let a column drop leave behind: the view goes first and is made again,
+	// as that migration makes it, once the columns are back.
+	if err := admin.Exec(t.Context(), "DROP VIEW events.check_results_mv SYNC"); err != nil {
+		t.Fatalf("drop the check attempts' view of the migration's columns: %v", err)
+	}
 	if err := admin.Exec(t.Context(), "ALTER TABLE events.issue_facts "+strings.Join(drop, ", ")+" SETTINGS alter_sync = 2"); err != nil {
 		t.Fatalf("drop the migration's columns: %v", err)
 	}
 	if err := schema.Exec(t.Context(), migrationStatement(t, acceptanceEdgesMigration, "ALTER TABLE events.issue_facts\n")); err != nil {
 		t.Fatalf("make the migration's columns again over stored rows: %v", err)
+	}
+	if err := schema.Exec(t.Context(), migrationStatement(t, "20261222150341_check_attempts.up.sql", "CREATE MATERIALIZED VIEW IF NOT EXISTS events.check_results_mv")); err != nil {
+		t.Fatalf("make the check attempts' view again: %v", err)
 	}
 	if got := timelineRows(t, store, resultsQuery); got != "" {
 		t.Errorf("control: events.issue_check_results over rows stored before the columns gives %q, want none", got)
@@ -208,7 +219,7 @@ func TestAStackedPrerequisiteIsABlockedByEdge(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.issue_blocked_by_edges WHERE project = 'TL' AND issue_key = 'TL-20'"); got != "0" {
 		t.Errorf("events.issue_blocked_by_edges gives TL-20, blocked by nothing, %s edges", got)
 	}
-	restore := changedViewOf(t, store, acceptanceEdgesMigration, "issue_blocked_by_edges",
+	restore := changedBlockerRules(t, store, "issue_blocked_by_edges_rules",
 		"arrayFilter(i -> has(sets[i].3, b) AND (i = 1 OR NOT has(sets[i - 1].3, b)), arrayEnumerate(sets))",
 		"arrayFilter(i -> i = length(sets) AND has(sets[i].3, b), arrayEnumerate(sets))")
 	if got := timelineRows(t, store, edgesQuery); strings.Contains(got, "TL-20") {

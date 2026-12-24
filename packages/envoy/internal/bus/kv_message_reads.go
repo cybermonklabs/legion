@@ -9,41 +9,12 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// streamMessageReads is a legacy bucket handle whose reads are stream message gets
-// ($JS.API.STREAM.MSG.GET.KV_<bucket>, nats.go's GetLastMsg and GetMsg without nats.DirectGet),
-// for a client that asked for them (WithStreamMessageReads). Every other call goes to the handle
-// it wraps unchanged.
-//
-// nats.go reads a key of an AllowDirect bucket, which is every bucket this module creates, with a
-// direct get, and so do two of its writes inside the handle: Create, on a write a key already
-// holds, reads the key to tell a delete marker from a live value. The stream answers a direct get
-// itself, through the account's own JetStream client, on whatever reply subject the request names,
-// with the stored value as the body. A reply subject under $JS.API. is therefore taken by the
-// JetStream API as a request of the account's (nats-server 2.15.1, measured by natsgrant's
-// TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI): a value written as a stream update changes
-// that stream, an empty one aimed at a delete deletes it. A user whose grant holds a direct get
-// and a write of some bucket can thus make any JetStream API call of its account. A stream message
-// get is answered by the JetStream API, and its answer, aimed the same way, reaches no API call in
-// that measurement. So an edge listener, whose grant holds no direct get, reads this way, and its
-// Create is this one.
-//
-// The reads answer what nats.go's own reads answer: a key the bucket does not hold, and one whose
-// newest message is a delete or purge marker, is nats.ErrKeyNotFound; a revision whose message is
-// another key's is nats.ErrKeyNotFound too. What the stream's leader answers is always current, so
-// none of the copy lag a direct get carries (GetFromLeader) applies.
 type streamMessageReads struct {
 	nats.KeyValue
-	// js is a legacy JetStream context on the handle's connection, which the reads go through, each
-	// under the context leaderGet hands it.
-	js nats.JetStreamContext
-	// owner is the client that owns the connection: a read waits its request wait (jetStreamWait,
-	// WithRequestWait's or RequestTimeout) on its clock, and ends as it records the server's refusal
-	// of the read (leaderGet).
+	js    nats.JetStreamContext
 	owner *Client
 }
 
-// newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
-// stream message gets.
 func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
 	js, err := JetStreamOn(conn)
 	if err != nil {
@@ -87,10 +58,6 @@ func (kv streamMessageReads) GetRevision(key string, revision uint64) (nats.KeyV
 	return entry, err
 }
 
-// readsDirectly is false (statedReads): Get and GetRevision send a get from the stream's leader
-// whatever the stream's AllowDirect, where the nats.go handle this wraps, built from that
-// AllowDirect, would send a direct get. So a read whose own request drew no answer takes the
-// refusal of that get, and of no direct get (readsDirect).
 func (streamMessageReads) readsDirectly() bool { return false }
 
 // Create writes value to key when the bucket holds no live value of it, as nats.go's Create does:
@@ -111,18 +78,12 @@ func (kv streamMessageReads) Create(key string, value []byte) (uint64, error) {
 	if marker > 0 {
 		return kv.Update(key, value, marker)
 	}
-	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant) {
+	if isWrongLastSequence(err) {
 		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
 	return 0, err
 }
 
-// read is the stream message get of key's newest message (revision 0) or of the message at
-// revision. It answers the entry of a live value; and for a delete or purge marker,
-// nats.ErrKeyNotFound with the marker's revision, which Create writes over. The get is a read
-// from the stream's leader (leaderGet), bounded by the owning client's request wait on its clock,
-// so one the grant refuses ends as the refusal arrives, with an error that names it.
 func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEntry, uint64, error) {
 	if !natsKeyValid(key) || strings.Contains(key, "..") {
 		return nil, 0, nats.ErrInvalidKey

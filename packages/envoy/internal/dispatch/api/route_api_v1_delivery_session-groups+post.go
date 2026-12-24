@@ -18,9 +18,10 @@ var _ = declareRoute(routeDecl{
 		"SESSION_GROUP_NAME_TAKEN. A name that matches the latest title of a session outside the group " +
 		"returns 409 SESSION_GROUP_NAME_IS_SESSION_TITLE. A blank name or no sessions returns 400 " +
 		"SESSION_GROUP_INPUT.",
-	Handler:    (*server).createDeliverySessionGroup,
-	Successor:  successorIs(http.MethodPost, "/session-groups"),
-	WriteClass: scopeDeployment,
+	Handler:     (*server).createDeliverySessionGroup,
+	GoingExempt: goingWriteNoToolYet,
+	Successor:   successorIs(http.MethodPost, "/session-groups"),
+	WriteClass:  scopeDeployment,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: delivery.SessionGroup{}, Request: createDeliverySessionGroupInput{},
 	},

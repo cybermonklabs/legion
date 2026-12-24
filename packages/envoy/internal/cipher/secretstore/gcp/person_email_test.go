@@ -92,6 +92,8 @@ func TestPersonEmailIsTheUserinfoEmailOfTheTokenItSignsInWith(t *testing.T) {
 // account's own credentials file, the lent token being the one userinfo is asked about, naming the
 // account; and a lent token userinfo names no email for.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's, gcptest.UseIdentity's and gcptest.UseNoGcloud's t.Setenv, and its own).
 func TestPersonEmailRefusesATokenUserinfoNamesNoPersonFor(t *testing.T) {
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"

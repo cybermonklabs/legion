@@ -75,7 +75,6 @@ func TestTheSettlerGivesEachHeadOnlyTheChecksThatApplyToIt(t *testing.T) {
 		t.Fatalf("other-repository check with its own pass = %+v, held %v, want yes", row, held)
 	}
 
-	// An after-merge check still reserves its named branch from unnamed checks.
 	rig.upload(t, rig.issue, settlerApplicabilityChecks+"\n"+
 		checkStatesBlock("later", ciCheckOrdinary+` when="after_merge" branches="legion/ACME-1-later"`, "The release passes."))
 	writeSettlerBranchHead(t, rig, ciJobRepository, 4, "legion/ACME-1-later", "", formerC, formerSecond(0))

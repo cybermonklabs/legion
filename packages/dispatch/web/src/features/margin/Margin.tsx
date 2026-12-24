@@ -74,9 +74,6 @@ export function Margin({
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
-  // Each new showing of a compose opens the rail; collapsing it while that compose is on
-  // screen keeps it collapsed. In the issue page's frame, a new reader request opens Details,
-  // while a stored compose's return preserves the following's explicit reader close.
   const { grantComposeFocus, shownCompose } = useMargin();
   const handledCompose = useRef(shownCompose);
   useEffect(() => {
@@ -86,16 +83,6 @@ export function Margin({
     if (shownCompose !== undefined && drawer !== undefined && !drawer.open)
       drawer.setOpen(true, shownCompose.source === "reader" ? "reader" : "automatic");
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
-  // In the drawer, a card the reader picks - a mark they pressed in a document, a link that names
-  // a thread - is drawn in the margin, so a closed drawer opens for it as it does for a compose:
-  // the card is what the reader asked to see. So is the card an address lands on beside its
-  // document (`?mark=`, or an item at a pinned version), on the load that follows the link as on
-  // a move: the drawer opens once per navigation, the first time the margin holds that card, and
-  // a reader who closes it keeps it closed (`MarginDrawer.closedByReader`). Opening Details puts
-  // the focus on its Close, so that card opens it only while the address's watch is live
-  // (`addressActs`); see the module doc of `components/focus-place.ts`. An address that names a
-  // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
-  // stays as it was (R20). Every other page has no drawer, and nothing here runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
@@ -125,23 +112,10 @@ export function Margin({
     );
   }
 
-  // A margin is a property of a document surface. On a route that has none - the Inbox, a
-  // project, Settings, Agents - the desktop column takes no width at all, rather than spending
-  // 384 px, a third of a 1280 px viewport, saying so in a sentence. The reader's own collapse
-  // preference is untouched, so it returns as they left it on the next issue or document.
-  // `routeHasMargin` is the one answer the shell reserves its gutter from too. A send the margin
-  // had out when the reader left is the held-send store's, which keeps it for their return.
   if (!draws) {
     return null;
   }
 
-  // Where the margin stands is CSS's, from the same `xl:` breakpoint the shell's `xl:flex` reads
-  // (`web/src/app.tsx`): the desktop column, the rail, and the compact sheet that the wrapper's
-  // `display: contents` hands to the shell. The browser applies those classes in the frame the
-  // window crosses 1280 px, and `isCompactViewport` follows a task or two later, so the state
-  // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
-  // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
-  // pads the rail's gutter.
   return (
     <>
       {railShown ? (
@@ -243,25 +217,8 @@ export function Margin({
   );
 }
 
-/** The attribute a link in Details carries, or an element around it, where following that link
- *  leaves the phone's Details sheet open (`DetailsDrawer`'s `closeOnLink`): a history turn's time
- *  link, for one. Every other link followed inside the sheet closes it. */
 export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 
-/**
- * The new issue page's panel as a drawer, Details, which opens over the right of the page rather
- * than keeping a column of its own (R14, the prototype's `#details`), so
- * the page's own column is the window less the navigation rail. It keeps what the margin's
- * column had: the width the reader gave it, kept across loads, and the handle that resizes it,
- * at its leading edge; its collapse is the drawer closed, as every load opens it. It casts the
- * prototype's edge shadow at every width. Below the phone's width it is the phone's sheet, the
- * whole screen wide, and holds the focus while it is open as any sheet does; at 760 px and below
- * the prototype's shade covers the page under it, and a press on the shade closes it.
- *
- * Its head names it and closes it, in the words the page's root hands the shell
- * (`MarginDrawer.page`), and draws nothing before the root has; Escape closes it too. Under its
- * head it draws only what the page put in the margin's slot (`MarginSheet`'s `drawer`).
- */
 function DetailsDrawer({
   drawer,
   model,
@@ -278,19 +235,11 @@ function DetailsDrawer({
   const box = useRef<HTMLElement | null>(null);
   const { open, page, setOpen } = drawer;
   useDetailsFocusKeeper(box, open);
-  // Open beside the page, Details stands over its right side, which the page makes no room for:
-  // the page's column ends at Details' edge, so the floats placed against it cover none of
-  // Details (`useColumnSide`). On a phone it is a dialog over the whole page.
   useColumnSide(box, open && !isPhoneViewport);
-  // The shell hands a new `setOpen` whenever its drawer changes - a new `page` among them - so
-  // the effects below read the latest through these refs and run on `open` alone: a drawer that
-  // stays open neither moves the focus nor records a new opener.
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
   const pageNow = useRef(page);
   pageNow.current = page;
-  // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page
-  // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
   const phoneOpen = open && isPhoneViewport;
   const restorePhone = useMarginDialogReturn(
     phoneOpen,
@@ -303,16 +252,11 @@ function DetailsDrawer({
     open: phoneOpen,
     restoreFocusTo: restorePhone,
   });
-  // An open dialog masks every global binding, `Shift+M` among them, so the sheet binds its own
-  // in the dialog's scope: it closes Details, as the global one does at every other width, while
-  // Details is the innermost dialog the focus is in. A dialog over it - another layer, or a
-  // thread's own dialog drawn inside it - holds the focus, and the key leaves Details open.
   useKeymap(
     DIALOG_SCOPE,
     open && isPhoneViewport
       ? [
           {
-            // Closing Details gives the focus back to what opened it.
             effect: "moves the reader",
             id: "details.close",
             keys: "Shift+M",
@@ -323,21 +267,10 @@ function DetailsDrawer({
         ]
       : []
   );
-  // From the phone's width up the drawer sits beside the page the reader keeps working in, so it
-  // holds no focus of its own: opening it puts the focus on its Close - unless the page asked this
-  // one open to leave the focus where it is (`MarginDrawerPage.takesLeaveFocus`), as the new
-  // page's Details control does - and closing it - by Close, by Escape, or by the page's own
-  // control - gives the focus back to where it was taken from when that focus is still in the
-  // drawer or nowhere. Both happen in the commit that opens or closes it, so a focus the reader
-  // moves the moment it has closed is never taken back.
   const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    // A request the open did not take - the phone's sheet takes the focus as a dialog - is
-    // answered here, so that it leaves no later open the focus where it is.
     const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
     if (!open || isPhoneViewport) return;
-    // The drawer as it is now: the commit that closes it detaches the `aside`'s ref before this
-    // effect's cleanup runs, so the cleanup cannot read `box`.
     const drawerBox = box.current;
     const active = document.activeElement;
     opener.current =
@@ -345,13 +278,6 @@ function DetailsDrawer({
         ? active
         : null;
     if (!leavesFocus) closeButton.current?.focus({ preventScroll: true });
-    // Escape closes the drawer before the page's own Escape does anything else: the press is the
-    // drawer's alone. A field keeps its own Escape, which leaves the field, wherever it is -
-    // inside the drawer or beside it. So does a layer over the drawer or inside it: an open
-    // dialog - the navigation's sheet, the list of keys - closes on its own Escape and leaves the
-    // drawer open under it, with the focus on the dialog itself (its first frame), on its field,
-    // or gone to the page (a press on the list's text), and a menu open in the drawer closes
-    // before the drawer does, since Escape closes the innermost layer.
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target;
@@ -379,12 +305,6 @@ function DetailsDrawer({
       }
     };
   }, [isPhoneViewport, open]);
-  // On a phone the sheet covers the whole page, so a link followed inside it - a pin, an entry
-  // of the history, a file - would land under it: the sheet closes as the link is followed. A
-  // link that carries `KEEPS_DETAILS_ATTRIBUTE`, or stands inside an element that does, leaves
-  // it open. The listener is the DOM's own, in the capture phase, because a panel the page draws
-  // into the drawer through a portal is outside the drawer's React tree, and a React handler here
-  // never sees its clicks.
   useEffect(() => {
     const drawerBox = box.current;
     if (drawerBox === null || !open || !isPhoneViewport) return;
@@ -407,7 +327,6 @@ function DetailsDrawer({
   return (
     <>
       {open ? (
-        // The prototype's `#scrim`, at its `isNarrow` width alone.
         <div
           aria-hidden="true"
           className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
@@ -431,9 +350,6 @@ function DetailsDrawer({
         }}
         role={isPhoneViewport ? "dialog" : undefined}
         style={isPhoneViewport ? undefined : { width: `${width}px` }}
-        // On the phone the sheet is a modal dialog, so a press on its text keeps the focus in it:
-        // with no focusable box there the press moves the focus to the body, and the sheet's own
-        // `Shift+M` above, which acts only while the focus is inside, no longer closes it.
         tabIndex={isPhoneViewport ? -1 : undefined}
       >
         {isPhoneViewport ? null : (
@@ -464,12 +380,6 @@ function DetailsDrawer({
   );
 }
 
-/**
- * Details' resize handle: dragged, pressed with the arrow keys, or double-pressed back to the
- * default width, as the margin column's own handle is. It is fixed to the screen at the drawer's
- * leading edge, four pixels of it over the page to its left, so it is grabbable however far the
- * page under the drawer is scrolled.
- */
 function DetailsResizeHandle({
   onWidthChange,
   width,

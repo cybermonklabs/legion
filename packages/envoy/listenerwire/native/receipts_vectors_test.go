@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestRoleReceiptAnswerVectors decodes the committed role receipt answers: success with the
-// project's current position 30 for a new commit of receipt 30, success with the current position
-// 40 for a same-pair resend of receipt 30, retry with its Retry-After interval, old-pair and
-// old-holder refusals when the project's position is already 40, and answers the library must not
-// act on, one that is not UTF-8 among them. A success keeps the project's position, never the
-// receipt's sequence, a refusal stays a refusal whatever the covered sequence, and each answer
-// encodes back to its committed bytes.
 func TestRoleReceiptAnswerVectors(t *testing.T) {
 	var vectors struct {
 		Answers []struct {
@@ -81,9 +74,6 @@ func TestRoleReceiptAnswerVectors(t *testing.T) {
 	}
 }
 
-// TestJSONNestedPastTheDecoderDepth: encoding/json refuses a value nested more than 10000 levels
-// deep, so DecodeRoleReceiptAnswer and DecodeCatchupGap read an unknown member nested 9999 deep and
-// refuse one nested 10000 deep. The TypeScript twins answer the same (envoy-native-receipts.test.ts).
 func TestJSONNestedPastTheDecoderDepth(t *testing.T) {
 	nest := func(depth int) string { return strings.Repeat("[", depth) + strings.Repeat("]", depth) }
 	answer := func(depth int) []byte {
