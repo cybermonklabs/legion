@@ -16,10 +16,6 @@ const noServer = databaseURLEnv + " is unset, so there is no Postgres to run the
 	"run bazel test <the test's target>, whose postgres service (services = [\"postgres\"] in its BUILD.bazel) starts one and sets the variable. " +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server (legion-testpg ensure) and set " + databaseURLEnv + " to the URL LEGION_TEST_PG_DSN names."
 
-// That variable is storetest's own, reused rather than doubled: it is how every Postgres-backed
-// Dispatch test is already told which server it has, and a second name would have to be set
-// beside it on every job, target and developer's shell for the same answer. Its database path is
-// ignored exactly as storetest ignores it: the admin connection uses the postgres database.
 func URL(t testing.TB) string {
 	t.Helper()
 	server := os.Getenv(databaseURLEnv)

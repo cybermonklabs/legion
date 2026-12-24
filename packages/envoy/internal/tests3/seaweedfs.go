@@ -1,10 +1,3 @@
-// Package tests3 runs an S3-compatible server for the tests that need a real one: the file store's
-// own tests, which drive the AWS SDK's real client against it so what the store sends and how it
-// reads the answers are exercised end to end, and the e2e harness when a run asks for one.
-// SeaweedFS stands in for S3: MinIO's image left Docker Hub, and SeaweedFS answers the calls the
-// store makes (HeadBucket, HeadObject, PutObject with a SHA-256 checksum, GetObject with checksum
-// validation, and S3's own 404 and NoSuchKey shapes). A test that needs the fake's failure shapes
-// uses files/filestest instead.
 package tests3
 
 import (
@@ -31,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/testservicetiming"
 )
 
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
+const Image = "docker.io/chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 const (
 	weedEnv            = "TESTS3_WEED"
@@ -67,7 +60,6 @@ type server struct {
 	ports                        []int
 }
 
-// A bucket named as the server's own collection fails prepare by name.
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()

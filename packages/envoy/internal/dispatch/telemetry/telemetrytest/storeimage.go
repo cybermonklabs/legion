@@ -34,19 +34,14 @@ func DispatchDatabaseURL(t testing.TB) string {
 	}
 	parsed, err := url.Parse(server)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatalf("the Postgres server's URL (%s) does not parse", dispatchDatabaseURLEnv)
 	}
 	parsed.Path = "/postgres"
 	return testdb.WithConnectDeadline(t, testdb.DatabaseOn(t, parsed.String(), "", "eventstore"))
 }
 
-// imageHelperEnv names the store image helper's path in the test's runfiles, under RUNFILES_DIR,
-// else TEST_SRCDIR, as Bazel sets them.
 const imageHelperEnv = "TELEMETRY_STORE_IMAGE_HELPER"
 
-// imageHelper is this test binary's store image helper: its process and the net/rpc client over
-// its pipes, started by the first store (started, err).
 var imageHelper struct {
 	mu      sync.Mutex
 	started bool
@@ -55,8 +50,6 @@ var imageHelper struct {
 	err     error
 }
 
-// startContainers has the image helper run args, what for its errors, and answers the reply; the
-// caller stops it (stopContainers).
 func startContainers(t testing.TB, args helper.StartArgs, what string) helper.StartReply {
 	t.Helper()
 	if os.Getenv("LEGION_TEST_IMAGE_HELPER_ABSENT") == "not-run" && os.Getenv(imageHelperEnv) == "" {
@@ -74,8 +67,6 @@ func startContainers(t testing.TB, args helper.StartArgs, what string) helper.St
 	return reply
 }
 
-// actContainers has the image helper do args' action to one container of a start it ran (a server
-// of a store stopped, killed or started again, or a reader killed), and answers the reply.
 func actContainers(t testing.TB, args helper.StartArgs) helper.StartReply {
 	t.Helper()
 	client, err := imageHelperClient()
@@ -89,8 +80,6 @@ func actContainers(t testing.TB, args helper.StartArgs) helper.StartReply {
 	return reply
 }
 
-// stopContainers has the image helper remove what the start that answered id ran, what for its
-// errors. A second stop of one id is an error the test reports.
 func stopContainers(t testing.TB, id, what string) {
 	t.Helper()
 	if err := removeContainers(id); err != nil {
@@ -107,8 +96,6 @@ func removeContainers(id string) error {
 	return client.Call("Helper.Stop", id, &removed)
 }
 
-// imageHelperClient is the client of this test binary's store image helper, which the first call
-// starts.
 func imageHelperClient() (*rpc.Client, error) {
 	imageHelper.mu.Lock()
 	defer imageHelper.mu.Unlock()
@@ -119,8 +106,6 @@ func imageHelperClient() (*rpc.Client, error) {
 	return imageHelper.client, imageHelper.err
 }
 
-// startImageHelper starts the store image helper that TELEMETRY_STORE_IMAGE_HELPER names, its
-// errors on this process's standard error, and returns a net/rpc client over its pipes.
 func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	path := os.Getenv(imageHelperEnv)
 	if path == "" {
@@ -131,8 +116,6 @@ func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 		return nil, nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
 	}
 	cmd := exec.Command(filepath.Join(root, filepath.FromSlash(path)))
-	// No reaper container: the helper removes its own containers when its input ends, and the
-	// reaper's image comes from Docker Hub by tag, which the test would pull unpinned.
 	cmd.Env = append(os.Environ(), "TESTCONTAINERS_RYUK_DISABLED=true")
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
@@ -149,8 +132,6 @@ func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	return cmd, jsonrpc.NewClient(helperPipes{stdout, stdin}), nil
 }
 
-// helperPipes is the image helper's output and input as the one connection the client uses.
-// Closing it closes the helper's input, which ends it.
 type helperPipes struct {
 	io.Reader
 	input io.WriteCloser
