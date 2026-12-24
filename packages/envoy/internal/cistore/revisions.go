@@ -46,6 +46,7 @@ type RecordRevisions struct {
 	watched    bool
 	changed    <-chan struct{}
 	maxAge     time.Duration
+	ageMoved   time.Time
 	attaching  func()
 }
 
@@ -64,8 +65,11 @@ func NewRecordRevisions(client *bus.Client, c clock.Clock) *RecordRevisions {
 // digests the bucket stream's creation time and, for each folded key, the revision of each of its
 // spellings that has not outlived the bucket's MaxAge (pastMaxAge) as the watch last read it, at
 // attach or at a probe every revisionsProbeEvery, a key with none included. The generation changes
-// on each effective update, attach, detach or expiration; watched is false until the watch has
-// read every record.
+// on each effective update, attach, detach or expiration. watched is false until the watch has
+// read every record, and for revisionsProbeEvery after a probe read a change of the bucket's
+// MaxAge, as long as a Reader keeps the MaxAge it read (bucketMaxAge): until then a Reader can fold
+// a head under the MaxAge before the change while the version follows the new one, so no fence of
+// that fold may stand.
 func (r *RecordRevisions) Revisions(keys []string) (version string, generation uint64, watched bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -74,13 +78,13 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 		r.detachLocked()
 	default:
 	}
-	if !r.watched {
+	now := r.clock.Now()
+	if !r.watched || now.Sub(r.ageMoved) < revisionsProbeEvery {
 		return "", r.generation, false
 	}
 	if len(keys) == 0 {
 		return "", r.generation, true
 	}
-	now := r.clock.Now()
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%d\n", r.created.UnixNano())
 	for _, key := range slices.Sorted(slices.Values(keys)) {
@@ -96,8 +100,8 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 }
 
 // Run watches the bucket until ctx ends, and watches it again after its connection changes, its
-// MaxAge grows, its watch ends or an attempt fails, waiting between failed attempts from a second
-// up to 30 seconds.
+// watch ends, an attempt fails or the bucket's MaxAge grows, which keeps records the shorter MaxAge
+// had the watch forget, waiting between failed attempts from a second up to 30 seconds.
 func (r *RecordRevisions) Run(ctx context.Context) {
 	wait := revisionsFirstRetry
 	for {
@@ -171,9 +175,11 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 				return err
 			}
 			r.mu.Lock()
-			// The shorter MaxAge had forgetKey drop spellings the longer one keeps in the bucket,
-			// and only a scan reads them back.
-			raised := r.watched && r.maxAge > 0 && (current.MaxAge == 0 || current.MaxAge > r.maxAge)
+			moved := r.watched && current.MaxAge != r.maxAge
+			raised := moved && r.maxAge > 0 && (current.MaxAge == 0 || current.MaxAge > r.maxAge)
+			if moved {
+				r.ageMoved = r.clock.Now()
+			}
 			r.maxAge = current.MaxAge
 			r.mu.Unlock()
 			if raised {

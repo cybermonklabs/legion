@@ -227,6 +227,13 @@ func (c *SettlementClaim) sameHolder(claimID string, generation uint64, claimedA
 
 // State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
 // number, head SHA).
+//
+// OwnApps names, by checknames.MergeWindowCheck and checknames.MergeBotCheck, the App whose runs
+// of that name are the merge window's or the merge bot's own, as the listener told that App
+// (WithMergeWindowApp, WithMergeBotApp) last wrote a run of the name. A writer told no App
+// (OpenWriter) reads a listing's run of that App as the window's or the bot's own though the
+// listing carries no mark, so it keeps no such run in Runs or ChecksByApp (keepRun,
+// reconcileCIAppRuns): the window and the bot post many runs at one head, and none is CI.
 type State struct {
 	Owner            string                       `json:"owner"`
 	Repo             string                       `json:"repo"`
@@ -234,6 +241,7 @@ type State struct {
 	SHA              string                       `json:"sha"`
 	Checks           map[string]Check             `json:"checks"`
 	ChecksByApp      map[string]map[string]AppRun `json:"checks_by_app,omitempty"`
+	OwnApps          map[string]string            `json:"own_apps,omitempty"`
 	Suites           map[string]Suite             `json:"suites"`
 	Statuses         map[string]Status            `json:"statuses,omitempty"`
 	LastEventAt      int64                        `json:"last_event_at"`
@@ -529,7 +537,8 @@ func WithVerify(on bool) Option {
 // (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
 // same run, which keeps the mark it holds, and while the head's settlement waits on its verify
-// answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
+// answer it takes no claim away and starts no verify request (applyCheckRun). The store also names
+// this App in each record it writes a merge-window run into (State.OwnApps). Empty, the default,
 // counts no run as the merge window's, so every run re-arms as it always did.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
@@ -539,8 +548,9 @@ func WithMergeWindowApp(id string) Option {
 // (ENVOY_MERGE_BOT_APP_ID): a run named contracts.MergeBotCheck that this App posted is written
 // into the head's record marked (Check.MergeBot), unless the record already holds the same run,
 // which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away, starts no
-// verify request and settles no settled head again (applyCheckRun). Empty, the default, counts no
-// run as the merge bot's, so every run re-arms as it always did.
+// verify request and settles no settled head again (applyCheckRun). The store also names this App
+// in each record it writes a merge-bot run into (State.OwnApps). Empty, the default, counts no run
+// as the merge bot's, so every run re-arms as it always did.
 func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
 }
@@ -1706,12 +1716,15 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			}
 		}
 	}
+	noted := st.keepOwnApp(key, s.ownCheckApp(key))
+	ownApp := st.OwnApps[key]
 	defer func() {
-		if changed && st.reconcileCIAppRuns(key, current, s.ownCheckApp(key)) {
+		if changed && st.reconcileCIAppRuns(key, current, ownApp) {
 			st.LastEventAt = s.clock.Now().UnixMilli()
 			rearm(st)
 			st.SettledHash = ""
 		}
+		changed = changed || noted
 	}()
 	next := Check{
 		Name:        observation.CheckName,
@@ -1739,15 +1752,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
-			kept = st.keepRun(key, run)
-			// keepRun keeps no run of these names, so another App's older run reaches ChecksByApp
-			// here rather than through Runs.
-			if contracts.SelfDependentCheck(key) && run.AppID != s.ownCheckApp(key) && st.keepLegacyApp(key, run.AppID, run.appRun()) {
-				st.LastEventAt = s.clock.Now().UnixMilli()
-				rearm(st)
-				st.SettledHash = ""
-				kept = true
-			}
+			kept = st.keepRun(key, run, ownApp)
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
 				folded := current
 				foldBeforeCIOKEnd(key, &folded, run)
@@ -1769,10 +1774,10 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			next.Concluded = current.Concluded
 		case concludes(current):
 			next.Concluded = current.concludedRun()
-			st.keepRun(key, current)
+			st.keepRun(key, current, ownApp)
 		default:
 			next.Concluded = current.Concluded
-			st.keepRun(key, current)
+			st.keepRun(key, current, ownApp)
 		}
 		if concludes(next) {
 			next.Concluded = ConcludedRun{}
@@ -1806,19 +1811,22 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 	return true
 }
 
-func (st *State) keepRun(key string, run Check) bool {
-	if contracts.SelfDependentCheck(key) {
-		return false
-	}
+func (st *State) keepRun(key string, run Check, ownApp string) bool {
 	run.Concluded = ConcludedRun{}
 	runs := st.Runs[key]
 	i, found := slices.BinarySearchFunc(runs, run.CheckRunID, func(held Check, id checkRunID) int {
 		return cmp.Compare(held.CheckRunID, id)
 	})
+	var held Check
 	if found {
-		held := runs[i]
+		held = runs[i]
 		run.AppID = cmp.Or(run.AppID, held.AppID)
 		run.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
+	}
+	if ownRun(run, ownApp) || ownRun(held, ownApp) {
+		return false
+	}
+	if found {
 		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
 			return false
 		}
@@ -1856,11 +1864,11 @@ func (st *State) reconcileCIAppRuns(name string, before Check, ownApp string) bo
 			changed = true
 		}
 	}
-	if before.AppID != ownApp && !before.MergeWindow && !before.MergeBot {
+	if !ownRun(before, ownApp) {
 		changed = st.keepLegacyApp(name, before.AppID, before.appRun()) || changed
 	}
 	for _, run := range st.Runs[name] {
-		if run.AppID != ownApp && !run.MergeWindow && !run.MergeBot {
+		if !ownRun(run, ownApp) {
 			changed = st.keepLegacyApp(name, run.AppID, run.appRun()) || changed
 		}
 	}
@@ -1868,6 +1876,21 @@ func (st *State) reconcileCIAppRuns(name string, before Check, ownApp string) bo
 		delete(st.ChecksByApp, name)
 	}
 	return changed
+}
+
+func ownRun(run Check, ownApp string) bool {
+	return run.MergeWindow || run.MergeBot || ownApp != "" && run.AppID == ownApp
+}
+
+func (st *State) keepOwnApp(name, app string) bool {
+	if app == "" || st.OwnApps[name] == app {
+		return false
+	}
+	if st.OwnApps == nil {
+		st.OwnApps = map[string]string{}
+	}
+	st.OwnApps[name] = app
+	return true
 }
 
 func concludes(c Check) bool {
@@ -2169,7 +2192,9 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // differ) and their dropped runs; and the runs are whole only where each record's are, since a
 // record that is not whole may lack a run no other record holds. The webhook mark and
 // the overflow are any record's, and the last event, the mark's time and the schema the greatest
-// any holds. The identity is that of the record whose key sorts first. The rest of a record is
+// any holds, as is the App whose runs of a name are the window's or the bot's own (State.OwnApps),
+// whose runs the fold keeps out of ChecksByApp (reconcileCIAppRuns). The identity is that of the
+// record whose key sorts first. The rest of a record is
 // about settling that one record (its claim, generation, emitted settlements and verify answers)
 // and stays out, as do ExpiresAt, LastExpiresAt and MultiKey, which a read sets on what it
 // answers. The listener's own rule for a new observation of one record, which takes the later of
@@ -2211,6 +2236,9 @@ func MergeStates(states ...State) State {
 				merged.SuiteFacts = map[string]SuiteFacts{}
 			}
 			merged.SuiteFacts[id] = mergeFacts(merged.SuiteFacts[id], facts)
+		}
+		for name, app := range st.OwnApps {
+			merged.keepOwnApp(name, max(merged.OwnApps[name], app))
 		}
 		mergeNotes(&merged, st)
 		merged.RunsWhole = merged.RunsWhole && st.RunsWhole
@@ -2266,7 +2294,7 @@ func MergeStates(states ...State) State {
 		}
 	}
 	for name := range merged.Runs {
-		merged.reconcileCIAppRuns(name, Check{}, "")
+		merged.reconcileCIAppRuns(name, Check{}, merged.OwnApps[name])
 	}
 	for name, check := range merged.Checks {
 		if !contracts.NamesCIOK(name) {

@@ -237,25 +237,55 @@ func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
 	})
 }
 
+// Dispatch's read of a head brings back the window's and the bot's older runs with no mark, since
+// its writer is told no App (OpenWriter), and the record keeps none of them beside its run of the
+// name, whether that run is the same App's newer run or another App's.
 func TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp(t *testing.T) {
-	h := claimWindowHead(t, windowApp)
-	h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
-	before, revision := recordRunsStored(t, h.s)
-	changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{h.window})
-	if err != nil {
-		t.Fatal(err)
+	t.Run("under the App's newer run", func(t *testing.T) {
+		h := claimWindowHead(t, windowApp)
+		h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
+		before, revision := recordRunsStored(t, h.s)
+		changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{h.window})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, gotRevision := recordRunsStored(t, h.s)
+		if changed || gotRevision != revision || len(after.ChecksByApp) != 0 {
+			t.Errorf("Dispatch reread the older run: changed=%t, revision=%d (was %d), secondary App runs=%+v",
+				changed, gotRevision, revision, after.ChecksByApp)
+		}
+		h.observe(t, windowRun(4, "success", "2026-11-22T00:09:00Z", windowApp))
+		after, _ = recordRunsStored(t, h.s)
+		if after.SettledHash != before.SettledHash {
+			t.Errorf("new own run changed settled hash from %q to %q", before.SettledHash, after.SettledHash)
+		}
+		h.requireClaimStands(t, before, h.request, "the older reread and the next own run")
+	})
+	for _, row := range []struct {
+		name         string
+		older, newer contracts.CIObservation
+	}{
+		{"the window's run under another App's newer run",
+			windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp), windowRun(3, "success", "2026-11-22T00:08:00Z", foreignApp)},
+		{"the bot's run under another App's newer run",
+			botRun(3, "success", "2026-11-22T00:07:00Z", botApp), botRun(4, "success", "2026-11-22T00:08:00Z", foreignApp)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := claimWindowHead(t, windowApp, WithMergeBotApp(botApp))
+			h.observe(t, row.older)
+			h.observe(t, row.newer)
+			before, revision := recordRunsStored(t, h.s)
+			changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{row.older})
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, gotRevision := recordRunsStored(t, h.s)
+			if changed || gotRevision != revision || len(after.ChecksByApp) != 0 || after.Hash() != before.Hash() {
+				t.Errorf("Dispatch reread App %s's older run %d under App %s's run %d: changed=%t, revision=%d (was %d), secondary App runs=%+v, snapshot %s (was %s)",
+					row.older.AppID, row.older.CheckRunID, row.newer.AppID, row.newer.CheckRunID, changed, gotRevision, revision, after.ChecksByApp, after.Hash(), before.Hash())
+			}
+		})
 	}
-	after, gotRevision := recordRunsStored(t, h.s)
-	if changed || gotRevision != revision || len(after.ChecksByApp) != 0 {
-		t.Errorf("Dispatch reread the older run: changed=%t, revision=%d (was %d), secondary App runs=%+v",
-			changed, gotRevision, revision, after.ChecksByApp)
-	}
-	h.observe(t, windowRun(4, "success", "2026-11-22T00:09:00Z", windowApp))
-	after, _ = recordRunsStored(t, h.s)
-	if after.SettledHash != before.SettledHash {
-		t.Errorf("new own run changed settled hash from %q to %q", before.SettledHash, after.SettledHash)
-	}
-	h.requireClaimStands(t, before, h.request, "the older reread and the next own run")
 }
 
 const botApp = "5341240"

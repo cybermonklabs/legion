@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -19,10 +20,10 @@ type missedRig struct {
 	fake *clocktest.Fake
 }
 
-func newMissedRig(t *testing.T) *missedRig {
+func newMissedRig(t *testing.T, options ...Option) *missedRig {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC))
-	return &missedRig{heldRig: newHeldRig(t, WithClock(fake), WithVerify(false)), fake: fake}
+	return &missedRig{heldRig: newHeldRig(t, append([]Option{WithClock(fake), WithVerify(false)}, options...)...), fake: fake}
 }
 
 func actionsRun(h head, name string, id uint64, suite, started, ended string) contracts.CIObservation {
@@ -135,12 +136,13 @@ func missedHead(n int) head {
 // A head whose check runs all finished settles only once each suite that can hold it is whole: the
 // record holds the suite every run names, and a completed suite holds as many check runs of its
 // newest attempt as GitHub counted in it (latest_check_runs_count), counting runs the verdict rule
-// dropped and, past attempt 1, only runs placed in that attempt, by a workflow_job delivery or by a
-// listing's repair answer. A completion older than the newest attempt's start is held as running,
-// and at an equal second counts only where it was folded after that attempt's first fact and no run
-// placed in the attempt began or ended after it. Dispatch's repair and backfill answers, folded onto
-// the records the store holds, make such a head whole, and a head with no record takes none of them.
-// Each row runs the summarizer's own pass with verify off on a fake clock.
+// dropped, an Actions run of the merge bot's name beside the bot's newer run and, past attempt 1,
+// only runs placed in that attempt, by a workflow_job delivery or by a listing's repair answer. A
+// completion older than the newest attempt's start is held as running, and at an equal second
+// counts only where it was folded after that attempt's first fact and no run placed in the attempt
+// began or ended after it. Dispatch's repair and backfill answers, folded onto the records the
+// store holds, make such a head whole, and a head with no record takes none of them. Each row runs
+// the summarizer's own pass with verify off on a fake clock.
 func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 	t.Run("a a suite completed short of a run, then the listing's answers", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(1)
@@ -396,6 +398,32 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 			t.Fatalf("a run placed in attempt 2 began after the completion: %d settlements, want none", got)
 		}
 		r2.wantHeld(h2, heldSuiteRunning)
+	})
+
+	t.Run("n an Actions merge-bot run counts on its suite beside the bot's newer run", func(t *testing.T) {
+		for n, row := range []struct {
+			name     string
+			botFirst bool
+		}{
+			{"the bot's run takes the name from the Actions run", false},
+			{"the Actions run arrives under the bot's run", true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				r, h := newMissedRig(t, WithMergeBotApp(botApp)), missedHead(15+n)
+				actions := actionsRun(h, checknames.MergeBotCheck, 200, "15001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z")
+				bot := actionsRun(h, checknames.MergeBotCheck, 300, "", "2026-11-19T15:46:00Z", "2026-11-19T15:46:00Z")
+				bot.AppID = botApp
+				runs := []contracts.CIObservation{actions, bot}
+				if row.botFirst {
+					runs = []contracts.CIObservation{bot, actions}
+				}
+				r.record(runs...)
+				r.record(completedSuite(h, "15001", 1, "2026-11-19T15:47:00Z"))
+				if got := r.settle(h); got != 1 {
+					t.Fatalf("suite 15001 counts 1 run, Actions' merge-bot run 200 beside the bot's run 300: %d settlements, want 1", got)
+				}
+			})
+		}
 	})
 }
 

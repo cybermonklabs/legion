@@ -177,7 +177,11 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	}
 }
 
-func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
+// The record keeps no run of the window's or the bot's own App beside its run of that name, so its
+// run 300's completion after another App's newer run writes nothing, while another App's older
+// run of the name is kept among the name's other runs (State.Runs), as a run of any other name is,
+// and changes no published evidence.
+func TestAnotherAppsRunsOfTheWindowsAndTheBotsNamesAreKeptAndTheirOwnAreNot(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	for _, row := range []struct {
 		name, app string
@@ -212,9 +216,13 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 			olderForeign := recordRunsCheck(row.name, 350, "completed", "failure", at+"4:00Z")
 			olderForeign.AppID = foreignApp
 			recordAll(t, s, olderForeign)
-			if st, again := recordRunsStored(t, s); again != revision || len(st.Runs[row.name]) != 0 {
-				t.Fatalf("App %s's older run 350 of %s wrote the record again (revision %d, then %d) or is kept among its other runs %+v; no check reads a run of that name",
-					foreignApp, row.name, revision, again, st.Runs[row.name])
+			st, again := recordRunsStored(t, s)
+			if again <= revision || len(st.Runs[row.name]) != 1 || st.Runs[row.name][0].CheckRunID != 350 {
+				t.Fatalf("App %s's older run 350 of %s left the record at revision %d (was %d) with the name's other runs %+v; want it written and run 350 kept",
+					foreignApp, row.name, again, revision, st.Runs[row.name])
+			}
+			if st.Hash() != settled.Hash() || st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || !st.SettledEmitted {
+				t.Fatalf("keeping App %s's older run 350 of %s changed its published evidence: before %+v, after %+v", foreignApp, row.name, settled, st)
 			}
 		})
 	}

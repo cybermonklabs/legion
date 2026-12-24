@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -208,7 +209,10 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 // version is a head with no record's, so no answer is kept from a record the version no longer
 // names. Both follow a change of the bucket's MaxAge within revisionsProbeEvery: a shorter one
 // leaves the younger record out of the version, and a longer one brings each record the old MaxAge
-// left out, and the server still holds, back into the read and into the version.
+// left out, and the server still holds, back into the read and into the version. For
+// revisionsProbeEvery after the watch reads a change, while the reader can still fold under the
+// MaxAge it read before, no fence around its read stands; then a fence stands around the read of
+// both records.
 func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testing.T) {
 	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
@@ -291,13 +295,16 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	}
 
 	setMaxAge(t, conn, 30*time.Minute)
+	probedMaxAge(t, revisions, 30*time.Minute, 0)
+	fake.Advance(revisionsProbeEvery)
 	testwait.Until(t, "the version of #"+recordRunsNumber+" to leave out its younger record, older than the bucket's shorter MaxAge", func() (string, bool) {
 		version, _, _ := revisions.Revisions([]string{pair})
 		return version, version == nonePair
 	})
 
 	setMaxAge(t, conn, 2*time.Hour)
-	fake.Set(newerPut.Add(time.Hour + revisionsProbeEvery))
+	probedMaxAge(t, revisions, 2*time.Hour, 0)
+	fake.Set(newerPut.Add(time.Hour + 2*revisionsProbeEvery))
 	if _, held := read("43"); !held {
 		t.Fatal("past its old MaxAge but within the bucket's longer one the settler's read of #43 answered no record, want its record")
 	}
@@ -307,6 +314,44 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 			return version, watched && version == back.version
 		})
 	}
+
+	primed := fake.Now().Add(2 * revisionsProbeEvery)
+	setMaxAge(t, conn, primed.Sub(olderPut))
+	probedMaxAge(t, revisions, primed.Sub(olderPut), 0)
+	fake.Set(primed)
+	if st, held := read(recordRunsNumber); !held || st.MultiKey || folded(st, "build") || !folded(st, "lint") {
+		t.Fatalf("under a MaxAge that ends at the older record's put the settler's read of #%s answered held %t, several keys %t, build %t, lint %t; want the younger record alone",
+			recordRunsNumber, held, st.MultiKey, folded(st, "build"), folded(st, "lint"))
+	}
+	revisions.mu.Lock()
+	attached := revisions.generation
+	revisions.mu.Unlock()
+	setMaxAge(t, conn, 2*time.Hour)
+	probedMaxAge(t, revisions, 2*time.Hour, attached+2)
+	fence := func() (State, string, bool) {
+		_, before, watched := revisions.Revisions(nil)
+		st, _ := read(recordRunsNumber)
+		version, after, still := revisions.Revisions([]string{pair})
+		return st, version, watched && still && after == before
+	}
+	if st, version, stands := fence(); stands && !folded(st, "build") {
+		t.Fatalf("within %s of the longer MaxAge a fence stood at version %s around the settler's read of #%s, which left out the older record under the MaxAge the reader read before; both records are version %s",
+			revisionsProbeEvery, version, recordRunsNumber, both)
+	}
+	fake.Advance(revisionsProbeEvery)
+	if st, version, stands := fence(); !stands || !folded(st, "build") || !folded(st, "lint") || version != both {
+		t.Fatalf("%s after the longer MaxAge a fence around the settler's read of #%s stood %t at version %s with build %t and lint %t; want it to stand around both records at %s",
+			revisionsProbeEvery, recordRunsNumber, stands, version, folded(st, "build"), folded(st, "lint"), both)
+	}
+}
+
+func probedMaxAge(t *testing.T, revisions *RecordRevisions, maxAge time.Duration, past uint64) {
+	t.Helper()
+	testwait.Until(t, "the watch to read the bucket's MaxAge "+maxAge.String()+" at generation "+strconv.FormatUint(past, 10)+" or later", func() (uint64, bool) {
+		revisions.mu.Lock()
+		defer revisions.mu.Unlock()
+		return revisions.generation, revisions.watched && revisions.maxAge == maxAge && revisions.generation >= past
+	})
 }
 
 func setMaxAge(t *testing.T, conn *natsgo.Conn, maxAge time.Duration) {
