@@ -260,14 +260,7 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	if conn == nil {
 		t.Fatal("the client is not connected")
 	}
-	first := client.subjectsReadSeq.Load() + 1
-	if !client.readDeployedSubjects(context.Background(), conn, testwait.UntilGiveUp(t)) {
-		t.Fatal("the first read of the stream's subjects was refused")
-	}
-	r1 := client.deployedSubjects.Load()
-	if r1.seq != first {
-		t.Fatalf("after the first read, numbered %d, the client keeps read %d: the first read's answer was not kept", first, r1.seq)
-	}
+	r1 := requireReadKept(t, client, conn, "the first read of the stream's subjects")
 	if slices.Contains(r1.subjects, newerSubject) {
 		t.Fatalf("the first read kept %v before the newer build added notifications.x.>", r1.subjects)
 	}
@@ -436,12 +429,11 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	type reread struct {
 		reading chan struct{}
 		seq     uint64
-		started time.Time
 	}
 	inFlight := func() reread {
 		client.subjectsRereadMu.Lock()
 		defer client.subjectsRereadMu.Unlock()
-		return reread{reading: client.subjectsRereading, seq: client.subjectsRereadSeq, started: client.subjectsRereadStarted}
+		return reread{reading: client.subjectsRereading, seq: client.subjectsRereadSeq}
 	}
 
 	release := hold.HoldWriteLock(t, conn)
@@ -532,14 +524,7 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	client.streamConfig = &cfg
 	var r *subjectsRead
 	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
-		own := client.subjectsReadSeq.Load() + 1
-		if !client.readDeployedSubjects(context.Background(), conn, testwait.UntilGiveUp(t)) {
-			t.Fatal("the read inside the ensure was refused")
-		}
-		r = client.deployedSubjects.Load()
-		if r.seq != own {
-			t.Fatalf("after the read inside the ensure, numbered %d, the client keeps read %d: that read's answer was not kept", own, r.seq)
-		}
+		r = requireReadKept(t, client, conn, "the read inside the ensure")
 	}}
 	if err := client.ensureStream(t.Context(), interleaved, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
@@ -558,4 +543,17 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	if !client.DeployedStreamCaptures(topic) {
 		t.Fatalf("DeployedStreamCaptures(%s) = false after the ensure that added notifications.x.>", topic)
 	}
+}
+
+func requireReadKept(t *testing.T, client *Client, conn *nats.Conn, what string) *subjectsRead {
+	t.Helper()
+	seq := client.subjectsReadSeq.Load() + 1
+	if !client.readDeployedSubjects(context.Background(), conn, testwait.UntilGiveUp(t)) {
+		t.Fatalf("%s was refused", what)
+	}
+	read := client.deployedSubjects.Load()
+	if read.seq != seq {
+		t.Fatalf("after %s, numbered %d, the client keeps read %d: that read's answer was not kept", what, seq, read.seq)
+	}
+	return read
 }

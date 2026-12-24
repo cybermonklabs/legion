@@ -60,8 +60,7 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	}
 
 	waited := false
-	replyWait := func() { waited = true }
-	client.replyWaitBegins.Store(&replyWait)
+	OnReplyWaitBegins(t, client, func() { waited = true })
 	_, err = client.UpdateExistingConsumer(ctx, stream, config)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("an update the grant refuses = %v, want ErrPublishDenied", err)

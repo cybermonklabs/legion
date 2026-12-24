@@ -272,6 +272,9 @@ func (w *window) pinToSend() error {
 }
 
 func (c *Client) windowTime() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
 	return cmp.Or(c.windowClock, clock.Real())
 }
 
@@ -423,7 +426,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				ctx, cancel = context.WithDeadline(ctx, deadline)
 				defer cancel()
 			}
-			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline)
+			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline, time.Now())
 		}()
 		denied := func() error { return w.client.deniedPublish(subject, sentAt) }
 		var unconfirmed error

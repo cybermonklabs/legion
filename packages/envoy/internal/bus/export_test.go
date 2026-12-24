@@ -124,10 +124,7 @@ func WithSignalledRecordRead(read func(found error)) ConnectOption {
 func (c *Client) AwaitRefusalRecorded(ctx context.Context, subject string) bool {
 	for {
 		signal := c.refusalSignal()
-		c.mu.Lock()
-		recorded := len(c.deniedPublishes[subject]) > 0
-		c.mu.Unlock()
-		if recorded {
+		if c.holdsRefusal(subject, time.Time{}) {
 			return true
 		}
 		select {

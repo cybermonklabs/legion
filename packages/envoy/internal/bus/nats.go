@@ -221,7 +221,9 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 // clocktest.Fake can move the window without moving its acknowledgement waits. A Request's
 // pre-send read stops at either the window's deadline on this clock or the request's pre-send
 // bound on the real clock. Confirmed core publishes also run their flush on this clock, within
-// their caller's context. Nil, the default, is the real clock.
+// their caller's context. A confirmed core publish reads its context's deadline as a time on this
+// clock, to refuse a spent window and to size its flush, so its context must report its deadline on
+// this clock. Nil, the default, is the real clock.
 func WithWindowClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.windowClock = c })
 }
