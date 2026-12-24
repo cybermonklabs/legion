@@ -50,9 +50,15 @@ body: |-
   shapes-report` decides the shared and alone cases with their ladders, the late-run and
   24-hour rules and the recall check's outcomes, posts what the named shape is worked out from,
   and names the shape production takes; `loadgen campaign-plan` plans each dump's places.
-  `prepare` waits for a head's background search index build on dispatch to end before it stops
-  the fill's server, and records `search_items_search` as `pg_get_indexdef` writes it before the
-  freeze.
+  `prepare` waits for a head's background search index build on dispatch to end, or to fail a
+  third time, before it stops the fill's server, posts each failure, and records the build's
+  outcome and failures, `search_items_search` as `pg_get_indexdef` writes it and whether
+  `search_items_search_next` or `search_items_search_old` is left before the freeze, for the
+  prepared copy, the A' copy and each restore onto a disk. The
+  campaign makes no clone of such a copy whose build failed or left another definition or a spare
+  index: it posts the copy with that read and holds its runs until `-resume -search-index-fix`, a
+  run late for that fix counting toward no stop and no hold, and `derive` and `shape` given its
+  `--prepare-record` refuse it without the fix.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

@@ -565,19 +565,129 @@ type campaignDump struct {
 }
 
 type campaignCopy struct {
-	Key        string               `json:"key"`
-	Role       string               `json:"role"`
-	Tier       string               `json:"tier"`
-	DiskType   string               `json:"disk_type"`
-	Shapes     []string             `json:"shapes"`
-	Job        string               `json:"job"`
-	Instance   string               `json:"instance,omitempty"`
-	Ready      *time.Time           `json:"ready,omitempty"`
-	FrozenAt   *time.Time           `json:"frozen_at,omitempty"`
-	Multiple   int                  `json:"multiple,omitempty"`
-	Dead       string               `json:"dead,omitempty"`
-	StepMemory []campaignStepMemory `json:"step_memory,omitempty"`
-	Recall     *campaignCopyRecall  `json:"recall,omitempty"`
+	Key         string                   `json:"key"`
+	Role        string                   `json:"role"`
+	Tier        string                   `json:"tier"`
+	DiskType    string                   `json:"disk_type"`
+	Shapes      []string                 `json:"shapes"`
+	Job         string                   `json:"job"`
+	Instance    string                   `json:"instance,omitempty"`
+	Ready       *time.Time               `json:"ready,omitempty"`
+	FrozenAt    *time.Time               `json:"frozen_at,omitempty"`
+	Multiple    int                      `json:"multiple,omitempty"`
+	Dead        string                   `json:"dead,omitempty"`
+	StepMemory  []campaignStepMemory     `json:"step_memory,omitempty"`
+	Recall      *campaignCopyRecall      `json:"recall,omitempty"`
+	SearchIndex *campaignSearchIndexHold `json:"search_index,omitempty"`
+}
+
+type campaignSearchIndexHold struct {
+	Read    string     `json:"read"`
+	Breaks  string     `json:"breaks"`
+	Fix     string     `json:"fix,omitempty"`
+	FixedAt *time.Time `json:"fixed_at,omitempty"`
+}
+
+const campaignSearchIndexDefinition = "USING gin (project_key, kind, search) WITH (fastupdate=off)"
+
+type campaignSearchIndexRead struct {
+	Definition string `json:"search_items_search"`
+	Next       bool   `json:"search_items_search_next"`
+	Old        bool   `json:"search_items_search_old"`
+	Build      struct {
+		Outcome string `json:"outcome"`
+		Line    string `json:"line"`
+	} `json:"search_index_build"`
+}
+
+func (r campaignSearchIndexRead) text() string {
+	left := map[bool]string{true: "left", false: "none"}
+	build := cmp.Or(r.Build.Outcome, "not recorded")
+	if r.Build.Line != "" {
+		build += ": " + r.Build.Line
+	}
+	return fmt.Sprintf("search_items_search %s; search_items_search_next %s; search_items_search_old %s; dispatch-fill's search index build %s",
+		cmp.Or(r.Definition, "none"), left[r.Next], left[r.Old], build)
+}
+
+func (r campaignSearchIndexRead) breaks() string {
+	var why []string
+	if r.Build.Outcome == "failed" {
+		why = append(why, "dispatch-fill's search index build failed: "+r.Build.Line)
+	}
+	if !strings.HasSuffix(r.Definition, campaignSearchIndexDefinition) {
+		why = append(why, fmt.Sprintf("search_items_search is %s, not one ending with the head's %s", cmp.Or(r.Definition, "missing"), campaignSearchIndexDefinition))
+	}
+	if r.Next {
+		why = append(why, "search_items_search_next is left")
+	}
+	if r.Old {
+		why = append(why, "search_items_search_old is left")
+	}
+	return strings.Join(why, "; ")
+}
+
+func (c *campaign) searchIndexCopy(d *campaignDump, cp *campaignCopy) *campaignCopy {
+	if cp.Role == campaignRoleDerive {
+		cp, _ = c.copyOf(d, "")
+	}
+	return cp
+}
+
+func (c *campaign) searchIndexHolds(d *campaignDump, cp *campaignCopy) bool {
+	h := c.searchIndexCopy(d, cp).SearchIndex
+	return h != nil && h.Fix == ""
+}
+
+func (c *campaign) heldForSearchIndex(j *campaignJob) bool {
+	if j.Role != campaignRoleShape || j.State != jobQueued {
+		return false
+	}
+	d := c.st.Dumps[j.Dump-1]
+	cp, _ := c.copyOf(d, j.Shape)
+	return c.searchIndexHolds(d, cp)
+}
+
+func (c *campaign) searchIndexArgs(d *campaignDump, cp *campaignCopy) []string {
+	args := []string{"--prepare-record", c.path("dumps", strconv.Itoa(d.Index), "copies", cp.Key, "prepare.json")}
+	if h := cp.SearchIndex; h != nil && h.Fix != "" {
+		args = append(args, "--search-index-fix", h.Fix)
+	}
+	return args
+}
+
+func (c *campaign) searchIndexWaits() []string {
+	var waits []string
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			if !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+				serving, _ := c.copyOf(d, j.Shape)
+				return j.Dump == d.Index && c.heldForSearchIndex(j) && c.searchIndexCopy(d, serving) == cp
+			}) {
+				continue
+			}
+			waits = append(waits, fmt.Sprintf("the copy %s makes no clone (%s): INFRA-7302's fix, -search-index-fix %s@%s=REFERENCE",
+				cp.Key, cp.SearchIndex.Breaks, cp.Instance, stampUTC(d.Snapshot)))
+		}
+	}
+	return waits
+}
+
+func (c *campaign) searchIndexFixOf(v string) (*campaignDump, *campaignCopy, string, error) {
+	key, ref, ok := strings.Cut(v, "=")
+	instance, snapshot, at := strings.Cut(key, "@")
+	when, err := time.Parse(time.RFC3339, snapshot)
+	if !ok || !at || err != nil || instance == "" || strings.TrimSpace(ref) == "" {
+		return nil, nil, "", fmt.Errorf("-search-index-fix %q is not COPY@SNAPSHOT=REFERENCE: the copy's instance, its dump's RFC 3339 snapshot and where INFRA-7302 posted its fix", v)
+	}
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			if d.Snapshot.Equal(when) && cp.Instance == instance && cp.SearchIndex != nil && cp.SearchIndex.Fix == "" {
+				return d, cp, ref, nil
+			}
+		}
+	}
+	return nil, nil, "", fmt.Errorf("-search-index-fix %q names no copy of the campaign on the dump of that snapshot whose runs wait for INFRA-7302's fix of its search index build", v)
 }
 
 type campaignCopyRecall struct {
@@ -1426,7 +1536,7 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	}
 	for _, cp := range d.Copies {
 		j := c.job(cp.Job)
-		if cp.Role == campaignRoleDerive && j == nil && cp.Dead == "" {
+		if cp.Role == campaignRoleDerive && j == nil && cp.Dead == "" && !c.searchIndexHolds(d, cp) {
 			var err error
 			if j, err = c.copyJob(ctx, d, cp); err != nil {
 				return err
@@ -1578,6 +1688,7 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 				SHA256   string `json:"sha256"`
 				Instance string `json:"instance"`
 			} `json:"mark"`
+			campaignSearchIndexRead
 		}](filepath.Join(j.Dir, campaignLastFile[j.Role]), "copy record", "a copy's record", false)
 		if err != nil {
 			return err
@@ -1611,6 +1722,11 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		}
 		cp.Instance = inst.Name
 		c.say("dump %d: the copy %s is ready on %s", d.Index, cp.Key, inst.Name)
+		if why := rec.breaks(); cp.Role == campaignRolePrepare && why != "" {
+			cp.SearchIndex = &campaignSearchIndexHold{Read: rec.text(), Breaks: why}
+			c.say("FOR INFRA-7302'S ARCHITECT AND INFRA-7170'S ARCHITECT: dump %d's copy %s on %s makes no clone: %s. Its read before the freeze: %s. Its runs wait for INFRA-7302's fix, -resume -search-index-fix %s@%s=REFERENCE, and a run that wait makes late counts toward no stop and no hold",
+				d.Index, cp.Key, inst.Name, why, cp.SearchIndex.Read, inst.Name, stampUTC(d.Snapshot))
+		}
 		if err := c.save(); err != nil {
 			return err
 		}
@@ -1651,7 +1767,7 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	}
 	var store *campaignRunStore
 	placed := false
-	if !c.loadWaits() {
+	if !c.loadWaits() && !c.searchIndexHolds(d, cp) {
 		var err error
 		if store, err = c.storeFor(j, room); err != nil {
 			return false, err
@@ -1701,6 +1817,11 @@ func (c *campaign) lateness(d *campaignDump, j *campaignJob) (string, string, bo
 	late := runLate(startBy, c.now(), place, own, clone)
 	if late == "" {
 		return "", "", false
+	}
+	if g := c.searchIndexCopy(d, cp); g.SearchIndex != nil && g.Ready != nil && !maxTime(*g.Ready, j.CreatedAt).Add(clone).After(startBy) &&
+		(g.SearchIndex.FixedAt == nil || g.SearchIndex.FixedAt.Add(clone).After(startBy)) {
+		return runLateForSearchIndexFix, fmt.Sprintf("late for INFRA-7302's fix of its copy %s's search index build: the copy made no clone until it came, and it had not come by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready; it counts toward no stop and no hold",
+			g.Key, stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), false
 	}
 	if !own.Add(clone).After(startBy) {
 		switch c.loadLateness(startBy.Add(-clone)) {
@@ -2174,7 +2295,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
-	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute"}
+	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -2213,6 +2334,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		args = append(args, diskArgs(first.Derive.DiskType, first.Derive.IOPS, first.Derive.ThroughputMiBps)...)
 		args = append(args, c.toolArgs()...)
 		args = append(args, "--shapes", strings.Join(cp.Shapes, ","), "--dispatch-image", cfg.DispatchImage)
+		args = append(args, c.searchIndexArgs(d, prepared)...)
 		return append(args, cfg.UpArgs...), nil
 	}
 	args := []string{campaignRolePrepare, "--namespace", cfg.Namespace, "--instance-part", cp.Job, "--delete-after", c.deleteAfter(),
@@ -2296,7 +2418,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 			return err
 		}
 		held := c.rulingWaits()
-		waiting := len(slices.DeleteFunc(slices.Clone(jobs), func(j *campaignJob) bool { return j.State != jobQueued || held }))
+		waiting := len(slices.DeleteFunc(slices.Clone(jobs), func(j *campaignJob) bool { return j.State != jobQueued || held || c.heldForSearchIndex(j) }))
 		for i := 0; i < len(jobs); i++ {
 			j := jobs[i]
 			var next *campaignJob
@@ -3793,6 +3915,12 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 	if c.rulingWaits() && slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.State == jobQueued }) && !slices.ContainsFunc(c.st.Jobs, c.settles) {
 		return c.sandboxWait()
 	}
+	if waits := c.searchIndexWaits(); len(waits) > 0 && !slices.ContainsFunc(c.st.Jobs, c.settles) {
+		if err := c.writeResults(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s", errCampaignWaits, strings.Join(waits, "; "))
+	}
 	settled := false
 	for _, j := range c.st.Jobs {
 		if !c.settles(j) {
@@ -4799,7 +4927,7 @@ func markPlanUnfit(path string, idx []int, cause string, recallWait bool) error 
 		switch cause {
 		case runLateOwnSteps:
 			runs[k]["copy_fits"] = json.RawMessage("false")
-		case runLateForSandbox:
+		case runLateForSandbox, runLateForSearchIndexFix:
 			runs[k]["late_cause"] = json.RawMessage(strconv.Quote(cause))
 		}
 		if recallWait {
@@ -5258,6 +5386,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 	}
 	args = append(args, c.toolArgs()...)
 	args = append(args, "--reuse-copy", c.path("dumps", strconv.Itoa(d.Index), "copies", prepared.Key, "copy.json"))
+	args = append(args, c.searchIndexArgs(d, prepared)...)
 	if shape.Case == shapeShared {
 		args = append(args, "--neighbour-profile", cfg.NeighbourProfile)
 	} else {
@@ -5462,6 +5591,24 @@ func (c *campaign) writeResults() error {
 	for _, r := range c.st.WindowRulings {
 		shape, ruling, _ := strings.Cut(r, "=")
 		fmt.Fprintf(&b, "- %s, held: the window's ruling, %s\n", shape, ruling)
+	}
+	var held []string
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			h := cp.SearchIndex
+			if h == nil {
+				continue
+			}
+			fix := fmt.Sprintf("Its runs wait for INFRA-7302's fix, -resume -search-index-fix %s@%s=REFERENCE.", cp.Instance, stampUTC(d.Snapshot))
+			if h.Fix != "" {
+				fix = fmt.Sprintf("INFRA-7302's fix came at %s: %s.", stampUTC(*h.FixedAt), h.Fix)
+			}
+			held = append(held, fmt.Sprintf("- Dump %d's copy %s on %s makes no clone: %s. Its read before the freeze: %s. %s\n", d.Index, cp.Key, cp.Instance, h.Breaks, h.Read, fix))
+		}
+	}
+	if len(held) > 0 {
+		fmt.Fprintf(&b, "\n## Copies whose search index build breaks the rule, for INFRA-7302's architect and INFRA-7170's architect\n\nA prepared copy makes no clone where dispatch-fill's search index build failed, where search_items_search is not the head's `%s`, or where search_items_search_next or search_items_search_old is left; its runs wait for INFRA-7302's fix, and a run that wait makes late counts toward no stop and no hold.\n\n%s",
+			campaignSearchIndexDefinition, strings.Join(held, ""))
 	}
 	if len(c.st.WindowQuestions) > 0 {
 		b.WriteString("\n## For the window's ruling\n\nEach question, with its basis: each step's start and end, the dry run's at multiple 1 and a copy's at ten times.\n")
@@ -5821,7 +5968,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 var campaignResumeFlags = []string{"state", "resume", "dump-bucket", "dump-prefix", "dump-snapshot", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
-	"instance-load", "sandbox-ruling"}
+	"instance-load", "sandbox-ruling", "search-index-fix"}
 
 var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
@@ -5892,7 +6039,17 @@ carry. In order:
      its ready time (prepare.json's frozen_at, derive.json's finished_at) and the highest memory use
      of its instance in each step its record times (Cloud Monitoring's memory/total_usage), kept in
      state.json. A failed prepared copy stops the campaign; another failed copy stops the shapes it
-     serves.
+     serves. Each copy prepare makes (the prepared, the A' and each restore straight onto a disk)
+     makes no clone where its prepare.json breaks the rule of the head's search index:
+     search_index_build failed, search_items_search not ending with USING gin (project_key, kind,
+     search) WITH (fastupdate=off), or search_items_search_next or search_items_search_old left.
+     The campaign posts it with that read, FOR INFRA-7302'S ARCHITECT AND INFRA-7170'S ARCHITECT,
+     in its output and its result, and holds its derives and its runs, unplaced, until -resume
+     -search-index-fix brings INFRA-7302's fix; a run that wait makes late goes to the next dump
+     late for that fix (late_cause for_search_index_fix in the plan), counting toward no stop and
+     no hold. Each derive and shape is given the prepare.json of the copy it clones from (a derived
+     copy's runs, its prepared copy's) as --prepare-record, and once the fix came
+     --search-index-fix.
   3. Each wave is the runs one decision makes (on a dump's first wave the runs the last report's
      next_dump owes, a held shape ruled first, by the database owner or by the window's ruling, ahead, the rest
      longest waiting first; one owed for lost readings runs steps 1, 2 and the lost prewarm steps
@@ -6093,11 +6250,12 @@ Exits 0 with a named shape, 3 when the campaign stopped (the reason on stdout an
 outcome), 4 when the dump's runs ended and the next dump owes the rest (resume with that dump's
 -dump-bucket, -dump-prefix and -dump-snapshot), 5 when no Job is under way and the runs wait for an
 input only -resume brings (a fix, a decision, a version's dry run, the database owner's ruling on
-the dry run's degraded causes, production's listing or the ruling on legion_sandbox's load, named
+the dry run's degraded causes, production's listing, the ruling on legion_sandbox's load or
+INFRA-7302's fix of a copy's search index build, named
 on stdout), 1 on an error
 (resume once it is fixed), 2 for a flag it refused. -resume takes only -state, the next dump's
 flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
--degraded-ruling, -copy-ruling, -instance-load, -sandbox-ruling, -recall-fix with its
+-degraded-ruling, -copy-ruling, -instance-load, -sandbox-ruling, -search-index-fix, -recall-fix with its
 version's -recall-version-command, -recall-version-input, -recall-version-commit,
 -recall-version-time, -recall-version-takes, -recall-value and -recall-version-dry-run,
 -recall-version-dry-run alone, -recall-decision, a corrected -depth-constant or -dry-run-stand-in,
@@ -6216,6 +6374,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	fs.Var(&recallDecisions, "recall-decision", "with -resume, the check owner's architect's decision on a check that had no proof, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE (repeated)")
 	var copyRulings repeatedValues
 	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy the sweeper deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
+	var searchIndexFixes repeatedValues
+	fs.Var(&searchIndexFixes, "search-index-fix", "with -resume, INFRA-7302's fix of a copy whose search index build broke the rule, as COPY@SNAPSHOT=REFERENCE, the copy's instance and its dump's snapshot: its derives and the runs still queued on it clone it from then on, each given --prepare-record and --search-index-fix REFERENCE (repeated)")
 	recallVersionCommand := fs.String("recall-version-command", "", "with -resume and the one -recall-fix it is, the fix's own version of the psql reference's script, which runs from then on beside its -recall-version-input files, each kept under its own name in inputs/recall/<the version's hash>/")
 	var versionInputs repeatedValues
 	fs.Var(&versionInputs, "recall-version-input", "with -recall-version-command, a file the fix's script reads beside it (repeated)")
@@ -6311,7 +6471,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 		c.tools = podCampaignTools{}
 	}
 	if !*resume {
-		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "sandbox-ruling"} {
+		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "sandbox-ruling", "search-index-fix"} {
 			if given[name] {
 				return fmt.Errorf("-%s comes with -resume, once a ruling came on a campaign under way", name)
 			}
@@ -6388,6 +6548,15 @@ server-code fix, with the version flags of the check their commit carries.`)
 			}
 			st.CopyRulings = append(st.CopyRulings, v)
 			c.say("the architect's ruling on the copy %s, which died on two dumps in a row: %s", key, ref)
+		}
+		for _, v := range searchIndexFixes {
+			d, cp, ref, err := c.searchIndexFixOf(v)
+			if err != nil {
+				return err
+			}
+			at := c.now()
+			cp.SearchIndex.Fix, cp.SearchIndex.FixedAt = ref, &at
+			c.say("INFRA-7302's fix of dump %d's copy %s's search index build (%s): its derives and its queued runs clone it from now on", d.Index, cp.Key, ref)
 		}
 		if newDump {
 			switch {

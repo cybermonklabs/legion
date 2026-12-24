@@ -1301,6 +1301,32 @@ func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnLegionSandboxsLo
 	}
 }
 
+// A planned run the campaign marked late for INFRA-7302's fix of its copy's search index build
+// (late_cause for_search_index_fix) goes to the next dump and counts toward no stop and no hold,
+// even where the plan found its copy not ready in time, its reason naming the fix, while one late
+// from its own steps on the same dumps is held.
+func TestShapesReportCountsNoStopOrHoldForARunLateForTheSearchIndexFix(t *testing.T) {
+	forFix := campaignRun{Name: "a", LateCause: "for_search_index_fix"}
+	own := campaignRun{Name: "b"}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, []string{"-plan", writePlan(t, root, testDump2, forFix, own), "-plan", writePlan(t, root, testDump3, forFix, own)},
+		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
+		on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1))
+	if a := shapeNamed(t, sum, "a"); a.Held || a.Stopped != "" {
+		t.Errorf("a: held=%v stopped=%q, want no hold and no stop: each of its late runs waited on INFRA-7302's fix of its copy's search index build", a.Held, a.Stopped)
+	}
+	if b := shapeNamed(t, sum, "b"); !b.Held {
+		t.Errorf("b: held=%v next_dump=%v, want it held: late from its own steps on dumps 2 and 3", b.Held, owedNextDump(sum))
+	}
+	if sum.CampaignStopped != nil {
+		t.Errorf("campaign_stopped=%v, want none", *sum.CampaignStopped)
+	}
+	i := slices.IndexFunc(sum.NextDump, func(n shapeNextDumpRun) bool { return n.Shape == "a" })
+	if i < 0 || !strings.Contains(sum.NextDump[i].Reason, "INFRA-7302's fix") || !strings.Contains(sum.NextDump[i].Reason, "counts toward no stop and no hold") {
+		t.Errorf("next_dump = %+v, want a's planned run owed, its reason naming INFRA-7302's fix of its copy's search index build", sum.NextDump)
+	}
+}
+
 func TestShapesReportHoldsAShapeWhoseMoveDiedOnTwoDumpsInARow(t *testing.T) {
 	root := t.TempDir()
 	var flags []string

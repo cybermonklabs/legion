@@ -818,7 +818,14 @@
 #       background') without the line that ends it after it ('dispatch: built the search indexes in
 #       the background ...' or 'dispatch: another process built the search indexes ...'), since a
 #       build left running keeps a session on dispatch, whose copy as a template the ranking needs;
-#       a build still running at that bound stops prepare, naming it, before anything past the
+#       or until the first reading whose log holds the build's third failure line ('dispatch: the
+#       background build of the search indexes failed ...', each of which prepare posts; the server
+#       tries again a minute after each, so a failure followed by an end line is a build that ended)
+#       after its last end line while no build runs on dispatch, which ends the wait at once, the
+#       build failed. prepare.json's search_index_build records the outcome, built or failed with
+#       the line that decided it, or none, with a null line, where dispatch-fill logged no
+#       background build, and failures, each failure line in order; a build still
+#       running at that bound stops prepare, naming it, before anything past the
 #       fill. Then dispatch-fill stopped and deleted (fill), where a fill paused for a backup stops
 #       prepare before that server starts; every meaning graph its pass built, each index named
 #       <partition>_hnsw on a partition of meaning_vectors, dropped, the list, its query and each
@@ -850,10 +857,13 @@
 #       without the GitHub fake's settings (the App's and the merge window's), with the run's
 #       --dispatch-env and DISPATCH_NATS_DISABLED=1 set on it and ENVOY_ACCOUNT_TOKEN_FILE taken off:
 #       it fills and builds the graphs, and opens no NATS connection, publishes nothing and resends
-#       nothing through the copy's listener. The instance's databases, pg_database's names, and
-#       dispatch's search_items_search as pg_get_indexdef writes it, read in the SQL pod (databases;
-#       prepare.json's databases_before_neighbours, and search_items_search, null where dispatch
-#       holds no such index, which prepare also prints). With
+#       nothing through the copy's listener. The instance's databases, pg_database's names,
+#       dispatch's search_items_search as pg_get_indexdef writes it, and whether
+#       search_items_search_next and search_items_search_old, the indexes a swap of definitions
+#       leaves, exist (to_regclass), read in the SQL pod (databases; prepare.json's
+#       databases_before_neighbours, search_items_search, null where dispatch holds no such index,
+#       and search_items_search_next and search_items_search_old, true where left, which prepare
+#       also prints). With
 #       --neighbour-profile FILE (loadgen neighbour-profile's) and --neighbour-schema FILE (loadgen
 #       neighbour-schema's; each needs the other), loadgen neighbour-seed -profile -schema then makes
 #       the test-owned databases loadtest_neighbour_* the shared shape runs' neighbour load runs on,
@@ -915,7 +925,8 @@
 #       answer: a missing grant to report.
 #   cluster.sh derive --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
-#                  --prod-address IP --shapes NAME[,NAME...] <up's flags but the database's>
+#                  --prod-address IP --shapes NAME[,NAME...] [--prepare-record prepare.json [--search-index-fix REF]]
+#                  <up's flags but the database's>
 #       A derived copy, made once for shape runs to clone, as one Job (run-job): the tool's clone of
 #       the prepared (or derived) instance --prepared, its full name, from PART (its name and login
 #       Secret from the tool's instance line) and, given SHAPE flags, its set to them (for example a
@@ -929,10 +940,17 @@
 #       disk_type, the clone's dataDiskType, and shapes, --shapes: the shapes it serves, each of
 #       lower-case letters, digits and '-', once) to the Job's log; and down, which keeps the clone
 #       until --delete-after. Any failure after the clone runs down and leaves the clone for a person
-#       to read, naming it and its delete command.
+#       to read, naming it and its delete command. Given --prepare-record, the prepare.json of the
+#       copy it clones (the campaign gives every derive and shape it), it refuses,
+#       before the tool runs, a copy whose record breaks the rule of the head's search index,
+#       naming the copy and why: search_index_build failed, search_items_search not ending with
+#       USING gin (project_key, kind, search) WITH (fastupdate=off), or search_items_search_next or
+#       search_items_search_old left; given --search-index-fix REF too, INFRA-7302's fix that the
+#       campaign's resume carries, it clones it all the same, saying so.
 #   cluster.sh shape --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
-#                  --prod-address IP --reuse-copy copy.json (--neighbour-profile FILE
+#                  --prod-address IP --reuse-copy copy.json [--prepare-record prepare.json [--search-index-fix REF]]
+#                  (--neighbour-profile FILE
 #                  [--neighbour-conns N] [--neighbour-start-minute S] | --drop-neighbours)
 #                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
 #                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]...
@@ -942,6 +960,8 @@
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D]
 #                  [--start-by T]
 #                  <up's flags but the database's> <replay-mix's flags, --warmup of 30m or more>
+#       Before the tool runs, --prepare-record and --search-index-fix refuse or let through the clone
+#       as derive's do (a derived copy's runs give its prepared copy's prepare.json).
 #       One shape's run, as one Job: the tool's clone of the prepared (or derived) instance from
 #       PART (its full name and login Secret from the tool's instance line, which every later verb
 #       and up take) and, given SHAPE flags, its set to them, each verb's request and return times in
@@ -1288,7 +1308,8 @@
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample),
 #       --webhook-rates, --background-base, --hot-set-relations, --embed-query-delays,
-#       --neighbour-profile, prepare's and calibrate's --neighbour-schema, --mark-sql, --guard-sql and --before-multiply-sql
+#       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
+#       --prepare-record, --mark-sql, --guard-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -1907,7 +1928,11 @@ PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' el
 PREPARE_SEARCH_BUILD_SQL="select (select count(*) from pg_locks l where l.locktype = 'advisory' and l.database = d.oid and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = x'5352434849445842'::bigint), (select count(*) from pg_stat_progress_create_index p where p.datid = d.oid and p.relid = to_regclass('public.search_items')) from pg_database d where d.datname = current_database()"
 PREPARE_SEARCH_BUILD_START_RE='msg="dispatch: [^"]*(builds|building) (them|the search indexes) in the background'
 PREPARE_SEARCH_BUILD_END_RE='msg="dispatch: (built the search indexes in the background|another process built the search indexes)'
+PREPARE_SEARCH_BUILD_FAILED_RE='msg="dispatch: the background build of the search indexes failed'
+PREPARE_SEARCH_BUILD_FAILURES=3
 PREPARE_SEARCH_INDEX_SQL="select pg_get_indexdef(to_regclass('public.search_items_search'))"
+PREPARE_SEARCH_LEFT_SQL="select to_regclass('public.search_items_search_next') is not null, to_regclass('public.search_items_search_old') is not null"
+SEARCH_INDEX_HEAD_DEFINITION='USING gin (project_key, kind, search) WITH (fastupdate=off)'
 PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_HOURS=12
 PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 PREPARE_GRAPH_BUILD_TIMEOUT=""
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
@@ -8453,7 +8478,7 @@ cmd_run_job() {
         ;;
       --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --webhook-rates | --background-base | \
         --hot-set-relations | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql | --seed-manifest)
+        --mark-sql | --guard-sql | --seed-manifest | --prepare-record)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -9571,7 +9596,7 @@ prepare_fill_read() {
 }
 
 prepare_search_build_wait() {
-  local sql_log=$1 log=$RUN_DIR/logs/dispatch-fill.log deadline reading held building start end why waited="" rc
+  local sql_log=$1 log=$RUN_DIR/logs/dispatch-fill.log deadline reading held building start end failed failures posted=0 at text why waited="" rc outcome=none line=""
   deadline=$(($(now) + PREPARE_FILL_SECONDS))
   while :; do
     rc=0
@@ -9585,7 +9610,14 @@ prepare_search_build_wait() {
       restore_delete
       die "prepare: reading dispatch-fill's log for its search index build failed; $log holds what kubectl said"
     }
-    read -r start end < <(awk -v s="$PREPARE_SEARCH_BUILD_START_RE" -v e="$PREPARE_SEARCH_BUILD_END_RE" '$0 ~ s { a = NR } $0 ~ e { b = NR } END { print a + 0, b + 0 }' "$log")
+    read -r start end failed failures < <(awk -v s="$PREPARE_SEARCH_BUILD_START_RE" -v e="$PREPARE_SEARCH_BUILD_END_RE" -v f="$PREPARE_SEARCH_BUILD_FAILED_RE" \
+      '$0 ~ s { a = NR } $0 ~ e { b = NR } $0 ~ f { c = NR; n++ } END { print a + 0, b + 0, c + 0, n + 0 }' "$log")
+    while ((posted < failures)); do
+      posted=$((posted + 1))
+      read -r at text < <(awk -v f="$PREPARE_SEARCH_BUILD_FAILED_RE" -v k="$posted" '$0 ~ f && ++n == k { print NR, $0; exit }' "$log")
+      note "prepare: dispatch-fill's search index build failed, failure $posted of $PREPARE_SEARCH_BUILD_FAILURES (line $at of $log): $text"
+    done
+    ((failures < PREPARE_SEARCH_BUILD_FAILURES || failed <= end || held > 0 || building > 0)) || break
     why=""
     ((held == 0)) || why+="sessions holding the search index build's advisory lock on dispatch: $held; "
     ((building == 0)) || why+="index builds of search_items running on dispatch: $building; "
@@ -9599,11 +9631,19 @@ prepare_search_build_wait() {
     waited=1
     sleep "$PREPARE_FILL_POLL_SECONDS"
   done
-  if ((end > 0)); then
+  if ((failures >= PREPARE_SEARCH_BUILD_FAILURES && failed > end)); then
+    outcome=failed line=$(sed -n "${failed}p" "$log")
+    note "prepare: dispatch-fill's search index build failed for the third time (line $failed of $log: $line) and none runs on dispatch, so dispatch-fill stops; prepare.json records the build failed, and derive and shape refuse to clone the copy without INFRA-7302's fix"
+  elif ((end > 0)); then
+    outcome=built line=$(sed -n "${end}p" "$log")
     note "prepare: dispatch-fill's search index build has ended (line $end of $log) and none runs on dispatch, so dispatch-fill stops"
   else
     note "prepare: dispatch-fill logs no search index build and none runs on dispatch, so dispatch-fill stops"
   fi
+  # shellcheck disable=SC2016
+  PREPARE_SEARCH_BUILD=$(awk -v f="$PREPARE_SEARCH_BUILD_FAILED_RE" '$0 ~ f' "$log" |
+    jq -cRs --arg o "$outcome" --arg l "$line" '{outcome: $o, line: (if $l == "" then null else $l end), failures: (split("\n") | map(select(. != "")))}') ||
+    die "prepare: writing the record of dispatch-fill's search index build failed"
 }
 
 prepare_m1_clone() {
@@ -9872,19 +9912,23 @@ prepare_largest_graph() {
 }
 
 prepare_databases() {
-  local log=$RUN_DIR/logs/prepare-databases.log names started rc=0
+  local log=$RUN_DIR/logs/prepare-databases.log names left started rc=0
+  local -A left_word=([t]=left [f]=none)
   started=$(utc_ms)
   sql_pod_up "prepare: the instance's databases"
   names=$(sql_pod_psql 600 dispatch -c "select datname from pg_database order by 1" 2>>"$log") &&
-    PREPARE_SEARCH_INDEX=$(sql_pod_psql 600 dispatch -c "$PREPARE_SEARCH_INDEX_SQL" 2>>"$log") || rc=$?
+    PREPARE_SEARCH_INDEX=$(sql_pod_psql 600 dispatch -c "$PREPARE_SEARCH_INDEX_SQL" 2>>"$log") &&
+    left=$(sql_pod_psql 600 dispatch -c "$PREPARE_SEARCH_LEFT_SQL" 2>>"$log") || rc=$?
   restore_delete
-  ((rc == 0)) && [ -n "$names" ] ||
-    die "prepare: listing the instance's databases (pg_database) and reading dispatch's search_items_search (pg_get_indexdef) ended with $rc; $log says why"
+  IFS='|' read -r PREPARE_SEARCH_NEXT PREPARE_SEARCH_OLD <<<"${left:-}"
+  ((rc == 0)) && [ -n "$names" ] && [[ $PREPARE_SEARCH_NEXT$PREPARE_SEARCH_OLD =~ ^[tf][tf]$ ]] ||
+    die "prepare: listing the instance's databases (pg_database) and reading dispatch's search_items_search (pg_get_indexdef) and whether search_items_search_next and search_items_search_old are left (to_regclass, '${left:-}') ended with $rc; $log says why"
   if [ -n "$PREPARE_SEARCH_INDEX" ]; then
     note "prepare: database dispatch's search_items_search before the freeze: $PREPARE_SEARCH_INDEX"
   else
     note "prepare: database dispatch holds no index search_items_search before the freeze"
   fi
+  note "prepare: database dispatch before the freeze: search_items_search_next ${left_word[$PREPARE_SEARCH_NEXT]}, search_items_search_old ${left_word[$PREPARE_SEARCH_OLD]}"
   # shellcheck disable=SC2086
   PREPARE_DATABASES=$(jq -cn '$ARGS.positional' --args $names) || die "prepare: recording the instance's databases failed"
   scratch_step databases "$started"
@@ -9974,11 +10018,13 @@ prepare_ship() {
     --argjson disk "$PREPARE_DISK" --argjson before "$PREPARE_BEFORE_WRITES" --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" \
     --argjson lg "$PREPARE_LARGEST_GRAPH" --arg lgn "$PREPARE_LARGEST_GRAPH_NOTE" --argjson dbs "$PREPARE_DATABASES" --arg si "$PREPARE_SEARCH_INDEX" --arg fz "$SCRATCH_FROZEN_AT" \
     --argjson mark "$PREPARE_MARK" --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" \
+    --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" --argjson sb "$PREPARE_SEARCH_BUILD" \
     '{instance: $i[0], snapshot: (if $seed == null then $s else null end), seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
       steps: $steps, frozen_at: $fz, mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
       database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: $e, build_started_at: $r, graph_build_timeout: $t,
       disk: $disk, before_multiply: $before, settings: $set, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
-      databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end)}' >"$RUN_DIR/prepare.json" ||
+      databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"
@@ -10030,10 +10076,33 @@ scratch_clone_opts() {
   ((${#SHAPE_ARGS[@]} == 0)) || scratch_shape_check "$cmd" set "${SHAPE_ARGS[@]}"
 }
 
+search_index_rule() {
+  local cmd=$1 record=${OPT[prepare-record]:-} fix=${OPT[search-index-fix]:-} name why
+  if [ -z "$record" ]; then
+    [ -z "$fix" ] || die "$cmd: --search-index-fix belongs to --prepare-record: INFRA-7302's fix of the search index build that the copy's prepare.json records"
+    return 0
+  fi
+  [ -f "$record" ] || die "$cmd: --prepare-record '$record' is not a file: the prepare.json of the copy the clone is made from"
+  # shellcheck disable=SC2016
+  name=$(jq -r '.instance.name // "unnamed"' "$record") && why=$(jq -r --arg d "$SEARCH_INDEX_HEAD_DEFINITION" '[
+      if .search_index_build.outcome == "failed" then "the search index build failed: \(.search_index_build.line)" else empty end,
+      if (.search_items_search // "") | endswith($d) then empty else "search_items_search is \(.search_items_search // "missing"), which does not end with \($d)" end,
+      if .search_items_search_next == true then "search_items_search_next is left" else empty end,
+      if .search_items_search_old == true then "search_items_search_old is left" else empty end] | join("; ")' "$record") ||
+    die "$cmd: --prepare-record '$record' is no prepare.json"
+  if [ -z "$why" ]; then
+    note "$cmd: the copy $name's prepare.json ($record) keeps the search index rule"
+  elif [ -n "$fix" ]; then
+    note "$cmd: the copy $name's prepare.json ($record) breaks the search index rule: $why; it is cloned for INFRA-7302's fix $fix"
+  else
+    die "$cmd: the copy $name's prepare.json ($record) breaks the search index rule: $why; it makes no clone of the copy until INFRA-7302's fix (--search-index-fix REFERENCE)"
+  fi
+}
+
 cmd_derive() {
   scratch_shape_split "$@"
   local up_flags=" $UP_VALUE_FLAGS "
-  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes" "$UP_BOOLEAN_FLAGS" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix" "$UP_BOOLEAN_FLAGS" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   scratch_target_opts derive
@@ -10042,6 +10111,7 @@ cmd_derive() {
   [[ ${OPT[shapes]:-} =~ ^[a-z0-9][-a-z0-9]*(,[a-z0-9][-a-z0-9]*)*$ ]] ||
     die "derive: --shapes NAME[,NAME...] is required: the shapes the derived copy serves, each of lower-case letters, digits and '-', which derive.json records for the campaign's move route"
   [ -z "$(tr , '\n' <<<"${OPT[shapes]}" | sort | uniq -d)" ] || die "derive: --shapes '${OPT[shapes]}' names a shape twice"
+  search_index_rule derive
   scratch_free derive
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; derive replays no load, so each hub claim is the floor"
   RUN="" RUN_TAKEN="" SCRATCH_KEPT="" SCRATCH_KEPT_UNTIL=$delete_after SCRATCH_KEPT_WHAT="the copy derived from $prepared"
@@ -10244,7 +10314,7 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f neighbour_start neighbour_seconds
   scratch_target_opts shape
@@ -10252,6 +10322,7 @@ cmd_shape() {
   scratch_clone_opts shape "$prepared" "$part" "$delete_after"
   [ -n "$reuse" ] || die "shape: --reuse-copy <copy.json> is required: the copy.json of the copy the run clones, which start --reuse-copy brings up on the clone"
   [ -f "$reuse" ] || die "shape: --reuse-copy '$reuse' is not a file"
+  search_index_rule shape
   replay_mix_check_opts shape
   [ -n "${OPT[legion-sample]:-}" ] ||
     die "shape: --legion-sample FILE is required: its replay of production's day runs the Legion daemons' stand-in on that day's whole read lines"

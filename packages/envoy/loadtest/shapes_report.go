@@ -1406,7 +1406,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 					continue
 				}
 				died := gone && !moved
-				o := owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot, ownSteps: ((!r.CopyFits && r.LateCause != runLateForSandbox) || gone) && !r.RecallWait, died: died,
+				o := owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot, ownSteps: ((!r.CopyFits && r.LateCause != runLateForSandbox && r.LateCause != runLateForSearchIndexFix) || gone) && !r.RecallWait, died: died,
 					reason: fmt.Sprintf("goes to the next dump: late for want of a place: every place it could take was held by runs ahead of it in the order until too late to make and patch its clone, planned in wave %d for %s, by its start_by %s", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))}
 				switch {
 				case died:
@@ -1415,6 +1415,8 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 					o.reason = fmt.Sprintf("goes to the next dump: late from its own steps: n4-48's Hyperdisk copy %s died before its clone, planned in wave %d for %s", copyName, w.Wave, stamp(r.CloneStart))
 				case r.LateCause == runLateForSandbox:
 					o.reason = fmt.Sprintf("goes to the next dump: late for the ruling on legion_sandbox's load, which no counted run started before, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
+				case r.LateCause == runLateForSearchIndexFix:
+					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7302's fix of its copy's search index build, until which its copy makes no clone, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.RecallWait:
 					o.reason = fmt.Sprintf("goes to the next dump: late from its own steps only because its case's verdicts waited on a recall check that counts toward no hold, its clone planned in wave %d for %s, past its start_by %s; it counts toward no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case o.ownSteps:
@@ -2770,7 +2772,9 @@ that a run, a -derived move or a -plan names:
     and patch its clone); a planned run with no run directory of a copy that died (-copy-died) goes
     there too, counting toward no stop and no hold, but one of n4-48's Hyperdisk copy (a -plan copy
     that is moved) late from its own steps; one the campaign marked late_cause for_sandbox_ruling
-    is late for the ruling on legion_sandbox's load, counting toward no stop and no hold;
+    is late for the ruling on legion_sandbox's load, and one it marked for_search_index_fix late
+    for INFRA-7302's fix of its copy's search index build, each counting toward no stop and no
+    hold;
   - every other late run, of any kind and for any cause, goes to the next dump; a second run and
     its two controls, which start in one wave of their case on clones of one copy, go there
     together where any of the three is late;

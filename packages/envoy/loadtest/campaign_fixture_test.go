@@ -360,9 +360,22 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			"dataDiskType": argAfter(a, "--storage-type"), "dataDiskSizeGb": argAfter(a, "--storage-gb"), "zone": "example-zone-b", "address": "10.1.0.6"})
 		frozenAt := f.clock.now().Add(-cmp.Or(f.frozenBefore[st.Jobs[slices.IndexFunc(st.Jobs, func(j *campaignJob) bool { return j.Name == name })].Copy], time.Minute))
 		before := map[bool]string{true: "passed", false: "refused"}[j.outcome == "guard-open"]
-		write("prepare.json", map[string]any{"snapshot": snapshot, "instance": map[string]any{"name": inst},
+		prepared := map[string]any{"snapshot": snapshot, "instance": map[string]any{"name": inst},
 			"guard_before": before, "guard_after": "passed", "mark": map[string]any{"sha256": strings.Repeat("b", 64), "instance": inst},
-			"frozen_at": frozenAt, "steps": []any{map[string]any{"step": "restore", "started_at": j.createdAt, "ended_at": f.clock.now()}}})
+			"frozen_at": frozenAt, "steps": []any{map[string]any{"step": "restore", "started_at": j.createdAt, "ended_at": f.clock.now()}},
+			"search_items_search": testHeadSearchIndex, "search_items_search_next": false, "search_items_search_old": false,
+			"search_index_build": map[string]any{"outcome": "built", "line": testSearchBuiltLine}}
+		switch j.outcome {
+		case "search-build-failed":
+			prepared["search_index_build"] = map[string]any{"outcome": "failed", "line": testSearchFailedLine}
+		case "search-index-main":
+			prepared["search_items_search"] = testMainSearchIndex
+		case "search-index-next":
+			prepared["search_items_search_next"] = true
+		case "search-index-old":
+			prepared["search_items_search_old"] = true
+		}
+		write("prepare.json", prepared)
 		copied := map[string]any{"schema": 1, "copy_id": name, "multiple": 10, "source": map[string]any{"kind": copySourceDump, "snapshot_time": snapshot, "build_started_at": j.createdAt}}
 		if j.outcome != "unready" {
 			copied["ready_at"] = frozenAt
@@ -917,6 +930,13 @@ var testRecallTestFiles = map[string]string{campaignRecallTestFiles[0]: "func Te
 const (
 	testBaseCommit      = "5b1f0c2a9d3e4f6a7b8c9d0e1f2a3b4c5d6e7f80"
 	testOlderMainCommit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+)
+
+const (
+	testHeadSearchIndex  = "CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)"
+	testMainSearchIndex  = "CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)"
+	testSearchBuiltLine  = `time=2026-12-22T09:02:46Z level=INFO msg="dispatch: built the search indexes in the background; a search of the present now reads them" built=4 took=2m45s`
+	testSearchFailedLine = `time=2026-12-22T09:01:40Z level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later" retry=1m0s`
 )
 
 const testMeaningBounds = "-bound ask_part>10000 -bound issue>=5100\n{\"commit\": \"0123456789abcdef\", \"bounds\": {\"ask_part\": {\"bound\": 10000, \"large_when\": \">\"}, \"issue\": {\"bound\": 5100, \"large_when\": \">=\"}}}\n"

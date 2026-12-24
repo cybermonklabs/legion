@@ -26,9 +26,10 @@ func runWindow(copyReady time.Time) (start, end time.Time) {
 }
 
 const (
-	runLateForPlace   = "for_place"
-	runLateOwnSteps   = "own_steps"
-	runLateForSandbox = "for_sandbox_ruling"
+	runLateForPlace          = "for_place"
+	runLateOwnSteps          = "own_steps"
+	runLateForSandbox        = "for_sandbox_ruling"
+	runLateForSearchIndexFix = "for_search_index_fix"
 )
 
 func runLate(end, cloneAt, placeAt, ownReadyAt time.Time, clone time.Duration) string {
@@ -749,7 +750,8 @@ JSON fields:
   start_by), replay_fits (its replay starts by start_by), recall_wait (only where the campaign
   marked it late from its own steps only because its case's verdicts waited on a recall check that
   counts toward no hold), late_cause (for_sandbox_ruling only where the campaign marked it late
-  for the ruling on legion_sandbox's load, which counts toward no stop and no hold),
+  for the ruling on legion_sandbox's load, for_search_index_fix only where it marked it late for
+  INFRA-7302's fix of its copy's search index build, each counting toward no stop and no hold),
   instance_hours and instance_usd (null without -price); instance_hours and
   instance_usd, the runs' together; copies, each with copy, runs, ready (-copy, or for n4-48's
   move -move's end) and moved (-move).`)
