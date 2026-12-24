@@ -71,10 +71,25 @@ func TestEveryCutRootIsAnIssueWhoseParentIsInAnotherProject(t *testing.T) {
 // reader may read under a parent it may not. A statement that tests a row's project with
 // project_key = any(<the reader's projects>) fails it: the planner reads every issue of those
 // projects from issues_project_list_order, since it cannot count the projects an InitPlan's array
-// holds.
+// holds. It is a scale test, which the Job's scale-tests mode runs with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set and CI skips (requireIssueListScaleTests);
+// TestTheCutRootsReadTheCrossParentsIndex holds the same two readers to the same answer and index
+// on AccessTree's corpus, with sequential and bitmap scans off, as its relations are small enough
+// that the planner reads them whole however a statement is written.
 func TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize(t *testing.T) {
 	t.Parallel()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	requireIssueListScaleTests(t)
+	cutRootsReadTheCrossParentsIndex(t, issuelistseed.Production)
+}
+
+func TestTheCutRootsReadTheCrossParentsIndex(t *testing.T) {
+	t.Parallel()
+	cutRootsReadTheCrossParentsIndex(t, issuelistseed.AccessTree, "set local enable_seqscan = off", "set local enable_bitmapscan = off")
+}
+
+func cutRootsReadTheCrossParentsIndex(t *testing.T, profile issuelistseed.Profile, settings ...string) {
+	t.Helper()
+	database, corpus := openSeededCorpus(t, profile)
 	var hidden string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select split_part(parent_key, '-', 1) from issues
@@ -113,12 +128,12 @@ func TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize(t *testing.T) {
 			}
 			slices.Sort(want)
 			if len(want) == 0 {
-				t.Fatalf("%s, who sees %v, has no cut root on Production's corpus, so the read decides nothing", reader, viewer.Sees)
+				t.Fatalf("%s, who sees %v, has no cut root on %s's corpus, so the read decides nothing", reader, viewer.Sees, profile)
 			}
 			if got := readCutRoots(t, database, reader); !slices.Equal(got, want) {
 				t.Errorf("v2_cut_roots of %s answers %d issues, want the %d it may read under a parent it may not", reader, len(got), len(want))
 			}
-			if scans := planScansOfIssues(t, database, cutRootsStatement(), []any{access.VisibilityArgument(viewer)}); !slices.Equal(scans, []string{"issues_cross_parents"}) {
+			if scans := planScansOfIssues(t, database, cutRootsStatement(), []any{access.VisibilityArgument(viewer)}, settings...); !slices.Equal(scans, []string{"issues_cross_parents"}) {
 				t.Errorf("v2_cut_roots of %s, who may not read %v, reads issues through %v", reader, hiddenOf(t, database, sees), scans)
 			}
 		})

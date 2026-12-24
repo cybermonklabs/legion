@@ -181,24 +181,44 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
-ISSUE_LIST_CORPORA = [
+ISSUE_LIST_GATHERING = [
+    "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
+    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredInOneProject",
+]
+
+ISSUE_LIST_TOTALS = [
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues",
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled",
+]
+
+ISSUE_LIST_READS = [
     "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps",
     "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk",
     "TestEachV2IssueFilterReadsOnlyItsOwnRows",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled",
+    "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
+    "TestTheCutRootsReadTheCrossParentsIndex",
+    "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
+]
+
+ISSUE_LIST_KEY_SETS = [
+    "TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree",
+]
+
+ISSUE_LIST_SCALE = [
+    "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction",
+    "TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction",
     "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0",
     "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1",
     "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2",
-    "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
     "TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction",
     "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
     "TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize",
-    "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
     "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects",
     "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject",
-    "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
+    "TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction",
 ]
+
+ISSUE_LIST_CORPORA = ISSUE_LIST_GATHERING + ISSUE_LIST_TOTALS + ISSUE_LIST_READS + ISSUE_LIST_KEY_SETS + ISSUE_LIST_SCALE
 
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -637,23 +657,73 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_issue_list_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(ISSUE_LIST_CORPORA),
+        anchored(ISSUE_LIST_GATHERING),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,
+    deadline = 60,
     env = dict(
         _API_ENV,
         DISPATCH_API_ISSUE_LIST_CORPORA = "1",
     ),
     shared = True,
-    tags = [
-        "resources:memory:9600",
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_totals_test",
+    size = "small",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_LIST_TOTALS),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
+    ),
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_reads_test",
+    size = "small",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_LIST_READS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
+    ),
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_key_sets_test",
+    size = "small",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_LIST_KEY_SETS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
+    ),
+    shared = True,
 )
 
 # keep

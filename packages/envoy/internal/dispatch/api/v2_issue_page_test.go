@@ -349,13 +349,18 @@ func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store
 }
 
 // eagerIssueListCorpora is the corpus templates TestMain makes before the tests where
-// DISPATCH_API_ISSUE_LIST_CORPORA is set: api_issue_list_test, the part that runs the tests reading
-// them, sets it, and every other run leaves each template to the first test that asks.
+// DISPATCH_API_ISSUE_LIST_CORPORA is set: the api_issue_list parts, which run the tests reading
+// them, set it, and every other run leaves each template to the first test that asks. Production's
+// is made only where DISPATCH_ISSUE_LIST_SCALE_TESTS=1 also lets its scale tests run.
 func eagerIssueListCorpora() []storetest.Filled {
 	if os.Getenv("DISPATCH_API_ISSUE_LIST_CORPORA") == "" {
 		return nil
 	}
-	return []storetest.Filled{issueListCorpus(issuelistseed.Production), issueListCorpus(issuelistseed.AccessTree)}
+	corpora := []storetest.Filled{issueListCorpus(issuelistseed.AccessTree)}
+	if os.Getenv(issueListScaleTestsEnv) == "1" {
+		corpora = append(corpora, issueListCorpus(issuelistseed.Production))
+	}
+	return corpora
 }
 
 func recordV2ChainFills(t *testing.T, database *store.Store, done bool) {
@@ -469,21 +474,34 @@ func v2TextNames() map[string]string {
 	return names
 }
 
-// The page of every project and the page of the largest project, at the first page and at a page
-// past offset 5,000, each read on Production's corpus, analyzed, as person-0, who may read every
-// issue: the page reads its keys in one statement and counts them in another, and each statement
-// is run again under the plan made for its arguments and under the generic plan. The keys read
-// scans issues_list_order, or issues_project_list_order for one project, reads at most the offset
-// and the limit of its entries, and reads no row of any other relation or index; the count reads
-// issues by an index-only scan, so it reads no row of the table, and reads no summary or component
-// relation.
+// The page of every project and the page of the largest project, at the first page and at a later
+// page, each read on AccessTree's corpus with sequential scans off, at limit 7 and offset 500, and
+// on Production's at limit 250 and offset 5,000 (TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction,
+// a scale test, which the Job's scale-tests mode runs with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set and
+// CI skips), analyzed, as person-0, who may read every issue: the page reads its keys in one
+// statement and counts them in another, and each statement is run again under the plan made for its
+// arguments and under the generic plan. The keys read scans issues_list_order, or
+// issues_project_list_order for one project, reads at most the offset and the limit of its entries,
+// and reads no row of any other relation or index; the count reads issues by an index-only scan,
+// so it reads no row of the table, and reads no summary or component relation.
 //
 // At the base, the page sends one statement, which gathers, sorts and counts every issue the
 // filters keep and reads the page's summaries beside them: it sends no keys read, and this test
 // fails naming the statement it sent and its scans of issues.
 func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	t.Parallel()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	v2PageReadsItsKeysThroughTheListOrderIndex(t, issuelistseed.AccessTree, 7, 500, "set local enable_seqscan = off")
+}
+
+func TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	v2PageReadsItsKeysThroughTheListOrderIndex(t, issuelistseed.Production, v2PageLimit, 5000)
+}
+
+func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelistseed.Profile, limit, offset int, settings ...string) {
+	t.Helper()
+	database, corpus := openSeededCorpus(t, profile)
 	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
 	vacuumV2PageCorpus(t, database)
 	names := v2TextNames()
@@ -493,14 +511,14 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 		offset            int
 	}{
 		{"the first page of every project", "/api/v2/issues", "issues_list_order", 0},
-		{"the page of every project at offset 5,000", "/api/v2/issues", "issues_list_order", 5000},
+		{fmt.Sprintf("the page of every project at offset %d", offset), "/api/v2/issues", "issues_list_order", offset},
 		{"the first page of " + corpus.LargestProject, project, "issues_project_list_order", 0},
-		{"the page of " + corpus.LargestProject + " at offset 5,000", project, "issues_project_list_order", 5000},
+		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), project, "issues_project_list_order", offset},
 	} {
-		target := fmt.Sprintf("%s?limit=%d&offset=%d", page.path, v2PageLimit, page.offset)
+		target := fmt.Sprintf("%s?limit=%d&offset=%d", page.path, limit, page.offset)
 		response, report := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
-		if items := len(decodeV2IssueListPage(t, response).Items); items != v2PageLimit {
-			t.Fatalf("%s (%s) answered %d issues, want a whole page of %d", page.name, target, items, v2PageLimit)
+		if items := len(decodeV2IssueListPage(t, response).Items); items != limit {
+			t.Fatalf("%s (%s) answered %d issues, want a whole page of %d", page.name, target, items, limit)
 		}
 		var keys, counts []speedStatement
 		var sent []string
@@ -519,8 +537,8 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 				page.name, target, sent, report.summary())
 			continue
 		}
-		bound := float64(page.offset + v2PageLimit)
-		for _, plan := range readV2StatementPlans(t, database, keys[0]) {
+		bound := float64(page.offset + limit)
+		for _, plan := range readV2StatementPlans(t, database, keys[0], settings...) {
 			t.Logf("%s (%s): the keys read under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			entries, rounding := 0.0, 0.0
 			for _, node := range plan.nodes {
@@ -541,7 +559,7 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 					page.name, plan.kind, entries, page.index, bound)
 			}
 		}
-		for _, plan := range readV2StatementPlans(t, database, counts[0]) {
+		for _, plan := range readV2StatementPlans(t, database, counts[0], settings...) {
 			t.Logf("%s (%s): the count under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			for _, node := range plan.nodes {
 				if _, summary := v2PageRelationNamed(node.Relation); summary {
@@ -609,17 +627,30 @@ func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk(t *testing.T) {
 }
 
 // A route_status page in the status order, either way, on both routes, read as person-0 on
-// Production's corpus with the listener stand-in's roster, for a state it lists issues in and for
-// one it does not: it reads the keys and the routes of its candidates in one statement (a _routes
-// text), and that statement answers only the issues the roster keeps in that state, as many as the
-// page's total, so the read sorts and sends no open issue the roster drops.
+// AccessTree's corpus, and on Production's (TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction,
+// a scale test, which the Job's scale-tests mode runs with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set and
+// CI skips), with the listener stand-in's roster, for a state it lists issues in and for one it does
+// not: it reads the keys and the routes of its candidates in one statement (a _routes text), and
+// that statement answers only the issues the roster keeps in that state, as many as the page's
+// total, so the read sorts and sends no open issue the roster drops.
 //
 // At the base, that statement answers every open issue the other filters keep, routed or not, and
 // the server judges their routes in Go: it answers about a hundred times the page's total.
 func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 	t.Parallel()
+	routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t, issuelistseed.AccessTree)
+}
+
+func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction(t *testing.T) {
+	t.Parallel()
+	requireIssueListScaleTests(t)
+	routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t, issuelistseed.Production)
+}
+
+func routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T, profile issuelistseed.Profile) {
+	t.Helper()
 	ctx := t.Context()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	database, corpus := openSeededCorpus(t, profile)
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)
@@ -682,6 +713,9 @@ func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 // either way.
 // Each corpus is a test of its own, and Production one for each reader (this one is AccessTree with
 // the fills not done), so that none holds Bazel's 60 s case cap.
+// Production's three are scale tests: the Job's scale-tests mode runs them with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set, and CI skips them (requireIssueListScaleTests), where the
+// two AccessTree tests hold the same totals to the same counts as all three readers.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 	t.Parallel()
 	everyV2FormsTotal(t, issuelistseed.AccessTree, false, v2PageReaders)
@@ -694,16 +728,19 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled(t *tes
 
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0(t *testing.T) {
 	t.Parallel()
+	requireIssueListScaleTests(t)
 	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[0:1])
 }
 
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1(t *testing.T) {
 	t.Parallel()
+	requireIssueListScaleTests(t)
 	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[1:2])
 }
 
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2(t *testing.T) {
 	t.Parallel()
+	requireIssueListScaleTests(t)
 	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[2:3])
 }
 
@@ -784,9 +821,13 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool,
 // project from the parent's key (R7). Each bound is what the corpus holds for the page
 // (v2PageScope). Each form is read once more at its first page past the end, which holds no issue
 // (for changed_after=, after the corpus's newest event), where none of its statements reads an
-// item's summary, components, children or chain. Production's read is
-// TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction, a test of its own, so that neither
-// holds Bazel's 60 s case cap.
+// item's summary, components, children or chain. Every form, on both routes, is also held to those
+// bounds as person-0, AccessTree's pinner, who may read both projects: its visibility names them
+// rather than every project, so its statements may carry v2_cut_roots, which reads no issue for it
+// (v2ReaderCuts), and that run holds the bounds alone.
+// TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction holds every form as Production's
+// pinner: a scale test, which the Job's scale-tests mode runs with DISPATCH_ISSUE_LIST_SCALE_TESTS=1
+// set and CI skips (requireIssueListScaleTests).
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
 // and priority_tuples whole on production's corpus, and route_status reads every match's summary.
@@ -849,6 +890,11 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 			} {
 				t.Run(reader.name, func(t *testing.T) { run.hold(t, forms, reader.request) })
 			}
+			t.Run("every form, as "+c.PinnedBy+", who may read every project", func(t *testing.T) {
+				pinner := run
+				pinner.cuts = false
+				pinner.hold(t, slices.Concat(v2PageForms(c), v2PageFilteredForms(c)), v2PageBrowser(c.PinnedBy))
+			})
 		})
 	}
 }
@@ -858,6 +904,7 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 // pinner, who may read every project: every form on both routes, held to the same bounds.
 func TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction(t *testing.T) {
 	t.Parallel()
+	requireIssueListScaleTests(t)
 	run := newV2PageStatementRun(t, issuelistseed.Production, false, nil)
 	run.hold(t, slices.Concat(v2PageForms(run.corpus), v2PageFilteredForms(run.corpus)), v2PageBrowser(run.corpus.PinnedBy))
 }
@@ -1160,20 +1207,29 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 // (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
 // 574fc92a hold none of the board's filters (q, roots, open_asks, unread and claim), so their forms
 // are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
-// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. AccessTree is
-// this test, and Production's two routes are a test each, so that none holds Bazel's 60 s case cap.
+// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. Each corpus's
+// two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
+// GET /api/v2/issues. Production's two are scale tests, which the Job's scale-tests mode runs with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set and CI skips (requireIssueListScaleTests).
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
-	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes })
+	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })
+}
+
+func TestTheV2PageAnswersWhatTheGatheringTextAnsweredInOneProject(t *testing.T) {
+	t.Parallel()
+	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[1:] })
 }
 
 func TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects(t *testing.T) {
 	t.Parallel()
+	requireIssueListScaleTests(t)
 	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.Production, v2PageLimit, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })
 }
 
 func TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject(t *testing.T) {
 	t.Parallel()
+	requireIssueListScaleTests(t)
 	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.Production, v2PageLimit, func(routes []v2PageRoute) []v2PageRoute { return routes[1:] })
 }
 

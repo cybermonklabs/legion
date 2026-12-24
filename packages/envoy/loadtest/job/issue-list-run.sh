@@ -332,6 +332,17 @@
 #                 written to the bucket. With ISSUE_LIST_QUALITY_REPORT=1 it also builds
 #                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
 #                 commits, and reads its golangci-lint row.
+#   scale-tests   the issue list's scale tests, which CI skips: the test binaries of
+#                 internal/dispatch/api, internal/dispatch/store/storetest/issuelistseed and
+#                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
+#                 PostgreSQL 18 (start_test_pg, as check-stream's) with
+#                 DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which they skip: the api binary runs
+#                 the tests its BUILD.bazel names in ISSUE_LIST_SCALE, the seed binary
+#                 TestTheProductionProfileHoldsProductionsShape and
+#                 TestTheScaleProfileHoldsOneProjectOfItsSize, and the loadtest binary
+#                 TestTheIssueListSeedWritesProductionsShape and
+#                 TestTheV2TenfoldCountsCountWhatTheFormsKeep. Each must pass; scale-tests.md
+#                 gives each verdict. It takes no base.
 #   render MODE   the submitter's, in its own pod: prints the Job of MODE (below). Touches no cluster.
 #   heap-only-judge RUN RUN RUN RUN
 #                 the submitter's, in its own pod, after four heap-only runs: two at the base, then
@@ -511,8 +522,12 @@ harness_tests=(
   TestNoListingShapeReadsMoreThanMainsText
 )
 v1_tests=(TestEveryChangedV1IssueListFormAnswersTheBaseBytes TestTheV1CompareMatrixCoversEveryIssueListQueryKey)
+seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProfileHoldsOneProjectOfItsSize)
+loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
 api_rel=packages/envoy/internal/dispatch/api
+seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
+loadtest_rel=packages/envoy/loadtest
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 note() { printf 'issue-list-run: %s\n' "$*" >&2; }
@@ -685,6 +700,9 @@ render_mode() {
 
       class=spot deadline=7200 cpu_request=4 cpu_limit=8 memory=24Gi timed=false
       ;;
+    scale-tests)
+      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
+      ;;
     *) return 1 ;;
   esac
 }
@@ -708,7 +726,7 @@ render_mode() {
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
-    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same and lint-counts\n' "$mode" >&2
+    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts and scale-tests\n' "$mode" >&2
     return 2
   }
   session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
@@ -720,7 +738,7 @@ render() {
   [[ ${ISSUE_LIST_COMMIT:-} =~ $hex40 ]] || refused+=("ISSUE_LIST_COMMIT='${ISSUE_LIST_COMMIT:-}' is not a 40-hex commit")
   [[ ${ISSUE_LIST_RUN:-} =~ $run_re ]] || refused+=("ISSUE_LIST_RUN='${ISSUE_LIST_RUN:-}' may hold only letters, digits, '.', '_' and '-'")
   case $mode in
-    check-stream) [[ -z ${ISSUE_LIST_BASE_COMMIT:-} || ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
+    check-stream | scale-tests) [[ -z ${ISSUE_LIST_BASE_COMMIT:-} || ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
     *) [[ ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
   esac || refused+=("ISSUE_LIST_BASE_COMMIT='${ISSUE_LIST_BASE_COMMIT:-}' is not a 40-hex commit, which $mode needs")
   case $mode in
@@ -973,8 +991,10 @@ EOF
 
 
 
-build_api_test() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$2" ./internal/dispatch/api/) >"$out/$3.build.log" 2>&1
+build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
+
+build_test_binary() {
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1258,6 +1278,44 @@ run_v1_same() {
   printf '\n========== v1-same ==========\n' >&2
   cat -- "$out/v1-same.md" >&2
   finish_tests v1-same.md ""
+}
+
+api_scale_tests() {
+  awk '/^ISSUE_LIST_SCALE = \[/ { on = 1; next } on && /^\]/ { exit } on { gsub(/[",[:space:]]/, ""); if ($0 != "") print }' "$src/$api_rel/BUILD.bazel"
+}
+
+run_scale_tests() {
+  local name t got api_tests=() rows=() failed=() skipped=() mismatched=()
+  verdicts=$out/verdicts.tsv
+  : >"$verdicts"
+  mapfile -t api_tests < <(api_scale_tests)
+  ((${#api_tests[@]} > 0)) || fail "$api_rel/BUILD.bazel names no test in ISSUE_LIST_SCALE at $head_commit"
+  start_test_pg
+  mkdir -p -- "$work/bin"
+  build_test_binary "$src" "$api_rel" "$work/bin/api.test" api || fail "the D/api test binary did not build at $head_commit (api.build.log)"
+  build_test_binary "$src" "$seed_rel" "$work/bin/seed.test" seed || fail "the issuelistseed test binary did not build at $head_commit (seed.build.log)"
+  build_test_binary "$src" "$loadtest_rel" "$work/bin/loadtest.test" loadtest || fail "the loadtest test binary did not build at $head_commit (loadtest.build.log)"
+  run_tests "$work/bin/api.test" "$src/$api_rel" api "${api_tests[@]}"
+  run_tests "$work/bin/seed.test" "$src/$seed_rel" seed "${seed_scale_tests[@]}"
+  run_tests "$work/bin/loadtest.test" "$src/$loadtest_rel" loadtest "${loadtest_scale_tests[@]}"
+  while IFS=$'\t' read -r name t got; do
+    case $got in
+      PASS) ;;
+      FAIL) failed+=("$t") ;;
+      *) skipped+=("$t $got") ;;
+    esac
+    rows+=("| $name | $t | $got |")
+  done <"$verdicts"
+  {
+    printf '# scale-tests run %s\n\n' "$run"
+    printf 'Head %s; the Job'"'"'s Postgres: %s; %s.\n\n' "$head_commit" "$(sed -n 1p "$out/testpg.txt")" "$(cgroup_reading)"
+    printf '| Binary | Test | Head |\n| --- | --- | --- |\n'
+    printf '%s\n' "${rows[@]}"
+  } >"$out/scale-tests.md"
+  upload "$out/scale-tests.md"
+  printf '\n========== scale-tests ==========\n' >&2
+  cat -- "$out/scale-tests.md" >&2
+  finish_tests scale-tests.md "at the head, "
 }
 
 
@@ -3917,9 +3975,9 @@ case $mode in
     v2_start_state "$@"
     exit
     ;;
-  load | heap-only | v2-explain | v2-tenfold | check-stream | v1-same | lint-counts) ;;
+  load | heap-only | v2-explain | v2-tenfold | check-stream | v1-same | lint-counts | scale-tests) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -3975,7 +4033,7 @@ bucket=$ISSUE_LIST_BUCKET/$run
 [[ $head_commit =~ $hex40 ]] || fail "ISSUE_LIST_COMMIT='$head_commit' is not a 40-hex commit"
 [[ $cpus =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_CPUS='$cpus' is not a whole number of CPUs"
 case $mode in
-  check-stream) [[ -z $base_commit || $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit" ;;
+  check-stream | scale-tests) [[ -z $base_commit || $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit" ;;
   *) [[ $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit, which $mode needs" ;;
 esac
 case $mode in
@@ -4009,4 +4067,5 @@ case $mode in
   check-stream) run_check_stream ;;
   v1-same) run_v1_same ;;
   lint-counts) run_lint_counts ;;
+  scale-tests) run_scale_tests ;;
 esac

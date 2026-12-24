@@ -2,8 +2,9 @@
 # the container clones the public repository at ISSUE_LIST_COMMIT, checks it out and runs that
 # tree's own job/issue-list-run.sh in one mode (load for c-limits, heap-only for c-heap-only,
 # v2-explain for R7's measurement at ten times the data, v2-tenfold for c-v2-tenfold's run there,
-# check-stream for c-stream, v1-same for c-v1-same, lint-counts for c-quality's counts), at the
-# base and at the head. The script's header says what each mode does: heap-only, for one, runs
+# check-stream for c-stream, v1-same for c-v1-same, lint-counts for c-quality's counts,
+# scale-tests for the scale tests CI skips), at the base and at the head. The script's header says
+# what each mode does: heap-only, for one, runs
 # load's step with the database's write counters snapshotted around it, and then its kinds phase,
 # each kind of write (an append, an issue's create, a status change and a rank change) alone
 # through Dispatch's HTTP API with its row counts of issues, issue_last_event and events read
@@ -24,9 +25,9 @@
 # left to its shell) and prints the Job to create; the script's header gives the exact lines. Each
 # ${NAME} is one of these, and the repository is public, so the deployment's image and bucket are
 # named at render, never here:
-#   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same or lint-counts
+#   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts or scale-tests
 #   ${ISSUE_LIST_COMMIT}       the 40-hex pushed head whose tree runs: the script, the harness, the tests
-#   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for a check-stream run of the head alone; for
+#   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for a check-stream run of the head alone and for scale-tests; for
 #                              v2-tenfold's negative controls, the commit their base side builds
 #                              (the script's header: aefc0ed54a9338aef5fd6de168e4e93dbca59c5d, or a
 #                              scratch commit of the head with job/v2-tenfold-count-cap.patch)
@@ -62,7 +63,7 @@
 # policy keeps that request, and deletes runtimeClassName, so Postgres and Dispatch are timed
 # without gVisor's syscall cost (references/timing.md). check-stream also runs natively with
 # reserved CPU because its priority-list CPU bound needs scheduler accounting for the test and
-# PostgreSQL processes. v1-same and lint-counts run under gVisor.
+# PostgreSQL processes. v1-same, lint-counts and scale-tests run under gVisor.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -112,7 +113,7 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      # gVisor for check-stream, v1-same and lint-counts, as the issue pod runs Postgres and the
+      # gVisor for check-stream, v1-same, lint-counts and scale-tests, as the issue pod runs Postgres and the
       # same tests. The render deletes this line for load, the timed comparison of the base and the
       # head, and for heap-only, v2-explain and v2-tenfold, which run in its shape, so Postgres and
       # Dispatch are timed without gVisor's syscall cost (Sizing, above).
@@ -131,7 +132,7 @@ spec:
         # machines with local SSD come first, for load and v2-tenfold, whose scratch the render puts
         # on that SSD; the on-demand class default for heap-only and v2-explain; each of these
         # cannot resume and one rerun from scratch would cost the whole run. The Spot class spot for
-        # check-stream, v1-same and lint-counts: each is cheap to rerun, one pod of it ends inside
+        # check-stream, v1-same, lint-counts and scale-tests: each is cheap to rerun, one pod of it ends inside
         # the 4 hours the Spot class's use rule gives a pod that cannot resume, and its deadline
         # holds one full rerun after a reclaim (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}

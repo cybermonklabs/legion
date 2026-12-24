@@ -19,15 +19,25 @@ import (
 )
 
 // TestMain makes Production's seeded template before the tests where
-// ISSUELISTSEED_PRODUCTION_TEMPLATE is set, as issuelistseed_test sets it, so the profile test
-// that reads it does not pay its seed inside Bazel's 60 s case cap; every other run seeds it in the
-// first test that asks.
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 lets the scale tests run, as the Job's scale-tests mode sets
+// it, so the profile test that reads it does not pay its seed inside a case; CI never sets it, and
+// the scale tests skip there (requireScaleTests).
 func TestMain(m *testing.M) {
 	var eager []storetest.Filled
-	if os.Getenv("ISSUELISTSEED_PRODUCTION_TEMPLATE") != "" {
+	if os.Getenv(scaleTestsEnv) == "1" {
 		eager = append(eager, productionTemplate)
 	}
 	os.Exit(storetest.MainEager(m, eager...))
+}
+
+const scaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
+
+func requireScaleTests(t *testing.T) {
+	t.Helper()
+	if os.Getenv(scaleTestsEnv) != "1" {
+		t.Skip(scaleTestsEnv + " is unset: this test seeds a corpus of production's size and runs in the Job's " +
+			"scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh), which sets it; CI never sets it")
+	}
 }
 
 var productionSeed struct {
@@ -205,9 +215,13 @@ func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projec
 // 5,012 open issues in production's shares of the open statuses, subtrees of 869 and 525 issues, a
 // tree 6 levels deep and none deeper, the priorities' lists and 11,106 issues advancing one, and
 // each issue's fields in production's shares, every issue's kept event columns as the broker's
-// append leaves them.
+// append leaves them. It is a scale test, which CI skips (requireScaleTests);
+// TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject holds the same writes of a layout's rows
+// and events on AccessTree's corpus, and TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes holds
+// Production's sizes in the layout itself.
 func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	t.Parallel()
+	requireScaleTests(t)
 	database, corpus := seededProduction(t)
 	ctx := context.Background()
 	projects := corpus.ProjectKeys()
@@ -562,9 +576,13 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 // Scale(7558) holds one project of 7,558 issues, its issues' events as the broker's append keeps
 // them. Scale(75580) is written by the same body; the api package's stream tests over it run in
 // the Job's check-stream mode alone, which sets DISPATCH_ISSUE_LIST_SCALE_TESTS=1, and CI skips
-// them (scripts/database-skips.sh), as the issue pod never runs them.
+// them (scripts/database-skips.sh), as the issue pod never runs them. This test is a scale test
+// too, which the Job's scale-tests mode runs and CI skips (requireScaleTests);
+// TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject holds the same writes on AccessTree's
+// corpus.
 func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	t.Parallel()
+	requireScaleTests(t)
 	database, corpus := seeded(t, Scale(7558))
 	projects := corpus.ProjectKeys()
 	if len(projects) != 1 || corpus.LargestProject != projects[0] {

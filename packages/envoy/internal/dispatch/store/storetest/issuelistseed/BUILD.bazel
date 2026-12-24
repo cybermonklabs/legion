@@ -13,12 +13,12 @@ go_library(
 
 go_test(
     name = "issuelistseed_test",
+    size = "small",
     srcs = [
         "layout_test.go",
         "seed_test.go",
     ],
     embed = [":issuelistseed"],
-    env = {"ISSUELISTSEED_PRODUCTION_TEMPLATE": "1"},  # keep
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/access",

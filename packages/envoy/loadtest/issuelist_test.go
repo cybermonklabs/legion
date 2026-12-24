@@ -1007,11 +1007,26 @@ var productionTemplate = storetest.Filled{Key: "loadtest.production", Fill: func
 // leave others out. The Job's v2-tenfold run proves the route_status and claim=takeable forms
 // first-hand, since they read the listener's roster.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
-	ctx := context.Background()
+	requireScaleTests(t)
 	db := storetest.OpenFilled(t, productionTemplate)
 	productionSeed.Lock()
 	corpus := productionSeed.corpus
 	productionSeed.Unlock()
+	tenfoldCountsCountWhatTheFormsKeep(t, db, corpus)
+}
+
+func TestTheV2TenfoldCountsCountWhatTheFormsKeepOnAccessTree(t *testing.T) {
+	db := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(context.Background(), db.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenfoldCountsCountWhatTheFormsKeep(t, db, corpus)
+}
+
+func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus issuelistseed.Corpus) {
+	t.Helper()
+	ctx := context.Background()
 	if err := issuelistseed.WriteLargestProjectReader(ctx, db.Pool, corpus); err != nil {
 		t.Fatal(err)
 	}
@@ -1866,9 +1881,11 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 // deepest issue 6 levels below its root, and the four largest priorities' lists and open counts;
 // the corpus file reads back with the values the mix's placeholders take. Through the /api/v1 list
 // of the largest project, which a Dispatch built from this tree answers as the mix's line asks it,
-// an issue takes 1,100 to 1,350 bytes, production's 1,250 or so.
+// an issue takes 1,100 to 1,350 bytes, production's 1,250 or so. It is a scale test, which the Job's
+// scale-tests mode runs and CI skips (requireScaleTests); TestTheIssueListSeedReadsBackItsCorpus
+// holds the command's own counts and corpus file on AccessTree's corpus.
 func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
-	ctx := context.Background()
+	requireScaleTests(t)
 	db := storetest.OpenFilled(t, productionTemplate)
 	productionSeed.Lock()
 	corpus, counts, file := productionSeed.corpus, productionSeed.counts, productionSeed.corpusFile
@@ -1911,7 +1928,15 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	if !maps.Equal(values, wantValues) || read.ChangedAfter != corpus.ChangedAfter || read.ChangedAfter <= 0 {
 		t.Errorf("the corpus file reads back as %v (cursor %d), want %v (cursor %d)", values, read.ChangedAfter, wantValues, corpus.ChangedAfter)
 	}
+	holdV1BigProjectBytes(t, db, read, out, corpus, 7558)
+}
 
+// holdV1BigProjectBytes asks a Dispatch built from this tree, started on db, for the /api/v1 list of
+// the corpus's largest project as the mix's v1-big-project line asks it, bound to the corpus file at
+// out, and holds that it answers the project's issues at 1,100 to 1,350 bytes an issue,
+// production's 1,250 or so.
+func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Corpus, out string, corpus issuelistseed.Corpus, issues int) {
+	t.Helper()
 	mix, err := loadRouteMix(issueListMixName)
 	if err != nil {
 		t.Fatal(err)
@@ -1926,15 +1951,53 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	rt := &mix.Routes[i]
 	rt.form.keep = true
 	base := startIssueListDispatch(t, db.Pool.Config().ConnString())
-	res := newAPI(base, issueListAgentToken, 4).callForm(ctx, rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy}, rt.form)
+	res := newAPI(base, issueListAgentToken, 4).callForm(context.Background(), rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy}, rt.form)
 	var items []json.RawMessage
-	if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &items) != nil || len(items) != 7558 {
-		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the 7,558 issues", rt.render(seedIssue{}, "", ""), res.status, len(items), res.err)
+	if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &items) != nil || len(items) != issues {
+		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the %d issues", rt.render(seedIssue{}, "", ""), res.status, len(items), res.err, issues)
 	}
 	if perIssue := res.bytes / int64(len(items)); perIssue < 1100 || perIssue > 1350 {
 		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
 	}
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+}
+
+// TestTheIssueListSeedReadsBackItsCorpus seeds AccessTree's corpus as `loadgen seed-issue-lists`
+// seeds a profile (seedIssueLists) and reads its counts back as the command does: each project's
+// issues and open issues, every issue, the events and the priorities' lists equal the corpus's, and
+// the corpus file it writes reads back with the corpus's values and changed_after cursor. The
+// /api/v1 list of its largest project, PA, answers PA's issues at production's bytes an issue
+// (holdV1BigProjectBytes).
+func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
+	db := storetest.Open(t)
+	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(context.Background(), db.Pool, issuelistseed.AccessTree, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(counts.Projects, corpus.Projects) || len(counts.Projects) == 0 {
+		t.Errorf("the projects read back as %+v, want the corpus's %+v", counts.Projects, corpus.Projects)
+	}
+	if counts.Issues != corpus.Issues || counts.Open != corpus.Open || counts.Events != corpus.Events {
+		t.Errorf("%d issues (%d open) and %d events read back, want the corpus's %d (%d open) and %d",
+			counts.Issues, counts.Open, counts.Events, corpus.Issues, corpus.Open, corpus.Events)
+	}
+	if !slices.Equal(counts.Priorities, corpus.Priorities) {
+		t.Errorf("the priorities' lists read back as %+v, want the corpus's %+v", counts.Priorities, corpus.Priorities)
+	}
+	read, err := readIssueListCorpus(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, wantValues := issueListValues(read), issueListValues(corpus)
+	if !maps.Equal(values, wantValues) || read.ChangedAfter != corpus.ChangedAfter || read.ChangedAfter <= 0 {
+		t.Errorf("the corpus file reads back as %v (cursor %d), want %v (cursor %d)", values, read.ChangedAfter, wantValues, corpus.ChangedAfter)
+	}
+	largest := slices.IndexFunc(counts.Projects, func(p issuelistseed.ProjectSize) bool { return p.Key == corpus.LargestProject })
+	if largest < 0 {
+		t.Fatalf("the projects read back as %+v, which name no %s", counts.Projects, corpus.LargestProject)
+	}
+	holdV1BigProjectBytes(t, db, read, out, corpus, counts.Projects[largest].Issues)
 }
 
 // TestTheRestrictedReaderSeesItsOneProjectAlone writes the restricted reader (writeRestrictedReader)

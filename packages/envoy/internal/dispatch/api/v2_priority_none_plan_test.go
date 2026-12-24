@@ -64,10 +64,28 @@ type keySetRead struct {
 // subplan only while its estimated rows, at their width, fit in hash_mem, a multiple of work_mem,
 // and its estimates grow with the issues, so that plan is the one the server's statement gets over
 // Tenfold's issues. A plain /api/v2 read runs the plan made for its arguments alone.
+//
+// It is a scale test, which the Job's scale-tests mode runs with DISPATCH_ISSUE_LIST_SCALE_TESTS=1
+// set and CI skips (requireIssueListScaleTests). TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree
+// holds the same reads, readers and phases to the same rule on AccessTree's corpus, at the same cut
+// of work_mem and no lower than Postgres's 64 kB, but for the reads of priority=none alone: every
+// issue of AccessTree's resolves a priority, so those answer none, and the reads of every level
+// hold the none arm's key sets there.
 func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	t.Parallel()
+	requireIssueListScaleTests(t)
+	priorityAndAdvancesReadEachKeySetOnce(t, issuelistseed.Production, true)
+}
+
+func TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree(t *testing.T) {
+	t.Parallel()
+	priorityAndAdvancesReadEachKeySetOnce(t, issuelistseed.AccessTree, false)
+}
+
+func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.Profile, noneAlone bool) {
+	t.Helper()
 	ctx := t.Context()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	database, corpus := openSeededCorpus(t, profile)
 	seedExec(t, database, "two restricted members", `insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`,
 		keySetWalkReader, keySetCutReader)
 	seedExec(t, database, "the walk reader on the largest project's access list", `
@@ -102,8 +120,10 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	fourLevels := "priority=0&priority=1&priority=2&priority=3"
 	var reads []keySetRead
 	for _, route := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.LargestProject + "/issues"} {
+		if noneAlone {
+			reads = append(reads, keySetRead{keySetWalkReader, route + "?priority=none&limit=250", priorityKeySets})
+		}
 		reads = append(reads,
-			keySetRead{keySetWalkReader, route + "?priority=none&limit=250", priorityKeySets},
 			keySetRead{keySetWalkReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
 			keySetRead{issuelistseed.Login(0), route + "?" + everyLevel + "&limit=250", priorityKeySets},
 			keySetRead{keySetCutReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
@@ -115,16 +135,20 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 			keySetRead{keySetCutReader, route + "?advances=none&limit=250", advancesKeySets},
 		)
 	}
+	unfilled := slices.Clone(reads)
+	if noneAlone {
+		unfilled = append(unfilled,
+			keySetRead{issuelistseed.Login(0), "/api/v1/issues?project=" + corpus.LargestProject + "&priority=none&limit=250", priorityKeySets},
+			keySetRead{issuelistseed.Login(0), "/api/v1/issues?priority=none&limit=250", priorityKeySets},
+		)
+	}
 	names := v2TextNames()
 	for _, phase := range []struct {
 		name   string
 		filled bool
 		reads  []keySetRead
 	}{
-		{"before the fills end", false, append(slices.Clone(reads),
-			keySetRead{issuelistseed.Login(0), "/api/v1/issues?project=" + corpus.LargestProject + "&priority=none&limit=250", priorityKeySets},
-			keySetRead{issuelistseed.Login(0), "/api/v1/issues?priority=none&limit=250", priorityKeySets},
-		)},
+		{"before the fills end", false, unfilled},
 		{"once the fills end", true, reads},
 	} {
 		t.Run(phase.name, func(t *testing.T) {
@@ -143,7 +167,7 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 				if strings.HasPrefix(read.target, "/api/v2/") {
 					workMem = plainWorkMem
 				}
-				stressed := fmt.Sprintf("set local work_mem = '%dkB'", workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024)
+				stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
 				for _, statement := range keySetStatements(t, handler, trace, names, read) {
 					name := cmp.Or(names[statement.sql], "the /api/v1 listing")
 					if stored := strings.Contains(name, "_stored"); stored != phase.filled {

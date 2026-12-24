@@ -216,8 +216,8 @@ const issueListScaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
 func requireIssueListScaleTests(t *testing.T) {
 	t.Helper()
 	if os.Getenv(issueListScaleTestsEnv) != "1" {
-		t.Skip(issueListScaleTestsEnv + " is unset: these tests seed 7,558 and 75,580 issues and run in the Job's " +
-			"check-stream mode (packages/envoy/loadtest/job/issue-list-run.sh), which sets it; CI never sets it")
+		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger and runs in the " +
+			"Job's check-stream and scale-tests modes (packages/envoy/loadtest/job/issue-list-run.sh), which set it; CI never sets it")
 	}
 }
 
