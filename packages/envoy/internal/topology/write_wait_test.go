@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -51,9 +52,8 @@ func delayReply(ctx context.Context, reply *nats.Msg) (*nats.Msg, error) {
 
 func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	stores := []topology.Store{row}
-	var cases []hubRow
 	for _, tc := range []struct {
 		name, prefix, contains string
 		prepare                func(t *testing.T, h *hub)
@@ -65,10 +65,12 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
 		}},
 		{name: "durable update", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"update"`, prepare: func(t *testing.T, h *hub) {
-			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 		}},
 	} {
-		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
 			if tc.prepare != nil {
 				tc.prepare(t, h)
 			}
@@ -95,7 +97,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 					return reply, nil
 				})
 				start := time.Now()
-				changes, err := reconcile.Apply(t.Context(), conn, stores, reconcile.FixedNames)
+				changes, err := reconcile.Apply(t.Context(), conn, stores)
 				if err != nil || !slices.Equal(changes, made) {
 					t.Fatalf("Apply with delayed %s: changes %v, error %v; want %v", tc.name, changes, err, made)
 				}
@@ -107,9 +109,8 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			if differences := h.check(t, stores); len(differences) > 0 {
 				t.Fatalf("after Apply Check returned %v, want the declared %s", differences, row.Name())
 			}
-		}})
+		})
 	}
-	onHubs(t, 1, cases)
 	t.Run("a create never answered", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -131,7 +132,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), deadline)
 			defer cancel()
 			start := time.Now()
-			changes, err := reconcile.Apply(ctx, conn, stores, reconcile.FixedNames)
+			changes, err := reconcile.Apply(ctx, conn, stores)
 			if !sent || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.Name()) || len(changes) > 0 {
 				t.Fatalf("Apply with create unanswered: sent %v, changes %v, error %v; want deadline naming %s", sent, changes, err, row.Name())
 			}
@@ -157,10 +158,9 @@ func (l *leaderlessAnswers) RequestWithContext(ctx context.Context, subject stri
 
 func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T) {
 	t.Parallel()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	stores := []topology.Store{row}
-	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.DispatchCIRevisionsDurable}
-	var cases []hubRow
+	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.ClickHouseCIDurable}
 	for _, tc := range []struct {
 		name, prefix, contains string
 		made, carried          []reconcile.Change
@@ -173,22 +173,25 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
 		}},
 		{name: "durable create on a held stream", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, prepare: func(t *testing.T, h *hub) {
-			if _, err := h.applyIn(t, stores, reconcile.FreshNames); err != nil {
-				t.Fatalf("Apply in the fresh mode returned %v, want the stream without its durable", err)
+			h.applied(t, stores)
+			if err := h.admin.DeleteConsumer(row.Name(), topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("delete %s's durable: %v", row.Name(), err)
 			}
 		}},
 	} {
-		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			carried := tc.carried
 			if tc.prepare != nil {
-				tc.prepare(t, h)
-				changes, err := h.apply(t, stores)
+				twin := startHub(t)
+				tc.prepare(t, twin)
+				changes, err := twin.apply(t, stores)
 				if err != nil || len(changes) == 0 {
-					t.Fatalf("Apply of the prepared hub returned %v and changes %v, want the update's changes", err, changes)
+					t.Fatalf("Apply on the twin hub returned %v and changes %v, want the update's changes", err, changes)
 				}
 				carried = changes
-				h.clear(t)
 			}
+			h := startHub(t)
 			if tc.prepare != nil {
 				tc.prepare(t, h)
 			}
@@ -201,14 +204,13 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			if !slices.Equal(write.Changes, carried) || !slices.Equal(changes, tc.made) {
 				t.Fatalf("Apply returned changes %v and an UnansweredWrite carrying %v, want %v and %v", changes, write.Changes, tc.made, carried)
 			}
-		}})
+		})
 	}
-	onHubs(t, 1, cases)
 }
 
 func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
 	t.Parallel()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	info := "$JS.API.STREAM.INFO." + row.Name()
 	for _, tc := range []struct {
 		name       string
@@ -241,7 +243,7 @@ func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
 					defer cancel()
 				}
 				began := time.Now()
-				_, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.FixedNames)
+				_, err := reconcile.Apply(ctx, conn, []topology.Store{row})
 				var read *reconcile.UnansweredRead
 				if errors.As(err, &read) != tc.unanswered || reconcile.IsMomentary(err) != tc.unanswered || !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("Apply whose read ended by %s = %v, want deadline, unanswered and momentary: %v", tc.name, err, tc.unanswered)
