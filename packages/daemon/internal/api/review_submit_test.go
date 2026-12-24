@@ -438,66 +438,73 @@ func TestSubmittingAnAssignedReviewLeavesItsReplacementUntilReplay(t *testing.T)
 }
 
 func TestRepeatingAnOwnApprovalCompletesTheReplacementAssignment(t *testing.T) {
-	h, _, github := newReviewHarness(t)
-	const issue, repo = "LEGION-208", "acme/widgets"
-	const number = 42
-	seedTree(t, h, issue)
-	reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: number,
-			State: record.PullRequestOpen, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headSHA, Failing: []string{}})
-	})
-	approve := func() submittedAnswer {
-		t.Helper()
-		return submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": headSHA}))
-	}
-	first := approve()
-	if first.Head != headSHA || first.ReviewID == 0 {
-		t.Fatalf("ordinary own-PR approval = %+v, want a review ID at %s", first, headSHA)
-	}
-	if retried := approve(); retried != first {
-		t.Fatalf("retry of the earlier approval = %+v, want %+v", retried, first)
-	}
-	assign := func(number int, head string) {
-		t.Helper()
-		recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-			return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: treeGeneration,
-				TreeGeneration: treeGeneration, OwnPullRequest: 42, Repo: repo, Number: number, Head: head,
-				AssignedBy: string(rootArchitect208), AssignedAt: time.Now().UTC()})
-		})
-	}
-	for _, other := range []struct {
-		number int
-		head   string
-	}{
-		{number: number, head: pushedSHA},
-		{number: 77, head: headSHA},
+	for _, tc := range []struct{ format, head, pushed, side string }{
+		{format: "sha1", head: headSHA, pushed: pushedSHA, side: assignedSideHead},
+		{format: "sha256", head: strings.Repeat("c0de", 16), pushed: strings.Repeat("b0de", 16), side: strings.Repeat("7", 64)},
 	} {
-		assign(other.number, other.head)
-		if reused := approve(); reused != first {
-			t.Fatalf("replaying the approval = %+v, want the existing review %+v", reused, first)
-		}
-		recovered := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": headSHA,
-			"pullRequest": map[string]any{"repo": repo, "number": number}}))
-		if recovered != first {
-			t.Fatalf("recovering the named approval = %+v, want the existing review %+v", recovered, first)
-		}
-		if got := reviewAssignmentOf(t, h, issue); got == nil || got.Number != other.number || got.Head != other.head {
-			t.Fatalf("the replay left %+v, want the unmatched assignment for #%d at %s", got, other.number, other.head)
-		}
-	}
-	assign(77, assignedSideHead)
-	assign(number, headSHA)
-	if got := reviewAssignmentOf(t, h, issue); got == nil || got.Number != number || got.Head != headSHA {
-		t.Fatalf("the replacement assignment = %+v, want %s#%d at %s", got, repo, number, headSHA)
-	}
-	replacement := approve()
-	if replacement != first || len(github.creates()) != 1 {
-		t.Fatalf("the replacement approval = %+v, want the earlier review %+v with no new GitHub create", replacement, first)
-	}
-	if got := reviewAssignmentOf(t, h, issue); got != nil {
-		t.Fatalf("the replacement approval = %+v (earlier approval %+v), but left the assignment %+v active",
-			replacement, first, got)
+		t.Run(tc.format, func(t *testing.T) {
+			h, _, github := newReviewHarness(t)
+			const issue, repo = "LEGION-208", "acme/widgets"
+			const number = 42
+			seedTree(t, h, issue)
+			reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: number,
+					State: record.PullRequestOpen, Branch: "legion/LEGION-208", Base: "main", HeadSHA: tc.head, Failing: []string{}})
+			})
+			approve := func() submittedAnswer {
+				t.Helper()
+				return submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": tc.head}))
+			}
+			first := approve()
+			if first.Head != tc.head || first.ReviewID == 0 {
+				t.Fatalf("ordinary own-PR approval = %+v, want a review ID at %s", first, tc.head)
+			}
+			if retried := approve(); retried != first {
+				t.Fatalf("retry of the earlier approval = %+v, want %+v", retried, first)
+			}
+			assign := func(number int, head string) {
+				t.Helper()
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: treeGeneration,
+						TreeGeneration: treeGeneration, OwnPullRequest: 42, Repo: repo, Number: number, Head: head,
+						AssignedBy: string(rootArchitect208), AssignedAt: time.Now().UTC()})
+				})
+			}
+			for _, other := range []struct {
+				number int
+				head   string
+			}{
+				{number: number, head: tc.pushed},
+				{number: 77, head: tc.head},
+			} {
+				assign(other.number, other.head)
+				if reused := approve(); reused != first {
+					t.Fatalf("replaying the approval = %+v, want the existing review %+v", reused, first)
+				}
+				recovered := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "head": tc.head,
+					"pullRequest": map[string]any{"repo": repo, "number": number}}))
+				if recovered != first {
+					t.Fatalf("recovering the named approval = %+v, want the existing review %+v", recovered, first)
+				}
+				if got := reviewAssignmentOf(t, h, issue); got == nil || got.Number != other.number || got.Head != other.head {
+					t.Fatalf("the replay left %+v, want the unmatched assignment for #%d at %s", got, other.number, other.head)
+				}
+			}
+			assign(77, tc.side)
+			assign(number, tc.head)
+			if got := reviewAssignmentOf(t, h, issue); got == nil || got.Number != number || got.Head != tc.head {
+				t.Fatalf("the replacement assignment = %+v, want %s#%d at %s", got, repo, number, tc.head)
+			}
+			replacement := approve()
+			if replacement != first || len(github.creates()) != 1 {
+				t.Fatalf("the replacement approval = %+v, want the earlier review %+v with no new GitHub create", replacement, first)
+			}
+			if got := reviewAssignmentOf(t, h, issue); got != nil {
+				t.Fatalf("the replacement approval = %+v (earlier approval %+v), but left the assignment %+v active",
+					replacement, first, got)
+			}
+		})
 	}
 }
 
