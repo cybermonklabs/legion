@@ -1,6 +1,27 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 all_files()
 
-workspace_sources(name = "tree")
+filegroup(
+    name = "bun_install_patches",
+    srcs = [
+        "mdast-util-from-markdown@2.0.3.patch",
+        "micromark-core-commonmark@2.0.3.patch",
+        "micromark-extension-gfm-footnote@2.1.0.patch",
+        "micromark@4.0.2.patch",
+        "nats.ws@1.30.3.patch",
+        "nats@2.29.3.patch",
+        "playwright@1.64.1.patch",
+        "prosemirror-tables@1.8.5.patch",
+        "prosemirror-view@1.42.3.patch",
+        "vite@5.4.21.patch",
+        "y-prosemirror@1.3.7.patch",
+        ":@assistant-ui%2Freact@0.15.22.patch",
+        ":@base-ui%2Freact@1.9.0.patch",
+        ":@biomejs%2Fbiome@2.5.15.patch",
+        ":@milkdown%2Fpreset-gfm@7.22.1.patch",
+        ":@milkdown%2Fprose@7.22.1.patch",
+        ":@tailwindcss%2Ftypography@0.5.20.patch",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -129,13 +129,13 @@ def daemon_test_parts(daemon_test_env):
         "//packages/pi-envoy:tree",
         "//packages/pi-legion:tree",
         "//packages/pi-shared:tree",
-        "//patches:tree",
         "//scripts:bundled-dependencies.ts",
         "//scripts:daemon-contract.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
-        "//skills:tree",
+        "//skills:envoy_plugin",
+        "//skills:legion_plugin",
     ]
 
     go_test_part(

@@ -1,9 +1,41 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 all_files()
 
-workspace_sources(name = "tree")
+_ENVOY_PLUGIN_DIRS = [
+    "agent-secrets/**",
+    "asd-ste100/**",
+    "asking-well/**",
+    "dispatch-first/**",
+    "dispatch-writing-specs/**",
+    "envoy/**",
+    "plain-words/**",
+    "spec-statement-review/**",
+    "thermonuclear-code-quality/**",
+    "thermonuclear-deep-review/**",
+    "using-dispatch/**",
+]
+
+filegroup(
+    name = "envoy_plugin",
+    srcs = glob(_ENVOY_PLUGIN_DIRS),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "legion_plugin",
+    srcs = glob(
+        ["*/**"],
+        exclude = _ENVOY_PLUGIN_DIRS,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "markdown",
+    srcs = glob(["**/*.md"]),
+    visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
+)
 
 filegroup(
     name = "skill_files",

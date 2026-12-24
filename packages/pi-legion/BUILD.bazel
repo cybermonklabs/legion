@@ -48,7 +48,7 @@ _PACK_DATA = _PLUGIN_SOURCES + [
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
-    "//skills:tree",
+    "//skills:legion_plugin",
 ]
 
 _COMPILED = [
@@ -105,6 +105,7 @@ _PLUGIN_DATA = _PACK_DATA + _PLUGIN_FIXTURES + [
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
     "//scripts/e2e/lib:all_files",
+    "//skills:envoy_plugin",
 ]
 
 _PLUGIN_TOOLS = [

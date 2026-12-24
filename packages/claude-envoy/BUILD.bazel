@@ -19,7 +19,8 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
     "//scripts:third-party-notices.ts",
-    "//skills:tree",
+    "//skills:envoy_plugin",
+    "//skills:legion_plugin",
 ]
 
 _BUILD_DATA = _BUILD_SOURCES + [

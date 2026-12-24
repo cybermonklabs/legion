@@ -80,7 +80,7 @@ filegroup(
         "bun.lock",
         ":bun_workspace_manifests",
         "//packages/proof-editor:sdk_tarballs",
-        "//patches:tree",
+        "//patches:bun_install_patches",
     ],
     visibility = ["//visibility:public"],
 )

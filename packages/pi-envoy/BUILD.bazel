@@ -27,7 +27,7 @@ _PACK_DATA = _SRCS + [
     "//scripts:bundled-dependencies.ts",
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
-    "//skills:tree",
+    "//skills:envoy_plugin",
 ]
 
 _TEST_DATA = _PACK_DATA + [
