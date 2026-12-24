@@ -49,6 +49,7 @@ func TestASignedOutPersonIsHeldWhenGoogleRefusesThem(t *testing.T) {
 	if _, err := r.people.pool.Exec(testwait.Context(t), `update people set confirmed_at = now() - interval '2 hours' where email = $1 and confirmed_at is not null`, rigAda); err != nil {
 		t.Fatalf("date ada's confirmation two hours back: %v", err)
 	}
+	r.identityCache.ForgetLogin(rigAda)
 	if answer := r.personalTokenGet(ada, "/api/v1/whoami"); answer.status != http.StatusUnauthorized || answer.code != "MEMBERSHIP_HELD" {
 		t.Errorf("ada's dsp_ token once Google refused her, signed out, past the hour: %s, want 401 MEMBERSHIP_HELD", answer)
 	}
