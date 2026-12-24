@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -605,7 +606,7 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 
 	t.Run("no publication of it stands", func(t *testing.T) {
 		h := relaunchedHoldingNothing(t)
-		h.tasks.answerWith(func(taskPublish) (string, error) { return "", errBoom })
+		h.tasks.answerWith(func(taskPublish) (string, error) { return "", notify.ErrNoHolder })
 		h.relaunched()
 		h.tasks.answerWith(nil)
 		relaunch := h.pending()

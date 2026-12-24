@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -417,7 +418,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 		h := newsHarness(t, answer)
 		h.reach(StateIdle)
 		h.observe(runtime.Gone)
-		h.tasks.answerWith(func(taskPublish) (string, error) { return "", errBoom })
+		h.tasks.answerWith(func(taskPublish) (string, error) { return "", notify.ErrNoHolder })
 		h.relaunched()
 		h.tasks.answerWith(nil)
 		if p := h.pending(); !relaunchTask(p.ID) || pendingPublicationStands(h) {

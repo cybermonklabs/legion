@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -137,7 +136,6 @@ func TestPlainPublishErrorLeavesTheOutcomeUnknown(t *testing.T) {
 	failPublishes(h, errBoom)
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", ID: "row-1", Generation: 7})
 
-	h.advance(time.Second)
 	h.wantPrompts(1)
 	h.wantBudgets(Budgets{})
 	if p := h.pending(); p.EventID != "" || !p.ConfirmedAt.IsZero() || p.LastSendError != errBoom.Error() {

@@ -81,6 +81,7 @@ func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 	}
 	h.tasks.loseNextStoredAnswer(fmt.Errorf("publish the task: %w", context.DeadlineExceeded))
 	card := publishedTask(h, "row-1")
+	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.observe(runtime.Alive)
 	h.must(StreamCardTaken{Claim: h.token, EventID: card})

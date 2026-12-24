@@ -3,6 +3,7 @@ package supervise
 import (
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -17,7 +18,7 @@ import (
 func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	failPublishes(h, errBoom)
+	failPublishes(h, notify.ErrNoHolder)
 	gate, _, release, compacted := takeCompactionWithSendInFlight(t, h)
 	gate.release <- struct{}{}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)

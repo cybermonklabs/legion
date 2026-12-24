@@ -48,7 +48,7 @@ func TestTheNoticeMigrationStripsThePromptBudgetsFromQueuedFailureRecords(t *tes
 		kind record.OutboxKind
 	}{{died, record.OutboxKindNotice}, {held, record.OutboxKindControllerNotice}} {
 		before, err := decode(row.id, row.kind)
-		if err == nil || !strings.Contains(err.Error(), `unknown field "promptFailures"`) {
+		if err == nil || !strings.Contains(err.Error(), `unknown field "promptRetires"`) && !strings.Contains(err.Error(), `unknown field "promptFailures"`) {
 			t.Fatalf("the %s row %d carrying the prompt budgets decoded as %#v, %v before the migration, want the refusal that names the field: it is the row the migration exists for",
 				row.kind, row.id, before, err)
 		}

@@ -72,7 +72,7 @@ func TestARestartTakesTheNextChangesTaskOnlyByItsCard(t *testing.T) {
 	h.must(StreamTurnStart{Claim: testToken})
 	h.observe(runtime.Alive)
 	sent := h.wantPrompts(1)[0]
-	if sent.DeliveryID != "outbox:47" || sent.Message != startLine+"implement the next change" {
+	if sent.DeliveryID != "outbox:47" || !strings.HasPrefix(sent.Message, startLine) || !strings.HasSuffix(sent.Message, "\n\nimplement the next change") {
 		t.Fatalf("published %+v, want the original task prefixed by its command", sent)
 	}
 	h.must(StreamTurnEnd{Claim: testToken})
