@@ -115,6 +115,7 @@ type Options struct {
 	P0BoundConfigured       *int
 	PodReleases             PodReleaseConfirmer
 	IssuePods               runtime.IssuePodReader
+	ActorAttribution        http.Handler
 }
 
 type TreeLifecycles interface {
@@ -347,6 +348,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	}
 	if opts.WorkerStream != nil {
 		mux.Handle("GET "+transport.Path, opts.WorkerStream)
+	}
+	if opts.ActorAttribution != nil {
+		mux.Handle(actorAttributionPattern, opts.ActorAttribution)
 	}
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{

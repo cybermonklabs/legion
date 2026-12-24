@@ -1985,6 +1985,23 @@ it, at the restart where the controller runs and otherwise at its next launch (t
 A role that names no model runs on the `default` line.
 A role whose plan block or repository file names a `model` uses that model instead of the `default` line.
 
+### Actor attribution
+
+An actor daemon serves `POST /v1/actor-attribution` on its HTTPS API when enabled. Set
+`LEGION_ACTOR_ATTRIBUTION_AUDIENCE` to this daemon's audience. Set
+`LEGION_ACTOR_ATTRIBUTION_GATEWAY_PRINCIPAL` and `LEGION_ACTOR_ATTRIBUTION_RELAY_PRINCIPAL`
+to the exact Google service account emails of the gateway and relay verifiers in the daemon's
+environment. Set all three together. Leave all three unset to keep the route off.
+
+The gateway's owner mapping names the daemon's explicit HTTPS deployment host and the same
+audience. A verifier sends its Google identity token as a bearer and sends only
+`{"actor_uid":"…"}` as JSON. The daemon reads the current owner by that UID. All roles in an
+issue actor share the issue's Dispatch-resolved priority; a controller has no issue and is high.
+The answer is `{project, issue, priority, observed_at}` with `issue` null for the controller,
+`priority` `normal` or `high`, and `observed_at` an RFC 3339 timestamp at most five seconds old.
+An invalid request (400), invalid token (401), missing grant (403), missing live record (404),
+or unavailable lookup (503) supplies no attribution. The caller keeps its team's class.
+
 ## Check and start the daemon
 
 Validate the file first. `legion config check` checks the configuration, environment and files

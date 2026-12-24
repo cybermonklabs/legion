@@ -101,8 +101,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if tlsEnabled {
 		workerStream = s.stream
 	}
+	actorAttribution, attributionErr := newActorAttributionHandler(st, s.runtime, p.project, cfg.Project, tlsEnabled)
+	if attributionErr != nil {
+		return attributionErr
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:            workerStream,
+		ActorAttribution:        actorAttribution,
 		State:                   stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,

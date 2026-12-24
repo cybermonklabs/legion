@@ -56,6 +56,7 @@ go_library(
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_google_api//idtoken",
     ],
 )
 
@@ -145,9 +146,13 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_go_jose_go_jose_v4//jwt",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_google_api//idtoken",
+        "@org_golang_google_api//option",
     ],
 )
 
